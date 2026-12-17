@@ -1,0 +1,66 @@
+# Cada lunes mira si salió una versión estable nueva de KiCad. Si salió,
+# comprueba que los parches de KiCad AI se aplican sobre ella y abre un PR que
+# cambia kicad/BASE_TAG (o un aviso, si los parches ya no encajan).
+name: Versión de KiCad
+on:
+  schedule:
+    - cron: "0 12 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Última versión estable
+        id: version
+        run: |
+          nueva=$(git ls-remote --tags --refs https://gitlab.com/kicad/code/kicad.git \
+                  | sed 's#.*refs/tags/##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          actual=$(tr -d ' \r\n' < kicad/BASE_TAG)
+          echo "nueva=$nueva" >> "$GITHUB_OUTPUT"
+          echo "actual=$actual" >> "$GITHUB_OUTPUT"
+          if [ "$(printf '%s\n%s\n' "$actual" "$nueva" | sort -V | tail -1)" != "$actual" ]; then
+            echo "hay=si" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Base actual $actual, última estable $nueva"
+      - name: ¿Se aplican los parches?
+        id: parches
+        if: steps.version.outputs.hay == 'si'
+        continue-on-error: true
+        run: kicad/preparar.sh "$RUNNER_TEMP/kicad-src" "${{ steps.version.outputs.nueva }}"
+      - name: PR con la versión nueva
+        if: steps.version.outputs.hay == 'si' && steps.parches.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUEVA: ${{ steps.version.outputs.nueva }}
+          ACTUAL: ${{ steps.version.outputs.actual }}
+        run: |
+          rama="kicad-base-$NUEVA"
+          if git ls-remote --exit-code --heads origin "$rama" >/dev/null; then
+            echo "Ya hay una rama para $NUEVA"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$rama"
+          echo "$NUEVA" > kicad/BASE_TAG
+          git commit -am "Base de KiCad AI: KiCad $NUEVA"
+          git push -u origin "$rama"
+          gh api repos/${{ github.repository }}/pulls -f title="Base de KiCad AI: KiCad $NUEVA" \
+            -f head="$rama" -f base=main \
+            -f body="Salió KiCad $NUEVA (la base era $ACTUAL) y los parches de los paneles se aplican sin cambios. Antes de fusionar, lanza a mano los flujos «KiCad AI · Linux» y «KiCad AI · Windows» sobre esta rama."
+      - name: Aviso si los parches ya no encajan
+        if: steps.version.outputs.hay == 'si' && steps.parches.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUEVA: ${{ steps.version.outputs.nueva }}
+        run: |
+          titulo="Los parches de KiCad AI no se aplican sobre KiCad $NUEVA"
+          if gh api "repos/${{ github.repository }}/issues?state=open&per_page=100" --jq '.[].title' | grep -qxF "$titulo"; then
+            exit 0
+          fi
+          gh api repos/${{ github.repository }}/issues -f title="$titulo" \
+            -f body="Salió KiCad $NUEVA, pero kicad/preparar.sh falla al aplicar kicad/patches. Hay que rehacer el parche sobre la etiqueta nueva."

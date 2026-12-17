@@ -1,0 +1,63 @@
+# Compila KiCad AI (KiCad de kicad/BASE_TAG + paneles) en Linux, pasa las
+# pruebas de los paneles y abre los dos editores en una pantalla virtual.
+# Las capturas quedan como artefacto de la ejecución.
+name: KiCad AI · Linux
+on:
+  push:
+    branches: [main]
+    paths: ["kicad/**", ".github/workflows/kicad-ai-linux.yml"]
+  pull_request:
+    paths: ["kicad/**", ".github/workflows/kicad-ai-linux.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kicad-ai-linux-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compilar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 4G
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias
+        run: |
+          sudo apt-get update
+          grep -v '^#' kicad/dependencias-ubuntu.txt | xargs sudo apt-get install -y --no-install-recommends
+          sudo apt-get install -y xvfb xdotool imagemagick
+      - name: Código de KiCad con los paneles
+        run: kicad/preparar.sh "$RUNNER_TEMP/kicad-src"
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-linux-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.sha }}
+          restore-keys: ccache-linux-${{ hashFiles('kicad/BASE_TAG') }}-
+      - name: Configurar
+        run: >
+          cmake -G Ninja -S "$RUNNER_TEMP/kicad-src" -B "$RUNNER_TEMP/build"
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/kicad-ai"
+          -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_SPICE_QA=OFF -DKICAD_BUILD_I18N=OFF
+          -DKICAD_SCRIPTING_WXPYTHON=OFF -DKICAD_USE_SENTRY=OFF -DKICAD_USE_PCH=OFF
+      - name: Compilar
+        run: cmake --build "$RUNNER_TEMP/build" --parallel 4
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-linux-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.sha }}
+      - name: Pruebas de los paneles
+        run: "\"$RUNNER_TEMP/build/ai_dock/ai_dock_logic_tests\""
+      - name: Instalar
+        run: cmake --install "$RUNNER_TEMP/build"
+      - name: Prueba de humo (abrir los editores)
+        run: kicad/prueba_humo.sh "$RUNNER_TEMP/kicad-ai" capturas
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas-linux
+          path: capturas

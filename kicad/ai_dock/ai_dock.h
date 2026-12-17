@@ -1,0 +1,94 @@
+/*
+ * KiCad AI - paneles nativos de IA para KiCad
+ * Copyright (C) 2026 Niko Vanetti y colaboradores
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+/**
+ * @file ai_dock.h
+ * Punto de entrada de los paneles de KiCad AI en los editores de KiCad.
+ *
+ * Los parches de kicad/patches/ añaden una línea por gancho en
+ * pcb_edit_frame.cpp, sch_edit_frame.cpp y los menús; todo lo demás vive aquí,
+ * para que seguir cada versión estable de KiCad sea aplicar unas pocas líneas.
+ */
+
+#ifndef AI_DOCK_H
+#define AI_DOCK_H
+
+#include <tool/tool_action.h>
+#include <tool/tool_interactive.h>
+
+#include <wx/string.h>
+
+class ACTION_MENU;
+class EDA_BASE_FRAME;
+class TOOL_MANAGER;
+class wxAuiManager;
+
+namespace AI_DOCK
+{
+
+/// Nombres fijos de los paneles en el diseño guardado de KiCad.
+inline const wxString ASSISTANT_PANE_NAME = wxS( "KiCadAI_Assistant" );
+inline const wxString TOOLS_PANE_NAME = wxS( "KiCadAI_Tools" );
+
+/// Archivo propio, dentro de la carpeta de ajustes de KiCad.
+inline const wxString STATE_FILE_NAME = wxS( "kicad_ai_paneles.txt" );
+
+
+/// Acciones de Ver > Paneles; aparecen también en Preferencias > Teclas rápidas.
+struct AI_ACTIONS
+{
+    static TOOL_ACTION showAssistant;
+    static TOOL_ACTION showTools;
+};
+
+
+/// Herramienta que atiende las acciones de mostrar y ocultar los paneles.
+class PANELS_TOOL : public TOOL_INTERACTIVE
+{
+public:
+    PANELS_TOOL();
+
+    void Reset( RESET_REASON aReason ) override {}
+
+    int ToggleAssistant( const TOOL_EVENT& aEvent );
+    int ToggleTools( const TOOL_EVENT& aEvent );
+
+protected:
+    void setTransitions() override;
+
+private:
+    int toggle( const wxString& aPaneName );
+};
+
+
+/**
+ * Registra PANELS_TOOL. Va en setupTools(), antes de InitTools(), porque
+ * RegisterTool() después de InitTools() no llama a Init() ni a setTransitions().
+ */
+void RegisterTools( TOOL_MANAGER* aToolManager );
+
+/**
+ * Crea los dos paneles y los añade al gestor de paneles del editor. Va justo
+ * antes de RestoreAuiLayout(), con los demás AddPane().
+ *
+ * @param aEditor nombre corto del editor ("pcbnew" o "eeschema"), para guardar
+ *                el estado de cada editor por separado.
+ */
+void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEditor );
+
+/**
+ * Aplica el estado guardado de los paneles después de que KiCad restaure su
+ * diseño y antes del último Update(). La primera vez abre el asistente, las
+ * herramientas y Propiedades.
+ */
+void AfterLayoutRestore( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr );
+
+/// Añade las dos entradas a Ver > Paneles.
+void AddPanelsToMenu( ACTION_MENU* aShowHidePanels );
+
+} // namespace AI_DOCK
+
+#endif // AI_DOCK_H
