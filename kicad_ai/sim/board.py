@@ -44,6 +44,18 @@ from .schematic import parse_sexpr
 RHO_CU = 1.72e-8          # Ω·m a 20 °C
 C_MM_PER_PS = 0.299792458  # luz en el vacío
 GND_RE = re.compile(r"^/?(A|D|P)?GND\w*$|^/?(VSS|0)$", re.I)
+# Tierra de protección y blindajes: son el camino de la descarga, no la víctima.
+EARTH_RE = re.compile(r"^/?(EARTH|PE|FG|CHASSIS|SHIELD|SHLD)\w*$", re.I)
+# Salidas de potencia (motor, bobina, carga): una resistencia en serie les quitaría corriente.
+POWER_LINE_RE = re.compile(r"MOTOR|MOT_|^/?M\d+$|^/?(OUT|OUTPUT)\d*$|_OUT|OUT_|PHASE|COIL|"
+                           r"LOAD|PNP|NPN|RELAY|RELE|SOLENOID|HEATER", re.I)
+# Piezas que son conectores aunque su referencia empiece por U (p. ej. un USB-C "U4").
+# Nombres de señal que no son de potencia aunque digan MOTOR u OUT
+# (encoder del motor, salida del cristal, medición).
+SIGNAL_NET_RE = re.compile(r"ENC|XTAL|OSC|CLK|SENS|ADC|SDA|SCL|RXD?|TXD?|0-10V|4-20MA", re.I)
+# Sin "USB" a secas: un USBLC6 es un protector, no un conector.
+CONNECTOR_TEXT_RE = re.compile(r"TYPE-?C|USB[_-]?(MICRO|MINI|[ABC])(?![A-Za-z0-9])|RECEPTACLE|CONN|HEADER|PIN_?HEADER|PinHeader|JST|MOLEX|"
+                               r"TERMINAL|SCREW|RJ45|IDC|SOCKET", re.I)
 POWER_RE = re.compile(r"^/?(\+?\d+V\d*|\+?\d+V|V(CC|DD|IN|BUS|BAT|M|SYS|LED)\w*|"
                       r"\+?3V3\w*|\+?5V\w*|\+?12V\w*|\+?1V8\w*|\+?3\.3V\w*)$", re.I)
 TVS_RE = re.compile(r"TVS|ESD|SMBJ|SMAJ|SMF|USBLC|PESD|TPD\d|PRTR|SP0\d|SRV05|D_TVS", re.I)
@@ -822,6 +834,25 @@ def _part_text(part: Part | None) -> str:
     return f"{part.value} {part.footprint}" if part else ""
 
 
+def is_connector(board: Board, ref: str) -> bool:
+    """Un conector por su referencia (J, P, CN, USB) o por su valor o huella,
+    porque algunos diseños numeran el USB-C como U4."""
+    if re.match(r"^(J|P|CN|USB|X)\d", ref, re.I):
+        return True
+    part = board.parts.get(ref)
+    return bool(part and IC_RE.match(ref) and CONNECTOR_TEXT_RE.search(_part_text(part)))
+
+
+def is_ic(board: Board, ref: str) -> bool:
+    return bool(IC_RE.match(ref)) and not is_connector(board, ref)
+
+
+def _has_copper(board: Board, net: str) -> bool:
+    if any(sg.net == net for sg in board.segs):
+        return True
+    return any(z.get("net") == net for z in getattr(board, "zones", []) or [])
+
+
 def _fmt_a(x: float) -> str:
     return f"{x:.2f} A" if x >= 0.1 else f"{x * 1000:.0f} mA"
 
@@ -888,8 +919,9 @@ def check_decoupling(board: Board, loads: dict | None = None, limit_pct: float =
     graphs: dict[str, NetGraph] = {}
     by_ic: dict[tuple[str, str], list[Pad]] = defaultdict(list)
     for pd in board.pads:
-        if (IC_RE.match(pd.ref) and pd.net and pd.is_supply_pin and not GND_RE.match(pd.net)
-                and not pd.net.startswith("unconnected")):
+        # una salida de alimentación (la de un regulador) entrega corriente, no la pide
+        if (is_ic(board, pd.ref) and pd.net and pd.is_supply_pin and not GND_RE.match(pd.net)
+                and pd.pintype != "power_out" and not pd.net.startswith("unconnected")):
             by_ic[(pd.ref, pd.net)].append(pd)
     for (ref, net), pads in sorted(by_ic.items()):
         v = rail_voltage(net) or 3.3
@@ -897,6 +929,12 @@ def check_decoupling(board: Board, loads: dict | None = None, limit_pct: float =
         caps = [p for p in board.pads_of(net) if _is_cap(p.ref)]
         part = board.parts.get(ref)
         i_a, rise, load_src = _load_for(part, loads)
+        if not _has_copper(board, net):
+            continue                 # sin cobre todavía: no hay nada que medir
+        # el pico se reparte entre los pines de alimentación del integrado en este net
+        n_pins = len({p.pad for p in pads})
+        i_pin = i_a / n_pins
+        unreachable = []
         worst = None
         for pd in pads:
             node = g.pad_nodes.get((pd.ref, pd.pad))
@@ -912,23 +950,43 @@ def check_decoupling(board: Board, loads: dict | None = None, limit_pct: float =
                     vias = sum(1 for e in edges if e["kind"] == "via")
                     if best is None or l < best[0]:
                         best = (l, length, r, vias, cp)
+            if best is None and caps:
+                unreachable.append(pd)
+                continue
             if best is None:
-                droop = _droop(v, 20.0, 5.0, 0.01, None, 0, i_a, rise, prefer)
+                droop = _droop(v, 20.0, 5.0, 0.01, None, 0, i_pin, rise, prefer)
                 info = {"cap": None, "path_nh": None, "path_mm": None}
             else:
                 l, length, r, vias, cp = best
                 cval = parse_value(board.parts[cp.ref].value if cp.ref in board.parts else "")
                 cval = cval if cval and cval < 1e-3 else 100e-9
-                droop = _droop(v, 20.0, l, r, cval, 0.6 + 0.4 * vias, i_a, rise, prefer)
+                droop = _droop(v, 20.0, l, r, cval, 0.6 + 0.4 * vias, i_pin, rise, prefer)
                 info = {"cap": cp.ref, "cap_value": board.parts.get(cp.ref, Part("", "", "", 0, 0)).value,
                         "path_nh": round(l, 2), "path_mm": round(length, 2), "vias": vias}
             if worst is None or droop > worst[0]:
                 worst = (droop, pd, info)
+        if worst is None:
+            # hay condensadores en el net, pero el cobre aún no los une al pin
+            pd = unreachable[0]
+            out.append(Recommendation(
+                id=f"dec-{ref}-{net.strip('/')}", check="desacoplo", kind="pista",
+                severity="info", net=net, x_mm=pd.x, y_mm=pd.y, layer=pd.layers[0],
+                message=f"Falta cobre entre {ref} y sus condensadores de {net}",
+                reason=(f"El esquema pone condensadores en {net}, pero en la placa todavía no "
+                        f"hay pista ni plano que los una al pin {pd.pad} de {ref}. El desacoplo "
+                        f"se puede medir cuando esté rutado."),
+                part={"type": "pista", "value": "ruta pendiente"},
+                near={"ref": ref, "pad": pd.pad},
+                evidence={"source": "revisión del cobre", "caps_in_net":
+                          sorted({c.ref for c in caps})}))
+            continue
         droop, pd, info = worst
+        collapsed = droop >= v
+        droop = min(droop, v)
         pct = droop / v * 100
         if pct <= limit_pct * 0.6:
             continue
-        fixed = _droop(v, 20.0, 0.5, 0.002, 100e-9, 0.5, i_a, rise, prefer)
+        fixed = _droop(v, 20.0, 0.5, 0.002, 100e-9, 0.5, i_pin, rise, prefer)
         sev = "rojo" if pct > limit_pct else "amarillo"
         where = (f"el condensador más cercano ({info['cap']}) está a {info['path_mm']} mm de "
                  f"pista, {info['path_nh']} nH" if info["cap"] else "no hay condensador en este net")
@@ -936,16 +994,22 @@ def check_decoupling(board: Board, loads: dict | None = None, limit_pct: float =
             id=f"dec-{ref}-{net.strip('/')}", check="desacoplo", kind="capacitor",
             severity=sev, net=net, x_mm=pd.x, y_mm=pd.y, layer=pd.layers[0],
             message=(f"Capacitor de 100 nF aquí: cuando {ref} pide {_fmt_a(i_a)} la tensión "
-                     f"cae {_fmt_mv(droop)} ({pct:.0f} %)"),
-            reason=(f"La corriente de {ref} sube a {_fmt_a(i_a)} en {rise:g} ns y {where}; "
-                    f"esa inductancia hace caer {net} {_fmt_mv(droop)}. Con 100 nF pegado al "
-                    f"pin {pd.pad} la caída queda en {_fmt_mv(fixed)}."),
+                     + (f"de {net} se cae por completo en el pin {pd.pad}" if collapsed else
+                        f"cae {_fmt_mv(droop)} ({pct:.0f} %)")),
+            reason=(f"La corriente de {ref} sube a {_fmt_a(i_a)} en {rise:g} ns"
+                    + (f" ({_fmt_a(i_pin)} por cada uno de sus {n_pins} pines de {net})"
+                       if n_pins > 1 else "")
+                    + f" y {where}; esa inductancia hace caer {net} "
+                    + ("más de lo que da la fuente, así que el integrado se reiniciaría"
+                       if collapsed else _fmt_mv(droop))
+                    + f". Con 100 nF pegado al pin {pd.pad} la caída queda en {_fmt_mv(fixed)}."),
             part={"type": "capacitor", "value": "100 nF", "dielectric": "X7R",
                   "place": f"a menos de 2 mm del pin {pd.pad} de {ref}, vía a tierra junto al pad",
                   "library": "un condensador 0402 o 0603 de tus bibliotecas"},
             near={"ref": ref, "pad": pd.pad},
             evidence={"source": "simulación ngspice (transitorio)", "rail_v": v,
-                      "load_a": i_a, "rise_ns": rise, "load_source": load_src,
+                      "load_a": i_a, "load_per_pin_a": round(i_pin, 4), "supply_pins": n_pins,
+                      "rise_ns": rise, "load_source": load_src, "collapsed": collapsed,
                       "droop_mv": round(droop * 1000, 1), "droop_pct": round(pct, 1),
                       "droop_with_fix_mv": round(fixed * 1000, 1), **info}))
     return out
@@ -1048,12 +1112,14 @@ def check_currents(board: Board, supplies: dict, rise_c: float = 10.0,
 def _exposed_pads(board: Board, edge_mm: float) -> list[Pad]:
     out = []
     for p in board.pads:
-        if not p.net or GND_RE.match(p.net) or p.net.startswith("unconnected"):
+        if (not p.net or GND_RE.match(p.net) or EARTH_RE.match(p.net)
+                or p.net.startswith("unconnected")):
             continue
-        if not EXPOSED_RE.match(p.ref):
+        if not (EXPOSED_RE.match(p.ref) or is_connector(board, p.ref)):
             continue
         d = board.edge_distance(p.x, p.y)
-        if d is not None and d > edge_mm and not p.ref.upper().startswith(("J", "USB")):
+        if (d is not None and d > edge_mm and not p.ref.upper().startswith(("J", "USB"))
+                and not is_connector(board, p.ref)):
             continue
         out.append(p)
     return out
@@ -1063,7 +1129,8 @@ def _victims(board: Board, g: NetGraph, start) -> list[tuple[Pad, float, list[di
     dist, prev = g.shortest(start)
     out = []
     for (ref, pad), node in g.pad_nodes.items():
-        if IC_RE.match(ref) and node in dist:
+        # un protector numerado como U (USBLC6, TPD4E) no es la víctima
+        if is_ic(board, ref) and node in dist and not TVS_RE.search(_part_text(board.parts.get(ref))):
             pd = next(p for p in board.pads if (p.ref, p.pad) == (ref, pad))
             out.append((pd, dist[node], g.path(prev, node)))
     return out
@@ -1121,13 +1188,26 @@ def check_esd(board: Board, kv: float = 8.0, edge_mm: float = 10.0, hbm_v: float
                 if val and val < 1e-5:
                     cap_nf = max(cap_nf, val * 1e9)
         poly = g.polyline(path_edges or [], (entry.x, entry.y))
+        widest = max((sg.width_mm for sg in board.segs if sg.net == entry.net), default=0.0)
+        # el ancho de la pista no basta: un encoder o un cristal también van anchos
+        power_line = bool((POWER_LINE_RE.search(entry.net) and not SIGNAL_NET_RE.search(entry.net))
+                          or "power" in vpad.pintype)
         vdd = 3.3
+        if power_line:
+            # la tensión de trabajo de una salida de potencia es la del integrado que la maneja
+            rails = [rail_voltage(p.net) for p in board.pads
+                     if p.ref == vpad.ref and p.net and p.is_supply_pin]
+            vdd = max([r for r in rails if r] or [12.0])
         path = EsdPath(entry.ref, entry.net, vpad.ref, trace, victim_vdd=vdd, victim_hbm_v=hbm_v,
                        series_ohm=series_ohm, series_at_mm=series_at, pin_cap_nf=cap_nf,
-                       max_series_ohm=0 if series_ohm else 220, polyline_mm=poly)
+                       max_series_ohm=0 if (series_ohm or power_line) else 220,
+                       polyline_mm=poly)
         fast = bool(re.search(r"USB|D[PMN+-]$|_D[PN]$|con_d", entry.net, re.I))
-        tvs = Tvs(name="TVS", vrwm_v=5.0 if fast else vdd, vbr_v=6.0 if fast else 5.0,
-                  cj_pf=0.5 if fast else 5.0)
+        if power_line:
+            tvs = Tvs(name="TVS", vrwm_v=vdd, vbr_v=round(vdd * 1.11, 2), cj_pf=500.0)
+        else:
+            tvs = Tvs(name="TVS", vrwm_v=5.0 if fast else vdd, vbr_v=6.0 if fast else 5.0,
+                      cj_pf=0.5 if fast else 5.0)
         res = analyze_path(path, kv, tvs, segments=segments, prefer=prefer)
         rec = res["recommendation"]
         existing = None
@@ -1154,7 +1234,8 @@ def check_esd(board: Board, kv: float = 8.0, edge_mm: float = 10.0, hbm_v: float
                     "pin_limit_a": res["victim_limit_a"],
                     "without_tvs_a": round(base["pin_peak_a"], 2),
                     "with_tvs_a": round(rec["pin_peak_a"], 3),
-                    "series_ohm_on_board": series_ohm or None,
+                    "series_ohm_on_board": series_ohm or None, "power_line": power_line,
+                    "widest_track_mm": round(widest, 2),
                     "pin_cap_nf_on_board": cap_nf or None, "existing_tvs": existing,
                     "assumed_hbm_v": hbm_v}
         xy = rec["xy_mm"] or (entry.x, entry.y)
@@ -1194,7 +1275,9 @@ def check_esd(board: Board, kv: float = 8.0, edge_mm: float = 10.0, hbm_v: float
                     f"por {trace:.0f} mm de pista"
                     + (f" (ya cuenta el condensador de {cap_nf:g} nF junto al pin)" if cap_nf else "")
                     + f"; el límite estimado es {res['victim_limit_a']} A. Con el TVS a "
-                    f"{rec['position_mm_from_entry']} mm del pad quedan {rec['pin_peak_a']:.2f} A."),
+                    f"{rec['position_mm_from_entry']} mm del pad quedan {rec['pin_peak_a']:.2f} A."
+                    + (f" Es una salida de potencia, así que no lleva resistencia en serie y el "
+                       f"TVS es de {vdd:g} V de trabajo, como su alimentación." if power_line else "")),
             part={"type": "tvs", "value": rec["part"], "place": rec["layout"],
                   "series_resistor_ohm": rec["series_resistor_ohm"],
                   "library": "un TVS de tus bibliotecas"},
@@ -1328,7 +1411,13 @@ def review(board: Board, checks: Iterable[str] = CHECKS, loads: dict | None = No
     if "longitud" in checks:
         recs += check_pairs(board)
     recs.sort(key=lambda r: (SEVERITY_ORDER[r.severity], r.check, r.id))
-    return {"source": board.source,
+    state = []
+    if not board.parts:
+        state.append("La placa no tiene huellas todavía, así que no hay nada que revisar.")
+    elif not board.segs:
+        state.append("La placa aún no tiene pistas. Las nets sin cobre no se revisan; "
+                     "las cuentas de caída y de ESD salen cuando estén ruteadas.")
+    return {"source": board.source, "board_state": state,
             "recommendations": [r.to_dict() for r in recs],
             "current_maps": maps,
             "counts": {s: sum(1 for r in recs if r.severity == s) for s in SEVERITY_ORDER},
@@ -1417,8 +1506,8 @@ def _reach(board: Board, pad: Pad) -> list[dict]:
         for q in board.pads_of(net):
             if q.ref == through or (q.ref, q.pad) == start:
                 continue
-            kind = ("conector" if PROGRAM_CONNECTOR_RE.match(q.ref) and not q.ref.upper().startswith("H")
-                    or q.ref.upper().startswith("USB") else
+            kind = ("conector" if is_connector(board, q.ref)
+                    or PROGRAM_CONNECTOR_RE.match(q.ref) and not q.ref.upper().startswith("H") else
                     "botón" if re.match(r"^(SW|BTN|S)\d", q.ref, re.I) else None)
             if kind is None:
                 continue
@@ -1442,6 +1531,57 @@ def _reach(board: Board, pad: Pad) -> list[dict]:
     return out
 
 
+# STM32: el cargador de fábrica y la depuración van en pines fijos en casi
+# toda la línea (AN2606 da el detalle de cada familia).
+STM32_PINS = {"PA13": "swdio", "PA14": "swclk", "PA9": "uart_tx", "PA10": "uart_rx",
+              "PA11": "usb_dm", "PA12": "usb_dp", "NRST": "nrst", "BOOT0": "boot0"}
+_STM32_NET = [
+    ("swdio", re.compile(r"SWDIO|SWD_?IO", re.I)), ("swclk", re.compile(r"SWCLK|SWD_?CLK", re.I)),
+    ("nrst", re.compile(r"^/?N_?RST$|^/?NRESET$|^/?RESET_?N$", re.I)),
+    ("boot0", re.compile(r"BOOT0", re.I)),
+]
+_STM32_RE = re.compile(r"STM32([A-Z]{1,2}\d)", re.I)
+STM32_METHODS = {
+    "swd": ("swdio", "swclk"),
+    "uart": ("uart_tx", "uart_rx"),
+    "usb": ("usb_dm", "usb_dp"),
+}
+
+
+def stm32_family(text: str) -> str | None:
+    m = _STM32_RE.search(text or "")
+    return f"STM32{m.group(1).upper()}" if m else None
+
+
+def _stm32_signals(pad: Pad) -> list[str]:
+    """Por la función del pin (PA13, PG10-NRST, PB8-BOOT0) y, si el símbolo
+    no la da, por el nombre de la net (SWDIO, NRST, BOOT0)."""
+    out = []
+    for token in re.split(r"[-/,| ]+", pad.function or ""):
+        sig = STM32_PINS.get(token.upper())
+        if sig:
+            out.append(sig)
+    if not out:
+        for sig, rx in _STM32_NET:
+            if rx.search(pad.net):
+                out.append(sig)
+    return sorted(set(out))
+
+
+def _methods(pins: dict, table: dict[str, tuple[str, ...]]) -> dict:
+    methods = {}
+    for method, sigs in table.items():
+        have = [s for s in sigs if pins.get(s)]
+        if not have:
+            continue
+        wired = all(any(r["kind"] == "conector" for p in pins[s] for r in p["reaches"])
+                    for s in sigs if s in pins)
+        methods[method] = {"signals": {s: pins.get(s, []) for s in sigs},
+                           "missing_signals": [s for s in sigs if not pins.get(s)],
+                           "to_connector": wired and len(have) == len(sigs)}
+    return methods
+
+
 def programming_paths(board: Board) -> list[dict]:
     """Por cada ESP32 de la placa: qué pines de programación tiene (USB, UART
     con arranque y EN, JTAG), a qué net van y si llegan a un conector, con la
@@ -1451,6 +1591,9 @@ def programming_paths(board: Board) -> list[dict]:
     for ref, part in sorted(board.parts.items()):
         fam = esp32_family(f"{part.value} {part.footprint}")
         if not fam:
+            st = stm32_family(f"{part.value} {part.footprint}")
+            if st:
+                out.append(_stm32_paths(board, ref, part, st))
             continue
         table = ESP32_PROGRAMMING[fam]
         module = bool(re.search(r"WROOM|WROVER|MINI|MODULE|MOD", f"{part.value} {part.footprint}", re.I))
@@ -1461,16 +1604,7 @@ def programming_paths(board: Board) -> list[dict]:
             for sig in _signals_of(pad, table):
                 pins[sig].append({"pin": f"{ref}.{pad.pad}", "function": pad.function,
                                   "net": pad.net, "reaches": _reach(board, pad)})
-        methods = {}
-        for method, sigs in METHODS.items():
-            have = [s for s in sigs if pins.get(s)]
-            if not have:
-                continue
-            wired = all(any(r["kind"] == "conector" for p in pins[s] for r in p["reaches"])
-                        for s in sigs if s in pins)
-            methods[method] = {"signals": {s: pins.get(s, []) for s in sigs},
-                               "missing_signals": [s for s in sigs if not pins.get(s)],
-                               "to_connector": wired and len(have) == len(sigs)}
+        methods = _methods(pins, METHODS)
         if "uart" in methods:
             methods["uart"]["boot"] = pins.get("boot", [])
             methods["uart"]["en"] = pins.get("en", [])
@@ -1479,3 +1613,29 @@ def programming_paths(board: Board) -> list[dict]:
                     "note": ("Datos de cableado de la placa. Si el firmware se puede subir "
                              "lo decide la tarea del firmware con estas nets.")})
     return out
+
+
+def _stm32_paths(board: Board, ref: str, part, fam: str) -> dict:
+    pins: dict[str, list[dict]] = defaultdict(list)
+    for pad in board.pads:
+        if pad.ref != ref or not pad.net:
+            continue
+        for sig in _stm32_signals(pad):
+            pins[sig].append({"pin": f"{ref}.{pad.pad}", "function": pad.function,
+                              "net": pad.net, "reaches": _reach(board, pad)})
+    methods = _methods(pins, STM32_METHODS)
+    for method in methods:
+        methods[method]["nrst"] = pins.get("nrst", [])
+        if method in ("uart", "usb"):
+            methods[method]["boot0"] = pins.get("boot0", [])
+    for method in ("uart", "usb"):
+        if method in methods and not pins.get("boot0"):
+            methods[method]["missing_signals"].append("boot0")
+            methods[method]["to_connector"] = False
+    return {"ref": ref, "value": part.value, "family": fam, "module": False,
+            "methods": methods,
+            "note": ("Datos de cableado de la placa. El cargador por UART (PA9/PA10) y por "
+                     "USB (PA11/PA12) necesita BOOT0 en alto al arrancar, y no todas las "
+                     "familias de STM32 lo tienen en esos pines: lo confirma la nota AN2606. "
+                     "Si un pin del cargador se usa para otra cosa en la placa, sale aquí con "
+                     "su net. Si el firmware se puede subir lo decide la tarea del firmware.")}
