@@ -27,9 +27,12 @@ class Community:
     configured = True
 
     def __init__(self, parts=None, fail=False):
-        self.parts, self.fail = parts or [], fail
+        self.parts, self.fail, self.calls = parts or [], fail, 0
 
     def find_mpn(self, mpn):
+        self.calls += 1
+        if isinstance(self.fail, BaseException):
+            raise self.fail
         if self.fail:
             raise OSError("sin red")
         return [p for p in self.parts if p["mpn"] == mpn]
@@ -41,11 +44,12 @@ def test_search_marks_what_can_be_simulated(tmp_path):
     out = panel.search("regulador", cat=_cat(tmp_path), library=lib)
     sims = {h["name"]: h["sim"] for h in out["hits"]}
     assert sims == {"AMS1117-3.3": "ia", "AZ1117-3.3": ""}
-    assert out["symbols"] == 5 and out["libraries"] == 3
+    assert out["symbols"] == 5 and out["libraries"] == 3 and out["total"] == 2
+    assert panel.search("regulador", cat=_cat(tmp_path), library=lib, limit=1)["total"] == 2
     r = panel.search("resistencia", cat=_cat(tmp_path), library=lib)["hits"][0]
     assert r["sim"] == "simbolo"
     assert set(r) == {"lib_id", "lib", "name", "value", "description", "keywords",
-                      "footprint", "datasheet", "source", "sim"}
+                      "footprint", "fp_filters", "datasheet", "source", "sim"}
 
 
 def test_detail_lists_models_and_community(tmp_path):
@@ -65,6 +69,31 @@ def test_detail_without_network_still_answers(tmp_path):
                      community=Community(fail=True))
     assert d["lib_id"] == "Device:D_TVS"
     assert "base comunitaria" in d["community_error"]
+
+
+def test_unpublished_community_index_reads_as_not_published(tmp_path):
+    import urllib.error
+    missing = urllib.error.HTTPError("https://x/index.json", 404, "Not Found", {}, None)
+    d = panel.detail("Device:D_TVS", cat=_cat(tmp_path), library=LocalLibrary(tmp_path / "x"),
+                     community=Community(fail=missing))
+    assert d["community_error"] == "La base comunitaria todavía no tiene su índice publicado"
+
+
+def test_default_community_is_not_asked_again_after_a_failure(tmp_path, monkeypatch):
+    shared = Community(fail=True)
+    monkeypatch.setattr(panel, "_community", shared)
+    monkeypatch.setattr(panel, "_community_failed", None)
+    for _ in range(3):
+        d = panel.detail("Device:D_TVS", cat=_cat(tmp_path),
+                         library=LocalLibrary(tmp_path / "x"))
+        assert "no responde" in d["community_error"]
+    assert shared.calls == 1
+
+
+def test_detail_carries_footprint_filters(tmp_path):
+    d = panel.detail("Device:D_TVS", cat=_cat(tmp_path), library=LocalLibrary(tmp_path / "x"),
+                     community=Community())
+    assert d["fp_filters"] == "TO-???* *_Diode_* *SingleDiode* D_*"
 
 
 def test_detail_of_unknown_symbol_is_an_error(tmp_path):
@@ -95,6 +124,20 @@ def test_share_queue_only_moves_on_the_panel_decision(tmp_path):
     import pytest
     with pytest.raises(ValueError):
         panel.decide(req.id, True, queue, _spy(sent))
+
+
+def test_saved_locally_is_not_called_uploaded(tmp_path, monkeypatch):
+    queue, policy = ShareQueue(), SharePolicy(tmp_path / "settings.json")
+    req = queue.request(_record("EJ-N2"))
+    folder = tmp_path / "para-subir"
+    panel.decide(req.id, True, queue, lambda: ExportBackend(folder))
+    [item] = panel.shares(queue, policy)["shares"]
+    assert item["state"] == "saved" and str(folder) in item["note"]
+    assert item["saved"].endswith("ej-n2.json")
+    home = tmp_path / "casa"
+    monkeypatch.setattr(panel.Path, "home", staticmethod(lambda: home))
+    short = panel._short_folder(home / ".kicad-ai" / "para-subir" / "parts" / "x.json")
+    assert short == "~/.kicad-ai/para-subir"
 
 
 def test_choosing_auto_sends_what_was_waiting(tmp_path):

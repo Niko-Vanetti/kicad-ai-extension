@@ -9,6 +9,8 @@ coloca en el esquema es siempre la de su biblioteca de origen.
 from __future__ import annotations
 
 import threading
+import time
+import urllib.error
 from pathlib import Path
 
 from .catalog import SymbolCatalog, SymbolEntry
@@ -19,7 +21,12 @@ _lock = threading.Lock()
 
 # Lo que se manda de cada resultado: lo justo para la lista y la ficha.
 _HIT_FIELDS = ("lib_id", "lib", "name", "value", "description", "keywords", "footprint",
-               "datasheet", "source")
+               "fp_filters", "datasheet", "source")
+
+# La base comunitaria se lee una vez; si falla, no se reintenta en cada clic.
+_community = None
+_community_failed: tuple[float, str] | None = None
+RETRY_COMMUNITY_S = 300
 
 
 def catalog(project_dir: str | None, refresh: bool = False,
@@ -60,7 +67,8 @@ def search(query: str, project_dir: str | None = None, limit: int = 60,
            include_power: bool = False, library: LocalLibrary | None = None,
            cat: SymbolCatalog | None = None) -> dict:
     cat = cat or catalog(project_dir)
-    hits = cat.search(query, limit=limit, include_power=include_power)
+    every = cat.search(query, limit=None, include_power=include_power)
+    hits = every[:limit]
     models = _ai_models(library or LocalLibrary())
     out = []
     for hit in hits:
@@ -68,7 +76,7 @@ def search(query: str, project_dir: str | None = None, limit: int = 60,
         item = {k: d.get(k, "") for k in _HIT_FIELDS}
         item["sim"] = sim_status(hit.entry, models)
         out.append(item)
-    return {"query": query, "hits": out, "symbols": len(cat.entries),
+    return {"query": query, "hits": out, "total": len(every), "symbols": len(cat.entries),
             "libraries": len(cat.sources)}
 
 
@@ -91,19 +99,46 @@ def detail(lib_id: str, project_dir: str | None = None,
     out["ai_models"] = found
     out["community"], out["community_error"] = [], ""
     try:
-        if community is None:
-            from .community import CommunityIndex
-            community = CommunityIndex()
-        if community.configured:
-            seen: set[str] = set()
-            for name in (entry.value, entry.name):
-                for m in community.find_mpn(name) if name else []:
-                    if m.get("id") not in seen:
-                        seen.add(m.get("id"))
-                        out["community"].append(m)
+        parts = _community_parts(community, (entry.value, entry.name))
+        out["community"] = parts
     except Exception as exc:  # sin conexión: la ficha se muestra igual
-        out["community_error"] = f"No pude leer la base comunitaria: {exc}"
+        out["community_error"] = _community_message(exc)
     return out
+
+
+def _community_parts(community, names) -> list[dict]:
+    global _community, _community_failed
+    if community is None:
+        if _community_failed and time.monotonic() - _community_failed[0] < RETRY_COMMUNITY_S:
+            raise RuntimeError(_community_failed[1])
+        if _community is None:
+            from .community import CommunityIndex
+            _community = CommunityIndex()
+        community = _community
+    if not community.configured:
+        return []
+    found, seen = [], set()
+    try:
+        for name in names:
+            for m in community.find_mpn(name) if name else []:
+                if m.get("id") not in seen:
+                    seen.add(m.get("id"))
+                    found.append(m)
+    except Exception as exc:
+        if community is _community:
+            _community_failed = (time.monotonic(), _community_message(exc))
+        raise
+    if community is _community:
+        _community_failed = None
+    return found
+
+
+def _community_message(exc: BaseException) -> str:
+    if isinstance(exc, RuntimeError) and str(exc).startswith("La base comunitaria"):
+        return str(exc)
+    if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
+        return "La base comunitaria todavía no tiene su índice publicado"
+    return "La base comunitaria no responde ahora; se vuelve a intentar en unos minutos"
 
 
 def shares(queue=None, policy=None) -> dict:
@@ -121,7 +156,36 @@ def shares(queue=None, policy=None) -> dict:
             "what_is_sent": s["what_is_sent"], "what_is_not_sent": s["what_is_not_sent"],
             "validated": s["validated"], "result": s.get("result"),
         })
+        items[-1].update(_share_outcome(s["status"], s.get("result") or {}))
     return {"shares": items, "policy": policy.get()}
+
+
+def _short_folder(saved) -> str:
+    """La carpeta «para-subir», escrita corta: la ruta entera no cabe en la columna."""
+    path = Path(saved)
+    for parent in path.parents:
+        if parent.name == "para-subir":
+            path = parent
+            break
+    try:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _share_outcome(status: str, result: dict) -> dict:
+    """Lo que la fila y su nota dicen de verdad: sin cuenta de GitHub el modelo
+    solo se guarda en el equipo, y eso no es «subido»."""
+    if status == "sent" and result.get("pull_request"):
+        return {"state": "sent", "note": "Quedó como propuesta en la base comunitaria; "
+                                         "alguien la revisa antes de aceptarla."}
+    if status == "sent" and result.get("saved"):
+        return {"state": "saved", "saved": str(result["saved"]),
+                "note": "No hay una cuenta de GitHub conectada, así que lo guardé en "
+                        + _short_folder(result["saved"]) + " para subirlo a mano."}
+    if status == "failed":
+        return {"state": "failed", "note": "No se pudo subir: " + str(result.get("error", ""))}
+    return {"state": status, "note": ""}
 
 
 def decide(request_id: str, approve: bool, queue=None, backend_factory=None) -> dict:

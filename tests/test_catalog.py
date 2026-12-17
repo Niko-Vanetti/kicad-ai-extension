@@ -16,6 +16,7 @@ DEVICE = '''(kicad_symbol_lib
 \t\t(property "Datasheet" "~" (at 0 0 0))
 \t\t(property "Description" "Bidirectional transient-voltage-suppression diode" (at 0 0 0))
 \t\t(property "ki_keywords" "diode TVS thyrector" (at 0 0 0))
+\t\t(property "ki_fp_filters" "TO-???* *_Diode_* *SingleDiode* D_*" (at 0 0 0))
 \t\t(symbol "D_TVS_0_1"
 \t\t\t(property "Description" "no debe leerse" (at 0 0 0))
 \t\t)
@@ -169,3 +170,23 @@ def test_project_library_source(tmp_path):
     cat = SymbolCatalog(project_dir=proj, cache_dir=tmp_path / "cache", index=index).load()
     hit = cat.get("Mias:MIO")
     assert hit is not None and hit.source == "proyecto"
+
+
+def test_nested_lib_table_of_kicad_10(tmp_path):
+    """La tabla global de KiCad 10 trae las bibliotecas oficiales como otra tabla."""
+    from kicad_ai.modules.kicad_libs import parse_lib_table
+    stock = _libs(tmp_path)
+    (tmp_path / "plantilla").mkdir()
+    (tmp_path / "plantilla" / "sym-lib-table").write_text(
+        '(sym_lib_table (version 7)\n'
+        '  (lib (name "Device")(type "KiCad")(uri "${KICAD10_SYMBOL_DIR}/Device.kicad_sym")(options "")(descr ""))\n'
+        '  (lib (name "Vieja")(type "KiCad")(uri "${KICAD10_SYMBOL_DIR}/vieja.kicad_sym")(options "")(descr "")(disabled))\n'
+        ')\n', encoding="utf-8")
+    table = tmp_path / "sym-lib-table"
+    table.write_text(
+        '(sym_lib_table (version 7)\n'
+        f'  (lib (name "KiCad")(type "Table")(uri "{tmp_path}/plantilla/sym-lib-table")(options "")(descr ""))\n'
+        '  (lib (name "Bucle")(type "Table")(uri "${KIPRJMOD}/sym-lib-table")(options "")(descr ""))\n'
+        ')\n', encoding="utf-8")
+    libs = parse_lib_table(table, {"KICAD10_SYMBOL_DIR": str(stock), "KIPRJMOD": str(tmp_path)})
+    assert libs == {"Device": stock / "Device.kicad_sym"}

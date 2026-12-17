@@ -261,7 +261,8 @@ class SymbolCatalog:
             return "kicad"
         return "tuya"
 
-    def search(self, query: str, limit: int = 60, include_power: bool = False) -> list[SearchHit]:
+    def search(self, query: str, limit: int | None = 60,
+               include_power: bool = False) -> list[SearchHit]:
         terms = [(t, *SPANISH.get(t, ())) for t in fold(query).split() if t]
         if not terms:
             return []
@@ -274,7 +275,7 @@ class SymbolCatalog:
             hits.append(SearchHit(entry, self.sources.get(entry.lib, "tuya"),
                                   _score(entry, terms)))
         hits.sort(key=lambda h: (-h.score, len(h.entry.name), h.entry.lib_id.lower()))
-        return hits[:limit]
+        return hits if limit is None else hits[:limit]
 
     def get(self, lib_id: str) -> SearchHit | None:
         for entry in self.entries:
