@@ -10,12 +10,15 @@ Peticiones (entrada):
     {"id": 3, "cmd": "models", "provider": "openai", "api_key": "..."}
     {"id": 4, "cmd": "send", "text": "Revisa la placa"}
     {"id": 5, "cmd": "reset"}
+    {"id": 6, "cmd": "problems", "board_path": "proyecto.kicad_pcb"}
     {"cmd": "quit"}
 
 Respuestas (salida): cada línea lleva el "id" de la petición a la que
 responde. "send" devuelve los eventos del proveedor (text, tool_call,
 tool_result, notice, error) y termina siempre con {"type": "done"}; las demás
-devuelven un solo evento (hello, configured, models, ok o error).
+devuelven un solo evento (hello, configured, models, problems, ok o error).
+"problems" revisa la placa abierta en KiCad (o el archivo si KiCad no la
+tiene abierta) en otro hilo, así que puede llegar mientras el chat responde.
 
 Las claves de API llegan del panel, que las guarda en el almacén seguro del
 sistema; aquí solo viven en memoria. Nada de lo que imprima el motor se mezcla
@@ -43,6 +46,8 @@ class PanelBridge:
         self._controller = controller
         self._kicad_status = kicad_status or _kicad_status
         self._worker: threading.Thread | None = None
+        self._checker: threading.Thread | None = None
+        self._board_loader = None
 
     # ---- utilidades -------------------------------------------------------
 
@@ -77,6 +82,8 @@ class PanelBridge:
                 self._models(rid, request)
             elif cmd == "send":
                 self._send(rid, str(request.get("text", "")).strip())
+            elif cmd == "problems":
+                self._problems(rid, request)
             elif cmd == "reset":
                 if self.busy():
                     raise RuntimeError("Espera a que termine la respuesta anterior.")
@@ -138,9 +145,28 @@ class PanelBridge:
         self._worker = threading.Thread(target=run, name="kicad-ai-chat", daemon=True)
         self._worker.start()
 
+    def _problems(self, rid, request: dict) -> None:
+        if self._checker is not None and self._checker.is_alive():
+            raise RuntimeError("Ya estoy revisando la placa.")
+        path = str(request.get("board_path") or "")
+        checks = request.get("checks")
+
+        def run() -> None:
+            try:
+                from .problems import board_problems
+                board = (self._board_loader or _load_board)(path)
+                out = board_problems(board, checks=checks)
+                self._reply(rid, {"type": "problems", **out})
+            except Exception as exc:
+                self._reply(rid, {"type": "error", "text": _message(exc)})
+
+        self._checker = threading.Thread(target=run, name="kicad-ai-problemas", daemon=True)
+        self._checker.start()
+
     def wait(self, timeout: float | None = None) -> None:
-        if self._worker is not None:
-            self._worker.join(timeout)
+        for thread in (self._worker, self._checker):
+            if thread is not None:
+                thread.join(timeout)
 
 
 def _plain(event: dict) -> dict:
@@ -153,6 +179,22 @@ def _message(exc: BaseException) -> str:
     if isinstance(exc, (ProviderError, ValueError, RuntimeError)):
         return str(exc)
     return f"{type(exc).__name__}: {exc}"
+
+
+def _load_board(path: str):
+    """La placa abierta en KiCad (con lo no guardado) o, si no hay, el archivo."""
+    import os
+    from .sim.board import Board
+    if os.environ.get("KICAD_API_SOCKET"):
+        try:
+            from .kicad_bridge import KiCadBridge
+            return Board.from_pcb_text(KiCadBridge().board_text(), source="KiCad (placa abierta)")
+        except Exception:
+            if not path:
+                raise
+    if path and os.path.isfile(path):
+        return Board.from_pcb_file(path)
+    raise FileNotFoundError("No hay placa que revisar: abre la PCB del proyecto o guárdala.")
 
 
 def _kicad_status() -> dict:

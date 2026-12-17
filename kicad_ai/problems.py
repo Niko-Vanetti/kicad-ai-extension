@@ -1,0 +1,453 @@
+"""Lista de problemas de la placa para el asistente de KiCad AI.
+
+Junta en una sola lista lo que revisa el simulador (desacoplo, corriente,
+ESD, ferritas, pares) y dos revisiones de geometría que se hacen aquí:
+
+- **Separación entre pistas:** tramos paralelos de nets distintas en la misma
+  capa. Da la separación, la longitud en paralelo, la capacidad mutua y la
+  diafonía estimada. Si la separación es menor que la mínima de la fábrica
+  es un error; si la diafonía es alta, un problema de señal.
+- **Distancia al borde:** cobre más cerca del borde de lo que fabrica la
+  fábrica.
+
+Cada problema lleva su tipo y su color (los mismos que dibuja el lienzo, ver
+docs/DISENO_INTERFAZ.md), un título corto, el sitio, el detalle con las
+medidas y de dónde sale cada una, y la zona en mm que hay que iluminar.
+Son datos: nada se coloca ni se mueve en la placa.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Iterable
+
+from .sim.board import (SEVERITY_ORDER, Board, CopperLayer, Seg, line_params, rail_voltage,
+                        review)
+
+CATEGORIES = {
+    "error": {"name": "Error", "color": "#FF4D4D", "order": 0},
+    "senal": {"name": "Problema de señal", "color": "#FFD23F", "order": 1},
+    "pieza": {"name": "Falta una pieza", "color": "#3DDC84", "order": 2},
+    "mejora": {"name": "Mejora opcional", "color": "#5AA9FF", "order": 3},
+}
+
+# Reglas de JLCPCB para placas de 2 y 4 capas (las más comunes y baratas).
+DEFAULT_MIN_CLEARANCE_MM = 0.127
+DEFAULT_EDGE_CLEARANCE_MM = 0.3
+
+# Diafonía a partir de la cual se avisa, y longitud en paralelo mínima.
+CROSSTALK_LIMIT = 0.05
+MIN_PARALLEL_MM = 3.0
+MAX_ANGLE_DEG = 10.0
+
+PART_TITLES = {
+    "tvs": "Diodo TVS",
+    "capacitor": "Condensador de desacople",
+    "ferrita": "Ferrita",
+    "bobina": "Bobina",
+    "resistencia": "Resistencia",
+}
+
+EVIDENCE_LABELS = {
+    "gap_mm": ("Separación", "mm"),
+    "parallel_mm": ("En paralelo", "mm"),
+    "mutual_pf": ("Capacidad mutua", "pF"),
+    "crosstalk_pct": ("Diafonía estimada", "%"),
+    "min_clearance_mm": ("Mínimo de la fábrica", "mm"),
+    "edge_mm": ("Distancia al borde", "mm"),
+    "min_edge_mm": ("Mínimo de la fábrica", "mm"),
+    "height_mm": ("Altura sobre el plano", "mm"),
+    "droop_mv": ("Caída de tensión", "mV"),
+    "droop_pct": ("Caída", "%"),
+    "rail_v": ("Alimentación", "V"),
+    "load_a": ("Corriente de la carga", "A"),
+    "rise_ns": ("Subida de la corriente", "ns"),
+    "current_a": ("Corriente", "A"),
+    "limit_a": ("Máximo de la pista", "A"),
+    "width_mm": ("Ancho de la pista", "mm"),
+    "drop_mv": ("Caída", "mV"),
+    "v_load": ("Tensión en la carga", "V"),
+    "a_mm": ("Longitud de la primera", "mm"),
+    "b_mm": ("Longitud de la segunda", "mm"),
+    "skew_ps": ("Desfase", "ps"),
+    "kv": ("Descarga", "kV"),
+    "peak_v": ("Pico en el pin", "V"),
+    "pin_v": ("Pico en el pin", "V"),
+    "hbm_v": ("Aguante del pin (HBM)", "V"),
+}
+
+
+@dataclass
+class Problem:
+    id: str
+    category: str
+    title: str
+    summary: str
+    detail: str
+    x_mm: float
+    y_mm: float
+    layer: str
+    area: tuple[float, float, float, float]   # x0, y0, x1, y1 en mm
+    nets: list[str] = field(default_factory=list)
+    near: dict = field(default_factory=dict)
+    part: dict = field(default_factory=dict)
+    evidence: list[dict] = field(default_factory=list)
+    source: str = ""
+    place: str = ""
+    search: str = ""
+
+    def to_dict(self) -> dict:
+        cat = CATEGORIES[self.category]
+        x0, y0, x1, y1 = self.area
+        return {"id": self.id, "category": self.category, "category_name": cat["name"],
+                "color": cat["color"], "title": self.title, "summary": self.summary,
+                "detail": self.detail, "place": self.place, "x_mm": round(self.x_mm, 4),
+                "y_mm": round(self.y_mm, 4), "layer": self.layer,
+                "area": {"x0": round(x0, 4), "y0": round(y0, 4),
+                         "x1": round(x1, 4), "y1": round(y1, 4)},
+                "nets": self.nets, "near": self.near, "part": self.part,
+                "evidence": self.evidence, "source": self.source, "search": self.search}
+
+
+# ---------------------------------------------------------------------------
+# Geometría
+
+
+def _is_quiet(net: str) -> bool:
+    """Nets que no sufren diafonía: tierra y alimentaciones."""
+    name = net.rsplit("/", 1)[-1].upper()
+    if re.search(r"(^|[^A-Z])(GND|AGND|DGND|PGND|VSS|EARTH|SHIELD)([^A-Z]|$)", name):
+        return True
+    return rail_voltage(net) is not None
+
+
+def _seg_dir(s: Seg) -> tuple[float, float, float]:
+    dx, dy = s.b[0] - s.a[0], s.b[1] - s.a[1]
+    ln = math.hypot(dx, dy)
+    if ln < 1e-9:
+        return 0.0, 0.0, 0.0
+    return dx / ln, dy / ln, ln
+
+
+def _parallel(s1: Seg, s2: Seg, max_angle_deg: float = MAX_ANGLE_DEG):
+    """Si dos tramos rectos corren en paralelo, devuelve (distancia entre ejes,
+    longitud en paralelo, punto medio del tramo común sobre s1)."""
+    ux, uy, l1 = _seg_dir(s1)
+    vx, vy, l2 = _seg_dir(s2)
+    if l1 == 0 or l2 == 0:
+        return None
+    if abs(ux * vy - uy * vx) > math.sin(math.radians(max_angle_deg)):
+        return None
+    # Proyección de s2 sobre la recta de s1.
+    def along(p):
+        return (p[0] - s1.a[0]) * ux + (p[1] - s1.a[1]) * uy
+
+    def across(p):
+        return (p[0] - s1.a[0]) * -uy + (p[1] - s1.a[1]) * ux
+
+    t0, t1 = sorted((along(s2.a), along(s2.b)))
+    lo, hi = max(0.0, t0), min(l1, t1)
+    overlap = hi - lo
+    if overlap <= 0:
+        return None
+    d = (abs(across(s2.a)) + abs(across(s2.b))) / 2
+    mid_t = (lo + hi) / 2
+    mid = (s1.a[0] + ux * mid_t, s1.a[1] + uy * mid_t)
+    return d, overlap, mid
+
+
+def _layer_of(board: Board, name: str) -> CopperLayer:
+    return board.layers.get(name) or CopperLayer(name)
+
+
+def _height(lay: CopperLayer) -> float:
+    if lay.inner and lay.b_mm > 0:
+        return lay.b_mm / 2
+    return max(lay.h_mm, 0.02)
+
+
+def coupling(center_mm: float, height_mm: float) -> float:
+    """Coeficiente de acoplo de dos pistas sobre un plano (regla de Johnson y
+    Graham, «High-Speed Digital Design»): 1 / (1 + (D/H)^2). Es la fracción
+    de la capacidad propia que es mutua, y la diafonía cercana aproximada."""
+    return 1.0 / (1.0 + (center_mm / max(height_mm, 1e-3)) ** 2)
+
+
+def _buckets(segs: list[Seg], cell: float):
+    grid: dict[tuple[str, int, int], list[int]] = defaultdict(list)
+    for i, s in enumerate(segs):
+        x0, x1 = sorted((s.a[0], s.b[0]))
+        y0, y1 = sorted((s.a[1], s.b[1]))
+        pad = s.width_mm / 2 + cell
+        for gx in range(int(math.floor((x0 - pad) / cell)), int(math.floor((x1 + pad) / cell)) + 1):
+            for gy in range(int(math.floor((y0 - pad) / cell)), int(math.floor((y1 + pad) / cell)) + 1):
+                grid[(s.layer, gx, gy)].append(i)
+    return grid
+
+
+def check_spacing(board: Board, min_clearance_mm: float | None = None,
+                  limit: float = CROSSTALK_LIMIT, min_parallel_mm: float = MIN_PARALLEL_MM,
+                  reach_mm: float = 1.5) -> list[Problem]:
+    """Pistas paralelas de nets distintas: separación y capacidad parásita."""
+    min_clear = (min_clearance_mm if min_clearance_mm is not None
+                 else float(board.fab.get("min_clearance_mm", DEFAULT_MIN_CLEARANCE_MM)))
+    segs = [s for s in board.segs if s.net]
+    grid = _buckets(segs, reach_mm)
+    seen: set[tuple[int, int]] = set()
+    pairs: dict[tuple[str, str, str], dict] = {}
+
+    for idx in grid.values():
+        for a_pos, i in enumerate(idx):
+            for j in idx[a_pos + 1:]:
+                key = (min(i, j), max(i, j))
+                if key in seen:
+                    continue
+                seen.add(key)
+                s1, s2 = segs[key[0]], segs[key[1]]
+                if s1.net == s2.net or s1.layer != s2.layer:
+                    continue
+                hit = _parallel(s1, s2)
+                if hit is None:
+                    continue
+                d, overlap, mid = hit
+                gap = d - (s1.width_mm + s2.width_mm) / 2
+                if gap > reach_mm:
+                    continue
+                nets = tuple(sorted((s1.net, s2.net)))
+                rec = pairs.setdefault((nets[0], nets[1], s1.layer), {
+                    "parallel": 0.0, "gap": math.inf, "center": d, "mid": mid,
+                    "mid_len": 0.0, "width": (s1.width_mm + s2.width_mm) / 2,
+                    "pts": [], "mutual_pf": 0.0, "k": 0.0})
+                lay = _layer_of(board, s1.layer)
+                c_pf = line_params(rec["width"], lay)["c_pf_per_mm"]
+                k = coupling(d, _height(lay))
+                rec["parallel"] += overlap
+                rec["mutual_pf"] += k * c_pf * overlap
+                rec["k"] = max(rec["k"], k)
+                if gap < rec["gap"]:
+                    rec["gap"], rec["center"] = gap, d
+                if overlap > rec["mid_len"]:
+                    rec["mid"], rec["mid_len"] = mid, overlap
+                rec["pts"] += [s1.a, s1.b, s2.a, s2.b]
+
+    out: list[Problem] = []
+    for (n1, n2, layer), rec in pairs.items():
+        gap = rec["gap"]
+        too_close = gap < min_clear - 1e-6
+        quiet = _is_quiet(n1) or _is_quiet(n2)
+        noisy = (rec["k"] >= limit and rec["parallel"] >= min_parallel_mm and not quiet)
+        if not (too_close or noisy):
+            continue
+        lay = _layer_of(board, layer)
+        xs = [p[0] for p in rec["pts"]]
+        ys = [p[1] for p in rec["pts"]]
+        evidence = [
+            _ev("gap_mm", gap, "geometría de las pistas"),
+            _ev("parallel_mm", rec["parallel"], "geometría de las pistas"),
+            _ev("mutual_pf", rec["mutual_pf"], "capacidad por mm de la línea × acoplo"),
+            _ev("crosstalk_pct", rec["k"] * 100, "regla 1/(1+(D/H)²)"),
+            _ev("height_mm", _height(lay), "stackup de la placa"),
+        ]
+        name = f"{_short(n1)} y {_short(n2)}"
+        if too_close:
+            evidence.insert(1, _ev("min_clearance_mm", min_clear,
+                                   board.fab.get("name") or "reglas de JLCPCB"))
+            category, title = "error", "Pistas más juntas de lo que se fabrica"
+            summary = (f"{name} quedan a {gap:.3f} mm y la fábrica pide al menos "
+                       f"{min_clear:.3f} mm.")
+            detail = (f"En {layer}, {name} corren a {gap:.3f} mm de borde a borde durante "
+                      f"{rec['parallel']:.1f} mm. Por debajo de {min_clear:.3f} mm la fábrica "
+                      "no garantiza que no queden unidas. Sepáralas o estrecha un poco las pistas.")
+        else:
+            category, title = "senal", "Pistas paralelas con diafonía"
+            summary = (f"{name}: {rec['parallel']:.1f} mm en paralelo, "
+                       f"{rec['mutual_pf']:.2f} pF entre ellas.")
+            detail = (f"En {layer}, {name} corren juntas {rec['parallel']:.1f} mm a "
+                      f"{gap:.3f} mm. Se acoplan unos {rec['mutual_pf']:.2f} pF y cerca del "
+                      f"{rec['k'] * 100:.0f} % de un flanco pasa de una a otra. Sepáralas hasta "
+                      "unas tres veces la altura sobre el plano o pon tierra entre ellas.")
+        out.append(Problem(
+            id=f"sep-{layer}-{_slug(n1)}-{_slug(n2)}", category=category, title=title,
+            summary=summary, detail=detail, x_mm=rec["mid"][0], y_mm=rec["mid"][1],
+            layer=layer, area=_grow((min(xs), min(ys), max(xs), max(ys)), 0.3),
+            nets=[n1, n2], evidence=evidence, source="geometría de la placa",
+            search=(f"Revisa la separación entre {n1} y {n2} en {layer} y propón cómo "
+                    "separarlas sin romper el ruteo.")))
+    return out
+
+
+def check_edge(board: Board, min_edge_mm: float | None = None) -> list[Problem]:
+    """Cobre más cerca del borde de lo que fabrica la fábrica."""
+    if not board.outline:
+        return []
+    limit = (min_edge_mm if min_edge_mm is not None
+             else float(board.fab.get("edge_clearance_mm", DEFAULT_EDGE_CLEARANCE_MM)))
+    worst: dict[str, tuple[float, tuple[float, float], str, list]] = {}
+
+    def note(net: str, dist: float, xy, layer: str, pts) -> None:
+        if dist >= limit - 1e-6:
+            return
+        prev = worst.get(net)
+        if prev is None or dist < prev[0]:
+            worst[net] = (dist, xy, layer, list(pts))
+        else:
+            prev[3].extend(pts)
+
+    for s in board.segs:
+        for p in (s.a, s.b):
+            d = board.edge_distance(*p)
+            if d is not None:
+                note(s.net or "(sin net)", d - s.width_mm / 2, p, s.layer, [s.a, s.b])
+    for p in board.pads:
+        d = board.edge_distance(p.x, p.y)
+        if d is not None and p.net:
+            note(p.net, d - max(p.size) / 2, (p.x, p.y), p.layers[0] if p.layers else "F.Cu",
+                 [(p.x, p.y)])
+
+    out = []
+    for net, (dist, xy, layer, pts) in worst.items():
+        xs = [q[0] for q in pts]
+        ys = [q[1] for q in pts]
+        out.append(Problem(
+            id=f"borde-{_slug(net)}", category="error", title="Cobre muy cerca del borde",
+            summary=f"{_short(net)} queda a {max(dist, 0):.2f} mm del borde; el mínimo es {limit:.2f} mm.",
+            detail=(f"El cobre de {_short(net)} en {layer} llega a {max(dist, 0):.2f} mm del borde "
+                    f"de la placa. La fábrica pide {limit:.2f} mm para que el corte no lo "
+                    "toque. Mueve la pista o el pad hacia dentro."),
+            x_mm=xy[0], y_mm=xy[1], layer=layer, area=_grow((min(xs), min(ys), max(xs), max(ys)), 0.4),
+            nets=[net],
+            evidence=[_ev("edge_mm", max(dist, 0), "borde de la placa"),
+                      _ev("min_edge_mm", limit, board.fab.get("name") or "reglas de JLCPCB")],
+            source="geometría de la placa",
+            search=f"Propón cómo alejar del borde el cobre de {net} en {layer}."))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Recomendaciones del simulador
+
+
+def _category_of(rec: dict) -> str:
+    if rec.get("kind") in PART_TITLES:
+        return "pieza"
+    sev = rec.get("severity", "info")
+    if rec.get("check") == "longitud":
+        return "senal"
+    if sev == "rojo":
+        return "error"
+    if sev == "amarillo":
+        return "senal"
+    return "mejora"
+
+
+def _title_of(rec: dict, category: str) -> str:
+    if category == "pieza":
+        return PART_TITLES[rec["kind"]]
+    return {"corriente": "Pista estrecha para su corriente", "longitud": "Par desigualado",
+            "desacoplo": "Desacople lejos del integrado"}.get(rec.get("check", ""),
+                                                             rec.get("message", "Revisar"))
+
+
+def from_recommendation(rec: dict) -> Problem:
+    category = _category_of(rec)
+    title = _title_of(rec, category)
+    ev_src = str(rec.get("evidence", {}).get("source", ""))
+    evidence = [_ev(k, v, ev_src) for k, v in rec.get("evidence", {}).items()
+                if k in EVIDENCE_LABELS and isinstance(v, (int, float)) and not isinstance(v, bool)]
+    part = rec.get("part") or {}
+    near = rec.get("near") or {}
+    x, y = rec.get("x_mm", 0.0), rec.get("y_mm", 0.0)
+    r = 1.2 if category == "pieza" else 1.0
+    where = f" cerca de {near['ref']}" if near.get("ref") else ""
+    if category == "pieza":
+        value = part.get("value") or ""
+        search = (f"Busca en mis bibliotecas de KiCad el {title.lower()} adecuado para "
+                  f"{rec.get('net', '')}{where}" + (f" ({value})" if value else "") +
+                  ". Explica por qué lo eliges y no lo coloques hasta que te lo diga.")
+    else:
+        search = f"Explícame cómo resolver esto en la placa: {rec.get('message', title)}{where}."
+    return Problem(
+        id=str(rec.get("id")), category=category, title=title,
+        summary=str(rec.get("message", "")), detail=str(rec.get("reason", "")),
+        x_mm=x, y_mm=y, layer=str(rec.get("layer", "")), area=(x - r, y - r, x + r, y + r),
+        nets=[n.strip() for n in str(rec.get("net", "")).split(" / ") if n.strip()],
+        near=near, part=part, evidence=evidence, source=ev_src, search=search)
+
+
+# ---------------------------------------------------------------------------
+
+
+def board_problems(board: Board, checks: Iterable[str] | None = None, **review_args) -> dict:
+    """Todos los problemas de la placa, ordenados por tipo y gravedad."""
+    problems: list[Problem] = []
+    state: list[str] = []
+    wanted = set(checks) if checks is not None else None
+
+    def on(name: str) -> bool:
+        return wanted is None or name in wanted
+
+    if on("separacion"):
+        problems += check_spacing(board)
+    if on("borde"):
+        problems += check_edge(board)
+    sim_checks = [c for c in ("desacoplo", "corriente", "esd", "ferrita", "longitud") if on(c)]
+    if sim_checks and board.parts:
+        try:
+            out = review(board, checks=sim_checks, **review_args)
+            state += out.get("board_state", [])
+            problems += [from_recommendation(r) for r in out["recommendations"]]
+        except Exception as exc:   # el simulador puede faltar; la geometría sigue sirviendo
+            state.append(f"No pude simular la placa: {exc}")
+    elif not board.parts:
+        state.append("La placa no tiene huellas todavía, así que no hay nada que revisar.")
+
+    for p in problems:
+        p.place = _place(board, p)
+    problems.sort(key=lambda p: (CATEGORIES[p.category]["order"], p.layer, p.id))
+    counts = {c: sum(1 for p in problems if p.category == c) for c in CATEGORIES}
+    return {"source": board.source, "board_state": state,
+            "problems": [p.to_dict() for p in problems], "counts": counts,
+            "categories": {k: {"name": v["name"], "color": v["color"]}
+                           for k, v in CATEGORIES.items()}}
+
+
+# ---------------------------------------------------------------------------
+
+
+def _ev(key: str, value: float, source: str) -> dict:
+    label, unit = EVIDENCE_LABELS[key]
+    digits = 3 if unit == "mm" and abs(value) < 1 else (2 if abs(value) < 10 else 1)
+    return {"key": key, "label": label, "value": round(float(value), digits), "unit": unit,
+            "text": f"{value:.{digits}f} {unit}", "source": source}
+
+
+def _grow(box, by: float):
+    x0, y0, x1, y1 = box
+    return (x0 - by, y0 - by, x1 + by, y1 + by)
+
+
+def _short(net: str) -> str:
+    return net.rsplit("/", 1)[-1] or net
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9+_-]+", "_", text.strip("/")) or "net"
+
+
+def _place(board: Board, p: Problem) -> str:
+    layer = p.layer or "placa"
+    if p.near.get("ref"):
+        return f"{layer} · junto a {p.near['ref']}"
+    best, dist = None, math.inf
+    for part in board.parts.values():
+        d = math.hypot(part.x - p.x_mm, part.y - p.y_mm)
+        if d < dist:
+            best, dist = part.ref, d
+    return f"{layer} · cerca de {best}" if best else layer
+
+
+__all__ = ["CATEGORIES", "Problem", "board_problems", "check_edge", "check_spacing",
+           "coupling", "from_recommendation", "SEVERITY_ORDER"]

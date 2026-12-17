@@ -19,11 +19,15 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <wx/panel.h>
 #include <wx/scrolwin.h>
+#include <wx/timer.h>
+
+class EDA_DRAW_FRAME;
 
 namespace AI_DOCK
 {
@@ -94,6 +98,8 @@ private:
 
 
 class AI_ENGINE;
+class CANVAS_LINK;
+class PROBLEM_LIST;
 
 
 /// Un proveedor del catálogo del motor (providers/catalog.json).
@@ -129,6 +135,21 @@ public:
     /// Nombre corto del proveedor y el modelo para el botón de la cabecera.
     static wxString ChipLabel( const wxString& aProviderName, const wxString& aModel );
 
+    /**
+     * Une el asistente al lienzo del editor: lista de problemas, marcas de color
+     * y ventanita de recomendación. aEditor es "pcbnew" o "eeschema".
+     */
+    void AttachCanvas( EDA_DRAW_FRAME* aFrame, const wxString& aEditor );
+
+    /// Suelta el lienzo. Va antes de que KiCad lo borre.
+    void DetachCanvas();
+
+    /// Pide al motor la lista de problemas de la placa.
+    void RefreshProblems();
+
+    /// Escribe un mensaje a la IA como si lo hubiera escrito la persona.
+    void Ask( const wxString& aText );
+
 private:
     void onNewChat( wxCommandEvent& aEvent );
     void onModelMenu( wxCommandEvent& aEvent );
@@ -158,6 +179,11 @@ private:
     void                 loadSettings();
     void                 saveSettings() const;
 
+    wxString boardPath() const;
+    void     showProblems();
+    void     onProblemsMenu( const wxPoint& aPos );
+    void     onBoardTimer( wxTimerEvent& aEvent );
+
     CHAT_VIEW*   m_view;
     TEXT_BOX*    m_input;
     FLAT_BUTTON* m_send;
@@ -174,6 +200,21 @@ private:
 
     /// Claves que no se pudieron guardar en el almacén del sistema: solo en memoria.
     std::map<std::string, wxString> m_sessionKeys;
+
+    PROBLEM_LIST*                m_problemList = nullptr;
+    std::unique_ptr<CANVAS_LINK> m_canvas;
+    EDA_DRAW_FRAME*              m_frame = nullptr;
+    wxString                     m_editor;
+    std::vector<PROBLEM>         m_allProblems;
+    std::vector<PROBLEM>         m_visibleProblems;
+    std::set<std::string>        m_ignored;   ///< ignorados en esta sesión
+    bool                         m_checking = false;
+    bool                         m_checkAgain = false;
+    bool                         m_turnUsedTools = false;
+    CLICK_KEY                    m_clickKey = CLICK_KEY::ALT;
+    wxTimer                      m_boardTimer;
+    wxString                     m_watchedBoard;
+    long long                    m_boardStamp = 0;
 };
 
 } // namespace AI_DOCK

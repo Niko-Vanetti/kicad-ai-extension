@@ -121,6 +121,35 @@ class PanelBridgeTests(unittest.TestCase):
         self.assertEqual(events, [{"id": 1, "type": "ok"}])
         self.assertEqual(controller.resets, 1)
 
+    def test_problems_reviews_the_board_file(self):
+        import tempfile
+        from test_board import CLOCK_BOARD
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "reloj.kicad_pcb"
+            path.write_text(CLOCK_BOARD, encoding="utf-8")
+            old = os.environ.pop("KICAD_API_SOCKET", None)
+            try:
+                events = run([{"id": 9, "cmd": "problems", "board_path": str(path),
+                               "checks": ["separacion", "borde"]}])
+            finally:
+                if old is not None:
+                    os.environ["KICAD_API_SOCKET"] = old
+        [event] = events
+        self.assertEqual(event["id"], 9)
+        self.assertEqual(event["type"], "problems")
+        self.assertIn("problems", event)
+        self.assertEqual(set(event["categories"]), {"error", "senal", "pieza", "mejora"})
+
+    def test_problems_without_a_board_is_an_error(self):
+        old = os.environ.pop("KICAD_API_SOCKET", None)
+        try:
+            [event] = run([{"id": 3, "cmd": "problems", "board_path": "/no/existe.kicad_pcb"}])
+        finally:
+            if old is not None:
+                os.environ["KICAD_API_SOCKET"] = old
+        self.assertEqual(event["type"], "error")
+        self.assertIn("No hay placa", event["text"])
+
     def test_the_real_process_speaks_one_json_object_per_line(self):
         """Arranca el módulo como lo hace KiCad AI y comprueba que nada más que
         JSON sale por la salida estándar."""

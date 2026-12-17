@@ -11,10 +11,10 @@ index 420f18bc..119272b7 100644
  add_subdirectory( eeschema )
  add_subdirectory( gerbview )
 diff --git a/eeschema/CMakeLists.txt b/eeschema/CMakeLists.txt
-index aca6f794..8f150d8c 100644
+index aca6f794..8cc19618 100644
 --- a/eeschema/CMakeLists.txt
 +++ b/eeschema/CMakeLists.txt
-@@ -624,6 +624,7 @@ target_include_directories( eeschema_kiface_objects
+@@ -624,9 +624,13 @@ target_include_directories( eeschema_kiface_objects
  target_link_libraries( eeschema_kiface_objects
      PUBLIC
          common
@@ -22,6 +22,12 @@ index aca6f794..8f150d8c 100644
          pads_common
          pcm )
  
++# KiCad AI: dónde van los «!» de la IA en el esquemático (usa clases de eeschema)
++target_sources( eeschema_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_locator.cpp )
++
+ # Since we're not using target_link_libraries, we need to explicitly
+ # declare the dependency
+ add_dependencies( eeschema_kiface_objects common )
 diff --git a/eeschema/menubar.cpp b/eeschema/menubar.cpp
 index a6f206e9..140ec414 100644
 --- a/eeschema/menubar.cpp
@@ -43,7 +49,7 @@ index a6f206e9..140ec414 100644
      showHidePanels->Add( ACTIONS::showProperties,    ACTION_MENU::CHECK );
      showHidePanels->Add( ACTIONS::showSearch,        ACTION_MENU::CHECK );
 diff --git a/eeschema/sch_edit_frame.cpp b/eeschema/sch_edit_frame.cpp
-index 16387181..88f7f71b 100644
+index 16387181..c0816c2d 100644
 --- a/eeschema/sch_edit_frame.cpp
 +++ b/eeschema/sch_edit_frame.cpp
 @@ -131,6 +131,7 @@
@@ -71,7 +77,16 @@ index 16387181..88f7f71b 100644
  
      // The selection filter doesn't need to grow in the vertical direction when docked
      selectionFilterPane.dock_proportion = 0;
-@@ -709,6 +713,7 @@ void SCH_EDIT_FRAME::setupTools()
+@@ -590,6 +594,8 @@ void SCH_EDIT_FRAME::OnCrossProbeFlashTimer( wxTimerEvent& aEvent )
+ 
+ SCH_EDIT_FRAME::~SCH_EDIT_FRAME()
+ {
++    AI_DOCK::Uninstall( this );                                 // KiCad AI
++
+     // The loader hands this frame's schematic to callers, so it must not outlive the frame
+     EESCHEMA_HELPERS::SetSchEditFrame( nullptr );
+ 
+@@ -709,6 +715,7 @@ void SCH_EDIT_FRAME::setupTools()
      m_toolManager->RegisterTool( new SCH_NAVIGATE_TOOL );
      m_toolManager->RegisterTool( new PROPERTIES_TOOL );
      m_toolManager->RegisterTool( new EMBED_TOOL );
@@ -112,7 +127,7 @@ index 3efc3c0b..1d3dc044 100644
      showHidePanels->Add( PCB_ACTIONS::showSearch,                 ACTION_MENU::CHECK );
      showHidePanels->Add( PCB_ACTIONS::showLayersManager,          ACTION_MENU::CHECK );
 diff --git a/pcbnew/pcb_edit_frame.cpp b/pcbnew/pcb_edit_frame.cpp
-index 5db881c3..8303fbc6 100644
+index 5db881c3..7ac008b6 100644
 --- a/pcbnew/pcb_edit_frame.cpp
 +++ b/pcbnew/pcb_edit_frame.cpp
 @@ -153,6 +153,7 @@
@@ -140,7 +155,16 @@ index 5db881c3..8303fbc6 100644
      FinishAUIInitialization();
  
      // FinishAUIInitialization only hides the primary "InfoBar" pane; the
-@@ -980,6 +984,7 @@ void PCB_EDIT_FRAME::setupTools()
+@@ -773,6 +777,8 @@ void PCB_EDIT_FRAME::OnCrossProbeFlashTimer( wxTimerEvent& aEvent )
+ 
+ PCB_EDIT_FRAME::~PCB_EDIT_FRAME()
+ {
++    AI_DOCK::Uninstall( this );                                 // KiCad AI
++
+     // Always ensure that we are unregistered even in a close without graceful doCloseWindow()
+     if( GetBoard() )
+         Kiway().LocalHistory().UnregisterSaver( GetBoard() );
+@@ -980,6 +986,7 @@ void PCB_EDIT_FRAME::setupTools()
      m_toolManager->RegisterTool( new MULTICHANNEL_TOOL );
      m_toolManager->RegisterTool( new EMBED_TOOL );
      m_toolManager->RegisterTool( new DRC_RULE_EDITOR_TOOL );

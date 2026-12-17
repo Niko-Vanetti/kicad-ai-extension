@@ -343,6 +343,195 @@ inline COLOR_RGB IssueOutline()
 }
 
 
+/// Tipo de problema a partir de la categoría del motor ("error", "senal"...).
+inline ISSUE_KIND IssueKindFromCategory( const std::string& aCategory )
+{
+    if( aCategory == "error" )
+        return ISSUE_KIND::FAULT;
+
+    if( aCategory == "pieza" )
+        return ISSUE_KIND::PART;
+
+    if( aCategory == "mejora" )
+        return ISSUE_KIND::TIP;
+
+    return ISSUE_KIND::SIGNAL;
+}
+
+
+/// Nombre corto del tipo, para la lista y la ventanita del lienzo (UTF-8).
+inline const char* IssueKindName( ISSUE_KIND aKind )
+{
+    switch( aKind )
+    {
+    case ISSUE_KIND::FAULT:  return "Error";
+    case ISSUE_KIND::SIGNAL: return "Señal";
+    case ISSUE_KIND::PART:   return "Falta una pieza";
+    case ISSUE_KIND::TIP:    return "Mejora";
+    }
+
+    return "Señal";
+}
+
+
+/// Zona de un problema en mm de la placa (x0,y0 arriba a la izquierda).
+struct PROBLEM_AREA
+{
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+
+    bool IsEmpty() const { return x1 <= x0 || y1 <= y0; }
+
+    bool Contains( double aX, double aY, double aMargin = 0 ) const
+    {
+        return aX >= x0 - aMargin && aX <= x1 + aMargin && aY >= y0 - aMargin
+               && aY <= y1 + aMargin;
+    }
+
+    double Size() const { return ( x1 - x0 ) * ( y1 - y0 ); }
+};
+
+
+/// Una medida que respalda el problema: «Separación 0,10 mm», con su origen.
+struct PROBLEM_EVIDENCE
+{
+    std::string label;
+    std::string text;
+    std::string source;
+};
+
+
+/// Un problema de la placa tal como lo da el motor (kicad_ai/problems.py).
+struct PROBLEM
+{
+    std::string                   id;
+    ISSUE_KIND                    kind = ISSUE_KIND::SIGNAL;
+    std::string                   title;
+    std::string                   summary;
+    std::string                   detail;
+    std::string                   place;
+    std::string                   layer;
+    std::string                   source;
+    std::string                   search; ///< lo que se pide a la IA al pulsar «Buscar»
+    std::string                   nearRef;
+    std::string                   nearPad;
+    double                        x = 0; ///< mm
+    double                        y = 0; ///< mm
+    PROBLEM_AREA                  area;
+    std::vector<std::string>      nets;
+    std::vector<PROBLEM_EVIDENCE> evidence;
+};
+
+
+/// Cuántos problemas hay de cada tipo, en el orden de ISSUE_KIND.
+inline std::vector<int> CountByKind( const std::vector<PROBLEM>& aProblems )
+{
+    std::vector<int> counts( 4, 0 );
+
+    for( const PROBLEM& p : aProblems )
+        counts[static_cast<int>( p.kind )]++;
+
+    return counts;
+}
+
+
+/**
+ * Qué marca hay bajo el ratón. Cada marca es una zona (placa) o un círculo
+ * (esquemático); se devuelve la más pequeña que contiene el punto, para que una
+ * zona pequeña dentro de otra grande se pueda señalar. -1 si no hay ninguna.
+ */
+struct MARK_SHAPE
+{
+    PROBLEM_AREA box;         ///< zona, si la marca es una zona
+    double       cx = 0;      ///< centro del círculo, si es un círculo
+    double       cy = 0;
+    double       radius = 0;  ///< 0 si es una zona
+};
+
+
+inline int HitMark( const std::vector<MARK_SHAPE>& aMarks, double aX, double aY, double aMargin )
+{
+    int    best = -1;
+    double bestSize = 0;
+
+    for( size_t i = 0; i < aMarks.size(); ++i )
+    {
+        const MARK_SHAPE& m = aMarks[i];
+        bool              hit = false;
+        double            size = 0;
+
+        if( m.radius > 0 )
+        {
+            double dx = aX - m.cx;
+            double dy = aY - m.cy;
+            double r = m.radius + aMargin;
+            hit = dx * dx + dy * dy <= r * r;
+            size = m.radius * m.radius * 4;
+        }
+        else if( !m.box.IsEmpty() )
+        {
+            hit = m.box.Contains( aX, aY, aMargin );
+            size = m.box.Size();
+        }
+
+        if( hit && ( best < 0 || size < bestSize ) )
+        {
+            best = static_cast<int>( i );
+            bestSize = size;
+        }
+    }
+
+    return best;
+}
+
+
+/// Tecla que, con el clic, abre la recomendación de una marca del lienzo.
+enum class CLICK_KEY
+{
+    ALT,
+    CTRL,
+    SHIFT
+};
+
+
+inline CLICK_KEY ParseClickKey( const std::string& aText )
+{
+    if( aText == "ctrl" )
+        return CLICK_KEY::CTRL;
+
+    if( aText == "mayus" || aText == "shift" )
+        return CLICK_KEY::SHIFT;
+
+    return CLICK_KEY::ALT;
+}
+
+
+inline std::string ClickKeyId( CLICK_KEY aKey )
+{
+    switch( aKey )
+    {
+    case CLICK_KEY::CTRL:  return "ctrl";
+    case CLICK_KEY::SHIFT: return "mayus";
+    case CLICK_KEY::ALT:   break;
+    }
+
+    return "alt";
+}
+
+
+/// Nombre de la tecla para la interfaz (UTF-8).
+inline const char* ClickKeyName( CLICK_KEY aKey )
+{
+    switch( aKey )
+    {
+    case CLICK_KEY::CTRL:  return "Ctrl";
+    case CLICK_KEY::SHIFT: return "Mayús";
+    case CLICK_KEY::ALT:   break;
+    }
+
+    return "Alt";
+}
+
+
 /**
  * Corta un texto en líneas que caben en aMaxWidth.
  *

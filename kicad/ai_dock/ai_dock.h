@@ -86,6 +86,12 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
  */
 void AfterLayoutRestore( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr );
 
+/**
+ * Quita las marcas de la IA del lienzo. Va al principio del destructor del
+ * editor, antes de que KiCad borre el lienzo y su vista.
+ */
+void Uninstall( EDA_BASE_FRAME* aFrame );
+
 /// Añade las dos entradas a Ver > Paneles.
 void AddPanelsToMenu( ACTION_MENU* aShowHidePanels );
 
