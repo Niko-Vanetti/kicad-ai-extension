@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <wx/control.h>
+#include <wx/windowid.h>
 #include <wx/panel.h>
 
 class wxStaticText;
@@ -147,6 +148,30 @@ wxStaticText* MakeSectionLabel( wxWindow* aParent, const wxString& aText );
 /// Texto con un color del tema.
 wxStaticText* MakeLabel( wxWindow* aParent, const wxString& aText, const wxColour& aColour,
                          const wxFont& aFont );
+
+/**
+ * Ids para un menú emergente del panel. KiCad reparte los ids a partir de wxID_HIGHEST entre
+ * sus acciones y actualiza esos ids al abrir cualquier menú (marcas, activado), así que un menú
+ * propio con ids de ese rango sale con las marcas cambiadas. Estos ids se reservan aparte y se
+ * devuelven al cerrar el menú.
+ */
+class MENU_IDS
+{
+public:
+    explicit MENU_IDS( int aCount ) : m_count( aCount ), m_first( wxIdManager::ReserveId( aCount ) ) {}
+    ~MENU_IDS() { wxIdManager::UnreserveId( m_first, m_count ); }
+
+    MENU_IDS( const MENU_IDS& ) = delete;
+    MENU_IDS& operator=( const MENU_IDS& ) = delete;
+
+    int  operator[]( int aIndex ) const { return m_first + aIndex; }
+    int  Index( int aId ) const { return aId - m_first; }
+    bool Contains( int aId ) const { return aId >= m_first && aId < m_first + m_count; }
+
+private:
+    int m_count;
+    int m_first;
+};
 
 } // namespace AI_DOCK
 

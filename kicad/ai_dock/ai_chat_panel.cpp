@@ -987,8 +987,9 @@ void AI_CHAT_PANEL::pickModel( const PROVIDER_INFO& aProvider, std::function<voi
 
                 std::sort( models.begin(), models.end() );
 
-                wxMenu menu;
-                const int firstId = wxID_HIGHEST + 100;
+                wxMenu         menu;
+                const MENU_IDS ids( 1001 ); // modelos y "otro modelo"
+                const int      firstId = ids[0];
                 const size_t shown = std::min<size_t>( models.size(), 40 );
 
                 for( size_t i = 0; i < shown; ++i )
@@ -1163,8 +1164,9 @@ void AI_CHAT_PANEL::onModelMenu( wxCommandEvent& )
     withProviders(
             [this]()
             {
-                wxMenu    menu;
-                const int firstId = wxID_HIGHEST + 1;
+                wxMenu         menu;
+                const MENU_IDS ids( 502 ); // proveedores, modelo y olvidar la clave
+                const int      firstId = ids[0];
                 int       index = 0;
 
                 for( const PROVIDER_INFO& provider : m_providers )

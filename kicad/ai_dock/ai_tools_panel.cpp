@@ -119,9 +119,12 @@ SIM_RESULT ParseSimulation( const nlohmann::json& aJson )
         r.values.push_back( value );
     }
 
-    for( const char* key : { "nets", "missing" } )
+    for( const char* key : { "nets", "currents", "missing" } )
     {
-        std::vector<std::string>& list = std::string( key ) == "nets" ? r.nets : r.missing;
+        const std::string         which( key );
+        std::vector<std::string>& list = which == "nets"       ? r.nets
+                                         : which == "currents" ? r.currents
+                                                               : r.missing;
 
         for( const nlohmann::json& n : aJson.value( key, nlohmann::json::array() ) )
         {
@@ -320,10 +323,9 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
     if( hasValues )
     {
         // Punto de operación: tarjetas como la pantalla de un multímetro.
-        wxClientDC mdc( this );
-        mdc.SetFont( theme.MonoFont() );
-        const int cardW = FromDIP( 170 );
-        const int cardH = FromDIP( 40 );
+        const wxFont valueFont = theme.BoldFont().Scaled( 1.35f );
+        const int    cardW = FromDIP( 170 );
+        const int    cardH = FromDIP( 50 );
         const int gap = FromDIP( 8 );
         const int cols = std::max( 1, ( plot.width + gap ) / ( cardW + gap ) );
         int       i = 0;
@@ -340,9 +342,9 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
                            screen.ChangeLightness( 120 ) );
             gc->SetFont( theme.SmallFont(), label );
             gc->DrawText( W( v.name ), x + FromDIP( 8 ), y + FromDIP( 4 ) );
-            gc->SetFont( theme.MonoFont(), v.unit == "V" ? TraceColour( 0 ) : TraceColour( 1 ) );
+            gc->SetFont( valueFont, v.unit == "V" ? TraceColour( 0 ) : TraceColour( 1 ) );
             gc->DrawText( W( FormatEng( v.value, v.unit, 4 ) ), x + FromDIP( 8 ),
-                          y + FromDIP( 19 ) );
+                          y + FromDIP( 21 ) );
             ++i;
         }
 
@@ -583,6 +585,7 @@ ROW_LIST::ROW_LIST( wxWindow* aParent, const wxString& aEmpty ) :
     SetMinSize( FromDIP( wxSize( 120, 60 ) ) );
     Bind( wxEVT_PAINT, &ROW_LIST::onPaint, this );
     Bind( wxEVT_LEFT_DOWN, &ROW_LIST::onClick, this );
+    Bind( wxEVT_MOUSEWHEEL, &ROW_LIST::onWheel, this );
 }
 
 
@@ -605,6 +608,36 @@ int ROW_LIST::rowHeight( const ROW& aRow ) const
 {
     const int lines = aRow.detail.IsEmpty() ? 0 : static_cast<int>( aRow.detail.Freq( '\n' ) ) + 1;
     return FromDIP( 22 ) + lines * FromDIP( 16 );
+}
+
+
+int ROW_LIST::contentHeight() const
+{
+    int h = 0;
+
+    for( const ROW& row : m_rows )
+        h += rowHeight( row );
+
+    return h;
+}
+
+
+void ROW_LIST::clampScroll()
+{
+    m_scroll = std::clamp( m_scroll, 0, std::max( 0, contentHeight() - GetClientSize().y ) );
+}
+
+
+void ROW_LIST::onWheel( wxMouseEvent& aEvent )
+{
+    const int before = m_scroll;
+    m_scroll -= aEvent.GetWheelRotation() * FromDIP( 22 ) / std::max( 1, aEvent.GetWheelDelta() );
+    clampScroll();
+
+    if( m_scroll != before )
+        Refresh();
+    else
+        aEvent.Skip();
 }
 
 
@@ -646,7 +679,8 @@ void ROW_LIST::onPaint( wxPaintEvent& )
         return;
     }
 
-    int y = 0;
+    clampScroll();
+    int y = -m_scroll;
 
     for( const ROW& row : m_rows )
     {
@@ -654,6 +688,12 @@ void ROW_LIST::onPaint( wxPaintEvent& )
 
         if( y > size.y )
             break;
+
+        if( y + h < 0 )
+        {
+            y += h;
+            continue;
+        }
 
         const wxColour text = row.dimmed ? theme.Dim() : theme.Text();
         const double   r = FromDIP( 4 );
@@ -669,6 +709,14 @@ void ROW_LIST::onPaint( wxPaintEvent& )
         gc->SetFont( theme.Font(), text );
         gc->DrawText( row.text, textX, y + FromDIP( 3 ) );
 
+        if( !row.aside.IsEmpty() )
+        {
+            double w = 0, th = 0;
+            gc->SetFont( theme.SmallFont(), row.dimmed ? theme.Dim() : theme.Muted() );
+            gc->GetTextExtent( row.aside, &w, &th );
+            gc->DrawText( row.aside, size.x - w - FromDIP( 8 ), y + FromDIP( 5 ) );
+        }
+
         if( !row.detail.IsEmpty() )
         {
             gc->SetFont( theme.SmallFont(), row.dimmed ? theme.Dim() : theme.Muted() );
@@ -683,12 +731,24 @@ void ROW_LIST::onPaint( wxPaintEvent& )
 
         y += h;
     }
+
+    // Barra fina a la derecha cuando no cabe todo.
+    const int total = contentHeight();
+
+    if( total > size.y && size.y > 0 )
+    {
+        const double barH = std::max<double>( FromDIP( 16 ), size.y * size.y / double( total ) );
+        const double barY = ( size.y - barH ) * m_scroll / double( total - size.y );
+        gc->SetPen( *wxTRANSPARENT_PEN );
+        gc->SetBrush( wxBrush( theme.Dim() ) );
+        gc->DrawRoundedRectangle( size.x - FromDIP( 4 ), barY, FromDIP( 3 ), barH, FromDIP( 1.5 ) );
+    }
 }
 
 
 void ROW_LIST::onClick( wxMouseEvent& aEvent )
 {
-    int y = 0;
+    int y = -m_scroll;
 
     for( size_t i = 0; i < m_rows.size(); ++i )
     {
@@ -984,21 +1044,21 @@ int AI_TOOLS_PANEL::GetPage() const
 
 void AI_TOOLS_PANEL::onAnalysisMenu( wxCommandEvent& )
 {
-    wxMenu menu;
+    wxMenu         menu;
+    const MENU_IDS ids( static_cast<int>( Analyses().size() ) );
 
     for( size_t i = 0; i < Analyses().size(); ++i )
-        menu.AppendRadioItem( static_cast<int>( wxID_HIGHEST + 1 + i ), Analyses()[i] );
+        menu.AppendRadioItem( ids[static_cast<int>( i )], Analyses()[i] );
 
-    for( size_t i = 0; i < Analyses().size(); ++i )
-    {
-        if( i == m_analysisIndex )
-            menu.Check( static_cast<int>( wxID_HIGHEST + 1 + i ), true );
-    }
+    menu.Check( ids[static_cast<int>( m_analysisIndex )], true );
 
     menu.Bind( wxEVT_MENU,
-               [this]( wxCommandEvent& aEvent )
+               [this, &ids]( wxCommandEvent& aEvent )
                {
-                   size_t idx = static_cast<size_t>( aEvent.GetId() - wxID_HIGHEST - 1 );
+                   if( !ids.Contains( aEvent.GetId() ) )
+                       return;
+
+                   const size_t idx = static_cast<size_t>( ids.Index( aEvent.GetId() ) );
 
                    if( idx < Analyses().size() )
                    {
@@ -1006,6 +1066,10 @@ void AI_TOOLS_PANEL::onAnalysisMenu( wxCommandEvent& )
                        m_analysis->SetLabel( Analyses()[idx] );
                        m_analysis->SetMinSize( m_analysis->GetBestSize() );
                        fitToolbar();
+
+                       // Con un resultado a la vista, el cambio se ve de inmediato.
+                       if( !m_result.Empty() && !m_running )
+                           Simulate();
                    }
                } );
 
@@ -1153,14 +1217,23 @@ void AI_TOOLS_PANEL::showResult()
     for( size_t i = 0; i < m_result.traces.size(); ++i )
     {
         const SIM_TRACE& t = m_result.traces[i];
-        rows.push_back( { TraceColour( i ), W( t.name ),
-                          t.unit == "A" ? T( "corriente" ) : t.unit == "dB" ? T( "ganancia" )
-                                                                           : T( "voltaje" ),
-                          !t.visible } );
+        ROW_LIST::ROW     row;
+        row.colour = TraceColour( i );
+        row.text = W( t.name );
+        row.aside = t.unit == "A" ? T( "corriente" ) : t.unit == "dB" ? T( "ganancia" )
+                                                                     : T( "voltaje" );
+        row.dimmed = !t.visible;
+        rows.push_back( row );
     }
 
     for( const std::string& name : m_result.missing )
-        rows.push_back( { wxNullColour, W( name ), T( "no está en el circuito" ), true } );
+    {
+        ROW_LIST::ROW row;
+        row.text = W( name );
+        row.aside = T( "no está en el circuito" );
+        row.dimmed = true;
+        rows.push_back( row );
+    }
 
     if( m_result.kind == "op" )
         m_probeList->SetEmptyText( T( "El punto de operación mide todas las redes a la vez." ) );
@@ -1214,7 +1287,7 @@ void AI_TOOLS_PANEL::updateReadings()
                 detail << T( "\nFrecuencia " ) << W( FormatEng( s.freq, "Hz" ) );
         }
 
-        rows.push_back( { TraceColour( i ), W( t.name ), detail, false } );
+        rows.push_back( { TraceColour( i ), W( t.name ), detail, wxEmptyString, false } );
     }
 
     m_readings->SetEmptyText( T( "Todas las sondas están ocultas." ) );
@@ -1236,20 +1309,32 @@ void AI_TOOLS_PANEL::onProbeMenu()
     for( const SIM_TRACE& t : m_result.traces )
         shown.insert( t.name );
 
-    wxMenu menu;
-    int    id = wxID_HIGHEST + 100;
+    wxMenu                   menu;
+    const MENU_IDS           ids( static_cast<int>( m_result.nets.size() ) );
+    int                      next = 0;
+    std::vector<wxMenuItem*> items;
 
     for( const std::string& net : m_result.nets )
     {
-        menu.AppendCheckItem( id, W( net ) );
-        menu.Check( id, shown.count( net ) > 0 );
-        ++id;
+        // Las corrientes salen con el nombre de la pieza; se dice qué miden.
+        const bool current = std::find( m_result.currents.begin(), m_result.currents.end(), net )
+                             != m_result.currents.end();
+        wxString   label = current ? wxString::Format( T( "Corriente en %s" ), W( net ) )
+                                   : W( net );
+        label.Replace( "&", "&&" );
+        items.push_back( menu.AppendCheckItem( ids[next++], label ) );
     }
 
+    for( size_t i = 0; i < items.size(); ++i )
+        items[i]->Check( shown.count( m_result.nets[i] ) > 0 );
+
     menu.Bind( wxEVT_MENU,
-               [this, shown]( wxCommandEvent& aEvent )
+               [this, shown, &ids]( wxCommandEvent& aEvent )
                {
-                   const size_t idx = static_cast<size_t>( aEvent.GetId() - wxID_HIGHEST - 100 );
+                   if( !ids.Contains( aEvent.GetId() ) )
+                       return;
+
+                   const size_t idx = static_cast<size_t>( ids.Index( aEvent.GetId() ) );
 
                    if( idx >= m_result.nets.size() )
                        return;

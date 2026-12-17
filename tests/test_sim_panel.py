@@ -118,6 +118,8 @@ class ResultTests(unittest.TestCase):
         self.assertEqual([t["name"] for t in out["traces"]], ["/OUT", "Net-_R1-Pad1_"])
         self.assertEqual(out["x"], {"name": "tiempo", "unit": "s", "log": False})
         self.assertIn("V1", out["nets"])
+        self.assertIn("V1", out["currents"])
+        self.assertNotIn("/rect_out", out["currents"])
         self.assertNotIn("gnd", [n.lower() for n in out["nets"]])
 
     def test_probes_choose_the_traces_and_unknown_ones_are_reported(self):

@@ -258,6 +258,8 @@ def panel_result(result: SimResult, analysis: str, probes: list[str] | None = No
     out["nets"] = [_label(k, names)[0] for k in sorted(result.vectors)
                    if k.startswith(("v(", "i("))
                    and not (k.startswith("v(") and _is_ground(k[2:-1]))]
+    out["currents"] = [_label(k, names)[0] for k in sorted(result.vectors)
+                       if k.startswith("i(")]
     if missing:
         out["missing"] = missing
     return out

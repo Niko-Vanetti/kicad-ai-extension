@@ -830,6 +830,7 @@ struct SIM_RESULT
     std::vector<SIM_TRACE>   traces;
     std::vector<SIM_VALUE>   values;
     std::vector<std::string> nets;       ///< redes que se pueden sondear
+    std::vector<std::string> currents;   ///< de esas, las que son corriente de una pieza
     std::vector<std::string> missing;    ///< sondas pedidas que no existen
 
     bool Empty() const { return traces.empty() && values.empty(); }

@@ -88,6 +88,7 @@ public:
         wxColour colour;
         wxString text;
         wxString detail;   ///< puede tener varias líneas
+        wxString aside;    ///< nota corta a la derecha, en la misma línea
         bool     dimmed = false;
     };
 
@@ -102,10 +103,14 @@ public:
 private:
     void onPaint( wxPaintEvent& aEvent );
     void onClick( wxMouseEvent& aEvent );
+    void onWheel( wxMouseEvent& aEvent );
     int  rowHeight( const ROW& aRow ) const;
+    int  contentHeight() const;
+    void clampScroll();
 
     std::vector<ROW> m_rows;
     wxString         m_empty;
+    int              m_scroll = 0;   ///< píxeles desplazados con la rueda
 };
 
 
