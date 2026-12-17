@@ -186,50 +186,67 @@ Usa una placa de prueba que puedas romper.
 
 ## 6. Firmware ESP32 (PR #1)
 
-- [ ] **6.1 ESP-IDF 6.1.1.** `firmware_status` y luego compilar un proyecto
-  nuevo para ESP32-C3.
-  Esperado: compila con el ESP-IDF instalado; si falta, muestra los pasos.
-- [ ] **6.2 Arduino-ESP32.** Con `arduino-cli` y el núcleo de Arduino-ESP32
+- [ ] **6.1 Herramientas.** En el chat: «firmware_status para esp32c3».
+  Esperado: ESP-IDF 6.1.1, gcc y kicad-cli salen como encontrados. Lo que
+  falta trae su comando exacto, y la extensión no instala nada.
+- [ ] **6.2 Compilar con ESP-IDF real.** «Crea un proyecto blink para esp32c3 y
+  compílalo» (`firmware_new_project` y `firmware_build`).
+  Esperado: compila y arma la imagen de flash. La primera vez, el
+  `set-target` tarda unos minutos.
+- [ ] **6.3 Arduino-ESP32.** Con `arduino-cli` y el núcleo de Arduino-ESP32
   instalados, `firmware_build` con `kind` = `arduino` sobre un sketch `.ino`
   (por ejemplo uno con `WiFi.begin` y `WebServer`).
   Esperado: compila con el Arduino real y arma la imagen de flash completa.
   En la nube solo se probó con programas falsos en lugar de `arduino-cli`.
-- [ ] **6.3 QEMU de Espressif.** `firmware_run` en modo `qemu`.
-  Esperado: arranca y muestra la salida serie.
-- [ ] **6.4 QEMU con GPIO.** Modo `qemu_gpio` con la `libqemu` de lcgamboa.
-  Esperado: los pines cambian en el simulador del circuito.
-- [ ] **6.5 Subida por el esquema.** `firmware_upload_check` con un chip suelto
-  sin USB ni UART cableados, y luego cableado.
-  Esperado: primero dice qué falta (D+/D-, UART con pines de arranque o JTAG);
-  después deja subir.
-- [ ] **6.6 Subida por la PCB.** Mismo paso con un `.kicad_pcb` guardado por
-  KiCad 10.
-  Esperado: sigue el cobre real (pistas, vías, zonas rellenas) hasta el
-  conector o los pads de programación.
-- [ ] **6.7 Pines de arranque y JTAG** del ESP32-S31 y del P4.
-- [ ] **6.8 Página del ESP32 desde la PC.** `firmware_new_project` con
-  `template` = `webctl`, y luego `firmware_live_start` para ESP32-C3.
-  Esperado: el ESP32 se conecta al router simulado con la clave del código y
-  la URL que devuelve (http://localhost/ u otro puerto) abre la página en el
-  navegador. Los botones Encender y Apagar cambian el GPIO del LED en el
-  simulador del circuito. Con una clave mal escrita, el router la rechaza.
-  Al terminar, `firmware_live_stop` apaga la placa.
-- [ ] **6.9 Misma IP en Windows.** `firmware_network_plan` muestra los comandos
-  del alias. Instala el adaptador «Microsoft KM-TEST Loopback Adapter», llámalo
-  Loopback y corre el `netsh` que muestra en PowerShell como administrador.
-  Después repite 6.8.
-  Esperado: la página abre en la IP del código (por ejemplo
-  http://192.168.1.50/). Con el comando `remove` el alias se quita. Usa una IP
-  que no tenga ningún equipo de tu red.
-- [ ] **6.10 Misma IP en macOS** (si tienes una Mac). Corre el
-  `sudo ifconfig lo0 alias ...` que muestra y repite 6.8.
-  Esperado: igual que 6.9; el alias se va al reiniciar.
-- [ ] **6.11 ESP32 como punto de acceso.** Un sketch con `WiFi.softAP` (o
+- [ ] **6.4 QEMU de Espressif.** `firmware_run` en modo `qemu`.
+  Esperado: arranca y muestra la salida serie. El QEMU oficial no se pudo
+  descargar en la nube, así que este paso no se ha probado.
+- [ ] **6.5 Subida cableada desde el esquema.** Un esquema con un ESP32-C3
+  suelto (símbolo de la biblioteca de KiCad) bien cableado a un USB-C: D- y D+
+  sin cruzar, CC1 y CC2 con 5,1 kΩ, EN con su RC, cristal y flash. Pide
+  `firmware_upload_check` con el `.kicad_sch`.
+  Esperado: «subida posible por USB-Serial/JTAG». Luego cruza D+ y D-, o quita
+  el cristal: falla y dice qué falta. No crea símbolos ni bibliotecas.
+- [ ] **6.6 Subida desde la PCB terminada.** `firmware_upload_check` con el
+  `.kicad_pcb` del mismo proyecto, ya ruteado y con las zonas rellenas.
+  Esperado: sube por el conector o por los pads de prueba. Borra una pista de
+  D+ y repite: falla y lista los pads que quedaron separados. Esto confirma
+  cómo guarda KiCad 10.0.9 las redes en el `.kicad_pcb` (por nombre o por
+  número).
+- [ ] **6.7 Pines en el simulador.** `firmware_run` del blink con el esquema.
+  Esperado: el GPIO del LED cambia en la red correcta del esquema y la señal
+  llega al simulador (VCD u osciloscopio). Corre en `qemu_gpio` si la
+  `libqemu` de lcgamboa está compilada; si no, en `host`.
+- [ ] **6.8 Pines de arranque y JTAG** del ESP32-S31 y del P4.
+- [ ] **6.9 Página del ESP32 desde la PC.** Solo ESP32 o ESP32-C3, con la
+  `libqemu` compilada con `firmware/qemu-patches/0001-esp32-wifi-router-wpa2.patch`.
+  «Crea un proyecto webctl para esp32c3 con SSID MiCasa, clave clave-secreta e
+  IP 192.168.1.50» y luego `firmware_live_start`.
+  Esperado: estado «conectado», IP 192.168.1.50 y una URL. Sin alias, la URL
+  es 127.0.0.1 con otro puerto: ábrela en el navegador. Los botones Encender y
+  Apagar cambian el LED, y `firmware_live_status` muestra GPIO2 en 1 y en 0.
+- [ ] **6.10 Misma IP en Windows.** `firmware_network_plan` muestra los
+  comandos del alias. Instala el adaptador «Microsoft KM-TEST Loopback
+  Adapter», llámalo Loopback y corre el `netsh` que muestra en PowerShell como
+  administrador. Después repite 6.9.
+  Esperado: http://192.168.1.50/ abre la página y los botones funcionan. El
+  comando `remove` quita el alias. Usa una IP que no tenga ningún equipo de tu
+  red. No se ha probado todavía en Windows.
+- [ ] **6.11 Misma IP en macOS** (si tienes una Mac). Corre el
+  `sudo ifconfig lo0 alias ...` que muestra y repite 6.9.
+  Esperado: igual que 6.10; el alias se va al reiniciar. No se ha probado
+  todavía en macOS.
+- [ ] **6.12 Clave equivocada.** `firmware_live_start` con `router.password`
+  distinta de la del código.
+  Esperado: estado «contraseña rechazada» y ninguna IP.
+- [ ] **6.13 Apagar.** `firmware_live_stop`.
+  Esperado: QEMU se cierra y el puerto queda libre.
+- [ ] **6.14 ESP32 como punto de acceso.** Un sketch con `WiFi.softAP` (o
   ESP-IDF con `WIFI_MODE_AP`) en `firmware_live_start`.
   Esperado: hoy solo se emula el modo estación, así que la extensión dice que
   el modo punto de acceso todavía no está y no deja la placa a medias. Anota
   qué mensaje sale.
-- [ ] **6.12 Desde el teléfono.** Repite 6.8 con `share` = `lan` y abre la URL
+- [ ] **6.15 Desde el teléfono.** Repite 6.9 con `share` = `lan` y abre la URL
   desde un teléfono en la misma red Wi-Fi que la PC.
   Esperado: abre la página; Windows puede pedir permiso de red solo en este
   caso.
