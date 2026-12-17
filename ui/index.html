@@ -34,6 +34,7 @@
   <input id="key" type="password" placeholder="Clave de API (no se guarda)" size="22" aria-label="Clave de API">
   <button id="connect" type="button">Conectar</button>
   <button id="reset" type="button" class="quiet">Nueva conversación</button>
+  <a id="simLink" class="quiet" target="_blank" rel="noopener" style="color:inherit">Abrir simulador</a>
   <a id="live" target="kicad-ai-live" title="Recomendaciones marcadas en la placa, aprobar y deshacer">Copiloto en vivo</a>
   <a id="components" class="quiet" target="_blank" rel="noopener">Componentes</a>
 </header>
@@ -48,6 +49,7 @@ document.getElementById("components").href = "/componentes?t=" + encodeURICompon
 const $ = (id) => document.getElementById(id);
 const headers = { "Content-Type": "application/json", "X-Session-Token": token };
 let catalog = [];
+$("simLink").href = "/sim?t=" + encodeURIComponent(token);
 $("live").href = "/live?t=" + encodeURIComponent(token);
 
 function add(cls, text) {

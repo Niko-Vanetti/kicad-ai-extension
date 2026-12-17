@@ -33,6 +33,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None
             return fn
         return register
 
+    # Simulador de circuito (kicad_ai/sim): instrumentos, longitudes por net y ESD.
+    from .sim.tools import register_sim_tools
+    register_sim_tools(tool, bridge)
     # Componentes simulados desde datasheets (kicad_ai/components)
     register_component_tools(tool)
 

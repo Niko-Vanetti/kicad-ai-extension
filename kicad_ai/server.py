@@ -15,6 +15,7 @@ from providers import ProviderError, get_catalog
 from providers.registry import list_models
 
 from .agent import ChatController
+from .sim import http as sim_http
 from .live import http as live_http
 from .components import http_routes as components_http
 
@@ -53,7 +54,7 @@ def make_handler(controller: ChatController, token: str):
             path = urlparse(self.path).path
             if path == "/health":
                 return self._json(200, {"ok": True})
-            pages = {"/": "index.html", "/live": "live.html"}
+            pages = {"/": "index.html", "/sim": "sim.html", "/live": "live.html"}
             if path in pages:
                 query = parse_qs(urlparse(self.path).query)
                 if query.get("t", [""])[0] != token:
@@ -75,6 +76,8 @@ def make_handler(controller: ChatController, token: str):
             if path == "/api/providers":
                 return self._json(200, {"providers": get_catalog(),
                                         "active": controller.provider_id})
+            if path.startswith("/api/sim/"):
+                return self._json(*sim_http.handle_get(path))
             if path.startswith("/api/live/"):
                 return self._json(*live_http.handle_get(path, controller.live_session()))
             if path.startswith("/api/components/"):
@@ -103,6 +106,8 @@ def make_handler(controller: ChatController, token: str):
                 if path == "/api/reset":
                     controller.reset()
                     return self._json(200, {"ok": True})
+                if path.startswith("/api/sim/"):
+                    return self._json(*sim_http.handle_post(path, body, controller.execute_tool))
                 if path == "/api/chat":
                     return self._stream_chat(str(body.get("text", "")).strip())
                 if path.startswith("/api/components/"):

@@ -1,0 +1,353 @@
+"""Motor de simulación: ngspice.
+
+KiCad 10 trae ngspice como biblioteca compartida (libngspice) para su propio
+simulador, pero no ofrece a los plugins una API para usarlo. Por eso la
+extensión carga esa misma biblioteca con ctypes. Si no la encuentra, usa el
+programa `ngspice` en modo por lotes (útil en Linux y para las pruebas).
+
+La biblioteca compartida es la única que permite fuentes `external`: su valor
+lo pide ngspice en cada paso de tiempo a este programa. Así se conecta un
+microcontrolador emulado en vivo (ver firmware_link.py).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+
+class SimulationError(RuntimeError):
+    """ngspice no pudo leer o correr el circuito."""
+
+
+@dataclass
+class SimResult:
+    """Vectores de una simulación. Las claves van en minúsculas, como las
+    nombra ngspice: v(net), i(vfuente), @r1[i]."""
+
+    analysis: str
+    vectors: dict[str, list[float]] = field(default_factory=dict)
+    log: list[str] = field(default_factory=list)
+
+    @property
+    def time(self) -> list[float]:
+        return self.vectors.get("time", [])
+
+    def get(self, name: str) -> list[float]:
+        key = name.lower()
+        for candidate in (key, f"v({key})"):
+            if candidate in self.vectors:
+                return self.vectors[candidate]
+        raise KeyError(f"La simulación no tiene el vector {name}")
+
+    def names(self) -> list[str]:
+        return sorted(self.vectors)
+
+
+def canonical_name(name: str) -> str | None:
+    """Unifica los nombres de la biblioteca y del programa por lotes:
+    voltajes como v(net) y corrientes como i(ref). Devuelve None para los
+    nodos internos que ngspice crea dentro de un elemento (t1#int1)."""
+    key = name.lower()
+    if key == "time" or key == "frequency":
+        return key
+    if key.startswith("i(") and key.endswith(")"):
+        key = key[2:-1]
+    if key.startswith("v(") and key.endswith(")"):
+        key = key[2:-1]
+        if "#" in key:
+            return None
+        return f"v({key})"
+    if key.startswith("@") and key.endswith("]") and "[" in key:
+        ref, prop = key[1:-1].split("[", 1)
+        if prop in ("i", "id"):
+            return f"i({ref})"
+        if len(prop) == 2 and prop[0] == "i":
+            # Transistores: @q1[ic] -> i(q1:c), @m1[id] ya se cubrió arriba.
+            return f"i({ref}:{prop[1]})"
+        return None
+    if key.endswith("#branch"):
+        return f"i({key[:-7]})"
+    if "#" in key:
+        return None
+    if key.startswith("@"):
+        return None
+    if name.lower().startswith("i("):
+        return f"i({key})"
+    return f"v({key})"
+
+
+def _canonical(vectors: dict[str, list[float]]) -> dict[str, list[float]]:
+    out: dict[str, list[float]] = {}
+    for name, values in vectors.items():
+        key = canonical_name(name)
+        if key:
+            out[key] = list(values)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Búsqueda de la biblioteca
+
+def _candidate_libraries() -> list[str]:
+    env = os.environ.get("KICAD_AI_NGSPICE")
+    found: list[str] = [env] if env else []
+    if sys.platform.startswith("win"):
+        for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),):
+            kicad = Path(base) / "KiCad"
+            if kicad.is_dir():
+                found += [str(p) for p in sorted(kicad.glob("*/bin/libngspice*.dll"), reverse=True)]
+    elif sys.platform == "darwin":
+        found += [str(p) for p in Path("/Applications/KiCad/KiCad.app/Contents/Frameworks")
+                  .glob("libngspice*.dylib")]
+    name = ctypes.util.find_library("ngspice")
+    if name:
+        found.append(name)
+    found += ["libngspice.so.0", "libngspice.so"]
+    return found
+
+
+def find_library() -> str | None:
+    for candidate in _candidate_libraries():
+        try:
+            ctypes.CDLL(candidate)
+            return candidate
+        except OSError:
+            continue
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Biblioteca compartida
+
+class _VecInfo(ctypes.Structure):
+    _fields_ = [("vname", ctypes.c_char_p), ("vtype", ctypes.c_int),
+                ("vflags", ctypes.c_short), ("vrealdata", ctypes.POINTER(ctypes.c_double)),
+                ("vcompdata", ctypes.c_void_p), ("vlength", ctypes.c_int)]
+
+
+_SendChar = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p)
+_SendStat = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p)
+_Exit = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_bool, ctypes.c_bool,
+                         ctypes.c_int, ctypes.c_void_p)
+
+
+class _VecValue(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char_p), ("creal", ctypes.c_double),
+                ("cimag", ctypes.c_double), ("is_scale", ctypes.c_bool),
+                ("is_complex", ctypes.c_bool)]
+
+
+class _VecValuesAll(ctypes.Structure):
+    _fields_ = [("veccount", ctypes.c_int), ("vecindex", ctypes.c_int),
+                ("vecsa", ctypes.POINTER(ctypes.POINTER(_VecValue)))]
+
+
+_SendData = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(_VecValuesAll), ctypes.c_int,
+                             ctypes.c_int, ctypes.c_void_p)
+_SendInit = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p)
+_BGRun = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_bool, ctypes.c_int, ctypes.c_void_p)
+_GetSrc = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_double,
+                           ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p)
+_GetSync = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_double),
+                            ctypes.c_double, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                            ctypes.c_void_p)
+
+# Fuente externa: recibe (nombre de la fuente en minúsculas, tiempo en s) y
+# devuelve voltios (o amperios para una fuente de corriente).
+ExternalSource = Callable[[str, float], float]
+# Se llama en cada punto aceptado con (tiempo, {v(net): valor, ...}).
+StepObserver = Callable[[float, dict[str, float]], None]
+
+
+class NgspiceShared:
+    """Una instancia por proceso: ngspice compartido no es reentrante."""
+
+    _lock = threading.Lock()
+    _instance: "NgspiceShared | None" = None
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self._lib = ctypes.CDLL(path)
+        self._log: list[str] = []
+        self.external: ExternalSource | None = None
+        self.on_step: StepObserver | None = None
+        self._keep = [
+            _SendChar(self._on_char), _SendStat(lambda *_: 0), _Exit(self._on_exit),
+            _SendData(self._on_data), _SendInit(0), _BGRun(lambda *_: 0),
+            _GetSrc(self._on_vsrc), _GetSrc(self._on_isrc), _GetSync(0),
+        ]
+        lib = self._lib
+        lib.ngSpice_Init.restype = ctypes.c_int
+        lib.ngSpice_Command.argtypes = [ctypes.c_char_p]
+        lib.ngSpice_Circ.argtypes = [ctypes.POINTER(ctypes.c_char_p)]
+        lib.ngGet_Vec_Info.argtypes = [ctypes.c_char_p]
+        lib.ngGet_Vec_Info.restype = ctypes.POINTER(_VecInfo)
+        lib.ngSpice_CurPlot.restype = ctypes.c_char_p
+        lib.ngSpice_AllVecs.argtypes = [ctypes.c_char_p]
+        lib.ngSpice_AllVecs.restype = ctypes.POINTER(ctypes.c_char_p)
+        lib.ngSpice_Init(*self._keep[:6], None)
+        ident = ctypes.c_int(0)
+        lib.ngSpice_Init_Sync(self._keep[6], self._keep[7], self._keep[8],
+                              ctypes.byref(ident), None)
+
+    @classmethod
+    def get(cls, path: str) -> "NgspiceShared":
+        if cls._instance is None:
+            cls._instance = cls(path)
+        return cls._instance
+
+    # ---- retrollamadas de ngspice ----
+    def _on_char(self, text, _ident, _user):
+        line = text.decode(errors="replace")
+        for prefix in ("stdout ", "stderr "):
+            if line.startswith(prefix):
+                line = line[len(prefix):]
+        self._log.append(line)
+        return 0
+
+    def _on_exit(self, status, _unload, _quit, _ident, _user):
+        self._log.append(f"ngspice terminó con estado {status}")
+        return 0
+
+    def _on_data(self, data, count, _ident, _user):
+        if self.on_step is None or not data:
+            return 0
+        values: dict[str, float] = {}
+        time = 0.0
+        for k in range(data.contents.veccount):
+            vec = data.contents.vecsa[k].contents
+            name = vec.name.decode().lower()
+            if vec.is_scale:
+                time = vec.creal
+                continue
+            key = canonical_name(name)
+            if key:
+                values[key] = vec.creal
+        self.on_step(time, values)
+        return 0
+
+    def _on_vsrc(self, value_ptr, time, name, _ident, _user):
+        value_ptr[0] = self.external(name.decode().lower(), time) if self.external else 0.0
+        return 0
+
+    def _on_isrc(self, value_ptr, time, name, _ident, _user):
+        return self._on_vsrc(value_ptr, time, name, _ident, _user)
+
+    # ---- uso ----
+    def _cmd(self, command: str) -> None:
+        self._lib.ngSpice_Command(command.encode())
+
+    def run(self, deck: str, external: ExternalSource | None = None,
+            on_step: StepObserver | None = None) -> SimResult:
+        with self._lock:
+            self._log = []
+            self.external = external
+            self.on_step = on_step
+            self._cmd("destroy all")
+            self._cmd("reset")
+            lines = [line.encode() for line in deck.splitlines()] + [None]
+            array = (ctypes.c_char_p * len(lines))(*lines)
+            self._lib.ngSpice_Circ(array)
+            if any("error" in line.lower() and "warning" not in line.lower()
+                   for line in self._log):
+                raise SimulationError("\n".join(self._log[-15:]))
+            self._cmd("run")
+            plot = self._lib.ngSpice_CurPlot().decode()
+            names_ptr = self._lib.ngSpice_AllVecs(plot.encode())
+            result = SimResult(analysis=plot, log=list(self._log))
+            i = 0
+            while names_ptr[i]:
+                name = names_ptr[i].decode()
+                info = self._lib.ngGet_Vec_Info(f"{plot}.{name}".encode())
+                if info and info.contents.vrealdata:
+                    n = info.contents.vlength
+                    result.vectors[name.lower()] = info.contents.vrealdata[:n]
+                i += 1
+            self.external = None
+            self.on_step = None
+            result.vectors = _canonical(result.vectors)
+            if not result.vectors:
+                raise SimulationError("\n".join(self._log[-15:]) or "ngspice no devolvió datos")
+            return result
+
+
+# ---------------------------------------------------------------------------
+# Programa ngspice por lotes (sin fuentes externas)
+
+def _parse_ascii_raw(text: str) -> SimResult:
+    lines = text.splitlines()
+    names: list[str] = []
+    n_points = 0
+    plotname = ""
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("Plotname:"):
+            plotname = line.split(":", 1)[1].strip()
+        elif line.startswith("No. Points:"):
+            n_points = int(line.split(":", 1)[1])
+        elif line.startswith("Variables:"):
+            i += 1
+            while i < len(lines) and not lines[i].startswith("Values:"):
+                parts = lines[i].split()
+                if len(parts) >= 2:
+                    names.append(parts[1].lower())
+                i += 1
+            break
+        i += 1
+    data: list[list[float]] = [[] for _ in names]
+    values = " ".join(lines[i + 1:]).split()
+    k = 0
+    for _ in range(n_points):
+        k += 1  # índice del punto
+        for j in range(len(names)):
+            data[j].append(float(values[k].split(",")[0]))
+            k += 1
+    return SimResult(analysis=plotname, vectors=_canonical(dict(zip(names, data))))
+
+
+def run_cli(deck: str, program: str = "ngspice") -> SimResult:
+    exe = shutil.which(program)
+    if not exe:
+        raise SimulationError("No encontré ngspice.")
+    with tempfile.TemporaryDirectory() as tmp:
+        cir = Path(tmp) / "circuito.cir"
+        raw = Path(tmp) / "salida.raw"
+        cir.write_text(deck)
+        proc = subprocess.run([exe, "-b", "-r", str(raw), str(cir)], cwd=tmp,
+                              capture_output=True, text=True, timeout=120,
+                              env={**os.environ, "SPICE_ASCIIRAWFILE": "1"})
+        if not raw.exists():
+            raise SimulationError((proc.stdout + proc.stderr)[-2000:])
+        result = _parse_ascii_raw(raw.read_text(errors="replace"))
+        result.log = (proc.stdout + proc.stderr).splitlines()
+        return result
+
+
+# ---------------------------------------------------------------------------
+
+def simulate(deck: str, external: ExternalSource | None = None,
+             prefer: str = "auto", on_step: StepObserver | None = None) -> SimResult:
+    """Corre un netlist de SPICE completo (con su línea .tran/.op y .end).
+
+    prefer: "auto" (biblioteca y, si falta, programa), "shared" o "cli".
+    """
+    if prefer in ("auto", "shared"):
+        lib = find_library()
+        if lib:
+            return NgspiceShared.get(lib).run(deck, external, on_step)
+        if prefer == "shared" or external is not None or on_step is not None:
+            raise SimulationError(
+                "No encontré libngspice. Viene con KiCad 10; si la tienes en otra "
+                "carpeta, pon su ruta en la variable KICAD_AI_NGSPICE.")
+    return run_cli(deck)
