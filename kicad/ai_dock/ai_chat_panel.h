@@ -147,6 +147,9 @@ public:
     /// Pide al motor la lista de problemas de la placa.
     void RefreshProblems();
 
+    /// Motor de este editor; el panel de herramientas lo usa para simular.
+    AI_ENGINE* Engine() const { return m_engine.get(); }
+
     /// Escribe un mensaje a la IA como si lo hubiera escrito la persona.
     void Ask( const wxString& aText );
 
