@@ -61,6 +61,7 @@
     },
     "npth_annular": 0.45,
     "pth_min_drill": 0.15,
+    "max_drill": 6.3,
     "plated_slot_min": {
       "two_layer": 0.5,
       "multilayer": 0.35
@@ -107,6 +108,7 @@
     "npth_slot": 0.2,
     "outline": 0.1,
     "outline_cnc_regular": 0.2,
+    "hole_position": 0.075,
     "vscore": 0.4,
     "board_thickness_pct_ge_1mm": 10,
     "board_thickness_abs_lt_1mm": 0.1,
