@@ -1,0 +1,196 @@
+"""Simulador propio en la PC ("ksim"): cubre todas las variantes ESP32.
+
+Compila el código fuente de la aplicación (la carpeta `main/` de un proyecto
+ESP-IDF o el sketch .ino de Arduino) con el compilador de C de la PC, contra
+los modelos de `firmware/simhost/`, y lo corre en tiempo virtual. Entrega los
+pines (niveles, dirección, PWM) y advertencias como GPIO inexistente, pin solo
+de entrada o pin de la flash.
+
+Nivel: API, no instrucciones. No corre el código máquina del chip, así que no
+ve errores del compilador de Espressif, del arranque ni de los periféricos que
+no están modelados (Wi-Fi, BLE, I2C, SPI, ADC de ESP-IDF, colas, semáforos).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from .. import ksim
+from ..targets import LEVEL_HOST, Target
+from ..toolchain import LineSink, ToolStatus, run_streaming
+from .base import SimBackend, SimResult, SimRun, SimulationError
+
+_KEYWORDS = {"if", "for", "while", "switch", "return", "else", "do", "sizeof"}
+# Definición de función al inicio de línea: "tipo nombre(args) {"
+_FUNC_RE = re.compile(
+    r"^(?!\s)((?:[A-Za-z_][\w:<>]*[\s\*&]+)+)([A-Za-z_]\w*)\s*\(([^;{}()]*)\)\s*(?:const\s*)?\{",
+    re.MULTILINE)
+_UNDEF_RE = re.compile(r"undefined reference to [`'](\w+)")
+_NOHDR_RE = re.compile(r"fatal error: ([\w/\.\-]+): No such file")
+
+
+def arduino_translation_unit(sources: list[Path]) -> str:
+    """Une los .ino como lo hace Arduino: el principal primero, prototipos antes
+    de la primera función y `#include <Arduino.h>` arriba."""
+    text = ""
+    for src in sources:
+        text += f'#line 1 "{src.name}"\n' + src.read_text(encoding="utf-8", errors="replace") + "\n"
+    protos = []
+    first = None
+    for m in _FUNC_RE.finditer(text):
+        ret, name, args = m.group(1).strip(), m.group(2), m.group(3).strip()
+        if name in _KEYWORDS or ret.split()[0] in _KEYWORDS or ret in ("static", "else"):
+            continue
+        if first is None:
+            first = m.start()
+        protos.append(f"{ret} {name}({args});")
+    if first is None:
+        return "#include <Arduino.h>\n" + text
+    head, tail = text[:first], text[first:]
+    # Tras los prototipos, #line vuelve a apuntar al archivo y renglón correctos.
+    start = head.rfind('#line 1 "')
+    name = head[start + 9:head.index('"', start + 9)]
+    row = head.count("\n", head.index("\n", start)) if head.count("\n", start) else 1
+    marker = f'#line {row} "{name}"\n'
+    return "#include <Arduino.h>\n" + head + "\n".join(protos) + "\n" + marker + tail
+
+
+def collect_sources(project: Path) -> tuple[str, list[Path]]:
+    """("idf" o "arduino", archivos). Lanza SimulationError si no hay código."""
+    inos = sorted(project.glob("*.ino"))
+    if inos:
+        main = project / f"{project.name}.ino"
+        inos.sort(key=lambda p: (p != main, p.name))
+        extra = sorted(project.glob("*.c")) + sorted(project.glob("*.cpp"))
+        return "arduino", inos + extra
+    main_dir = project / "main"
+    files = sorted(main_dir.glob("*.c")) + sorted(main_dir.glob("*.cpp"))
+    if not files:
+        raise SimulationError(f"No encontré código en {project}: hace falta main/*.c o un .ino.")
+    return "idf", files
+
+
+def explain_build_error(lines: list[str]) -> str:
+    missing = sorted(set(_UNDEF_RE.findall("\n".join(lines))))
+    headers = sorted(set(_NOHDR_RE.findall("\n".join(lines))))
+    parts = []
+    if headers:
+        parts.append("El simulador propio todavía no modela estos encabezados: "
+                     + ", ".join(headers) + ".")
+    if missing:
+        parts.append("Ni estas funciones: " + ", ".join(missing[:20]) + ".")
+    if parts:
+        parts.append("Esa parte del código solo corre en el QEMU o en el chip real.")
+    return " ".join(parts)
+
+
+class HostBackend(SimBackend):
+    name = "host"
+    sees_pins = True
+    needs_image = False
+
+    def __init__(self, wall_timeout_s: float = 120.0) -> None:
+        self.wall_timeout_s = wall_timeout_s
+
+    def unavailable_reason(self, target: Target, tools: ToolStatus) -> str | None:
+        if not tools.cc or not tools.cxx:
+            return "Falta un compilador de C y C++ de la PC (gcc o clang)."
+        return None
+
+    # ---- compilación -----------------------------------------------------
+
+    def compile(self, sim: SimRun, tools: ToolStatus,
+                on_line: LineSink | None = None) -> Path:
+        if sim.project is None:
+            raise SimulationError("El simulador propio necesita la carpeta del proyecto.")
+        kind, sources = collect_sources(Path(sim.project))
+        gen = sim.workdir / "gen"
+        obj_dir = sim.workdir / "obj"
+        gen.mkdir(parents=True, exist_ok=True)
+        obj_dir.mkdir(parents=True, exist_ok=True)
+        for name, text in ksim.target_headers(sim.target).items():
+            (gen / name).write_text(text, encoding="utf-8")
+        inc = ["-I", str(gen), "-I", str(ksim.INCLUDE_DIR)]
+        if kind == "idf":
+            inc += ["-I", str(Path(sim.project) / "main")]
+        jobs: list[tuple[list[str], Path]] = []
+        for src in ksim.SOURCES_C:
+            jobs.append(([tools.cc, "-std=gnu17"], src))
+        if kind == "arduino":
+            for src in ksim.SOURCES_CXX:
+                jobs.append(([tools.cxx, "-std=gnu++17"], src))
+            sketch = gen / "sketch.ino.cpp"
+            sketch.write_text(arduino_translation_unit(
+                [s for s in sources if s.suffix == ".ino"]), encoding="utf-8")
+            jobs.append(([tools.cxx, "-std=gnu++17", "-I", str(sim.project)], sketch))
+            sources = [s for s in sources if s.suffix != ".ino"]
+        for src in sources:
+            compiler = [tools.cxx, "-std=gnu++17"] if src.suffix == ".cpp" else [tools.cc, "-std=gnu17"]
+            jobs.append((compiler, src))
+        objects = []
+        for i, (compiler, src) in enumerate(jobs):
+            obj = obj_dir / f"{i:02d}_{src.stem}.o"
+            cmd = [*compiler, "-O1", "-g", "-pthread", "-Wall", "-Wno-unused-parameter",
+                   *inc, "-c", str(src), "-o", str(obj)]
+            code, lines = run_streaming(cmd, cwd=sim.workdir, on_line=on_line, timeout_s=120)
+            if code != 0:
+                hint = explain_build_error(lines)
+                raise SimulationError(f"No compiló {src.name} para el simulador propio. "
+                                      + (hint or "\n".join(lines[-20:])))
+            objects.append(str(obj))
+        exe = sim.workdir / "firmware_host"
+        code, lines = run_streaming([tools.cxx, "-pthread", *objects, "-lm", "-o", str(exe)],
+                                    cwd=sim.workdir, on_line=on_line, timeout_s=120)
+        if code != 0:
+            hint = explain_build_error(lines)
+            raise SimulationError("No enlazó el firmware para el simulador propio. "
+                                  + (hint or "\n".join(lines[-20:])))
+        return exe
+
+    # ---- ejecución -------------------------------------------------------
+
+    def run(self, sim: SimRun, tools: ToolStatus,
+            on_line: LineSink | None = None) -> SimResult:
+        reason = self.unavailable_reason(sim.target, tools)
+        if reason:
+            raise SimulationError(reason)
+        exe = self.compile(sim, tools, on_line)
+        events = sim.workdir / "events.txt"
+        env = {"PATH": "/usr/bin:/bin", "KSIM_EVENTS": str(events),
+               "KSIM_END_US": str(sim.timeout_ms * 1000)}
+        if sim.stimulus:
+            stim = sim.workdir / "stimulus.txt"
+            ksim.write_stimulus(stim, sim.stimulus)
+            env["KSIM_STIMULUS"] = str(stim)
+        serial: list[str] = []
+        hit = {"v": None}
+
+        def watch(line: str) -> None:
+            serial.append(line)
+            if on_line:
+                on_line(line)
+            if sim.expect_text and sim.expect_text in line:
+                hit["v"] = "ok"
+            if sim.fail_text and sim.fail_text in line:
+                hit["v"] = "fail"
+
+        code, _ = run_streaming([str(exe)], cwd=sim.workdir, on_line=watch,
+                                timeout_s=self.wall_timeout_s, env=env,
+                                stop_when=lambda _l: hit["v"] is not None)
+        report = ksim.parse_events(events.read_text(encoding="utf-8", errors="replace")
+                                   if events.exists() else "", sim.probes)
+        note = ("Simulador propio: tu código fuente corre en la PC con modelos de la API de "
+                f"{sim.target.name} en tiempo virtual. No es el código máquina del chip.")
+        if hit["v"] == "fail" or code == 3:
+            code = 1
+        elif hit["v"] == "ok":
+            code = 0
+        elif code == -9:
+            note += (f" La PC tardó más de {self.wall_timeout_s:.0f} s reales: puede haber "
+                     "un lazo que nunca cede el turno (sin vTaskDelay ni delay).")
+            code = 2
+        elif sim.expect_text:
+            code = 42
+        return SimResult(self.name, code, serial, report.trace, note,
+                         report.warnings, LEVEL_HOST)

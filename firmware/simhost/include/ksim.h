@@ -1,0 +1,44 @@
+/* Núcleo del simulador propio de ESP32 en la PC (kicad-ai "ksim").
+ *
+ * No ejecuta código máquina del chip: compila el mismo código fuente de la
+ * aplicación para la PC y reemplaza la API de ESP-IDF (GPIO, LEDC, FreeRTOS,
+ * esp_timer, esp_log) y la de Arduino-ESP32 por modelos que corren en tiempo
+ * virtual. Cada cambio de pin se escribe en el archivo de eventos (KSIM_EVENTS)
+ * con el formato de firmware/ksim.py:
+ *
+ *   @KSIM dir <t_us> <gpio> <in|out|od|io|off>
+ *   @KSIM pin <t_us> <gpio> <0|1>
+ *   @KSIM pwm <t_us> <gpio> <freq_hz> <duty 0..1>
+ *   @KSIM warn <t_us> <texto>
+ *   @KSIM end <t_us>
+ *
+ * Variables de entorno: KSIM_EVENTS (archivo de eventos, por defecto stderr),
+ * KSIM_STIMULUS (entradas: "t_us D gpio nivel" o "t_us A gpio valor"),
+ * KSIM_END_US (tiempo virtual máximo).
+ */
+#ifndef KSIM_H
+#define KSIM_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+uint64_t ksim_now_ns(void);
+void ksim_yield_until(uint64_t wake_ns);   /* cede el turno hasta ese tiempo virtual */
+void ksim_task_exit(void);
+void ksim_event(const char *fmt, ...);      /* línea "@KSIM ..." sin el tiempo */
+void ksim_warn(const char *fmt, ...);
+int  ksim_gpio_is_valid(int gpio);
+int  ksim_gpio_is_output(int gpio);
+int  ksim_analog_input(int gpio);           /* valor crudo del estímulo, -1 si no hay */
+
+typedef void (*ksim_task_fn)(void *);
+void *ksim_task_create(ksim_task_fn fn, const char *name, int prio, void *arg);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -3,8 +3,10 @@ entregan a cualquier proveedor (y, en la fase 2, al servidor MCP)."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable
 
+from firmware import FirmwareManager
 from providers import ToolSpec
 
 from . import calculators
@@ -16,9 +18,11 @@ def _num(desc: str) -> dict:
     return {"type": "number", "description": desc}
 
 
-def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None
+def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
+                firmware: FirmwareManager | None = None
                 ) -> tuple[list[ToolSpec], Callable[[str, dict], Any]]:
     """live: función que devuelve la sesión en vivo (ver kicad_ai/live)."""
+    firmware = firmware or FirmwareManager()
     handlers: dict[str, Callable[[dict], Any]] = {}
     specs: list[ToolSpec] = []
 
@@ -99,6 +103,163 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None
     def _(args):
         return calculators.microstrip_impedance(**args)
 
+    _target = {"type": "string", "description": "Variante: esp32, esp32s2, esp32s3, esp32c2, "
+               "esp32c3, esp32c5, esp32c6, esp32c61, esp32h2, esp32p4..."}
+
+    @tool("firmware_targets",
+          "Variantes ESP32 soportadas: si compilan con ESP-IDF o Arduino, cuántos GPIO "
+          "tienen, por dónde se programan y en qué nivel se simulan (qemu_gpio = código "
+          "máquina con pines, qemu = código máquina sin pines, host = simulador propio con "
+          "pines, para todas).")
+    def _(args):
+        return firmware.targets()
+
+    @tool("firmware_status",
+          "Herramientas instaladas para una variante (ESP-IDF, QEMU, libqemu con GPIO, "
+          "compilador de la PC, arduino-cli, kicad-cli), qué simuladores están listos y qué "
+          "falta instalar. No instala nada.",
+          {"target": _target}, ["target"])
+    def _(args):
+        return firmware.status(args["target"])
+
+    @tool("firmware_new_project",
+          "Crea un proyecto ESP-IDF en una carpeta, sin pisar archivos existentes. template "
+          "'blink': parpadea un GPIO y escribe por consola. template 'webctl': se conecta al "
+          "Wi-Fi (WPA2) con IP fija y sirve una página con botones Encender y Apagar que "
+          "mueven el GPIO.",
+          {"path": {"type": "string", "description": "Carpeta del proyecto"},
+           "name": {"type": "string", "description": "Nombre del proyecto (letras, números, _)"},
+           "blink_gpio": {"type": "integer", "description": "GPIO del LED (2 por defecto)"},
+           "template": {"type": "string", "enum": ["blink", "webctl"]},
+           "wifi": {"type": "object", "description":
+                    "Solo webctl: ssid, password, ip, gateway, netmask",
+                    "properties": {k: {"type": "string"} for k in
+                                   ("ssid", "password", "ip", "gateway", "netmask")}}},
+          ["path"])
+    def _(args):
+        return {"created": firmware.new_project(Path(args["path"]), args.get("name", "firmware"),
+                                                int(args.get("blink_gpio", 2)),
+                                                args.get("template", "blink"), args.get("wifi"))}
+
+    @tool("firmware_build",
+          "Compila con ESP-IDF (idf.py) o Arduino-ESP32 (arduino-cli) para la variante "
+          "elegida y arma la imagen de flash completa, como la que se graba en el chip.",
+          {"project": {"type": "string", "description": "Carpeta del proyecto o sketch"},
+           "target": _target,
+           "kind": {"type": "string", "enum": ["auto", "idf", "arduino"]}},
+          ["project", "target"])
+    def _(args):
+        build = firmware.build(Path(args["project"]), args["target"], args.get("kind", "auto"))
+        image = firmware.flash(build)
+        return {**build.to_dict(), "flash_image": str(image)}
+
+    _schematic = {"type": "string",
+                  "description": "Ruta del .kicad_sch, de una netlist .net exportada de KiCad, "
+                                 "o del .kicad_pcb para subir por la PCB terminada"}
+
+    @tool("firmware_upload_check",
+          "Revisa si el código se puede subir al ESP32 como en la placa real, en el esquema "
+          "o en la PCB terminada (con la PCB solo cuenta el cobre: pistas, vías y zonas "
+          "rellenas; una red sin rutar queda cortada y la entrada puede ser un conector o "
+          "pads de prueba TP): "
+          "con un chip suelto exige cristal, flash, EN y un camino completo (USB D-/D+ del "
+          "USB-Serial/JTAG, UART0 con puente USB-serie y pines de arranque, USB OTG o "
+          "JTAG). Un módulo o una placa de desarrollo ya traen lo suyo. Solo lee los "
+          "símbolos y huellas que ya están en el proyecto; no crea componentes.",
+          {"schematic": _schematic, "target": _target,
+           "mcu_ref": {"type": "string", "description": "Referencia del ESP32, p. ej. U1"}},
+          ["schematic"])
+    def _(args):
+        return firmware.check_upload(Path(args["schematic"]), args.get("target"),
+                                     args.get("mcu_ref")).to_dict()
+
+    @tool("firmware_run",
+          "Sube el firmware del proyecto a la placa simulada y la ejecuta. Con 'schematic' "
+          "primero revisa que la subida esté bien cableada (si no, falla como en la placa "
+          "real) y luego entrega las señales de los GPIO al simulador del circuito. backend: "
+          "auto, qemu_gpio (código máquina con pines; ESP32 y ESP32-C3), qemu (código "
+          "máquina sin pines) o host (simulador propio, todas las variantes).",
+          {"project": {"type": "string", "description": "Carpeta del proyecto o sketch"},
+           "target": _target,
+           "backend": {"type": "string", "enum": ["auto", "qemu_gpio", "qemu", "host"]},
+           "schematic": _schematic,
+           "mcu_ref": {"type": "string", "description": "Referencia del ESP32, p. ej. U1"},
+           "timeout_ms": {"type": "integer", "description": "Tiempo de simulación en ms"},
+           "expect_text": {"type": "string", "description": "Termina bien al ver este texto"},
+           "inputs": {"type": "array", "description":
+                      "Entradas desde el circuito: [t_us, 'D' o 'A', gpio, nivel o valor de 12 bits]",
+                      "items": {"type": "array"}}},
+          ["project", "target"])
+    def _(args):
+        stimulus = [(float(t), str(k), int(g), int(v)) for t, k, g, v in args.get("inputs") or []]
+        result = firmware.simulate(Path(args["project"]), args["target"],
+                                   args.get("backend", "auto"),
+                                   Path(args["schematic"]) if args.get("schematic") else None,
+                                   args.get("mcu_ref"), timeout_ms=int(args.get("timeout_ms", 10_000)),
+                                   expect_text=args.get("expect_text"), stimulus=stimulus)
+        return result.to_dict()
+
+    _wifi_fix = {"type": "object", "description":
+                 "Corrige lo que no se leyó del código: ssid, password, static_ip, gateway, "
+                 "netmask, ports (lista), channel",
+                 "properties": {"ssid": {"type": "string"}, "password": {"type": "string"},
+                                "static_ip": {"type": "string"}, "gateway": {"type": "string"},
+                                "netmask": {"type": "string"}, "channel": {"type": "integer"},
+                                "ports": {"type": "array", "items": {"type": "integer"}}}}
+    _share = {"type": "string", "enum": ["auto", "local", "lan"], "description":
+              "auto: en la IP del código si la PC la tiene como alias, si no en localhost; "
+              "local: solo localhost; lan: también desde otros equipos de la red de la PC"}
+
+    @tool("firmware_network_plan",
+          "Lee del código la red Wi-Fi que espera el firmware (SSID, si tiene contraseña, "
+          "IP fija, puertos del servidor) y dice en qué dirección de la PC se abrirá su "
+          "página. Si la PC no tiene la IP del ESP32, trae los comandos para añadirla como "
+          "alias; esos los corre la persona como administrador, nunca tú. No enciende nada.",
+          {"project": {"type": "string", "description": "Carpeta del proyecto"},
+           "target": _target, "share": _share, "wifi": _wifi_fix},
+          ["project", "target"])
+    def _(args):
+        return firmware.network_plan(Path(args["project"]), args["target"],
+                                     args.get("share", "auto"), args.get("wifi"))
+
+    @tool("firmware_live_start",
+          "Compila, sube y deja encendida la placa simulada en tiempo real (QEMU con GPIO: "
+          "ESP32 y ESP32-C3). Si el firmware se conecta al Wi-Fi, un router simulado con el "
+          "SSID y la contraseña del código (WPA2 real) le da red, y su servidor web se abre "
+          "desde el navegador de la PC: los botones mueven los pines de verdad. Devuelve el "
+          "id, las URL y el estado. Con 'router' simulas tu red de casa: si su nombre o "
+          "clave no coinciden con el código, el ESP32 no conecta, como en la vida real.",
+          {"project": {"type": "string", "description": "Carpeta del proyecto"},
+           "target": _target, "schematic": _schematic,
+           "mcu_ref": {"type": "string", "description": "Referencia del ESP32, p. ej. U1"},
+           "share": _share, "wifi": _wifi_fix,
+           "router": {"type": "object", "description": "ssid, password y channel del router",
+                      "properties": {"ssid": {"type": "string"},
+                                     "password": {"type": "string"},
+                                     "channel": {"type": "integer"}}},
+           "wait_s": {"type": "number", "description": "Espera hasta que la página conteste "
+                      "(60 por defecto)"}},
+          ["project", "target"])
+    def _(args):
+        session = firmware.start_live(
+            Path(args["project"]), args["target"],
+            Path(args["schematic"]) if args.get("schematic") else None, args.get("mcu_ref"),
+            args.get("share", "auto"), args.get("wifi"), args.get("router"),
+            wait_s=float(args.get("wait_s", 60)))
+        return session.status()
+
+    @tool("firmware_live_status",
+          "Estado de una placa encendida: consola serie reciente, nivel de cada pin, Wi-Fi, "
+          "IP que tomó y URL. Sin id, lista todas.",
+          {"id": {"type": "string"}})
+    def _(args):
+        return firmware.live_status(args.get("id"))
+
+    @tool("firmware_live_stop",
+          "Apaga una placa encendida (o todas, sin id) y libera sus puertos.",
+          {"id": {"type": "string"}})
+    def _(args):
+        return {"stopped": firmware.stop_live(args.get("id"))}
     if live is not None:
         from .live.tools import register_live_tools
         register_live_tools(tool, live)
