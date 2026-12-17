@@ -33,6 +33,7 @@
   <input id="key" type="password" placeholder="Clave de API (no se guarda)" size="22" aria-label="Clave de API">
   <button id="connect" type="button">Conectar</button>
   <button id="reset" type="button" class="quiet">Nueva conversación</button>
+  <a id="simLink" class="quiet" target="_blank" rel="noopener" style="color:inherit">Abrir simulador</a>
 </header>
 <main id="log" aria-live="polite"></main>
 <form id="form">
@@ -44,6 +45,7 @@ const token = new URLSearchParams(location.search).get("t") || "";
 const $ = (id) => document.getElementById(id);
 const headers = { "Content-Type": "application/json", "X-Session-Token": token };
 let catalog = [];
+$("simLink").href = "/sim?t=" + encodeURIComponent(token);
 
 function add(cls, text) {
   const div = document.createElement("div");

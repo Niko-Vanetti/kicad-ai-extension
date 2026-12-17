@@ -69,6 +69,26 @@ tests/             pruebas sin red ni KiCad
 `providers/` no importa nada de KiCad, así que se puede copiar dentro de
 TraceAgent cuando llegue la integración.
 
+## Simulador del circuito
+
+El botón **Abrir simulador** de la ventana del chat abre la ventana del
+simulador. El chat usa las mismas herramientas (`sim_*` y `esd_*`), así que lo
+que pide la IA se ve en esa ventana. Corre con ngspice: la biblioteca que trae
+KiCad 10 o, si no la encuentra, el programa `ngspice` (ruta propia en
+`KICAD_AI_NGSPICE`).
+
+- Modos de vista, uno a la vez: voltaje, corriente (positiva y negativa, con
+  sentido convencional o de electrones), lógica, osciloscopio, multímetro,
+  tiempos y ESD.
+- Longitud por net (a mano o medida en la PCB): cada ramal se simula como una
+  línea de transmisión con el retardo del stackup.
+- Descargas electrostáticas: busca dónde poner el TVS en la pista entre el pad
+  que se toca y el integrado.
+- No crea componentes ni bibliotecas: usa el esquemático tal como está y los
+  campos de simulación de KiCad 10 (`Sim.*`).
+
+Detalle en `kicad_ai/sim/README.md`.
+
 ## Pruebas
 
 ```

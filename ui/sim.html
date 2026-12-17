@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KiCad AI · Simulador</title>
+<style>
+  :root { color-scheme: light dark;
+    --bg:#f4f4f1; --panel:#ffffff; --ink:#1d1d1b; --muted:#6b6b66; --line:#dcdcd6; --accent:#2f6f4f;
+    --soft:#e9efe9; --pos:#c0392b; --neg:#2463a6; --x:#b7791f; --screen:#0f1712; --grid:#22352a; --trace1:#7ee2a8; --trace2:#f2c14e; --trace3:#7fb4ff; --trace4:#ff8fa3; }
+  @media (prefers-color-scheme: dark) { :root {
+    --bg:#191a18; --panel:#222320; --ink:#ececea; --muted:#a3a39c; --line:#383935; --accent:#7cc49d; --soft:#2a332c; --pos:#ff7a6b; --neg:#6fa8ff; --x:#e0a94a; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--ink); height:100vh; display:grid; grid-template-rows:auto auto 1fr auto; }
+  header { display:flex; gap:10px; align-items:center; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0 auto 0 0; font-weight:600; }
+  select, input, button { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
+  button { cursor:pointer; }
+  button.main { background:var(--accent); color:var(--panel); border-color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  #status { color:var(--muted); font-size:13px; min-width:12ch; }
+  #status.err { color:var(--pos); }
+  nav { display:flex; gap:4px; padding:8px 16px; background:var(--panel); border-bottom:1px solid var(--line); overflow-x:auto; }
+  nav button { border:none; background:transparent; padding:6px 12px; border-radius:999px; color:var(--muted); white-space:nowrap; }
+  nav button[aria-pressed="true"] { background:var(--soft); color:var(--ink); font-weight:600; }
+  main { display:grid; grid-template-columns:1fr 320px; gap:12px; padding:12px 16px; min-height:0; }
+  @media (max-width: 860px) { main { grid-template-columns:1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; min-height:0; overflow:auto; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 10px; font-weight:600; }
+  .hint { color:var(--muted); font-size:13px; margin:0 0 10px; }
+  .rows { display:flex; flex-direction:column; gap:6px; }
+  .row { display:grid; grid-template-columns:minmax(80px,140px) 1fr 90px; gap:10px; align-items:center; }
+  .bar { height:10px; border-radius:5px; background:var(--soft); position:relative; overflow:hidden; }
+  .bar > span { position:absolute; inset:0 auto 0 0; border-radius:5px; }
+  .num { font-variant-numeric:tabular-nums; text-align:right; }
+  .chip { display:inline-block; min-width:2.2em; text-align:center; border-radius:6px; padding:1px 6px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .l0 { background:var(--soft); color:var(--neg); } .l1 { background:var(--soft); color:var(--pos); } .lX { background:var(--soft); color:var(--x); }
+  .arrow { color:var(--muted); }
+  canvas { width:100%; height:340px; display:block; border-radius:8px; background:var(--screen); }
+  .meter { font:600 44px/1.1 ui-monospace, monospace; text-align:center; padding:22px 10px; border-radius:10px; background:var(--screen); color:var(--trace1); letter-spacing:.02em; }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { padding:5px 4px; border-bottom:1px solid var(--line); text-align:left; }
+  td input { width:6em; }
+  .ok { color:var(--accent); font-weight:600; } .bad { color:var(--pos); font-weight:600; }
+  .channels label { margin-right:10px; white-space:nowrap; }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:13px; margin-top:8px; }
+  .legend i { display:inline-block; width:12px; height:3px; vertical-align:middle; margin-right:5px; border-radius:2px; }
+  footer { display:flex; gap:10px; align-items:center; padding:8px 16px; background:var(--panel); border-top:1px solid var(--line); }
+  footer input[type=range] { flex:1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Simulador</h1>
+  <select id="demo" aria-label="Demostración">
+    <option value="desfase_reloj">Demo: desfase entre reloj y dato</option>
+    <option value="led_pwm">Demo: LED con PWM</option>
+  </select>
+  <button id="load" type="button">Cargar demo</button>
+  <button id="run" type="button" class="main">Simular</button>
+  <span id="status" role="status"></span>
+</header>
+<nav id="modes" aria-label="Modo de vista"></nav>
+<main>
+  <section id="view" aria-live="polite"></section>
+  <section>
+    <h2>Longitud y retardo por net</h2>
+    <p class="hint">Cambia la longitud de una pista y vuelve a simular para ver cómo el retardo mueve la señal.</p>
+    <table><thead><tr><th>Net</th><th>Hacia</th><th>mm</th><th>Retardo</th></tr></thead><tbody id="lines"></tbody></table>
+    <div class="controls">
+      <input id="newNet" placeholder="Net" size="7" aria-label="Net">
+      <input id="newDriver" placeholder="Desde" size="4" aria-label="Componente que maneja la señal">
+      <input id="newMm" type="number" step="0.1" placeholder="mm" style="width:6em" aria-label="Longitud en mm">
+      <button id="addLine" type="button">Añadir</button>
+    </div>
+    <h2>Circuito</h2>
+    <div id="summary" class="hint"></div>
+  </section>
+</main>
+<footer>
+  <label for="at">Instante</label>
+  <input id="at" type="range" min="0" max="1000" value="1000">
+  <span id="atLabel" class="num"></span>
+</footer>
+<script>
+const token = new URLSearchParams(location.search).get("t") || "";
+const headers = { "Content-Type": "application/json", "X-Session-Token": token };
+const $ = (id) => document.getElementById(id);
+const MODES = [["voltaje","Voltaje"],["corriente","Corriente"],["logica","Lógica"],["osciloscopio","Osciloscopio"],["multimetro","Multímetro"],["tiempos","Tiempos"],["esd","ESD"]];
+const TRACES = ["--trace1","--trace2","--trace3","--trace4"];
+let state = null, mode = "voltaje", flow = "convencional", scopeChannels = [], meter = { probe:"", meter:"dc" }, timing = { clock:"", data:"" }, esd = {};
+
+function el(tag, attrs = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v; else if (k.startsWith("on")) node.addEventListener(k.slice(2), v); else node.setAttribute(k, v);
+  }
+  for (const kid of kids) if (kid != null) node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return node;
+}
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+function si(v, unit) {
+  if (v == null || !isFinite(v)) return "—";
+  if (v === 0) return "0 " + unit;
+  const p = [[1e9,"G"],[1e6,"M"],[1e3,"k"],[1,""],[1e-3,"m"],[1e-6,"µ"],[1e-9,"n"],[1e-12,"p"],[1e-15,"f"]];
+  for (const [f, s] of p) if (Math.abs(v) >= f) return (v / f).toPrecision(4).replace(/\.?0+$/, "") + " " + s + unit;
+  return v.toExponential(2) + " " + unit;
+}
+function setStatus(text, err) { $("status").textContent = text; $("status").className = err ? "err" : ""; }
+
+async function api(path, body) {
+  const res = await fetch(path, { method: body ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+const tool = (name, args = {}) => api("/api/sim/tool", { name, args }).then(d => d.result);
+
+function at() {
+  if (!state || state.t_end == null) return null;
+  const f = Number($("at").value) / 1000;
+  return state.t_start + f * (state.t_end - state.t_start);
+}
+
+async function refreshState() {
+  state = await api("/api/sim/state");
+  $("summary").textContent = state.title ? `${state.title}. ${state.parts.length} componentes, ${state.nets.length} nets. Análisis: ${state.analysis}` : "Carga una demo o pídele al chat que cargue tu esquemático.";
+  const tb = $("lines"); tb.replaceChildren();
+  for (const line of state.net_lines) {
+    const targets = Object.keys(line.branches).length ? Object.entries(line.branches) : [["todos", line.length_mm]];
+    for (const [ref, mm] of targets) {
+      const input = el("input", { type:"number", step:"0.1", value: mm ?? "", "aria-label": `Longitud de ${line.net} hacia ${ref}` });
+      input.addEventListener("change", async () => {
+        const args = { net: line.net, driver: line.driver };
+        if (ref === "todos") args.length_mm = Number(input.value); else args.branches = { [ref]: Number(input.value) };
+        await guard(async () => { await tool("sim_set_net_length", args); await simulate(); });
+      });
+      tb.append(el("tr", {}, el("td", {}, line.net), el("td", {}, ref), el("td", {}, input), el("td", { class:"num" }, si((mm || 0) * line.delay_ps_per_mm * 1e-12, "s"))));
+    }
+  }
+  $("atLabel").textContent = state.t_end != null ? si(at(), "s") : "";
+}
+
+async function guard(fn) { try { setStatus("Trabajando…"); await fn(); setStatus("Listo"); } catch (e) { setStatus(e.message, true); } }
+async function simulate() { await tool("sim_run"); await refreshState(); await render(); }
+
+function nav() {
+  const n = $("modes"); n.replaceChildren();
+  for (const [key, label] of MODES) n.append(el("button", { type:"button", "aria-pressed": String(key === mode), onclick: () => { mode = key; nav(); guard(render); } }, label));
+  $("at").disabled = !["voltaje","corriente","logica"].includes(mode);
+}
+
+async function view(options = {}) { return api("/api/sim/view", { mode, options }); }
+
+async function render() {
+  const box = $("view"); box.replaceChildren();
+  if (mode !== "esd" && mode !== "tiempos" && (!state || !state.vectors.length)) { box.append(el("p", { class:"hint" }, "Todavía no hay simulación. Carga una demo y pulsa Simular.")); return; }
+  await ({ voltaje: renderVoltage, corriente: renderCurrent, logica: renderLogic, osciloscopio: renderScope, multimetro: renderMeter, tiempos: renderTiming, esd: renderEsd })[mode](box);
+}
+
+async function renderVoltage(box) {
+  const v = await view({ at: at() });
+  box.append(el("h2", {}, `Voltaje de cada net · ${si(v.at, "s")}`));
+  const rows = el("div", { class:"rows" });
+  for (const n of v.nets) {
+    const hue = 220 - 220 * n.scale;
+    const fill = el("span"); fill.style.width = `${Math.max(2, n.scale * 100)}%`; fill.style.background = `hsl(${hue} 70% 50%)`;
+    rows.append(el("div", { class:"row" }, el("strong", {}, n.net), el("div", { class:"bar" }, fill), el("span", { class:"num" }, n.display)));
+  }
+  box.append(rows);
+}
+
+async function renderCurrent(box) {
+  const v = await view({ at: at(), flow });
+  const toggle = el("select", { "aria-label":"Sentido de la corriente", onchange: (e) => { flow = e.target.value; guard(render); } },
+    el("option", { value:"convencional" }, "Corriente convencional (de + a −)"), el("option", { value:"electrones" }, "Flujo de electrones (de − a +)"));
+  toggle.value = flow;
+  box.append(el("h2", {}, `Corriente por componente · ${si(v.at, "s")}`), el("div", { class:"controls" }, toggle));
+  const rows = el("div", { class:"rows" });
+  for (const p of v.parts) {
+    const fill = el("span"); fill.style.width = `${Math.max(2, p.scale * 100)}%`; fill.style.background = p.sign === "+" ? css("--pos") : css("--neg");
+    rows.append(el("div", { class:"row" }, el("span", {}, el("strong", {}, p.ref), " ", el("span", { class:"arrow" }, `${p.from} → ${p.to}`)), el("div", { class:"bar" }, fill), el("span", { class:"num" }, p.display)));
+  }
+  box.append(rows, el("div", { class:"legend" }, el("span", {}, el("i", { style:`background:${css("--pos")}` }), "positiva"), el("span", {}, el("i", { style:`background:${css("--neg")}` }), "negativa")));
+}
+
+async function renderLogic(box) {
+  const v = await view({ at: at() });
+  box.append(el("h2", {}, `Niveles lógicos · ${si(v.at, "s")}`), el("p", { class:"hint" }, `0 por debajo de ${si(v.vil, "V")}, 1 por encima de ${si(v.vih, "V")}, X entre los dos.`));
+  const canvas = el("canvas"); box.append(canvas);
+  const rows = el("div", { class:"rows" });
+  for (const n of v.nets) rows.append(el("div", { class:"row" }, el("strong", {}, n.net), el("span"), el("span", { class:`chip l${n.level}` }, n.level)));
+  box.append(rows);
+  drawLogic(canvas, v.nets, v.at);
+}
+
+function prepCanvas(canvas) {
+  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  canvas.width = r.width * dpr; canvas.height = r.height * dpr;
+  const ctx = canvas.getContext("2d"); ctx.scale(dpr, dpr);
+  return [ctx, r.width, r.height];
+}
+function grid(ctx, w, h, cols, rows) {
+  ctx.strokeStyle = css("--grid"); ctx.lineWidth = 1;
+  for (let i = 0; i <= cols; i++) { const x = Math.round(i * w / cols) + .5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+  for (let j = 0; j <= rows; j++) { const y = Math.round(j * h / rows) + .5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+}
+
+function drawLogic(canvas, nets, cursor) {
+  const [ctx, w, h] = prepCanvas(canvas);
+  const t0 = state.t_start, t1 = state.t_end, lane = h / Math.max(1, nets.length), x = (t) => (t - t0) / (t1 - t0) * (w - 70) + 60;
+  grid(ctx, w, h, 10, nets.length);
+  ctx.font = "12px system-ui"; ctx.lineWidth = 2;
+  nets.forEach((n, i) => {
+    const top = i * lane + lane * .25, bot = i * lane + lane * .75;
+    ctx.fillStyle = css("--trace1"); ctx.fillText(n.net, 6, i * lane + lane / 2 + 4);
+    let lvl = "0", tx = t0;
+    const seg = (a, b, level) => { ctx.strokeStyle = level === "X" ? css("--x") : css("--trace1"); ctx.beginPath(); const y = level === "1" ? top : level === "0" ? bot : (top + bot) / 2; ctx.moveTo(x(a), y); ctx.lineTo(x(b), y); ctx.stroke(); };
+    for (const c of n.changes) { seg(tx, c.t, lvl); lvl = c.level; tx = c.t; }
+    seg(tx, t1, lvl);
+  });
+  if (cursor != null) { ctx.strokeStyle = css("--trace2"); ctx.setLineDash([4,4]); ctx.beginPath(); ctx.moveTo(x(cursor), 0); ctx.lineTo(x(cursor), h); ctx.stroke(); ctx.setLineDash([]); }
+}
+
+async function renderScope(box) {
+  const voltages = state.vectors.filter(n => n.startsWith("v(")), currents = state.vectors.filter(n => n.startsWith("i("));
+  if (!scopeChannels.length) scopeChannels = voltages.slice(0, 2);
+  const picks = el("div", { class:"channels" });
+  for (const name of [...voltages, ...currents]) {
+    const box2 = el("input", { type:"checkbox" }); box2.checked = scopeChannels.includes(name);
+    box2.addEventListener("change", () => { scopeChannels = box2.checked ? [...scopeChannels, name].slice(-4) : scopeChannels.filter(c => c !== name); guard(render); });
+    picks.append(el("label", {}, box2, " ", name));
+  }
+  box.append(el("h2", {}, "Osciloscopio"), el("p", { class:"hint" }, "Elige hasta 4 canales. Cada uno usa su propia escala vertical."), picks);
+  if (!scopeChannels.length) return;
+  const v = await view({ channels: scopeChannels });
+  const canvas = el("canvas"); box.append(canvas);
+  const [ctx, w, h] = prepCanvas(canvas);
+  grid(ctx, w, h, 10, 8);
+  v.channels.forEach((ch, i) => {
+    const ys = ch.y.filter(isFinite), lo = Math.min(...ys), hi = Math.max(...ys), pad = (hi - lo) * .1 || 1;
+    ctx.strokeStyle = css(TRACES[i]); ctx.lineWidth = 1.6; ctx.beginPath();
+    ch.t.forEach((t, k) => { const px = (t - v.start) / (v.end - v.start) * w, py = h - (ch.y[k] - lo + pad) / (hi - lo + 2 * pad) * h; k ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.stroke();
+  });
+  const unit = (c) => c.unit || "V";
+  const table = el("table", {}, el("thead", {}, el("tr", {}, ...["Canal","Máx","Mín","Pico a pico","Media","Frecuencia","Ciclo útil"].map(x => el("th", {}, x)))));
+  const tb = el("tbody");
+  v.channels.forEach((c, i) => { const m = c.measure; tb.append(el("tr", {}, el("td", {}, el("i", { style:`display:inline-block;width:10px;height:3px;margin-right:6px;background:${css(TRACES[i])}` }), c.probe), el("td", { class:"num" }, si(m.vmax, unit(c))), el("td", { class:"num" }, si(m.vmin, unit(c))), el("td", { class:"num" }, si(m.vpp, unit(c))), el("td", { class:"num" }, si(m.mean, unit(c))), el("td", { class:"num" }, si(m.freq, "Hz")), el("td", { class:"num" }, m.duty != null ? (m.duty * 100).toFixed(1) + " %" : "—"))); });
+  table.append(tb);
+  box.append(el("div", { class:"legend" }, `${si(v.time_per_div, "s")} por división`), table);
+  for (const d of v.delays) box.append(el("p", {}, `Retraso de ${d.to} respecto a ${d.from}: `, el("strong", {}, d.display)));
+}
+
+async function renderMeter(box) {
+  const options = state.vectors.filter(n => n !== "time");
+  for (const p of state.parts) if (state.vectors.includes(`i(${p.toLowerCase()})`)) options.push(`p(${p.toLowerCase()})`);
+  if (!meter.probe) meter.probe = options[0] || "";
+  const probeSel = el("select", { "aria-label":"Punto de medida", onchange: (e) => { meter.probe = e.target.value; guard(render); } }, ...options.map(o => el("option", { value:o }, o)));
+  probeSel.value = meter.probe;
+  const modeSel = el("select", { "aria-label":"Tipo de lectura", onchange: (e) => { meter.meter = e.target.value; guard(render); } },
+    ...[["dc","Continua (media)"],["rms","RMS"],["ac_rms","RMS de alterna"],["max","Máximo"],["min","Mínimo"],["pp","Pico a pico"]].map(([k, l]) => el("option", { value:k }, l)));
+  modeSel.value = meter.meter;
+  box.append(el("h2", {}, "Multímetro"), el("div", { class:"controls" }, probeSel, modeSel));
+  const v = await view({ probe: meter.probe, meter: meter.meter });
+  box.append(el("div", { class:"meter" }, v.display), el("p", { class:"hint" }, "v(net) voltaje, v(a,b) diferencia, i(ref) corriente, p(ref) potencia."));
+}
+
+async function renderTiming(box) {
+  const nets = state ? state.nets : [];
+  const pick = (key, label) => { const s = el("select", { "aria-label": label, onchange: (e) => { timing[key] = e.target.value; guard(render); } }, el("option", { value:"" }, label), ...nets.map(n => el("option", { value:n }, n))); s.value = timing[key]; return s; };
+  box.append(el("h2", {}, "Tiempos"), el("p", { class:"hint" }, "Retraso de cada pista y, con reloj y dato elegidos, si el dato llega a tiempo al flanco del reloj."), el("div", { class:"controls" }, pick("clock", "Reloj en el receptor"), pick("data", "Dato en el receptor")));
+  const v = await view(timing.clock && timing.data ? { clock: timing.clock, data: timing.data } : {});
+  const t = el("table", {}, el("thead", {}, el("tr", {}, ...["Net","Desde","Hacia","Longitud","Retardo","Origen"].map(x => el("th", {}, x)))));
+  const tb = el("tbody"); for (const r of v.lines) tb.append(el("tr", {}, el("td", {}, r.net), el("td", {}, r.from), el("td", {}, r.to), el("td", { class:"num" }, `${r.length_mm} mm`), el("td", { class:"num" }, r.display), el("td", {}, r.source === "pcb" ? "PCB" : "a mano")));
+  t.append(tb); box.append(t);
+  if (v.check) {
+    box.append(el("p", {}, v.check.violations ? el("span", { class:"bad" }, `${v.check.violations} flancos con el dato fuera de tiempo`) : el("span", { class:"ok" }, "El dato llega a tiempo en todos los flancos")));
+    for (const d of v.scope || []) box.append(el("p", {}, `Desfase medido entre ${d.from} y ${d.to}: `, el("strong", {}, d.display)));
+  }
+}
+
+async function renderEsd(box) {
+  const fields = [["entry_ref","Pad expuesto","J1"],["entry_net","Net del pad","BOTON"],["victim_ref","Integrado","U1"],["trace_mm","Pista hasta el pin (mm, vacío = PCB)",""],["kv","Descarga (kV)","8"]];
+  const form = el("div", { class:"controls" });
+  for (const [k, label, ph] of fields) { const i = el("input", { placeholder: label, "aria-label": label, value: esd[k] ?? ph, size: 10 }); i.addEventListener("change", () => esd[k] = i.value); esd[k] = i.value; form.append(i); }
+  const go = el("button", { type:"button", class:"main", onclick: () => guard(async () => {
+    const args = { entry_ref: esd.entry_ref, entry_net: esd.entry_net, victim_ref: esd.victim_ref, kv: Number(esd.kv || 8) };
+    if (esd.trace_mm) args.trace_mm = Number(esd.trace_mm);
+    await tool("esd_check", args); await refreshState(); await render(); }) }, "Simular descarga");
+  form.append(go);
+  box.append(el("h2", {}, "Descarga electrostática y diodos TVS"), el("p", { class:"hint" }, "Ensayo IEC 61000-4-2 por contacto en el pad que se toca. Barre la posición del TVS a lo largo de la pista hasta el integrado. Cada simulación tarda unos segundos."), form);
+  const v = await view();
+  for (const p of v.paths) {
+    const rec = p.recommendation;
+    box.append(el("h2", {}, `${p.entry} → ${p.victim} · ${p.kv} kV`));
+    box.append(el("p", {}, rec.protected ? el("span", { class:"ok" }, "Protegido") : el("span", { class:"bad" }, "No basta"), ` · TVS a ${rec.position_mm_from_entry} mm del pad`, rec.series_resistor_ohm ? `, con ${rec.series_resistor_ohm} Ω en serie` : "", `. Pico en el pin: ${si(rec.pin_peak_a, "A")} (límite ${si(p.victim_limit_a, "A")}; sin TVS ${si(p.without_tvs.pin_peak_a, "A")}).`));
+    const canvas = el("canvas"); canvas.style.height = "180px"; box.append(canvas);
+    const [ctx, w, h] = prepCanvas(canvas); grid(ctx, w, h, p.sweep.length - 1, 4);
+    const peak = Math.max(p.victim_limit_a, ...p.sweep.map(s => s.pin_peak_a)) * 1.1, bw = w / p.sweep.length * .6;
+    p.sweep.forEach((s, k) => { const x = (k + .2) * w / p.sweep.length, hh = s.pin_peak_a / peak * h; ctx.fillStyle = s.ok ? css("--trace1") : css("--trace4"); ctx.fillRect(x, h - hh, bw, hh); });
+    const ly = h - p.victim_limit_a / peak * h; ctx.strokeStyle = css("--trace2"); ctx.setLineDash([5,4]); ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(w, ly); ctx.stroke(); ctx.setLineDash([]);
+    box.append(el("div", { class:"legend" }, "Cada barra es el pico de corriente en el pin con el TVS en ese punto de la pista, del pad (izquierda) al integrado (derecha). La línea es el límite del pin."), el("p", { class:"hint" }, rec.layout));
+  }
+}
+
+$("load").addEventListener("click", () => guard(async () => { await tool("sim_demo", { name: $("demo").value }); scopeChannels = []; meter.probe = ""; timing = { clock:"", data:"" }; await refreshState(); await render(); }));
+$("run").addEventListener("click", () => guard(simulate));
+$("at").addEventListener("input", () => { $("atLabel").textContent = state && state.t_end != null ? si(at(), "s") : ""; });
+$("at").addEventListener("change", () => guard(render));
+$("addLine").addEventListener("click", () => guard(async () => { await tool("sim_set_net_length", { net: $("newNet").value.trim(), driver: $("newDriver").value.trim(), length_mm: Number($("newMm").value) }); await refreshState(); }));
+window.addEventListener("resize", () => { if (["osciloscopio","logica","esd"].includes(mode)) guard(render); });
+nav(); guard(async () => { await refreshState(); await render(); });
+</script>
+</body>
+</html>

@@ -57,3 +57,8 @@ class ChatController:
     def reset(self) -> None:
         if self._session is not None:
             self._session.reset()
+
+    def execute_tool(self, name: str, args: dict):
+        """Llama a una herramienta sin pasar por el modelo (la usa la ventana
+        del simulador)."""
+        return self._execute(name, args)
