@@ -30,6 +30,10 @@ def build_tools(bridge: KiCadBridge) -> tuple[list[ToolSpec], Callable[[str, dic
             return fn
         return register
 
+    # Simulador de circuito (kicad_ai/sim): instrumentos, longitudes por net y ESD.
+    from .sim.tools import register_sim_tools
+    register_sim_tools(tool, bridge)
+
     @tool("kicad_board_summary",
           "Resumen de la PCB abierta en KiCad: capas de cobre, huellas, redes, "
           "pistas, vías, zonas y longitud total de pistas.")
@@ -86,10 +90,6 @@ def build_tools(bridge: KiCadBridge) -> tuple[list[ToolSpec], Callable[[str, dic
           ["width_mm", "height_mm"])
     def _(args):
         return calculators.microstrip_impedance(**args)
-
-    # Simulador de circuito (kicad_ai/sim): instrumentos, longitudes por net y ESD.
-    from .sim.tools import register_sim_tools
-    register_sim_tools(tool, bridge)
 
     def execute(name: str, args: dict) -> Any:
         handler = handlers.get(name)
