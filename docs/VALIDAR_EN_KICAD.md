@@ -84,7 +84,7 @@ Usa una placa de prueba que puedas romper.
 - [ ] **2.10 Plan.** Pide algo grande y aprueba el plan propuesto.
   Esperado: lo que está en el plan se aplica; lo que queda fuera pregunta.
 
-## 3. Simulador (PRs #2, #6 y #7)
+## 3. Simulador (PRs #2, #6, #7 y #12)
 
 - [ ] **3.1 ngspice de KiCad.** Sin definir `KICAD_AI_NGSPICE`, abre
   **Abrir simulador** (`/sim`) y corre `sim_demo`.
@@ -104,7 +104,9 @@ Usa una placa de prueba que puedas romper.
 - [ ] **3.6 Simulación sobre la placa.** `board_load` y `board_simulate` con una
   PCB real.
   Esperado: lee cobre por capas, parásitas y retardos; los avisos importantes
-  salen en rojo con su recomendación (condensador, bobina o TVS).
+  salen en rojo con su recomendación (condensador, bobina o TVS). Después abre
+  el modo placa en `/sim` y pon el osciloscopio sobre un pad y sobre una vía de
+  otra capa: la frecuencia y el retardo coinciden con la longitud que da KiCad.
 - [ ] **3.7 Medir entre capas.** `board_probe_points` y `board_between_layers`
   entre dos puntos de capas distintas (pasando por vías).
   Esperado: valores coherentes con la geometría real.
@@ -124,6 +126,22 @@ Usa una placa de prueba que puedas romper.
   simulador**.
   Esperado: cada tramo muestra impedancia y retardo en los dos extremos de la
   tolerancia de JLCPCB.
+- [ ] **3.13 Placa sin rutear.** `board_load` y `board_review` sobre una PCB
+  con huellas pero sin ninguna pista.
+  Esperado: ningún aviso de desacoplo, y `board_state` dice que la placa aún no
+  tiene pistas.
+- [ ] **3.14 Salida de potencia.** `board_review` (o `esd_check`) en una placa
+  con un driver de motor o una salida PNP en un borne del borde.
+  Esperado: TVS sin resistencia en serie, con tensión de trabajo igual a la
+  alimentación del driver. La tierra de chasis (Earth o PE) no recibe TVS.
+- [ ] **3.15 USB-C numerado como U.** `board_programming_paths` en una placa con
+  ESP32-S3 cuyo USB-C tenga referencia U.
+  Esperado: el método usb sale con `to_connector` verdadero y llega a esa U.
+- [ ] **3.16 STM32.** `board_programming_paths` en una placa con STM32 (por
+  ejemplo un G4 o un H7 con conector SWD).
+  Esperado: método swd con SWDIO, SWCLK y NRST hasta el conector; uart y usb
+  solo si PA9/PA10 o PA11/PA12 llegan a un conector, y piden BOOT0. Anota si el
+  símbolo de KiCad 10 da las funciones de pin como PA13, PB8-BOOT0 o PG10-NRST.
 
 ## 4. Componentes desde datasheets (PR #3)
 
@@ -210,20 +228,20 @@ Usa un proyecto de prueba con una hoja raíz y una PCB con contorno.
 - [ ] **8.2 Esquema abierto.** Repite 8.1 con el esquema abierto en KiCad.
   Esperado: se niega y pide cerrarlo; no cambia nada.
 - [ ] **8.3 Pasar a la PCB.** F8 en el editor de PCB.
-  Esperado: entran el conector JST, el zócalo y los agujeros, con las huellas
+  Esperado: entran el conector JST, el zócalo 2x4 y los agujeros, con las huellas
   de las bibliotecas de KiCad 10.
 - [ ] **8.4 Colocar arriba.** `module_place_on_pcb` en (100, 80) con giro 30°.
   Esperado: las piezas quedan agrupadas, el contorno sale en serigrafía y Fab,
-  y la verificación da 0,000 mm. Mide con la regla de KiCad dos agujeros:
-  30,5 mm entre centros en el ejemplo.
+  y la verificación da 0,000 mm. Mide con la regla de KiCad dos agujeros
+  vecinos: 30,5 mm entre centros en el ejemplo.
 - [ ] **8.5 Colocar abajo.** La misma llamada con `side` = `bottom`.
   Esperado: las piezas pasan a la cara de abajo, espejadas, y los agujeros
   siguen en el mismo sitio que en la vista de abajo del módulo.
 - [ ] **8.6 Visor 3D.** Ver > Visor 3D.
-  Esperado: se ve la caja del módulo encima (o debajo) de la placa, a la
-  altura del zócalo.
+  Esperado: se ve la caja del módulo encima (o debajo) de la placa, a
+  8,5 mm, la altura del zócalo del ejemplo.
 - [ ] **8.7 Agujeros.** Propiedades de un agujero M3.
-  Esperado: 3,30 mm, como dijo la herramienta.
+  Esperado: 3,30 mm, como dijo la herramienta (tolerancias de JLCPCB).
 - [ ] **8.8 Simulación.** Simula la hoja raíz con el módulo y una batería de
   16 V en VBAT.
   Esperado: el simulador encuentra `kicad-ai-modulos.lib`; unos 30 mA de
