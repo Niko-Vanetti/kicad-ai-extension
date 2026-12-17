@@ -1,0 +1,19 @@
+name: Pedir una pieza
+description: Una pieza que te gustaría tener en la base
+labels: ["pieza-pedida"]
+body:
+  - type: input
+    id: pieza
+    attributes:
+      label: Número de parte y fabricante
+    validations:
+      required: true
+  - type: input
+    id: datasheet
+    attributes:
+      label: Dirección del datasheet
+  - type: input
+    id: simbolo
+    attributes:
+      label: Símbolo de KiCad que usas para ella
+      placeholder: "Transistor_FET:IRLZ44N"

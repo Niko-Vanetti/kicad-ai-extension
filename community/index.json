@@ -1,0 +1,23 @@
+{
+ "schema": 1,
+ "parts": [
+  {
+   "id": "nmos/fabricante-ejemplo/ej-n1",
+   "family": "nmos",
+   "mpn": "EJ-N1",
+   "manufacturer": "Fabricante Ejemplo",
+   "aliases": [],
+   "package": "TO-220",
+   "version": "1.0.0",
+   "status": "auto",
+   "polarity": "n",
+   "key_specs": {
+    "vds_max": 55.0,
+    "rds_on": 0.022,
+    "vgs_th": 1.5,
+    "ciss": 1.7e-09
+   },
+   "validated": true
+  }
+ ]
+}
