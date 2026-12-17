@@ -13,6 +13,61 @@ de vista que se cambian uno a uno, como en Circuit Wizard.
 - La biblioteca hace falta para el enlace en vivo con el firmware (fuentes
   `external` que ngspice pide en cada paso). El programa basta para todo lo
   demás.
+- `KICAD_AI_NGSPICE` es la ruta de la biblioteca y `KICAD_AI_NGSPICE_BIN` la
+  del programa. Son variables separadas porque las piezas simuladas
+  (`kicad_ai/components`) usan el programa y el simulador usa la biblioteca.
+
+### Por qué ngspice y no otro motor
+
+Se evaluaron tres caminos: el ngspice de KiCad tal cual, UltraSPICE (una
+variante de ngspice 47 de Eddy, en MultiEDA) y un motor propio.
+
+- Se queda el ngspice de KiCad 10: ya viene instalado, es libre (BSD
+  modificada) y KiCad lo usa en su propio simulador.
+- UltraSPICE funciona como reemplazo: con `KICAD_AI_NGSPICE` apuntando a su
+  biblioteca pasan todas las pruebas, y `bench.certified_error_bound()` lee la
+  cota de error que imprime. En Linux, con las mismas opciones de compilación,
+  no fue más rápido que ngspice 47 (en un transitorio de 500 diodos tardó el
+  doble, con las mismas iteraciones). Su repositorio no tiene licencia, así
+  que no se copia código de ahí.
+- Un motor SPICE propio no compensa: lo que hace falta encima de ngspice
+  (instrumentos, firmware en vivo, pistas reales, ESD) ya está en este paquete.
+
+Para usar UltraSPICE u otra compilación de ngspice, apunta
+`KICAD_AI_NGSPICE` a su biblioteca y `SPICE_SCRIPTS` a la carpeta de su
+`spinit`, para que encuentre sus modelos de código (XSPICE).
+
+## Banco de simulación (`<proyecto>.sim.json`)
+
+`bench.py` guarda lo que hace falta para repetir una simulación, al lado del
+proyecto. El circuito no se copia: se lee siempre del esquemático, así que el
+archivo no se desincroniza.
+
+```json
+{
+  "format": "kicad-ai-sim",
+  "version": 1,
+  "title": "Reloj con desfase",
+  "schematic": "mi_placa.kicad_sch",
+  "analysis": {"type": "tran", "step": "1n", "stop": "2u"},
+  "engine": {"prefer": "lib", "vdd": 3.3},
+  "nets": {"CLK_B": {"driver": "U2", "length_mm": 16, "er": 4.3}},
+  "sources": [{"name": "V9", "net": "EN", "wave": "PULSE(0 3.3 1u 1n 1n 1 2)"}],
+  "probes": ["CLK_A", "CLK_B"],
+  "fab": {"er": 4.3, "copper_um": 35},
+  "spice": [".options reltol=1e-4"]
+}
+```
+
+- El circuito sale de `schematic`, de `netlist` (un `.cir` exportado) o de
+  `parts` (para pruebas sin proyecto).
+- `analysis` acepta `op`, `tran`, `ac`, `dc` o una línea SPICE tal cual.
+- Se desempaca a un netlist de ngspice normal:
+  `python -m kicad_ai.sim.bench mi_placa.sim.json -o mi_placa.cir`.
+  Ese `.cir` es el formato de intercambio; el `.sim.json` es el del proyecto,
+  porque el `.cir` no guarda el esquemático de origen, las longitudes por net
+  ni el firmware conectado.
+- Las claves desconocidas se conservan al guardar.
 
 ## De dónde sale el circuito
 

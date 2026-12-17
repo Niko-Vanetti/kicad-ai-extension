@@ -38,6 +38,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None
     register_sim_tools(tool, bridge)
     # Componentes simulados desde datasheets (kicad_ai/components)
     register_component_tools(tool)
+    # Reglas de diseño propias de la persona, leídas de su computadora (kicad_ai/user_rules)
+    from .user_rules import register_rule_tools
+    register_rule_tools(tool)
 
     @tool("kicad_board_summary",
           "Resumen de la PCB abierta en KiCad: capas de cobre, huellas, redes, "

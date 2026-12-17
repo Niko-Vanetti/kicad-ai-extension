@@ -9,6 +9,7 @@
 - esd: descargas electrostáticas y dónde poner el diodo TVS.
 - firmware_link: pines del microcontrolador emulado.
 - session: estado compartido por el chat y la ventana.
+- bench: banco de simulación <proyecto>.sim.json, que se desempaca a ngspice.
 """
 
 from .engine import SimResult, SimulationError, simulate

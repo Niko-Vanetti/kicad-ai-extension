@@ -316,8 +316,9 @@ def _parse_ascii_raw(text: str) -> SimResult:
     return SimResult(analysis=plotname, vectors=_canonical(dict(zip(names, data))))
 
 
-def run_cli(deck: str, program: str = "ngspice") -> SimResult:
-    exe = shutil.which(program)
+def run_cli(deck: str, program: str | None = None) -> SimResult:
+    """ngspice -b. El programa sale de KICAD_AI_NGSPICE_BIN o del PATH."""
+    exe = shutil.which(program or os.environ.get("KICAD_AI_NGSPICE_BIN") or "ngspice")
     if not exe:
         raise SimulationError("No encontré ngspice.")
     with tempfile.TemporaryDirectory() as tmp:
