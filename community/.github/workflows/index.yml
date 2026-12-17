@@ -1,0 +1,31 @@
+# Regenera index.json cuando entra una pieza nueva en main.
+name: Índice
+on:
+  push:
+    branches: [main]
+    paths: ["parts/**"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  indice:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/checkout@v4
+        with:
+          repository: Niko-Vanetti/kicad-ai-extension
+          path: extension
+      - run: PYTHONPATH=extension python tools/build_index.py
+      - name: Guardar el índice si cambió
+        run: |
+          if ! git diff --quiet index.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add index.json
+            git commit -m "Actualiza index.json"
+            git push
+          fi

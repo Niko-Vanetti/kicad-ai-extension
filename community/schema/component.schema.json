@@ -1,0 +1,228 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "component.schema.json",
+ "title": "Componente simulado de la base comunitaria KiCad AI",
+ "description": "Modelo de simulación de una pieza que ya existe en las bibliotecas de KiCad. No define símbolos ni footprints nuevos. Las reglas que JSON Schema no puede expresar (cada valor con su página del datasheet, id = familia/fabricante/mpn, simulación en ngspice) las comprueba tools/validate.py.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "id",
+  "family",
+  "mpn",
+  "manufacturer",
+  "values",
+  "model",
+  "kicad",
+  "sources",
+  "validation",
+  "version",
+  "status",
+  "license",
+  "schema",
+  "origin",
+  "datasheet"
+ ],
+ "properties": {
+  "id": {
+   "type": "string",
+   "pattern": "^[a-z]+/[a-z0-9-]+/[a-z0-9-]+$"
+  },
+  "family": {
+   "enum": [
+    "diode",
+    "nmos",
+    "pmos",
+    "npn",
+    "pnp",
+    "opamp",
+    "ldo"
+   ]
+  },
+  "mpn": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 80
+  },
+  "manufacturer": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 80
+  },
+  "values": {
+   "type": "object",
+   "description": "Valores leídos del datasheet, con los nombres de familias/README.md",
+   "additionalProperties": {
+    "type": [
+     "number",
+     "string",
+     "array"
+    ]
+   }
+  },
+  "model": {
+   "type": "object",
+   "required": [
+    "name",
+    "kind",
+    "spice_type",
+    "params"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "type": "string",
+     "pattern": "^KAI_[A-Z0-9_]{1,56}$"
+    },
+    "kind": {
+     "enum": [
+      "model",
+      "subckt"
+     ]
+    },
+    "spice_type": {
+     "type": "string"
+    },
+    "params": {
+     "type": "object",
+     "additionalProperties": {
+      "type": [
+       "number",
+       "boolean"
+      ]
+     },
+     "propertyNames": {
+      "pattern": "^[a-z][a-z0-9_]*$"
+     }
+    },
+    "estimates": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "kicad": {
+   "type": "object",
+   "required": [
+    "sim_device",
+    "pin_map"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "sim_device": {
+     "type": "string"
+    },
+    "sim_type": {
+     "type": "string"
+    },
+    "pin_map": {
+     "type": "object",
+     "description": "número de pin del símbolo de KiCad -> pin del modelo",
+     "additionalProperties": {
+      "type": "string"
+     },
+     "minProperties": 1
+    },
+    "symbols": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "pattern": "^[^:]+:[^:]+$"
+     },
+     "description": "Símbolos existentes, Biblioteca:Nombre"
+    },
+    "footprints": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "pattern": "^[^:]+:[^:]+$"
+     }
+    }
+   }
+  },
+  "sources": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "string"
+   }
+  },
+  "datasheet": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string",
+     "pattern": "^https://"
+    },
+    "sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    }
+   },
+   "required": [
+    "url"
+   ]
+  },
+  "package": {
+   "type": "string"
+  },
+  "aliases": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "derived_from": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "required": [
+    "id",
+    "version",
+    "changed"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "version": {
+     "type": "string"
+    },
+    "changed": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "validation": {
+   "type": "object",
+   "required": [
+    "passed"
+   ]
+  },
+  "version": {
+   "type": "string",
+   "pattern": "^\\d+\\.\\d+\\.\\d+$"
+  },
+  "status": {
+   "enum": [
+    "auto",
+    "revisado",
+    "medido"
+   ]
+  },
+  "license": {
+   "const": "CC-BY-SA-4.0"
+  },
+  "schema": {
+   "const": 1
+  },
+  "origin": {
+   "const": "fabricante",
+   "description": "Solo piezas de fabricante; las propias no se comparten"
+  }
+ }
+}
