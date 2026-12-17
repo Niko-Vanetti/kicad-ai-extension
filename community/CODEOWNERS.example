@@ -1,0 +1,14 @@
+# Va en .github/CODEOWNERS del repositorio de la base. Añadir revisores por
+# familia a medida que la comunidad crezca.
+# Cada familia tiene sus revisores; el modelo general y las herramientas, los
+# mantenedores.
+*                         @Niko-Vanetti
+/parts/diode/             @Niko-Vanetti
+/parts/nmos/              @Niko-Vanetti
+/parts/pmos/              @Niko-Vanetti
+/parts/npn/               @Niko-Vanetti
+/parts/pnp/               @Niko-Vanetti
+/parts/opamp/             @Niko-Vanetti
+/parts/ldo/               @Niko-Vanetti
+/schema/                  @Niko-Vanetti
+/tools/                   @Niko-Vanetti

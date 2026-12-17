@@ -17,7 +17,27 @@ Esta es la base (fase 1 del plan):
   pista IPC-2221, impedancia de microcinta).
 - Búsqueda de datasheets en internet con la búsqueda web de Claude.
 
-Todavía no escribe el esquemático ni mueve componentes.
+- Copiloto en vivo: la IA marca en la placa real dónde falta un condensador,
+  una bobina o un TVS y por qué; tú apruebas y ella lo coloca en un paso que se
+  deshace con Ctrl+Z (ver `docs/copiloto.md`).
+
+Todavía no escribe el esquemático: la API de KiCad 10 no lo permite.
+
+## Componentes simulados desde datasheets
+
+Pasa a la IA el datasheet de una pieza y crea su modelo de simulación: lee
+los valores, ajusta el modelo general de su familia (diodo, MOSFET, BJT,
+opamp, LDO) y comprueba en ngspice que cuadre con el datasheet. El modelo se
+engancha al símbolo que ya tienes en KiCad con los campos `Sim.*`; no se
+crean bibliotecas nuevas.
+
+Los modelos de piezas de fabricante se comparten por defecto con la base
+comunitaria [kicad-ai-components](https://github.com/Niko-Vanetti/kicad-ai-components),
+para que el siguiente que use esa pieza no repita el trabajo. La primera vez,
+la ventana **Componentes** te explica qué se envía (solo el modelo) y qué no
+(tu proyecto, el PDF, tus claves), y puedes pedir que te pregunte cada vez.
+Las piezas propias, como un semiconductor que inventes, nunca salen de tu
+equipo. Detalles en `docs/componentes.md`.
 
 ## Instalación (KiCad 10.0.9 o posterior)
 
@@ -61,8 +81,14 @@ antes de publicar.
 plugin.json        manifiesto del plugin IPC (botón en el editor de PCB)
 main.py            arranca el servidor local y abre el chat
 kicad_ai/          servidor, agente, herramientas y conexión con KiCad
+kicad_ai/live/     copiloto en vivo: la IA marca y edita la PCB abierta contigo
 providers/         capa de proveedores de IA, separable (no depende de KiCad)
+kicad_ai/components/  componentes simulados: familias, ajuste, base comunitaria
 ui/index.html      ventana del chat
+ui/live.html       ventana del copiloto en vivo (docs/copiloto.md)
+ui/componentes.html  ventana Componentes (biblioteca y permiso para subir)
+community/         plantilla del repositorio de la base comunitaria
+docs/              diseño, licencias y pasos para publicar
 tests/             pruebas sin red ni KiCad
 ```
 
@@ -108,7 +134,19 @@ Detalle en `kicad_ai/sim/README.md`.
 python -m unittest discover tests
 ```
 
-No llaman a ninguna API ni necesitan KiCad abierto.
+No llaman a ninguna API ni necesitan KiCad abierto. Las de simulación usan
+ngspice si está instalado y se saltan si no. Para ver el copiloto en vivo
+sin KiCad: `python main.py --demo-copiloto`.
+
+Para contribuir, lee `CONTRIBUTING.md`.
+
+## Licencia
+
+El código es software libre con licencia GPL-3.0-or-later (`LICENSE`):
+puedes usarlo, estudiarlo, modificarlo y redistribuirlo, y toda versión
+modificada que distribuyas tiene que seguir abierta con la misma licencia.
+Los modelos de la base comunitaria usan CC-BY-SA-4.0. Más detalle en
+`docs/licencias.md`.
 
 ## Seguridad del servidor local
 

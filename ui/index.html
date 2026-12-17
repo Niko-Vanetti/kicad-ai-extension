@@ -11,6 +11,7 @@
   body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); display:flex; flex-direction:column; height:100vh; }
   header { padding:10px 14px; border-bottom:1px solid var(--line); background:var(--panel); display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   header strong { margin-right:auto; }
+  header a { color:var(--accent); }
   select, input, button, textarea { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
   button { cursor:pointer; background:var(--accent); color:var(--panel); border-color:var(--accent); }
   button.quiet { background:transparent; color:var(--ink); border-color:var(--line); }
@@ -34,6 +35,8 @@
   <button id="connect" type="button">Conectar</button>
   <button id="reset" type="button" class="quiet">Nueva conversación</button>
   <a id="simLink" class="quiet" target="_blank" rel="noopener" style="color:inherit">Abrir simulador</a>
+  <a id="live" target="kicad-ai-live" title="Recomendaciones marcadas en la placa, aprobar y deshacer">Copiloto en vivo</a>
+  <a id="components" class="quiet" target="_blank" rel="noopener">Componentes</a>
 </header>
 <main id="log" aria-live="polite"></main>
 <form id="form">
@@ -42,10 +45,12 @@
 </form>
 <script>
 const token = new URLSearchParams(location.search).get("t") || "";
+document.getElementById("components").href = "/componentes?t=" + encodeURIComponent(token);
 const $ = (id) => document.getElementById(id);
 const headers = { "Content-Type": "application/json", "X-Session-Token": token };
 let catalog = [];
 $("simLink").href = "/sim?t=" + encodeURIComponent(token);
+$("live").href = "/live?t=" + encodeURIComponent(token);
 
 function add(cls, text) {
   const div = document.createElement("div");

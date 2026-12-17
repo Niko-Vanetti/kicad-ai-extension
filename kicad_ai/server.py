@@ -16,6 +16,8 @@ from providers.registry import list_models
 
 from .agent import ChatController
 from .sim import http as sim_http
+from .live import http as live_http
+from .components import http_routes as components_http
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -52,7 +54,7 @@ def make_handler(controller: ChatController, token: str):
             path = urlparse(self.path).path
             if path == "/health":
                 return self._json(200, {"ok": True})
-            pages = {"/": "index.html", "/sim": "sim.html"}
+            pages = {"/": "index.html", "/sim": "sim.html", "/live": "live.html"}
             if path in pages:
                 query = parse_qs(urlparse(self.path).query)
                 if query.get("t", [""])[0] != token:
@@ -67,6 +69,8 @@ def make_handler(controller: ChatController, token: str):
                 self.end_headers()
                 self.wfile.write(html)
                 return
+            if path == "/componentes":
+                return components_http.serve_page(self, token, UI_DIR)
             if not self._authorized():
                 return self._json(403, {"error": "Token no válido"})
             if path == "/api/providers":
@@ -74,6 +78,10 @@ def make_handler(controller: ChatController, token: str):
                                         "active": controller.provider_id})
             if path.startswith("/api/sim/"):
                 return self._json(*sim_http.handle_get(path))
+            if path.startswith("/api/live/"):
+                return self._json(*live_http.handle_get(path, controller.live_session()))
+            if path.startswith("/api/components/"):
+                return components_http.handle_get(self, path)
             return self._json(404, {"error": "No existe"})
 
         def do_POST(self):
@@ -85,6 +93,8 @@ def make_handler(controller: ChatController, token: str):
             except (ValueError, json.JSONDecodeError) as exc:
                 return self._json(400, {"error": str(exc)})
 
+            if path.startswith("/api/live/"):
+                return self._json(*live_http.handle_post(path, body, controller.live_session()))
             try:
                 if path == "/api/session":
                     controller.configure(body.get("provider", ""), body.get("model"),
@@ -100,6 +110,8 @@ def make_handler(controller: ChatController, token: str):
                     return self._json(*sim_http.handle_post(path, body, controller.execute_tool))
                 if path == "/api/chat":
                     return self._stream_chat(str(body.get("text", "")).strip())
+                if path.startswith("/api/components/"):
+                    return components_http.handle_post(self, path, body)
             except ProviderError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(404, {"error": "No existe"})
