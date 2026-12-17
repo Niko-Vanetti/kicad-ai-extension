@@ -29,6 +29,7 @@ rm -rf "$DESTINO/ai_dock"
 cp -R "$AQUI/ai_dock" "$DESTINO/ai_dock"
 
 # El motor de IA en Python va dentro de ai_dock/motor (ver motor.txt).
+rm -rf "$DESTINO/ai_dock/motor"
 mkdir -p "$DESTINO/ai_dock/motor"
 grep -v '^#' "$AQUI/motor.txt" | while read -r parte; do
     [ -n "$parte" ] || continue

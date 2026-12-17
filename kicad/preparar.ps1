@@ -34,6 +34,7 @@ Copy-Item -Recurse (Join-Path $PSScriptRoot "ai_dock") $panelesDestino
 
 # El motor de IA en Python va dentro de ai_dock/motor (ver motor.txt).
 $motorDestino = Join-Path $panelesDestino "motor"
+if (Test-Path $motorDestino) { Remove-Item -Recurse -Force $motorDestino }
 New-Item -ItemType Directory -Force $motorDestino | Out-Null
 Get-Content (Join-Path $PSScriptRoot "motor.txt") | Where-Object { $_ -and -not $_.StartsWith("#") } | ForEach-Object {
     Copy-Item -Recurse (Join-Path $PSScriptRoot "..\$_") $motorDestino
