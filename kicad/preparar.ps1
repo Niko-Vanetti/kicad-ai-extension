@@ -11,16 +11,20 @@ param(
 $ErrorActionPreference = "Stop"
 $Repo = if ($env:KICAD_REPO) { $env:KICAD_REPO } else { "https://gitlab.com/kicad/code/kicad.git" }
 
-function Git { & git @args; if ($LASTEXITCODE -ne 0) { throw "git $args falló" } }
+# PowerShell no distingue mayúsculas: una función llamada "Git" se llamaría a sí
+# misma al ejecutar "git". Por eso se llama Invoke-Git y usa git.exe.
+# core.autocrlf=false deja el código de KiCad con saltos de línea LF, como los
+# parches; con CRLF, git apply no encontraría el contexto.
+function Invoke-Git { & git.exe -c core.autocrlf=false @args; if ($LASTEXITCODE -ne 0) { throw "git $args falló" } }
 
 if (Test-Path (Join-Path $Destino ".git")) {
     Write-Host "Usando el código ya descargado en $Destino"
-    Git -C $Destino fetch --depth 1 origin "refs/tags/${Etiqueta}:refs/tags/${Etiqueta}"
-    Git -C $Destino checkout --force $Etiqueta
-    Git -C $Destino clean -fdq
+    Invoke-Git -C $Destino fetch --depth 1 origin "refs/tags/${Etiqueta}:refs/tags/${Etiqueta}"
+    Invoke-Git -C $Destino checkout --force $Etiqueta
+    Invoke-Git -C $Destino clean -fdq
 } else {
     Write-Host "Descargando KiCad $Etiqueta en $Destino"
-    Git clone --depth 1 --branch $Etiqueta $Repo $Destino
+    Invoke-Git clone --config core.autocrlf=false --depth 1 --branch $Etiqueta $Repo $Destino
 }
 
 $panelesDestino = Join-Path $Destino "ai_dock"
@@ -29,7 +33,7 @@ Copy-Item -Recurse (Join-Path $PSScriptRoot "ai_dock") $panelesDestino
 
 Get-ChildItem (Join-Path $PSScriptRoot "patches\*.patch") | Sort-Object Name | ForEach-Object {
     Write-Host "Aplicando $($_.Name)"
-    Git -C $Destino apply --whitespace=nowarn $_.FullName
+    Invoke-Git -C $Destino apply --whitespace=nowarn $_.FullName
 }
 
 Write-Host "Listo: $Destino tiene KiCad $Etiqueta con los paneles de KiCad AI."
