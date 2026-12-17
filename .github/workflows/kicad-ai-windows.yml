@@ -9,6 +9,8 @@ on:
   push:
     branches: [main]
     paths: ["kicad/**", ".github/workflows/kicad-ai-windows.yml"]
+  pull_request:
+    paths: ["kicad/**", ".github/workflows/kicad-ai-windows.yml"]
   workflow_dispatch:
 permissions:
   contents: read
