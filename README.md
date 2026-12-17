@@ -78,8 +78,21 @@ KiCad 10 o, si no la encuentra, el programa `ngspice` (ruta propia en
 `KICAD_AI_NGSPICE`).
 
 - Modos de vista, uno a la vez: voltaje, corriente (positiva y negativa, con
-  sentido convencional o de electrones), lógica, osciloscopio, multímetro,
-  tiempos y ESD.
+  sentido convencional o de electrones), lógica, osciloscopio, multímetro
+  (también frecuencia, periodo y ciclo útil), tiempos, ESD y placa.
+- Placa real (`board_*`): lee la PCB abierta en KiCad o un `.kicad_pcb` y
+  simula sobre su cobre: cada trozo de pista con su R, L y C, cada vía entre
+  capa y capa, cada relleno por capa. El osciloscopio y el multímetro miden
+  en pads, pistas y vías de cualquier capa, y entre capas
+  (`v([via@x,y:F.Cu],[via@x,y:B.Cu])`).
+- Revisión de la placa: desacoplo, corriente por pista (IPC-2152), ESD y
+  TVS, carcasas, ferritas y pares. Devuelve recomendaciones como datos
+  (posición, net, pieza, valor y motivo), las pinta en rojo o amarillo en la
+  ventana y puede dibujarlas en Cmts.User. Nunca coloca componentes.
+- Caminos de programación de cada ESP32 (USB, UART con arranque y EN, JTAG)
+  hasta los conectores de la placa, para la parte del firmware.
+- Stackup y tolerancias del fabricante (`board_fab_rules`): impedancia y
+  retardo en el peor caso que garantiza la fábrica.
 - Longitud por net (a mano o medida en la PCB): cada ramal se simula como una
   línea de transmisión con el retardo del stackup.
 - Descargas electrostáticas: busca dónde poner el TVS en la pista entre el pad

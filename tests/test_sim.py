@@ -188,6 +188,26 @@ class Simulation(unittest.TestCase):
         peaks = [s["pin_peak_a"] for s in result["sweep"]]
         self.assertEqual(peaks, sorted(peaks))   # más lejos del conector, peor
 
+    def test_capacitor_at_the_pin_is_counted(self):
+        # Botón con pista larga y el filtro RC habitual (100 nF junto al pin)
+        bare = analyze_path(EsdPath("SW1", "BTN", "U1", 100.0), 8.0, Tvs(), segments=2)
+        filt = analyze_path(EsdPath("SW1", "BTN", "U1", 100.0, pin_cap_nf=100), 8.0,
+                            Tvs(), segments=2)
+        self.assertLess(filt["without_tvs"]["pin_peak_a"],
+                        bare["without_tvs"]["pin_peak_a"] / 2)
+        self.assertEqual(filt["already_on_board"]["pin_cap_nf"], 100)
+        self.assertTrue(filt["recommendation"]["protected"])
+        self.assertIsNone(filt["recommendation"]["series_resistor_ohm"])
+
+    def test_tvs_goes_before_the_series_resistor(self):
+        # USB: conector, 33 Ω a 18 mm, pin a 24 mm. El TVS antes de la
+        # resistencia deja pasar menos corriente al pin que después de ella.
+        path = EsdPath("J1", "USB_DN", "U1", 24.0, series_ohm=33, series_at_mm=18.0,
+                       max_series_ohm=0)
+        sweep = {s["position_mm"]: s["pin_peak_a"]
+                 for s in analyze_path(path, 8.0, Tvs(vrwm_v=5, vbr_v=6), segments=8)["sweep"]}
+        self.assertLess(sweep[0.0], sweep[21.0] / 2)
+
     def test_window_routes(self):
         urls: list[str] = []
         thread = threading.Thread(target=server.serve, daemon=True,

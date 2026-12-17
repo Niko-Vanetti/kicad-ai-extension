@@ -133,7 +133,7 @@ def fmt_si(value: float, unit: str) -> str:
 # ---------------------------------------------------------------------------
 # Multímetro
 
-MULTIMETER_MODES = ("dc", "rms", "ac_rms", "min", "max", "pp")
+MULTIMETER_MODES = ("dc", "rms", "ac_rms", "min", "max", "pp", "freq", "period", "duty")
 
 
 def multimeter(result: SimResult, spec: str, mode: str = "dc",
@@ -163,6 +163,16 @@ def multimeter(result: SimResult, spec: str, mode: str = "dc",
             value = max(yw)
         elif mode == "pp":
             value = max(yw) - min(yw)
+        elif mode in ("freq", "period", "duty"):
+            # frecuencímetro: cruces por la mitad de la excursión
+            meas = _measure_channel(tw, yw)
+            value = meas.get(mode)
+            if value is None:
+                raise ValueError("La señal no cambia lo suficiente para medir "
+                                 f"{'su frecuencia' if mode == 'freq' else mode} en esa ventana")
+            unit = {"freq": "Hz", "period": "s", "duty": "%"}[mode]
+            if mode == "duty":
+                value *= 100
         else:
             raise ValueError(f"Modo de multímetro desconocido: {mode}")
     return {"probe": spec, "mode": mode, "value": value, "unit": unit,

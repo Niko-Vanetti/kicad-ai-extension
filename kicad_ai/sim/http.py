@@ -14,7 +14,7 @@ from .engine import SimulationError
 from .tools import SESSION
 
 # Solo estas herramientas se pueden llamar desde la ventana.
-_ALLOWED_PREFIXES = ("sim_", "esd_")
+_ALLOWED_PREFIXES = ("sim_", "esd_", "board_")
 
 
 def clean(value):
@@ -31,6 +31,13 @@ def clean(value):
 def handle_get(path: str) -> tuple[int, Any]:
     if path == "/api/sim/state":
         return 200, clean(SESSION.summary())
+    if path == "/api/sim/board":
+        if SESSION.board is None:
+            return 404, {"error": "No hay placa cargada"}
+        try:
+            return 200, clean(SESSION.board_view())
+        except (ValueError, KeyError) as exc:
+            return 400, {"error": str(exc)}
     return 404, {"error": "No existe"}
 
 

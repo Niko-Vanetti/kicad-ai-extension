@@ -79,3 +79,58 @@ su modelo IBIS.
 conector, para que el gestor de firmware compruebe que la vía de programación
 (USB, UART con pines de arranque o JTAG) está cableada antes de aceptar una
 subida.
+
+## La placa real
+
+`board.py` lee la placa (archivo `.kicad_pcb` o la placa abierta en KiCad por
+IPC) y arma un grafo de cobre por capa: cada pista es un nodo en su capa, cada
+vía es un tubo entre capas con su inductancia según grosor y taladro, y los
+planos de las zonas se unen a los pads y vías de su capa. De ahí salen, por
+segmento, R, L y C parásitas, la impedancia y el retardo.
+
+`pcb.py` mete ese cobre en la simulación: cada net de la placa se vuelve una
+red de R+L por tramo con media C a tierra en cada punta, y los pines del
+esquema caen en sus pads. Por defecto la tierra es ideal; con `ground=True`
+también se simula el cobre de tierra (el rebote sale exagerado porque no se
+modela el acoplamiento mutuo).
+
+### Instrumentos sobre la PCB
+
+El osciloscopio y el multímetro aceptan puntos de la placa entre corchetes:
+
+| Punto | Qué mide |
+| --- | --- |
+| `[U8.2]` | El pad 2 de U8 (en su primera capa) |
+| `[U8.2:B.Cu]` | Ese pad en otra capa |
+| `[via@x,y:In1.Cu]` | La vía en (x, y) mm, en una capa |
+| `[pista@x,y:F.Cu]` | La pista más cercana a (x, y), hasta 2 mm |
+| `[plano@GND:In1.Cu]` | El plano de una net en una capa |
+
+`v([via@10,5:F.Cu])-v([via@10,5:B.Cu])` mide entre capas, `i([pista@...])`
+da la corriente del tramo. El multímetro también cuenta frecuencia, periodo y
+ciclo útil. La ventana tiene el modo **Placa**: pistas coloreadas por capa,
+corriente o voltaje, y clic en un pad, una pista o una vía para poner sondas.
+
+### Recomendaciones
+
+`review()` revisa desacoplo, corriente por ancho (IPC-2152), ESD en lo que se
+toca, ferritas en módulos de radio y diferencias de longitud. Cada
+recomendación es un dato: posición, capa, net, pieza sugerida, valor, nivel
+(rojo o amarillo) y motivo. **El simulador nunca coloca componentes.**
+`kicad_bridge.mark_recommendations()` solo dibuja círculos y textos en
+`Cmts.User`, dentro de un grupo que se puede quitar. El copiloto decide si
+pone la pieza cuando el usuario lo pide.
+
+### Reglas de la fábrica
+
+`apply_fab_rules()` recibe el apilado y las tolerancias de la fábrica (por
+ejemplo JLCPCB: grosor de cobre y dieléctrico, εr, tolerancia de ancho). Los
+parásitos salen con su rango mínimo y máximo según esas tolerancias. No hay
+Monte Carlo ni comparación con mediciones: es el margen que da la fábrica.
+
+### Programación desde la placa
+
+`programming_paths()` busca, en cada ESP32 de la placa, por qué pines y por qué
+cobre llega USB, UART (con BOOT y EN) o JTAG a un conector o botón, pasando
+por resistencias en serie de hasta 1 kΩ. Dice qué falta. El gestor de firmware
+usa eso para aceptar o rechazar una subida desde la PCB terminada.

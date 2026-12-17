@@ -22,6 +22,9 @@ MODES = {
     "multimetro": "Lectura de voltaje, corriente o potencia en continua o RMS.",
     "tiempos": "Retraso de cada net y comprobación de preparación y retención.",
     "esd": "Descarga electrostática en cada entrada y dónde colocar el diodo TVS.",
+    "placa": "La PCB real: voltaje y corriente por pista, avisos en rojo con la pieza "
+             "recomendada, y puntas del osciloscopio y el multímetro en pads, pistas "
+             "y vías de cualquier capa.",
 }
 
 

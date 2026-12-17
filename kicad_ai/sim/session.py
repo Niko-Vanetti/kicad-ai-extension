@@ -4,6 +4,7 @@ herramientas del agente) y la ventana del simulador."""
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass, field
 
@@ -13,6 +14,19 @@ from .firmware_link import McuAttachment, McuPins, RecordedPins, attach, live_ca
 from .instruments import fmt_si, oscilloscope, setup_hold
 from .netprops import NetLine, apply_lines, delay_ps_per_mm
 from .views import MODES, render
+
+
+def _resolve_points(value, pcb):
+    """Cambia los [puntos de la placa] de las opciones de una vista."""
+    if pcb is None:
+        return value
+    if isinstance(value, str):
+        return pcb.spec(value) if "[" in value else value
+    if isinstance(value, list):
+        return [_resolve_points(v, pcb) for v in value]
+    if isinstance(value, dict):
+        return {k: _resolve_points(v, pcb) for k, v in value.items()}
+    return value
 
 
 @dataclass
@@ -26,6 +40,12 @@ class SimSession:
     vdd: float = 3.3
     prefer: str = "auto"
     esd: list[dict] = field(default_factory=list)   # últimos análisis de ESD
+    # placa real: con pcb y on_board, el circuito se simula sobre su cobre
+    board: object | None = None            # board.Board
+    pcb: object | None = None              # pcb.BoardDeck
+    on_board: bool = False
+    recommendations: list[dict] = field(default_factory=list)
+    current_maps: list[dict] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     # ---- propiedades por net ----
@@ -59,6 +79,12 @@ class SimSession:
         if self.mcu:
             attach(circuit, self.mcu[0], self.mcu[1], self.live)
         rename, extra = apply_lines(circuit, list(self.lines.values()))
+        if self.pcb is not None and self.on_board:
+            # las nets con longitud puesta a mano se quedan con su línea
+            prename, pextra = self.pcb.build(circuit, skip=set(self.lines))
+            for ref, mapping in prename.items():
+                rename.setdefault(ref, {}).update(mapping)
+            extra = list(extra) + pextra
         return circuit.to_spice(self.analysis, extra, rename)
 
     def run(self) -> SimResult:
@@ -75,10 +101,69 @@ class SimSession:
             return {"mode": mode, "paths": self.esd}
         if mode == "tiempos":
             return self.timing_view(**opts)
+        if mode == "placa":
+            return self.board_view(**opts)
         if self.result is None:
             raise ValueError("Todavía no hay simulación. Corre una primero.")
         opts.setdefault("vdd", self.vdd)
-        return render(mode, self.result, self.circuit, **opts)
+        opts = _resolve_points(opts, self.pcb if self.on_board else None)
+        out = render(mode, self.result, self.circuit, **opts)
+        if self.pcb is not None and self.on_board:
+            nodes = set()
+            for key in ("channels", "probe"):
+                val = opts.get(key)
+                for spec in (val if isinstance(val, list) else [val] if val else []):
+                    nodes |= set(re.findall(r"[\w/+.\-]+", str(spec)))
+            out["pcb_points"] = {n: self.pcb.describe(n) for n in nodes
+                                 if n in self.pcb.where}
+        return out
+
+    def board_view(self, net: str | None = None, at: float | None = None,
+                   **_ignored) -> dict:
+        """La placa con sus recomendaciones; si ya se simuló sobre el cobre,
+        el voltaje de cada nodo y la corriente de cada trozo de pista en el
+        instante `at` (por defecto, el final)."""
+        if self.board is None:
+            raise ValueError("No hay placa cargada. Usa board_load primero.")
+        out = {"mode": "placa", "geometry": self.board.geometry(),
+               "recommendations": self.recommendations, "current_maps": self.current_maps}
+        if self.pcb is not None and self.on_board and self.result is not None:
+            out["live"] = self.pcb_snapshot(at, net)
+        return out
+
+    def pcb_snapshot(self, at: float | None = None, net: str | None = None) -> dict:
+        """Voltaje en cada punto y corriente por cada trozo de pista simulados."""
+        res = self.result
+        t = res.time
+        idx = len(t) - 1 if (at is None or not t) else min(
+            range(len(t)), key=lambda i: abs(t[i] - at))
+        idx = max(idx, 0)
+
+        def val(name):
+            try:
+                v = res.get(name)
+            except KeyError:
+                return None
+            return v[idx] if v else None
+
+        points = []
+        for name, info in self.pcb.where.items():
+            if net and info["net"] != net or info.get("alias_of"):
+                continue
+            points.append({"node": name, "net": info["net"], "layer": info["layer"],
+                           "xy": info["xy"], "kind": info["kind"], "v": val(f"v({name})")})
+        tracks = []
+        for (gnet, i), ref in self.pcb.edge_refs.items():
+            if net and gnet != net:
+                continue
+            e = self.pcb.graphs[gnet].edges[i]
+            if e["kind"] not in ("track", "via") or not ref.startswith("lp"):
+                continue
+            tracks.append({"net": gnet, "kind": e["kind"], "a": e["pa"], "b": e["pb"],
+                           "layer": e.get("layer") or "/".join(e.get("layers", ())),
+                           "width_mm": e.get("width_mm"), "i": val(f"i({ref})")})
+        return {"t": t[idx] if t else None, "points": points, "tracks": tracks,
+                "assumptions": self.pcb.assumptions}
 
     def timing_view(self, clock: str | None = None, data: str | None = None,
                     setup_s: float = 0.0, hold_s: float = 0.0, **_ignored) -> dict:
@@ -108,7 +193,10 @@ class SimSession:
                 "vectors": self.result.names() if self.result else [],
                 "t_start": self.result.time[0] if self.result and self.result.time else None,
                 "t_end": self.result.time[-1] if self.result and self.result.time else None,
-                "esd": len(self.esd)}
+                "esd": len(self.esd),
+                "board": self.board.source if self.board is not None else None,
+                "on_board": self.on_board,
+                "recommendations": len(self.recommendations)}
 
 
 # ---------------------------------------------------------------------------

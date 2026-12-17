@@ -75,6 +75,11 @@ class EsdPath:
     gnd_via_nh: float = 1.0     # pista corta + vía a tierra del TVS
     victim_clamp_ohm: float = 5.0  # resistencia de los diodos internos del pin (estimación)
     max_series_ohm: float = 220.0  # mayor resistencia en serie que admite la señal
+    series_ohm: float = 0.0     # resistencia que ya está en serie hacia el pin (p. ej. 33 Ω en USB)
+    series_at_mm: float | None = None  # dónde está esa resistencia; None = junto al pin
+    pin_cap_nf: float = 0.0     # condensador que ya está junto al pin (filtro de botón)
+    pin_cap_esl_nh: float = 1.0  # inductancia propia de ese condensador y su vía
+    tvs_ok_from_mm: float = 0.0  # el TVS solo cabe desde aquí (p. ej. después de una resistencia)
     polyline_mm: list[tuple[float, float]] = field(default_factory=list)
 
     @property
@@ -92,13 +97,20 @@ def _deck(path: EsdPath, kv: float, tvs: Tvs | None, tvs_at_segment: int | None,
              # subida de primer orden L/R: t(10-90 %) = 2,2·L/R
              f"LESD tip n0 {IEC_RISE_S * IEC_R_OHM / 2.2 * 1e9:.4g}n",
              "* pista troceada"]
+    at_seg = None
+    if path.series_ohm and path.series_at_mm is not None and path.trace_mm:
+        at_seg = min(segments - 1, int(path.series_at_mm / path.trace_mm * segments))
     for k in range(segments):
-        lines.append(f"LTR{k} n{k} n{k + 1} {max(seg_nh, 1e-3):g}n")
+        if k == at_seg:
+            lines.append(f"LTR{k} n{k} n{k}r {max(seg_nh, 1e-3):g}n")
+            lines.append(f"RBRD{k} n{k}r n{k + 1} {path.series_ohm:g}")
+        else:
+            lines.append(f"LTR{k} n{k} n{k + 1} {max(seg_nh, 1e-3):g}n")
         lines.append(f"CTR{k} n{k + 1} 0 0.1p")
     victim = f"n{segments}"
     lines += [
         "* pin del integrado: diodos de protección internos hacia VDD y GND",
-        f"RSER {victim} pinr {max(series_ohm, 1e-3):g}",
+        f"RSER {victim} pinr {max(series_ohm + (path.series_ohm if at_seg is None else 0), 1e-3):g}",
         "VSENSE pinr pin 0",
         f".model DCLAMP D(IS=1e-14 RS={path.victim_clamp_ohm:g} CJO=2p)",
         "DUP pin vdd DCLAMP",
@@ -108,6 +120,10 @@ def _deck(path: EsdPath, kv: float, tvs: Tvs | None, tvs_at_segment: int | None,
         "RVDD vsrc vdd 1",
         "CDEC vdd 0 100n",
     ]
+    if path.pin_cap_nf > 0:
+        # el condensador está antes del sensor: la corriente medida es la que entra al integrado
+        lines += [f"LCPIN pinr cpin {path.pin_cap_esl_nh:g}n",
+                  f"CCPIN cpin 0 {path.pin_cap_nf:g}n"]
     if tvs is not None and tvs_at_segment is not None:
         node = f"n{tvs_at_segment}"
         lines.append(f"LGND tvsg 0 {path.gnd_via_nh:g}n")
@@ -147,8 +163,10 @@ def analyze_path(path: EsdPath, kv: float = 8.0, tvs: Tvs | None = None,
     base = _peaks(simulate(_deck(path, kv, None, None, segments, stop_s), prefer=prefer))
     sweep = []
     for k in range(segments + 1):
-        peaks = _peaks(simulate(_deck(path, kv, tvs, k, segments, stop_s), prefer=prefer))
         pos = round(path.trace_mm * k / segments, 3)
+        if pos + 1e-9 < path.tvs_ok_from_mm:
+            continue
+        peaks = _peaks(simulate(_deck(path, kv, tvs, k, segments, stop_s), prefer=prefer))
         sweep.append({"position_mm": pos, **peaks,
                       "ok": peaks["pin_peak_a"] <= path.victim_imax_a,
                       "xy_mm": point_along(path.polyline_mm, pos)})
@@ -174,6 +192,8 @@ def analyze_path(path: EsdPath, kv: float = 8.0, tvs: Tvs | None = None,
         "kv": kv,
         "victim_limit_a": round(path.victim_imax_a, 3),
         "without_tvs": {**base, "ok": base["pin_peak_a"] <= path.victim_imax_a},
+        "already_on_board": {"series_ohm": path.series_ohm or None,
+                             "pin_cap_nf": path.pin_cap_nf or None},
         "sweep": sweep,
         "recommendation": {
             "position_mm_from_entry": best["position_mm"],

@@ -157,6 +157,80 @@ class KiCadBridge:
         return {"thickness_mm": _nm_to_mm(thickness), "er": er,
                 "outer_dielectric_mm": _nm_to_mm(first_dielectric_nm or 0)}
 
+    # ---- Placa completa y marcas de recomendaciones -------------------
+
+    MARK_GROUP = "Simulador: recomendaciones"
+
+    def board_text(self) -> str:
+        """La placa abierta, tal como está ahora (también lo no guardado),
+        en el formato de archivo de KiCad. El simulador la lee con
+        sim.board.Board.from_pcb_text: así tiene pistas, arcos, vías, pads
+        con el nombre y el tipo de pin del símbolo, rellenos, stackup y borde
+        sin depender de cada llamada de la API."""
+        return self._board().get_as_string()
+
+    def mark_recommendations(self, recs: list[dict[str, Any]],
+                             layer_name: str = "Cmts.User") -> dict[str, Any]:
+        """Dibuja cada recomendación como un círculo y un texto en una capa de
+        comentarios, dentro de un grupo, en un solo paso que se deshace con
+        Ctrl+Z. No coloca ni mueve componentes: solo dibujo en esa capa."""
+        from kipy.board_types import BoardCircle, BoardText, Group
+        from kipy.common_types import Text
+        from kipy.geometry import Vector2
+        from kipy.proto.board.board_types_pb2 import BoardLayer
+
+        board = self._board()
+        layer = board.get_layer_by_name(layer_name) if layer_name != "Cmts.User" \
+            else BoardLayer.BL_Cmts_User
+        self.clear_marks()
+        items = []
+        for rec in recs:
+            x, y = rec.get("x_mm"), rec.get("y_mm")
+            if x is None or y is None:
+                continue
+            red = rec.get("severity") == "rojo"
+            circle = BoardCircle()
+            circle.layer = layer
+            circle.center = Vector2.from_xy_mm(x, y)
+            circle.radius_point = Vector2.from_xy_mm(x + (2.0 if red else 1.5), y)
+            circle.attributes.stroke.width = 300_000 if red else 200_000
+            items.append(circle)
+            label = BoardText()
+            label.layer = layer
+            text = Text(proto_ref=label._proto.text)
+            text.value = rec.get("message", "")[:120]
+            text.position = Vector2.from_xy_mm(x + 2.5, y)
+            text.attributes.size = Vector2.from_xy_mm(0.8, 0.8)
+            text.attributes.stroke_width = 120_000
+            items.append(label)
+        if not items:
+            return {"marked": 0}
+        commit = board.begin_commit()
+        created = board.create_items(items)
+        group = Group()
+        group._proto.name = self.MARK_GROUP
+        group.items = created
+        board.create_items(group)
+        board.push_commit(commit, "Marcas del simulador")
+        return {"marked": len(items) // 2, "layer": layer_name, "group": self.MARK_GROUP}
+
+    def clear_marks(self) -> dict[str, Any]:
+        """Borra solo el grupo de marcas del simulador y lo que tiene dentro."""
+        board = self._board()
+        groups = [g for g in board.get_groups() if g.name == self.MARK_GROUP]
+        if not groups:
+            return {"removed": 0}
+        commit = board.begin_commit()
+        removed = 0
+        for group in groups:
+            inner = list(group.items)
+            if inner:
+                board.remove_items(inner)
+                removed += len(inner)
+            board.remove_items(group)
+        board.push_commit(commit, "Quitar marcas del simulador")
+        return {"removed": removed}
+
 
 def _track_length_mm(track) -> float:
     # Track.length() y ArcTrack.length() devuelven nm; un arco mide su curva,

@@ -14,6 +14,9 @@ from .esd import EsdPath, Tvs, analyze_path, exposed_nets
 from .netprops import PadPoint, Segment, branch_lengths, delay_ps_per_mm
 from .schematic import Schematic
 from .session import DEMOS, SimSession
+from .board import Board, apply_fab_rules, net_parasitics, programming_paths, review
+from .instruments import MULTIMETER_MODES
+from .pcb import BoardDeck, between_layers
 from .views import MODES
 
 SESSION = SimSession()
@@ -145,10 +148,15 @@ def register_sim_tools(tool: Callable, bridge) -> None:
            "at_s": _num("Instante del transitorio en segundos (el último si falta)"),
            "flow": _str("Sentido de la corriente", ["convencional", "electrones"]),
            "channels": {"type": "array", "items": {"type": "string"},
-                        "description": "Osciloscopio: sondas como v(CLK), i(R1), p(R1)"},
+                        "description": "Osciloscopio: sondas como v(CLK), i(R1), p(R1). "
+                                       "Con la placa: v([U8.2]), v([via@x,y:F.Cu],"
+                                       "[via@x,y:B.Cu]), i([pista@x,y:B.Cu])"},
            "time_per_div": _num("Osciloscopio: segundos por división"),
-           "probe": _str("Multímetro: v(net), v(a,b), i(ref) o p(ref)"),
-           "meter": _str("Multímetro", ["dc", "rms", "ac_rms", "min", "max", "pp"]),
+           "probe": _str("Multímetro: v(net), v(a,b), i(ref) o p(ref); en la placa, "
+                         "puntos entre corchetes como en channels"),
+           "net": _str("Placa: solo esta net"),
+           "meter": _str("Multímetro (freq, period y duty hacen de frecuencímetro)",
+                         list(MULTIMETER_MODES)),
            "clock": _str("Tiempos: net del reloj en el receptor"),
            "data": _str("Tiempos: net del dato en el receptor"),
            "setup_s": _num("Tiempos: preparación mínima en s"),
@@ -184,7 +192,11 @@ def register_sim_tools(tool: Callable, bridge) -> None:
            "victim_hbm_v": _num("Resistencia ESD del pin según su datasheet, HBM en V"),
            "max_series_ohm": _num("Mayor resistencia en serie que admite la señal"),
            "tvs_vbr": _num("Ruptura del TVS en V (5 por defecto)"),
-           "tvs_cj_pf": _num("Capacidad del TVS en pF (0.5 por defecto)")},
+           "tvs_cj_pf": _num("Capacidad del TVS en pF (0.5 por defecto)"),
+           "series_ohm": _num("Resistencia que ya está en serie hacia el pin (p. ej. 33)"),
+           "series_at_mm": _num("Dónde está esa resistencia, en mm desde el pad expuesto"),
+           "pin_cap_nf": _num("Condensador que ya está junto al pin, en nF"),
+           "tvs_ok_from_mm": _num("No probar el TVS antes de esta distancia (falta sitio)")},
           ["entry_ref", "entry_net", "victim_ref"])
     def _(args):
         poly: list = []
@@ -198,7 +210,11 @@ def register_sim_tools(tool: Callable, bridge) -> None:
                        victim_vdd=args.get("victim_vdd", 3.3),
                        victim_hbm_v=args.get("victim_hbm_v", 2000),
                        max_series_ohm=args.get("max_series_ohm", 220),
-                       polyline_mm=poly)
+                       polyline_mm=poly,
+                       series_ohm=args.get("series_ohm", 0.0),
+                       series_at_mm=args.get("series_at_mm"),
+                       pin_cap_nf=args.get("pin_cap_nf", 0.0),
+                       tvs_ok_from_mm=args.get("tvs_ok_from_mm", 0.0))
         vdd = args.get("victim_vdd", 3.3)
         vbr = args.get("tvs_vbr", max(5.0, round(vdd * 1.5, 1)))
         cj = args.get("tvs_cj_pf", 0.5)
@@ -207,3 +223,150 @@ def register_sim_tools(tool: Callable, bridge) -> None:
         result = analyze_path(path, args.get("kv", 8.0), tvs)
         SESSION.esd = [r for r in SESSION.esd if r["entry"] != result["entry"]] + [result]
         return result
+
+    # ---- La placa real --------------------------------------------------
+
+    def _need_board() -> Board:
+        if SESSION.board is None:
+            raise ValueError("No hay placa cargada. Usa board_load primero.")
+        return SESSION.board
+
+    @tool("board_load",
+          "Carga la PCB para simular sobre su cobre: la que está abierta en KiCad (sin "
+          "path, incluye lo no guardado) o un archivo .kicad_pcb. Lee pistas, arcos, "
+          "vías, pads con su pin del símbolo, rellenos, stackup y borde.",
+          {"path": _str("Ruta de un .kicad_pcb; vacío = la placa abierta en KiCad")})
+    def _(args):
+        path = args.get("path")
+        board = Board.from_pcb_file(path) if path else \
+            Board.from_pcb_text(bridge.board_text(), source="KiCad (placa abierta)")
+        SESSION.board = board
+        SESSION.pcb = BoardDeck(board)
+        SESSION.recommendations, SESSION.current_maps = [], []
+        return {"source": board.source, "nets": len(board.nets()), "pads": len(board.pads),
+                "segments": len(board.segs), "vias": len(board.vias),
+                "layers": {k: {"h_mm": round(v.h_mm, 3), "er": v.er, "inner": v.inner,
+                               "plane": v.reference} for k, v in board.layers.items()},
+                "outline_mm": board.outline}
+
+    @tool("board_fab_rules",
+          "Usa el stackup y las tolerancias del fabricante (p. ej. JLCPCB) en lugar de "
+          "los del archivo. Después cada tramo trae su impedancia y retardo en el peor "
+          "caso del margen que garantiza la fábrica.",
+          {"rules": {"type": "object", "description":
+                     "{name, thickness_mm, width_tol_pct, dielectric_tol_pct, er_tol, "
+                     "layers: {F.Cu: {copper_mm, h_mm, er}}}"}}, ["rules"])
+    def _(args):
+        board = apply_fab_rules(_need_board(), args["rules"])
+        SESSION.pcb = BoardDeck(board)
+        return {"fab": board.fab.get("name"), "layers": {
+            k: {"copper_mm": v.copper_mm, "h_mm": v.h_mm, "er": v.er}
+            for k, v in board.layers.items()}}
+
+    @tool("board_parasitics",
+          "Resistencia, inductancia, capacidad, impedancia y retardo de cada tramo de "
+          "un net en la placa real, y los totales.",
+          {"net": _str("Nombre del net")}, ["net"])
+    def _(args):
+        return net_parasitics(_need_board(), args["net"])
+
+    @tool("board_review",
+          "Revisa la placa con simulaciones sobre el cobre real y devuelve "
+          "recomendaciones como datos (posición, capa, net, pieza sugerida, valor y "
+          "motivo): desacoplo, corriente en pistas, ESD y TVS, carcasas, ferritas, "
+          "pares. No coloca nada en la placa.",
+          {"checks": {"type": "array", "items": {"type": "string"},
+                      "description": "desacoplo, corriente, esd, ferrita, longitud (todas si falta)"},
+           "kv": _num("Descarga de ESD por contacto en kV (8 por defecto)"),
+           "hbm_v": _num("Resistencia ESD de los pines, HBM en V (2000 por defecto)"),
+           "loads": {"type": "object", "description":
+                     "Pico de corriente por integrado: {\"U8\": {\"i_a\": 0.35, "
+                     "\"rise_ns\": 5}}"},
+           "supplies": {"type": "object", "description":
+                        "Reparto de corriente: {\"+3.3V\": {\"source\": \"U3.2\", "
+                        "\"volts\": 3.3, \"loads\": {\"U8.2\": 0.4}}}"}})
+    def _(args):
+        kwargs = {k: args[k] for k in ("checks", "kv", "hbm_v", "loads", "supplies")
+                  if k in args}
+        out = review(_need_board(), **kwargs)
+        SESSION.recommendations = out["recommendations"]
+        SESSION.current_maps = out.get("current_maps", [])
+        return out
+
+    @tool("board_recommendations",
+          "Las recomendaciones de la última revisión, para el copiloto o para "
+          "explicarlas. Cada una tiene id, posición, net, pieza, valor y motivo.",
+          {"severity": _str("Filtrar", ["rojo", "amarillo", "info"])})
+    def _(args):
+        recs = SESSION.recommendations
+        if args.get("severity"):
+            recs = [r for r in recs if r["severity"] == args["severity"]]
+        return {"recommendations": recs}
+
+    @tool("board_mark_in_kicad",
+          "Dibuja las recomendaciones en la PCB abierta como círculos y textos en una "
+          "capa de comentarios (Cmts.User), en un grupo que se borra con "
+          "board_clear_marks o Ctrl+Z. No coloca ni mueve componentes.",
+          {"ids": {"type": "array", "items": {"type": "string"},
+                   "description": "Solo estas recomendaciones (todas si falta)"},
+           "layer": _str("Capa de dibujo (Cmts.User por defecto)")})
+    def _(args):
+        recs = SESSION.recommendations
+        if args.get("ids"):
+            wanted = set(args["ids"])
+            recs = [r for r in recs if r["id"] in wanted]
+        return bridge.mark_recommendations(recs, args.get("layer") or "Cmts.User")
+
+    @tool("board_clear_marks", "Borra de la PCB solo las marcas del simulador.")
+    def _(args):
+        return bridge.clear_marks()
+
+    @tool("board_programming_paths",
+          "Por cada ESP32 de la placa, qué pines de programación tiene (USB, UART con "
+          "arranque y EN, JTAG), a qué net van y si llegan a un conector, con la "
+          "longitud de cobre. Datos para la tarea del firmware; no decide si se puede "
+          "subir el código.")
+    def _(args):
+        return {"mcus": programming_paths(_need_board())}
+
+    @tool("board_simulate",
+          "Simula el circuito de la sesión sobre el cobre real de la placa: cada pista "
+          "con su R, L y C, cada vía entre capas, cada relleno por capa. Después el "
+          "osciloscopio y el multímetro aceptan puntos de la placa entre corchetes: "
+          "[U8.2], [U8.2:B.Cu], [via@x,y:In1.Cu], [pista@x,y:F.Cu], [plano@GND:In1.Cu].",
+          {"on": {"type": "boolean", "description": "false vuelve a la red ideal"},
+           "split_mm": _num("Largo de cada trozo de pista simulado (5 por defecto)"),
+           "ground": {"type": "boolean",
+                      "description": "Simular también el cobre de tierra (rebote de tierra)"},
+           "ground_ref": _str("Pad que hace de nodo 0 con ground, p. ej. U3.2"),
+           "nets": {"type": "array", "items": {"type": "string"},
+                    "description": "Solo estas nets como cobre (todas si falta)"}})
+    def _(args):
+        board = _need_board()
+        if args.get("on") is False:
+            SESSION.on_board = False
+            return {"on_board": False}
+        SESSION.pcb = BoardDeck(board, split_mm=args.get("split_mm", 5.0),
+                                ground=bool(args.get("ground")),
+                                ground_ref=args.get("ground_ref"), nets=args.get("nets"))
+        SESSION.on_board = True
+        SESSION.run()
+        return {**SESSION.summary(), "copper_nets": sorted(SESSION.pcb.graphs),
+                "assumptions": SESSION.pcb.assumptions}
+
+    @tool("board_probe_points",
+          "Puntos donde se puede poner una punta en una net de la placa simulada: "
+          "pads, vías por capa, trozos de pista y planos.",
+          {"net": _str("Nombre del net")}, ["net"])
+    def _(args):
+        if SESSION.pcb is None or not SESSION.on_board:
+            raise ValueError("Primero board_simulate")
+        return {"points": SESSION.pcb.points(args["net"])}
+
+    @tool("board_between_layers",
+          "Sondas listas para medir una vía de cara a cara (o de capa a capa).",
+          {"x_mm": _num("X de la vía"), "y_mm": _num("Y de la vía")}, ["x_mm", "y_mm"])
+    def _(args):
+        if SESSION.pcb is None or not SESSION.on_board:
+            raise ValueError("Primero board_simulate")
+        return {"channels": between_layers(SESSION.pcb, args["x_mm"], args["y_mm"])}
