@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import math
 import os
 import shutil
 import subprocess
@@ -37,6 +38,9 @@ class SimResult:
     analysis: str
     vectors: dict[str, list[float]] = field(default_factory=dict)
     log: list[str] = field(default_factory=list)
+    # Solo en análisis de CA: fase en grados de cada vector complejo. En
+    # `vectors` queda su módulo (la frecuencia queda tal cual).
+    phase: dict[str, list[float]] = field(default_factory=dict)
 
     @property
     def time(self) -> list[float]:
@@ -272,10 +276,20 @@ class NgspiceShared:
                 if info and info.contents.vrealdata:
                     n = info.contents.vlength
                     result.vectors[name.lower()] = info.contents.vrealdata[:n]
+                elif info and info.contents.vcompdata:
+                    # CA: pares (real, imaginario); se guardan módulo y fase.
+                    n = info.contents.vlength
+                    raw = ctypes.cast(info.contents.vcompdata,
+                                      ctypes.POINTER(ctypes.c_double))[:2 * n]
+                    pairs = list(zip(raw[0::2], raw[1::2]))
+                    result.vectors[name.lower()] = [math.hypot(a, b) for a, b in pairs]
+                    result.phase[name.lower()] = [math.degrees(math.atan2(b, a))
+                                                  for a, b in pairs]
                 i += 1
             self.external = None
             self.on_step = None
             result.vectors = _canonical(result.vectors)
+            result.phase = _canonical(result.phase)
             if not result.vectors:
                 raise SimulationError("\n".join(self._log[-15:]) or "ngspice no devolvió datos")
             return result
@@ -306,14 +320,22 @@ def _parse_ascii_raw(text: str) -> SimResult:
             break
         i += 1
     data: list[list[float]] = [[] for _ in names]
+    phase: list[list[float]] = [[] for _ in names]
     values = " ".join(lines[i + 1:]).split()
     k = 0
     for _ in range(n_points):
         k += 1  # índice del punto
         for j in range(len(names)):
-            data[j].append(float(values[k].split(",")[0]))
+            parts = values[k].split(",")
+            re_ = float(parts[0])
+            im_ = float(parts[1]) if len(parts) > 1 else 0.0
+            data[j].append(math.hypot(re_, im_) if len(parts) > 1 else re_)
+            phase[j].append(math.degrees(math.atan2(im_, re_)))
             k += 1
-    return SimResult(analysis=plotname, vectors=_canonical(dict(zip(names, data))))
+    result = SimResult(analysis=plotname, vectors=_canonical(dict(zip(names, data))))
+    if plotname.lower().startswith("ac"):
+        result.phase = _canonical(dict(zip(names, phase)))
+    return result
 
 
 def run_cli(deck: str, program: str | None = None) -> SimResult:

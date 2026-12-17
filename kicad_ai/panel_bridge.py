@@ -11,14 +11,19 @@ Peticiones (entrada):
     {"id": 4, "cmd": "send", "text": "Revisa la placa"}
     {"id": 5, "cmd": "reset"}
     {"id": 6, "cmd": "problems", "board_path": "proyecto.kicad_pcb"}
+    {"id": 7, "cmd": "simulate", "schematic": "proyecto.kicad_sch", "analysis": "auto",
+     "probes": ["/salida"], "kicad_cli": "ruta/a/kicad-cli"}
     {"cmd": "quit"}
 
 Respuestas (salida): cada línea lleva el "id" de la petición a la que
 responde. "send" devuelve los eventos del proveedor (text, tool_call,
 tool_result, notice, error) y termina siempre con {"type": "done"}; las demás
-devuelven un solo evento (hello, configured, models, problems, ok o error).
+devuelven un solo evento (hello, configured, models, problems, simulation, ok
+o error).
 "problems" revisa la placa abierta en KiCad (o el archivo si KiCad no la
 tiene abierta) en otro hilo, así que puede llegar mientras el chat responde.
+"simulate" corre el esquemático con ngspice, también en otro hilo, y devuelve
+las curvas ya reducidas (ver kicad_ai/sim/panel.py).
 
 Las claves de API llegan del panel, que las guarda en el almacén seguro del
 sistema; aquí solo viven en memoria. Nada de lo que imprima el motor se mezcla
@@ -47,6 +52,7 @@ class PanelBridge:
         self._kicad_status = kicad_status or _kicad_status
         self._worker: threading.Thread | None = None
         self._checker: threading.Thread | None = None
+        self._simulator: threading.Thread | None = None
         self._board_loader = None
 
     # ---- utilidades -------------------------------------------------------
@@ -84,6 +90,8 @@ class PanelBridge:
                 self._send(rid, str(request.get("text", "")).strip())
             elif cmd == "problems":
                 self._problems(rid, request)
+            elif cmd == "simulate":
+                self._simulate(rid, request)
             elif cmd == "reset":
                 if self.busy():
                     raise RuntimeError("Espera a que termine la respuesta anterior.")
@@ -163,8 +171,30 @@ class PanelBridge:
         self._checker = threading.Thread(target=run, name="kicad-ai-problemas", daemon=True)
         self._checker.start()
 
+    def _simulate(self, rid, request: dict) -> None:
+        if self._simulator is not None and self._simulator.is_alive():
+            raise RuntimeError("Ya estoy simulando; espera a que termine.")
+        args = {
+            "schematic": str(request.get("schematic") or ""),
+            "kind": str(request.get("analysis") or "auto"),
+            "probes": [str(p) for p in request.get("probes") or []],
+            "kicad_cli": request.get("kicad_cli") or None,
+        }
+
+        def run() -> None:
+            try:
+                from .sim.panel import simulate_schematic
+                out = simulate_schematic(**args)
+                self._reply(rid, _plain({"type": "simulation", **out}))
+            except Exception as exc:
+                self._reply(rid, {"type": "error", "text": _message(exc)})
+
+        self._simulator = threading.Thread(target=run, name="kicad-ai-simulador",
+                                           daemon=True)
+        self._simulator.start()
+
     def wait(self, timeout: float | None = None) -> None:
-        for thread in (self._worker, self._checker):
+        for thread in (self._worker, self._checker, self._simulator):
             if thread is not None:
                 thread.join(timeout)
 
