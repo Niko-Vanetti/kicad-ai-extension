@@ -57,30 +57,61 @@ antes de publicar.
 
 ## Firmware ESP32 (prototipo)
 
-El paquete `firmware/` compila y ejecuta firmware de toda la familia ESP32 como
-si lo subieras a la placa real:
+El paquete `firmware/` compila, "sube" y ejecuta firmware de toda la familia
+ESP32 como si fuera el componente real. Todo es libre y corre en la
+computadora: no hay servicios en la nube, cuentas ni límites de uso.
 
-1. **Compila** con las herramientas oficiales de Espressif: ESP-IDF
-   (`idf.py set-target` + `idf.py build`) o Arduino-ESP32 (`arduino-cli`).
-   ESP-IDF se instala y se activa con el ESP-IDF Installation Manager (`eim`).
-2. **Sube** el firmware: arma la imagen de flash completa (bootloader, tabla de
+1. **Compila** con las herramientas oficiales de Espressif: ESP-IDF 6.1.1
+   (`idf.py set-target` + `idf.py build`, instalado con `eim`) o
+   Arduino-ESP32 (`arduino-cli`).
+2. **Revisa la subida** como en la placa real (`firmware/upload.py`). Un chip
+   suelto solo recibe el código si está bien cableado: alimentación, EN con
+   resistencia a 3,3 V, cristal en XTAL_P/XTAL_N, memoria flash (o la versión
+   con flash interna, p. ej. ESP32-C3FH4, en el valor del símbolo) y al menos
+   un camino completo:
+   - USB-Serial/JTAG del chip: D- y D+ al conector USB, sin cruzar;
+   - UART0 con un puente USB-serie (CH340, CP210x, FT232...) o un conector,
+     TX y RX cruzados, y los pines de arranque (BOOT a GND con botón o con
+     DTR/RTS, y los que deben quedar altos o bajos según la variante);
+   - USB OTG en el ESP32-S2;
+   - JTAG hasta un conector o pads de prueba.
+   Un módulo (WROOM, MINI...) ya trae cristal y flash, y una placa de
+   desarrollo trae todo: ahí solo se avisa. Se lee el esquema (`.kicad_sch`
+   por `kicad-cli`, o una netlist `.net`) o **la PCB terminada**
+   (`.kicad_pcb`, en `firmware/pcb.py`). En la PCB cuenta solo el cobre que
+   existe: pistas, arcos, vías y zonas rellenas. Si a una red le falta una
+   pista queda partida en islas y la subida falla, aunque el esquema esté
+   bien. El firmware entra por el conector o los pads de programación (TP) de
+   la propia placa. Solo se usan los símbolos y huellas que ya están en el
+   proyecto (de KiCad, de extensiones o del usuario); no se crea ninguna
+   biblioteca.
+3. **Sube** el firmware: arma la imagen de flash completa (bootloader, tabla de
    particiones y app en sus direcciones), la misma que esptool escribiría.
-3. **Ejecuta** la imagen en un emulador y muestra la consola serie:
-   - **Wokwi** (ESP32, S2, S3, C3, C5, C6, C61, H2, P4, S31): simula GPIO y
-     periféricos. Corre en la nube de Wokwi, así que el firmware se sube allí;
-     necesita `wokwi-cli` y un token en `WOKWI_CLI_TOKEN`.
-   - **QEMU de Espressif** (ESP32, S3, C3; C6 compilando QEMU desde su rama):
-     local y sin internet, pero no emula los GPIO.
-4. **Pines al esquema**: lee la netlist del esquemático con `kicad-cli`, saca
-   qué GPIO va a qué red y entrega los flancos de cada pin por
-   `firmware/pin_bridge.py` al simulador del circuito.
+4. **Ejecuta** el programa en uno de tres niveles y entrega los GPIO al
+   simulador del circuito por `firmware/pin_bridge.py`:
 
-El ESP32-C2, el ESP32-H21 y el ESP32-H4 se compilan pero no tienen emulador.
-`firmware/targets.json` tiene la tabla completa con sus fuentes.
+| Nivel | Qué corre | Pines | Variantes |
+|---|---|---|---|
+| `qemu_gpio` | El binario compilado, en QEMU con GPIO (rama `picsimlab-esp32` de lcgamboa/qemu, GPL-2.0) | Sí, y recibe entradas del circuito | ESP32, ESP32-C3 |
+| `qemu` | El binario compilado, en el QEMU de Espressif | No, solo consola serie | ESP32, ESP32-S3, ESP32-C3; ESP32-C6 compilando QEMU desde su rama |
+| `host` | El código fuente compilado en la PC contra una copia propia de las APIs de ESP-IDF y Arduino (`firmware/simhost`) | Sí: GPIO, interrupciones, PWM (LEDC), ADC, tareas de FreeRTOS con tiempo virtual | Las 13 variantes: ESP32, S2, S3, C2, C3, C5, C6, C61, H2, P4, S31, H21, H4 |
+
+`host` no es el chip: no ejecuta instrucciones del ESP32, no simula Wi-Fi,
+Bluetooth, I2C, SPI ni el tiempo exacto de cada instrucción, y si el código
+usa una API que todavía no está copiada lo dice al compilar. Sirve para ver la
+lógica de los pines en el circuito con cualquier variante.
+
+`qemu_gpio` usa `libqemu-xtensa` o `libqemu-riscv32`, que se compilan con
+`build_libqemu-esp32.sh` de ese repositorio y se buscan en
+`KICAD_AI_LIBQEMU_DIR` o en `~/.local/share/kicad-ai/qemu-picsimlab`.
+
+Las señales se pueden guardar en VCD (`firmware/vcd.py`) para abrirlas en
+GTKWave o en el osciloscopio del simulador. `firmware/targets.json` tiene la
+tabla de cada variante (GPIO, pines de flash, pines de arranque, USB, JTAG)
+con sus fuentes.
 
 La extensión nunca instala herramientas sola: `firmware_status` dice qué falta
-y con qué comando. Los nombres de pines de las placas de Wokwi están sin
-comprobar contra una simulación real (`"pins_verified": false`).
+y con qué comando.
 
 ## Estructura
 
@@ -89,7 +120,7 @@ plugin.json        manifiesto del plugin IPC (botón en el editor de PCB)
 main.py            arranca el servidor local y abre el chat
 kicad_ai/          servidor, agente, herramientas y conexión con KiCad
 providers/         capa de proveedores de IA, separable (no depende de KiCad)
-firmware/          compilar, flashear y emular ESP32; puente de pines (no depende de KiCad)
+firmware/          compilar, revisar la subida, emular ESP32; puente de pines (no depende de KiCad)
 ui/index.html      ventana del chat
 tests/             pruebas sin red ni KiCad
 ```
@@ -104,7 +135,8 @@ python -m unittest discover tests
 ```
 
 No llaman a ninguna API ni necesitan KiCad abierto. Las de firmware usan
-programas falsos en lugar de idf.py, QEMU y wokwi-cli.
+programas falsos en lugar de idf.py y QEMU, netlists y PCB armadas con los
+nombres de pines reales de KiCad, y el simulador `host` con gcc.
 
 ## Seguridad del servidor local
 

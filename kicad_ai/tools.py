@@ -20,7 +20,6 @@ def _num(desc: str) -> dict:
 def build_tools(bridge: KiCadBridge, firmware: FirmwareManager | None = None
                 ) -> tuple[list[ToolSpec], Callable[[str, dict], Any]]:
     firmware = firmware or FirmwareManager()
-    last_build: dict[str, Any] = {}
     handlers: dict[str, Callable[[dict], Any]] = {}
     specs: list[ToolSpec] = []
 
@@ -96,14 +95,17 @@ def build_tools(bridge: KiCadBridge, firmware: FirmwareManager | None = None
                "esp32c3, esp32c5, esp32c6, esp32c61, esp32h2, esp32p4..."}
 
     @tool("firmware_targets",
-          "Variantes ESP32 soportadas: si compilan con ESP-IDF o Arduino y en qué emulador "
-          "corren (wokwi = pines y periféricos, qemu = local, solo consola).")
+          "Variantes ESP32 soportadas: si compilan con ESP-IDF o Arduino, cuántos GPIO "
+          "tienen, por dónde se programan y en qué nivel se simulan (qemu_gpio = código "
+          "máquina con pines, qemu = código máquina sin pines, host = simulador propio con "
+          "pines, para todas).")
     def _(args):
         return firmware.targets()
 
     @tool("firmware_status",
-          "Herramientas instaladas para una variante (ESP-IDF, QEMU, wokwi-cli, arduino-cli, "
-          "kicad-cli), qué emuladores están listos y qué falta instalar. No instala nada.",
+          "Herramientas instaladas para una variante (ESP-IDF, QEMU, libqemu con GPIO, "
+          "compilador de la PC, arduino-cli, kicad-cli), qué simuladores están listos y qué "
+          "falta instalar. No instala nada.",
           {"target": _target}, ["target"])
     def _(args):
         return firmware.status(args["target"])
@@ -121,7 +123,7 @@ def build_tools(bridge: KiCadBridge, firmware: FirmwareManager | None = None
 
     @tool("firmware_build",
           "Compila con ESP-IDF (idf.py) o Arduino-ESP32 (arduino-cli) para la variante "
-          "elegida y arma la imagen de flash que se carga en la placa simulada.",
+          "elegida y arma la imagen de flash completa, como la que se graba en el chip.",
           {"project": {"type": "string", "description": "Carpeta del proyecto o sketch"},
            "target": _target,
            "kind": {"type": "string", "enum": ["auto", "idf", "arduino"]}},
@@ -129,30 +131,52 @@ def build_tools(bridge: KiCadBridge, firmware: FirmwareManager | None = None
     def _(args):
         build = firmware.build(Path(args["project"]), args["target"], args.get("kind", "auto"))
         image = firmware.flash(build)
-        last_build.update(build=build, image=image, project=Path(args["project"]))
         return {**build.to_dict(), "flash_image": str(image)}
 
+    _schematic = {"type": "string",
+                  "description": "Ruta del .kicad_sch, de una netlist .net exportada de KiCad, "
+                                 "o del .kicad_pcb para subir por la PCB terminada"}
+
+    @tool("firmware_upload_check",
+          "Revisa si el código se puede subir al ESP32 como en la placa real, en el esquema "
+          "o en la PCB terminada (con la PCB solo cuenta el cobre: pistas, vías y zonas "
+          "rellenas; una red sin rutar queda cortada y la entrada puede ser un conector o "
+          "pads de prueba TP): "
+          "con un chip suelto exige cristal, flash, EN y un camino completo (USB D-/D+ del "
+          "USB-Serial/JTAG, UART0 con puente USB-serie y pines de arranque, USB OTG o "
+          "JTAG). Un módulo o una placa de desarrollo ya traen lo suyo. Solo lee los "
+          "símbolos y huellas que ya están en el proyecto; no crea componentes.",
+          {"schematic": _schematic, "target": _target,
+           "mcu_ref": {"type": "string", "description": "Referencia del ESP32, p. ej. U1"}},
+          ["schematic"])
+    def _(args):
+        return firmware.check_upload(Path(args["schematic"]), args.get("target"),
+                                     args.get("mcu_ref")).to_dict()
+
     @tool("firmware_run",
-          "Ejecuta el último firmware compilado en el emulador. Con 'schematic' lee qué GPIO "
-          "van a qué red y entrega sus señales al simulador del circuito. backend: auto, "
-          "wokwi (sube el firmware a la nube de Wokwi; úsalo solo si la persona lo aceptó) o "
-          "qemu (local, sin pines).",
-          {"backend": {"type": "string", "enum": ["auto", "wokwi", "qemu"]},
-           "schematic": {"type": "string", "description": "Ruta del .kicad_sch (opcional)"},
+          "Sube el firmware del proyecto a la placa simulada y la ejecuta. Con 'schematic' "
+          "primero revisa que la subida esté bien cableada (si no, falla como en la placa "
+          "real) y luego entrega las señales de los GPIO al simulador del circuito. backend: "
+          "auto, qemu_gpio (código máquina con pines; ESP32 y ESP32-C3), qemu (código "
+          "máquina sin pines) o host (simulador propio, todas las variantes).",
+          {"project": {"type": "string", "description": "Carpeta del proyecto o sketch"},
+           "target": _target,
+           "backend": {"type": "string", "enum": ["auto", "qemu_gpio", "qemu", "host"]},
+           "schematic": _schematic,
            "mcu_ref": {"type": "string", "description": "Referencia del ESP32, p. ej. U1"},
            "timeout_ms": {"type": "integer", "description": "Tiempo de simulación en ms"},
-           "expect_text": {"type": "string", "description": "Termina bien al ver este texto"}},
-          [])
+           "expect_text": {"type": "string", "description": "Termina bien al ver este texto"},
+           "inputs": {"type": "array", "description":
+                      "Entradas desde el circuito: [t_us, 'D' o 'A', gpio, nivel o valor de 12 bits]",
+                      "items": {"type": "array"}}},
+          ["project", "target"])
     def _(args):
-        if not last_build:
-            raise ValueError("Primero compila con firmware_build.")
-        probes = []
-        if args.get("schematic"):
-            probes = firmware.probes_from_schematic(Path(args["schematic"]), args.get("mcu_ref"))
-        result = firmware.run(last_build["build"], last_build["image"],
-                              args.get("backend", "auto"), probes,
-                              int(args.get("timeout_ms", 10_000)), args.get("expect_text"),
-                              project=last_build["project"])
+        stimulus = [(float(t), str(k), int(g), int(v)) for t, k, g, v in args.get("inputs") or []]
+        result = firmware.simulate(Path(args["project"]), args["target"],
+                                   args.get("backend", "auto"),
+                                   Path(args["schematic"]) if args.get("schematic") else None,
+                                   args.get("mcu_ref"), timeout_ms=int(args.get("timeout_ms", 10_000)),
+                                   expect_text=args.get("expect_text"), stimulus=stimulus)
         return result.to_dict()
 
     def execute(name: str, args: dict) -> Any:

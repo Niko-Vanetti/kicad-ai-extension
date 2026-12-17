@@ -58,6 +58,8 @@ class QemuBackend(SimBackend):
         reason = self.unavailable_reason(sim.target, tools)
         if reason:
             raise SimulationError(reason)
+        if sim.flash_image is None:
+            raise SimulationError("QEMU necesita la imagen de flash compilada.")
         binary = sim.target.qemu["binary"]
         if binary in tools.qemu:
             cmd = direct_command(tools.qemu[binary], sim.target.qemu["machine"],
@@ -86,6 +88,6 @@ class QemuBackend(SimBackend):
         elif done["hit"] == "ok":
             code = 0
         elif code == -9:
-            code = 42 if sim.expect_text else 0  # 42 = tiempo vencido, como Wokwi
-        note = "QEMU no emula los GPIO: no hay señales de pines en esta corrida."
-        return SimResult(self.name, code, serial, None, note)
+            code = 42 if sim.expect_text else 0  # 42 = tiempo vencido sin ver expect_text
+        note = "QEMU de Espressif no emula los GPIO: no hay señales de pines en esta corrida."
+        return SimResult(self.name, code, serial, None, note, level="qemu")

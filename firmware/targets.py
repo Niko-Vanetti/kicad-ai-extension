@@ -1,4 +1,4 @@
-"""Catálogo de variantes ESP32: qué se compila y en qué emulador corre cada una."""
+"""Catálogo de variantes ESP32: pines, forma de programarlas y dónde corre cada una."""
 
 from __future__ import annotations
 
@@ -10,24 +10,63 @@ from typing import Any
 
 CATALOG_PATH = Path(__file__).with_name("targets.json")
 
+# Niveles de simulación, de más a menos fiel.
+LEVEL_QEMU_GPIO = "qemu_gpio"   # instrucción a instrucción, con pines (fork libre de lcgamboa)
+LEVEL_QEMU = "qemu"             # instrucción a instrucción, solo consola (QEMU de Espressif)
+LEVEL_HOST = "host"             # simulador propio: código fuente en la PC, con pines
+
 
 @dataclass(frozen=True)
 class Target:
     id: str
     name: str
     arch: str
-    idf: str                      # "stable" | "preview"
+    idf: str                         # "stable" | "preview"
     arduino_fqbn: str | None
-    wokwi: dict[str, Any] | None  # {"status", "board"}
-    qemu: dict[str, Any] | None   # {"status", "machine", "binary"}
+    gpio: dict[str, Any]             # valid_mask, output_mask, flash_pins
+    program: dict[str, Any]          # uart0, download, usb_serial_jtag, usb_otg, jtag
+    qemu: dict[str, Any] | None      # QEMU oficial: {"status", "machine", "binary"}
+    qemu_gpio: dict[str, Any] | None  # fork con GPIO: {"machine", "lib", "gpio_count"}
 
     @property
-    def can_simulate_pins(self) -> bool:
-        return self.wokwi is not None
+    def valid_mask(self) -> int:
+        return int(self.gpio["valid_mask"], 16)
+
+    @property
+    def output_mask(self) -> int:
+        return int(self.gpio["output_mask"], 16)
+
+    @property
+    def gpio_count(self) -> int:
+        return self.valid_mask.bit_length()
+
+    @property
+    def flash_pins(self) -> list[int]:
+        return list(self.gpio.get("flash_pins") or [])
 
     @property
     def can_run_locally(self) -> bool:
         return self.qemu is not None
+
+    def levels(self) -> list[str]:
+        """Niveles de simulación posibles para esta variante, del más fiel al menos."""
+        out = []
+        if self.qemu_gpio:
+            out.append(LEVEL_QEMU_GPIO)
+        if self.qemu:
+            out.append(LEVEL_QEMU)
+        out.append(LEVEL_HOST)
+        return out
+
+    def program_paths(self) -> list[str]:
+        paths = ["uart0"]
+        if self.program.get("usb_serial_jtag"):
+            paths.append("usb_serial_jtag")
+        if self.program.get("usb_otg"):
+            paths.append("usb_otg")
+        if self.program.get("jtag"):
+            paths.append("jtag")
+        return paths
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -36,8 +75,10 @@ class Target:
             "arch": self.arch,
             "esp_idf": self.idf,
             "arduino": bool(self.arduino_fqbn),
-            "wokwi": self.wokwi["status"] if self.wokwi else "no",
+            "gpio": self.gpio_count,
+            "simulation": self.levels(),
             "qemu": self.qemu["status"] if self.qemu else "no",
+            "program_paths": self.program_paths(),
         }
 
 
@@ -49,7 +90,7 @@ def _raw() -> dict[str, Any]:
 def all_targets() -> list[Target]:
     return [
         Target(t["id"], t["name"], t["arch"], t["idf"], t.get("arduino"),
-               t.get("wokwi"), t.get("qemu"))
+               t["gpio"], t["program"], t.get("qemu"), t.get("qemu_gpio"))
         for t in _raw()["targets"]
     ]
 
@@ -65,7 +106,3 @@ def get_target(target_id: str) -> Target:
 
 def recommended_idf_version() -> str:
     return _raw()["idf_version"]
-
-
-def wokwi_settings() -> dict[str, Any]:
-    return dict(_raw()["wokwi"])

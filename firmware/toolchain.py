@@ -1,5 +1,7 @@
-"""Localiza las herramientas oficiales (ESP-IDF vía eim, arduino-cli, QEMU de
-Espressif, wokwi-cli, kicad-cli) y arma los comandos para usarlas.
+"""Localiza las herramientas (ESP-IDF vía eim, arduino-cli, QEMU de Espressif,
+la biblioteca libqemu con GPIO del fork de lcgamboa, el compilador de C de la
+PC para el simulador propio, kicad-cli) y arma los comandos para usarlas.
+Todas son libres y corren en la computadora de la persona.
 
 Nada de este módulo instala programas por su cuenta: `install_plan` devuelve
 los comandos y la persona decide si los ejecuta.
@@ -70,10 +72,11 @@ class ToolStatus:
     idf: IdfEnvironment | None = None
     eim: str | None = None
     arduino_cli: str | None = None
-    wokwi_cli: str | None = None
-    wokwi_token: bool = False
     kicad_cli: str | None = None
-    qemu: dict[str, str] = field(default_factory=dict)
+    qemu: dict[str, str] = field(default_factory=dict)      # binario -> ruta
+    libqemu: dict[str, str] = field(default_factory=dict)   # "libqemu-xtensa" -> ruta
+    cc: str | None = None                                   # compilador de C de la PC
+    cxx: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -81,10 +84,11 @@ class ToolStatus:
             {"mode": self.idf.mode, "version": self.idf.version},
             "eim": self.eim,
             "arduino_cli": self.arduino_cli,
-            "wokwi_cli": self.wokwi_cli,
-            "wokwi_token": self.wokwi_token,
             "kicad_cli": self.kicad_cli,
             "qemu": self.qemu,
+            "libqemu": self.libqemu,
+            "cc": self.cc,
+            "cxx": self.cxx,
         }
 
 
@@ -96,6 +100,24 @@ def _default_runner(cmd: list[str]) -> str:
     return out.stdout + out.stderr
 
 
+LIBQEMU_ENV = "KICAD_AI_LIBQEMU_DIR"
+LIBQEMU_DEFAULT_DIR = Path.home() / ".local" / "share" / "kicad-ai" / "qemu-picsimlab"
+_LIB_SUFFIX = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
+
+
+def find_libqemu(env: dict[str, str]) -> dict[str, str]:
+    """Bibliotecas libqemu-xtensa / libqemu-riscv32 compiladas del fork de lcgamboa."""
+    found: dict[str, str] = {}
+    dirs = [Path(env[LIBQEMU_ENV])] if env.get(LIBQEMU_ENV) else []
+    dirs.append(LIBQEMU_DEFAULT_DIR)
+    for folder in dirs:
+        for name in ("libqemu-xtensa", "libqemu-riscv32"):
+            lib = folder / (name + _LIB_SUFFIX)
+            if name not in found and lib.is_file():
+                found[name] = str(lib)
+    return found
+
+
 def detect_tools(which: Callable[[str], str | None] = shutil.which,
                  env: dict[str, str] | None = None,
                  runner: Runner = _default_runner) -> ToolStatus:
@@ -103,9 +125,10 @@ def detect_tools(which: Callable[[str], str | None] = shutil.which,
     status = ToolStatus()
     status.eim = which("eim")
     status.arduino_cli = which("arduino-cli")
-    status.wokwi_cli = which("wokwi-cli")
-    status.wokwi_token = bool(env.get("WOKWI_CLI_TOKEN"))
     status.kicad_cli = which("kicad-cli")
+    status.cc = env.get("CC") or which("gcc") or which("clang") or which("cc")
+    status.cxx = env.get("CXX") or which("g++") or which("clang++") or which("c++")
+    status.libqemu = find_libqemu(env)
     for binary in ("qemu-system-xtensa", "qemu-system-riscv32"):
         path = which(binary)
         if path:
@@ -155,13 +178,17 @@ def install_plan(target: Target, status: ToolStatus, want_qemu: bool = True) -> 
                             "desde la rama esp-develop de espressif/qemu",
                     "where": "https://github.com/espressif/qemu",
                 })
-    if target.wokwi and status.wokwi_cli is None:
-        steps.append({"what": "Instalar wokwi-cli (licencia MIT)",
-                      "where": "https://github.com/wokwi/wokwi-cli"})
-    if target.wokwi and not status.wokwi_token:
-        steps.append({"what": "Crear un token de Wokwi CI y ponerlo en WOKWI_CLI_TOKEN "
-                              "(la simulación corre en la nube de Wokwi)",
-                      "where": "https://docs.wokwi.com/wokwi-ci/getting-started"})
+    if want_qemu and target.qemu_gpio and target.qemu_gpio["lib"] not in status.libqemu:
+        steps.append({
+            "what": f"Compilar {target.qemu_gpio['lib']} (QEMU con GPIO, GPL-2.0) desde la rama "
+                    "picsimlab-esp32 del fork de lcgamboa con build_libqemu-esp32.sh, y poner "
+                    f"la biblioteca y las ROM esp32*-rom.bin en {LIBQEMU_DEFAULT_DIR} "
+                    f"o en la carpeta de {LIBQEMU_ENV}",
+            "where": "https://github.com/lcgamboa/qemu/tree/picsimlab-esp32",
+        })
+    if status.cc is None or status.cxx is None:
+        steps.append({"what": "Instalar un compilador de C y C++ para la PC (gcc o clang): "
+                              "lo usa el simulador propio, que cubre todas las variantes"})
     return steps
 
 

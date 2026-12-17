@@ -1,6 +1,7 @@
 from .base import SimBackend, SimResult, SimRun, SimulationError
+from .host import HostBackend
 from .qemu import QemuBackend
-from .wokwi import WokwiBackend
+from .qemu_gpio import QemuGpioBackend
 
 __all__ = ["SimBackend", "SimResult", "SimRun", "SimulationError",
-           "QemuBackend", "WokwiBackend"]
+           "HostBackend", "QemuBackend", "QemuGpioBackend"]

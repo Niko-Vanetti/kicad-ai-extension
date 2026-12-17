@@ -47,12 +47,24 @@ class PinEdge:
     level: int | None
 
 
+@dataclass(frozen=True)
+class PinPwm:
+    """Desde t_ns el pin sale con una PWM de esa frecuencia y ciclo útil (0..1).
+
+    freq_hz 0 = la PWM se detuvo; el nivel que queda llega como PinEdge."""
+    t_ns: int
+    gpio: int
+    freq_hz: float
+    duty: float
+
+
 @dataclass
 class PinTrace:
     probes: list[PinProbe]
     edges: list[PinEdge] = field(default_factory=list)
     end_ns: int = 0
-    source: str = ""           # "wokwi", "qemu", ...
+    source: str = ""           # "ksim", "qemu-gpio", ...
+    pwm: list[PinPwm] = field(default_factory=list)
 
     def net_of(self, gpio: int) -> str | None:
         for probe in self.probes:
@@ -74,6 +86,7 @@ class PinTrace:
             "end_ns": self.end_ns,
             "probes": [p.to_dict() for p in self.probes],
             "edges": [[e.t_ns, e.gpio, e.level] for e in self.edges],
+            "pwm": [[p.t_ns, p.gpio, p.freq_hz, p.duty] for p in self.pwm],
         }
 
 
@@ -105,14 +118,51 @@ class PinBridge:
             sink.on_pin_trace(trace)
 
 
-def gpio_from_pin_name(name: str | None) -> int | None:
+def pin_aliases(program: dict | None) -> dict[str, int]:
+    """Nombres de función que los símbolos de KiCad usan en vez de "GPIOn".
+
+    `program` es la entrada "program" de targets.json de la variante: de ahí
+    salen UART0 (U0TXD, TXD0, TX...), JTAG (MTMS, MTDI...) y USB (USB_D-...)."""
+    if not program:
+        return {}
+    out: dict[str, int] = {}
+    uart = program.get("uart0") or {}
+    for key in ("U0TXD", "TXD0", "TXD", "TX"):
+        if uart.get("tx") is not None:
+            out[key] = uart["tx"]
+    for key in ("U0RXD", "RXD0", "RXD", "RX"):
+        if uart.get("rx") is not None:
+            out[key] = uart["rx"]
+    jtag = program.get("jtag") or {}
+    for sig, names in (("tms", ("MTMS", "TMS")), ("tdi", ("MTDI", "TDI", "MDTI")),
+                       ("tck", ("MTCK", "TCK")), ("tdo", ("MTDO", "TDO", "MTD0"))):
+        if jtag.get(sig) is not None:
+            for key in names:
+                out[key] = jtag[sig]
+    usb = program.get("usb_serial_jtag") or program.get("usb_otg") or {}
+    for sig, names in (("dm", ("USB_D-", "USB_DM", "D-")), ("dp", ("USB_D+", "USB_DP", "D+"))):
+        if usb.get(sig) is not None:
+            for key in names:
+                out[key] = usb[sig]
+    return out
+
+
+def gpio_from_pin_name(name: str | None, aliases: dict[str, int] | None = None) -> int | None:
+    """GPIO de un nombre de pin del símbolo ("IO4", "GPIO4/ADC1_CH4", "MTMS"...)."""
     if not name:
         return None
     m = _GPIO_RE.search(name.strip())
-    return int(m.group(1)) if m else None
+    if m:
+        return int(m.group(1))
+    if aliases:
+        for part in re.split(r"[/\s]+", name.strip().upper()):
+            if part in aliases:
+                return aliases[part]
+    return None
 
 
-def probes_from_nodes(nodes: Iterable[dict], mcu_ref: str) -> list[PinProbe]:
+def probes_from_nodes(nodes: Iterable[dict], mcu_ref: str,
+                      aliases: dict[str, int] | None = None) -> list[PinProbe]:
     """`nodes`: dicts con ref, pin, pinfunction y net (ver netlist.parse_netlist).
 
     Devuelve un PinProbe por cada pin GPIO del MCU conectado a una red con
@@ -122,7 +172,7 @@ def probes_from_nodes(nodes: Iterable[dict], mcu_ref: str) -> list[PinProbe]:
     for node in nodes:
         if node.get("ref") != mcu_ref:
             continue
-        gpio = gpio_from_pin_name(node.get("pinfunction"))
+        gpio = gpio_from_pin_name(node.get("pinfunction"), aliases)
         net = node.get("net") or ""
         if gpio is None or not net or net.startswith("unconnected-"):
             continue

@@ -7,7 +7,7 @@
 
 La imagen final es un único .bin del tamaño de la flash, con el bootloader,
 la tabla de particiones y la app en sus direcciones, igual que lo que esptool
-escribiría en un chip real. QEMU exige ese tamaño exacto; Wokwi lo acepta.
+escribiría en un chip real. QEMU exige ese tamaño exacto.
 """
 
 from __future__ import annotations

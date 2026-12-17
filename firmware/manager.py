@@ -1,12 +1,16 @@
-"""Gestor de firmware: compila, "sube" a la placa simulada, la ejecuta y pasa
-los pines al simulador del circuito.
+"""Gestor de firmware: compila, revisa que el esquema permita subir el código,
+lo "sube" a la placa simulada, la ejecuta y pasa los pines al simulador del circuito.
 
     manager = FirmwareManager()
-    manager.status("esp32c6")                       # qué hay y qué falta
-    build = manager.build("mi_proyecto", "esp32c6")   # idf.py set-target + build
-    image = manager.flash(build)                      # imagen de flash completa
-    result = manager.run(build, image, backend="auto", probes=probes)
-    # los pines van solos a manager.pins (PinBridge) si el emulador los ve
+    manager.status("esp32c6")                        # qué hay y qué falta
+    report = manager.check_upload("placa.kicad_sch")  # ¿está cableada la subida?
+    report = manager.check_upload("placa.kicad_pcb")  # ¿y en el cobre de la PCB hecha?
+    result = manager.simulate("mi_proyecto", "esp32c6", schematic="placa.kicad_pcb")
+    # los pines van solos a manager.pins (PinBridge)
+
+Niveles (ver targets.LEVEL_*): QEMU con GPIO (código máquina, con pines),
+QEMU de Espressif (código máquina, sin pines) y el simulador propio (código
+fuente en la PC, con pines, todas las variantes). Todos son libres y locales.
 """
 
 from __future__ import annotations
@@ -17,12 +21,15 @@ from pathlib import Path
 from typing import Callable
 
 from . import build as build_mod
-from .backends import QemuBackend, SimBackend, SimResult, SimRun, SimulationError, WokwiBackend
+from .backends import (HostBackend, QemuBackend, QemuGpioBackend, SimBackend, SimResult,
+                       SimRun, SimulationError)
 from .netlist import export_netlist_command, find_esp32_refs, parse_netlist
-from .pin_bridge import PinBridge, PinProbe, probes_from_nodes
+from .pin_bridge import PinBridge, PinProbe, pin_aliases, probes_from_nodes
 from .project import create_idf_project
 from .targets import Target, all_targets, get_target
 from .toolchain import LineSink, ToolStatus, detect_tools, install_plan
+from .pcb import is_pcb_text, read_pcb
+from .upload import Board, UploadReport, check_upload, find_mcus
 
 
 class FirmwareError(RuntimeError):
@@ -86,70 +93,132 @@ class FirmwareManager:
 
     # ---- pines del esquema ------------------------------------------------
 
-    def probes_from_netlist(self, netlist: Path, mcu_ref: str | None = None) -> list[PinProbe]:
-        nodes = parse_netlist(Path(netlist).read_text(encoding="utf-8"))
-        if mcu_ref is None:
-            refs = find_esp32_refs(nodes)
-            if not refs:
-                raise FirmwareError("No encontré un ESP32 en la netlist (pines IOx o GPIOx).")
-            mcu_ref = refs[0]
-        return probes_from_nodes(nodes, mcu_ref)
-
-    def probes_from_schematic(self, schematic: Path, mcu_ref: str | None = None) -> list[PinProbe]:
+    def netlist_text(self, path: Path) -> str:
+        """Texto de la netlist; si `path` es un .kicad_sch, la exporta con kicad-cli.
+        Un .kicad_pcb se devuelve tal cual: sus redes salen del cobre (pcb.py)."""
+        path = Path(path)
+        if path.suffix != ".kicad_sch":
+            return path.read_text(encoding="utf-8")
         tools = self.tools()
         if not tools.kicad_cli:
             raise FirmwareError("Falta kicad-cli (viene con KiCad) para leer el esquemático.")
-        out = self.workdir / (Path(schematic).stem + ".net")
+        out = self.workdir / (path.stem + ".net")
         out.parent.mkdir(parents=True, exist_ok=True)
-        done = subprocess.run(export_netlist_command(tools.kicad_cli, Path(schematic), out),
+        done = subprocess.run(export_netlist_command(tools.kicad_cli, path, out),
                               capture_output=True, text=True, timeout=120)
         if done.returncode != 0:
             raise FirmwareError("kicad-cli no pudo exportar la netlist:\n" + done.stderr[-2000:])
-        return self.probes_from_netlist(out, mcu_ref)
+        return out.read_text(encoding="utf-8")
+
+    def probes_from_netlist(self, netlist: Path, mcu_ref: str | None = None,
+                            target_id: str | None = None) -> list[PinProbe]:
+        text = self.netlist_text(Path(netlist))
+        if is_pcb_text(text):
+            data = read_pcb(text)
+            board, nodes = Board.from_nodes(data.comps, data.nodes), data.nodes
+        else:
+            board, nodes = Board.from_text(text), parse_netlist(text)
+        if mcu_ref is None:
+            refs = find_mcus(board) or find_esp32_refs(nodes)
+            if not refs:
+                raise FirmwareError("No encontré un ESP32 en la netlist.")
+            mcu_ref = refs[0]
+        aliases = pin_aliases(get_target(target_id).program) if target_id else None
+        return probes_from_nodes(nodes, mcu_ref, aliases)
+
+    probes_from_schematic = probes_from_netlist
+
+    def check_upload(self, netlist: Path, target_id: str | None = None,
+                     mcu_ref: str | None = None) -> UploadReport:
+        """Revisa que el código se pueda subir como en la placa real: en el esquema
+        (.kicad_sch o .net) o en el cobre de la PCB terminada (.kicad_pcb)."""
+        try:
+            return check_upload(self.netlist_text(Path(netlist)), target_id, mcu_ref)
+        except (KeyError, ValueError) as exc:
+            raise FirmwareError(str(exc)) from exc
 
     # ---- ejecución --------------------------------------------------------
 
     def _backends(self, project: Path | None = None,
                   build_dir: Path | None = None) -> list[SimBackend]:
-        return [WokwiBackend(), QemuBackend(project, build_dir)]
+        return [QemuGpioBackend(), HostBackend(), QemuBackend(project, build_dir)]
 
     def pick_backend(self, target: Target, want_pins: bool, backend: str = "auto",
                      project: Path | None = None, build_dir: Path | None = None) -> SimBackend:
+        """auto: QEMU con GPIO si está; si no, el QEMU de Espressif cuando no hacen falta
+        pines; si no, el simulador propio, que cubre todas las variantes."""
         tools = self.tools()
-        options = self._backends(project, build_dir)
+        options = {b.name: b for b in self._backends(project, build_dir)}
         if backend != "auto":
-            chosen = next((b for b in options if b.name == backend), None)
+            chosen = options.get(backend)
             if chosen is None:
                 raise FirmwareError(f"Emulador desconocido: {backend}")
             reason = chosen.unavailable_reason(target, tools)
             if reason:
                 raise FirmwareError(reason)
             return chosen
-        order = options if want_pins else list(reversed(options))  # local primero si no hay pines
+        order = ["qemu_gpio", "host", "qemu"] if want_pins else ["qemu_gpio", "qemu", "host"]
         reasons = []
-        for b in order:
+        for name in order:
+            b = options[name]
+            if b.needs_image and tools.idf is None and not (project and any(Path(project).glob("*.ino"))
+                                                             and tools.arduino_cli):
+                reasons.append(f"{name}: hace falta ESP-IDF para compilar el código máquina.")
+                continue
             reason = b.unavailable_reason(target, tools)
             if reason is None:
                 return b
-            reasons.append(f"{b.name}: {reason}")
-        raise FirmwareError(f"No hay emulador listo para {target.name}. " + " ".join(reasons))
+            reasons.append(f"{name}: {reason}")
+        raise FirmwareError(f"No hay simulador listo para {target.name}. " + " ".join(reasons))
 
-    def run(self, build: build_mod.BuildResult, image: Path, backend: str = "auto",
-            probes: list[PinProbe] | None = None, timeout_ms: int = 10_000,
-            expect_text: str | None = None, fail_text: str | None = None,
-            project: Path | None = None, on_line: LineSink | None = None) -> SimResult:
-        target = get_target(build.target)
+    def simulate(self, project: Path, target_id: str, backend: str = "auto",
+                 schematic: Path | None = None, mcu_ref: str | None = None,
+                 probes: list[PinProbe] | None = None, timeout_ms: int = 10_000,
+                 expect_text: str | None = None, fail_text: str | None = None,
+                 stimulus: list[tuple[float, str, int, int]] | None = None,
+                 kind: str = "auto", on_line: LineSink | None = None) -> SimResult:
+        """Sube el firmware de `project` a la placa simulada y la ejecuta.
+
+        Con `schematic` (un .kicad_sch, una netlist .net o un .kicad_pcb) primero
+        revisa que haya un camino de subida bien cableado; con la PCB cuenta el
+        cobre real, desde el conector o los pads de programación de la placa. Si
+        no lo hay, la subida falla como en la placa real. Sin archivo la corrida
+        es solo una prueba del firmware."""
+        target = get_target(target_id)
+        project = Path(project)
+        upload: UploadReport | None = None
+        if schematic is not None:
+            upload = self.check_upload(Path(schematic), target.id, mcu_ref)
+            if not upload.ok:
+                raise FirmwareError("La subida falló: " + upload.summary())
+            mcu_ref = upload.mcu_ref
+            if probes is None:
+                probes = self.probes_from_netlist(Path(schematic), mcu_ref, target.id)
         probes = probes or []
-        chosen = self.pick_backend(target, bool(probes), backend, project, build.build_dir)
-        sim = SimRun(target, Path(image), self.workdir / f"{chosen.name}_{target.id}",
-                     build.elf, probes, timeout_ms, expect_text, fail_text)
-        sim.workdir.mkdir(parents=True, exist_ok=True)
+        chosen = self.pick_backend(target, bool(probes), backend, project)
+        workdir = self.workdir / f"{chosen.name}_{target.id}"
+        workdir.mkdir(parents=True, exist_ok=True)
+        sim = SimRun(target, workdir, project=project, probes=probes, timeout_ms=timeout_ms,
+                     expect_text=expect_text, fail_text=fail_text, stimulus=list(stimulus or []))
+        if chosen.needs_image:
+            build = self.build(project, target.id, kind, on_line)
+            sim.flash_image = self.flash(build)
+            sim.elf = build.elf
+            if isinstance(chosen, QemuBackend):
+                chosen.build_dir = build.build_dir
         try:
             result = chosen.run(sim, self.tools(), on_line)
         except SimulationError as exc:
             raise FirmwareError(str(exc)) from exc
+        if upload is not None:
+            result.upload = upload.to_dict()
+            result.note = (upload.summary() + " " + result.note).strip()
+            result.warnings = upload.warnings + result.warnings
+        else:
+            result.note = ("Sin esquema: es solo una prueba del firmware, sin placa. "
+                           + result.note).strip()
         if result.trace is not None:
             self.pins.publish(result.trace)
-        elif probes and not chosen.sees_pins:
-            result.note = (result.note + " Para ver los pines en el esquema usa Wokwi.").strip()
+        elif probes:
+            result.note += " Este nivel no ve los pines; usa host o qemu_gpio para verlos."
         return result

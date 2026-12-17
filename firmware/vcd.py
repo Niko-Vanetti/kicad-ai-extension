@@ -1,7 +1,8 @@
-"""Lector mínimo de archivos VCD (Value Change Dump, IEEE 1364).
+"""Archivos VCD (Value Change Dump, IEEE 1364) para los pines del ESP32.
 
-Wokwi exporta el analizador lógico en VCD con `wokwi-cli --vcd-file`. Solo
-se leen señales de 1 bit, que es lo que necesita el puente de pines.
+`write_vcd` guarda un PinTrace para abrirlo en GTKWave o PulseView (libres).
+`parse_vcd` lee capturas de 1 bit de otras herramientas, por ejemplo un
+analizador lógico real, para compararlas con la simulación.
 """
 
 from __future__ import annotations
@@ -102,3 +103,42 @@ def parse_vcd(text: str) -> VcdFile:
         else:
             i += 1
     return VcdFile(timescale, ordered, now)
+
+
+def write_vcd(trace, path=None, timescale_ns: int = 1) -> str:
+    """Escribe un PinTrace como VCD. Cada GPIO es una señal con el nombre de su red."""
+    gpios = sorted({e.gpio for e in trace.edges} | {p.gpio for p in trace.probes})
+    codes = {}
+    for i, gpio in enumerate(gpios):
+        code, n = "", i
+        while True:
+            code = chr(33 + n % 94) + code
+            n = n // 94 - 1
+            if n < 0:
+                break
+        codes[gpio] = code
+    out = ["$date kicad-ai $end", "$version kicad-ai firmware $end",
+           f"$timescale {timescale_ns}ns $end", "$scope module esp32 $end"]
+    for gpio in gpios:
+        net = trace.net_of(gpio)
+        name = f"GPIO{gpio}" + (f"_{net.strip('/').replace(' ', '_').replace('/', '_')}" if net else "")
+        out.append(f"$var wire 1 {codes[gpio]} {name} $end")
+    out += ["$upscope $end", "$enddefinitions $end", "#0", "$dumpvars"]
+    out += [f"x{codes[g]}" for g in gpios]
+    out.append("$end")
+    last_t = 0
+    for edge in sorted(trace.edges, key=lambda e: e.t_ns):
+        t = edge.t_ns // timescale_ns
+        if t != last_t:
+            out.append(f"#{t}")
+            last_t = t
+        value = "z" if edge.level is None else str(edge.level)
+        out.append(f"{value}{codes[edge.gpio]}")
+    end = trace.end_ns // timescale_ns
+    if end > last_t:
+        out.append(f"#{end}")
+    text = "\n".join(out) + "\n"
+    if path is not None:
+        from pathlib import Path
+        Path(path).write_text(text, encoding="utf-8")
+    return text

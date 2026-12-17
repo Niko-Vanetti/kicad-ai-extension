@@ -101,3 +101,36 @@ def find_esp32_refs(nodes: list[dict]) -> list[str]:
         if node.get("ref") and gpio_from_pin_name(node.get("pinfunction")) is not None:
             counts[node["ref"]] = counts.get(node["ref"], 0) + 1
     return sorted((r for r, c in counts.items() if c >= 2), key=lambda r: -counts[r])
+
+
+def parse_components(text: str) -> dict[str, dict]:
+    """Componentes de la netlist: ref -> value, lib, part, footprint, description.
+
+    lib y part son la biblioteca y el símbolo de KiCad tal como están en el
+    esquema (por ejemplo "MCU_Espressif" y "ESP32-C3"): no se inventa nada."""
+    tree = parse_sexpr(text)
+    comps: dict[str, dict] = {}
+
+    def walk(item):
+        if not isinstance(item, list) or not item:
+            return
+        if item[0] == "comp":
+            ref = _field(item, "ref")
+            if ref:
+                src = next((c for c in item[1:] if isinstance(c, list) and c and c[0] == "libsource"), None)
+                comps[ref] = {
+                    "value": _field(item, "value") or "",
+                    "footprint": _field(item, "footprint") or "",
+                    "lib": (_field(src, "lib") if src else None) or "",
+                    "part": (_field(src, "part") if src else None) or "",
+                    "description": (_field(src, "description") if src else None) or "",
+                }
+            return
+        if item[0] == "nets":
+            return
+        for child in item[1:]:
+            walk(child)
+
+    for top in tree:
+        walk(top)
+    return comps
