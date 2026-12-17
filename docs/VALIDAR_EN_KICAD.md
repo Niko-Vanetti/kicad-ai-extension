@@ -184,12 +184,16 @@ Usa una placa de prueba que puedas romper.
   Esperado: queda en `<placa>.fab.json` y entra en la BOM. El agente no puede
   aprobar por su cuenta.
 
-## 6. Firmware ESP32 (PR #1, cuando entre en main)
+## 6. Firmware ESP32 (PR #1)
 
 - [ ] **6.1 ESP-IDF 6.1.1.** `firmware_status` y luego compilar un proyecto
   nuevo para ESP32-C3.
   Esperado: compila con el ESP-IDF instalado; si falta, muestra los pasos.
-- [ ] **6.2 Arduino-ESP32.** Compila un sketch `.ino`.
+- [ ] **6.2 Arduino-ESP32.** Con `arduino-cli` y el núcleo de Arduino-ESP32
+  instalados, `firmware_build` con `kind` = `arduino` sobre un sketch `.ino`
+  (por ejemplo uno con `WiFi.begin` y `WebServer`).
+  Esperado: compila con el Arduino real y arma la imagen de flash completa.
+  En la nube solo se probó con programas falsos en lugar de `arduino-cli`.
 - [ ] **6.3 QEMU de Espressif.** `firmware_run` en modo `qemu`.
   Esperado: arranca y muestra la salida serie.
 - [ ] **6.4 QEMU con GPIO.** Modo `qemu_gpio` con la `libqemu` de lcgamboa.
@@ -203,6 +207,32 @@ Usa una placa de prueba que puedas romper.
   Esperado: sigue el cobre real (pistas, vías, zonas rellenas) hasta el
   conector o los pads de programación.
 - [ ] **6.7 Pines de arranque y JTAG** del ESP32-S31 y del P4.
+- [ ] **6.8 Página del ESP32 desde la PC.** `firmware_new_project` con
+  `template` = `webctl`, y luego `firmware_live_start` para ESP32-C3.
+  Esperado: el ESP32 se conecta al router simulado con la clave del código y
+  la URL que devuelve (http://localhost/ u otro puerto) abre la página en el
+  navegador. Los botones Encender y Apagar cambian el GPIO del LED en el
+  simulador del circuito. Con una clave mal escrita, el router la rechaza.
+  Al terminar, `firmware_live_stop` apaga la placa.
+- [ ] **6.9 Misma IP en Windows.** `firmware_network_plan` muestra los comandos
+  del alias. Instala el adaptador «Microsoft KM-TEST Loopback Adapter», llámalo
+  Loopback y corre el `netsh` que muestra en PowerShell como administrador.
+  Después repite 6.8.
+  Esperado: la página abre en la IP del código (por ejemplo
+  http://192.168.1.50/). Con el comando `remove` el alias se quita. Usa una IP
+  que no tenga ningún equipo de tu red.
+- [ ] **6.10 Misma IP en macOS** (si tienes una Mac). Corre el
+  `sudo ifconfig lo0 alias ...` que muestra y repite 6.8.
+  Esperado: igual que 6.9; el alias se va al reiniciar.
+- [ ] **6.11 ESP32 como punto de acceso.** Un sketch con `WiFi.softAP` (o
+  ESP-IDF con `WIFI_MODE_AP`) en `firmware_live_start`.
+  Esperado: hoy solo se emula el modo estación, así que la extensión dice que
+  el modo punto de acceso todavía no está y no deja la placa a medias. Anota
+  qué mensaje sale.
+- [ ] **6.12 Desde el teléfono.** Repite 6.8 con `share` = `lan` y abre la URL
+  desde un teléfono en la misma red Wi-Fi que la PC.
+  Esperado: abre la página; Windows puede pedir permiso de red solo en este
+  caso.
 
 ## 7. Windows y sistema
 
