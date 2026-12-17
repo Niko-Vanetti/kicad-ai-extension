@@ -11,6 +11,7 @@ add_library( ai_dock STATIC
     ai_dock_widgets.cpp
     ai_chat_panel.cpp
     ai_tools_panel.cpp
+    ai_engine.cpp
     )
 
 set_target_properties( ai_dock PROPERTIES POSITION_INDEPENDENT_CODE ON )
@@ -20,8 +21,23 @@ target_include_directories( ai_dock PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} )
 target_link_libraries( ai_dock
     PUBLIC
         common
+        kiplatform
+        nlohmann_json
         ${wxWidgets_LIBRARIES}
     )
+
+# El motor de IA en Python (preparar.sh lo copia a motor/) se instala como el
+# plugin de la API org.niko.kicad-ai, en la carpeta de plugins de KiCad: KiCad
+# crea su entorno de Python con requirements.txt y el panel lo arranca.
+if( EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/motor/kicad_ai/panel_bridge.py )
+    install( DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/motor/
+             DESTINATION ${KICAD_PLUGINS}/org.niko.kicad-ai
+             COMPONENT resources
+             PATTERN "__pycache__" EXCLUDE
+             PATTERN "*.pyc" EXCLUDE )
+else()
+    message( WARNING "KiCad AI: falta ai_dock/motor; usa kicad/preparar.sh para copiar el motor de IA." )
+endif()
 
 # Pruebas de la lógica sin interfaz (colores, contraste, ajuste de texto,
 # estado de los paneles). No necesitan wxWidgets.

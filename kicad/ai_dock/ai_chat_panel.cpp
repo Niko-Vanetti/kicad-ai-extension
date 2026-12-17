@@ -5,11 +5,19 @@
  */
 
 #include "ai_chat_panel.h"
+#include "ai_engine.h"
 
 #include <algorithm>
 #include <memory>
 
+#include <kiplatform/secrets.h>
+#include <paths.h>
+
 #include <wx/dcbuffer.h>
+#include <wx/ffile.h>
+#include <wx/log.h>
+#include <wx/filename.h>
+#include <wx/textdlg.h>
 #include <wx/menu.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
@@ -116,19 +124,48 @@ const std::vector<wxString>& CHAT_VIEW::Examples()
 }
 
 
-void CHAT_VIEW::Add( const CHAT_MESSAGE& aMessage )
+size_t CHAT_VIEW::Add( const CHAT_MESSAGE& aMessage )
 {
     m_messages.push_back( aMessage );
     relayout();
+    scrollToEnd();
+    Refresh();
+    return m_messages.size() - 1;
+}
 
-    // Baja hasta el último mensaje.
+
+void CHAT_VIEW::AppendText( size_t aIndex, const wxString& aText )
+{
+    if( aIndex >= m_messages.size() || aText.IsEmpty() )
+        return;
+
+    // Solo se sigue el final si la persona no subió a leer algo anterior.
+    bool follow = atEnd();
+    m_messages[aIndex].text += aText;
+    relayout();
+
+    if( follow )
+        scrollToEnd();
+
+    Refresh();
+}
+
+
+bool CHAT_VIEW::atEnd() const
+{
+    int viewX = 0, viewY = 0;
+    CalcUnscrolledPosition( 0, 0, &viewX, &viewY );
+    return viewY + GetClientSize().y >= m_contentHeight - FromDIP( 24 );
+}
+
+
+void CHAT_VIEW::scrollToEnd()
+{
     int unit = 0;
     GetScrollPixelsPerUnit( nullptr, &unit );
 
     if( unit > 0 )
         Scroll( 0, m_contentHeight / unit );
-
-    Refresh();
 }
 
 
@@ -214,6 +251,7 @@ void CHAT_VIEW::relayout()
         }
 
         case CHAT_MESSAGE::ROLE::NOTICE:
+        case CHAT_MESSAGE::ROLE::TOOL:
         {
             item.lines = Wrap( dc, msg.text, width - 2 * margin - 2 * padX - FromDIP( 3 ) );
             int bh = static_cast<int>( item.lines.size() ) * lineH + 2 * padY;
@@ -371,9 +409,11 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
         }
 
         case CHAT_MESSAGE::ROLE::NOTICE:
+        case CHAT_MESSAGE::ROLE::TOOL:
             FillRoundRect( gc.get(), wxRect2DDouble( rc.x, rc.y, rc.width, rc.height ), FromDIP( 7 ),
                            theme.Bg2(), theme.Line() );
-            gc->SetBrush( wxBrush( theme.Warn() ) );
+            gc->SetBrush( wxBrush( msg.role == CHAT_MESSAGE::ROLE::TOOL ? theme.Accent()
+                                                                       : theme.Warn() ) );
             gc->SetPen( *wxTRANSPARENT_PEN );
             gc->DrawRectangle( rc.x, rc.y + FromDIP( 6 ), FromDIP( 3 ), rc.height - FromDIP( 12 ) );
             gc->SetFont( theme.Font(), theme.Muted() );
@@ -430,13 +470,6 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
 
 // ---------------------------------------------------------------- AI_CHAT_PANEL
 
-wxString AI_CHAT_PANEL::EngineNotConnectedNotice()
-{
-    return T( "El motor de IA todavía no está conectado a este panel: llega en la siguiente "
-              "fase de KiCad AI. Tu mensaje queda guardado aquí durante esta sesión." );
-}
-
-
 AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
         wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                  wxBORDER_NONE | wxTAB_TRAVERSAL )
@@ -457,10 +490,15 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
              wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 8 ) );
     hs->AddStretchSpacer();
 
-    m_model = new FLAT_BUTTON( header, wxID_ANY, T( "Sin modelo" ), FLAT_BUTTON::KIND::CHIP,
+    m_engine = std::make_unique<AI_ENGINE>();
+    loadSettings();
+
+    m_modelButton = new FLAT_BUTTON( header, wxID_ANY, ChipLabel( wxString::FromUTF8( m_provider ),
+                                                            wxString::FromUTF8( m_model ) ),
+                               FLAT_BUTTON::KIND::CHIP,
                                ICON::NONE, ICON::CHEVRON_DOWN );
-    m_model->SetToolTip( T( "Elegir el modelo de IA" ) );
-    hs->Add( m_model, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
+    m_modelButton->SetToolTip( T( "Elegir con qué IA hablar y su modelo" ) );
+    hs->Add( m_modelButton, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
 
     FLAT_BUTTON* newChat = new FLAT_BUTTON( header, wxID_ANY, wxEmptyString,
                                             FLAT_BUTTON::KIND::GHOST, ICON::NEW_CHAT );
@@ -501,7 +539,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     SetSizer( top );
 
     newChat->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onNewChat, this );
-    m_model->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onModelMenu, this );
+    m_modelButton->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onModelMenu, this );
     m_send->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { Send(); } );
     m_input->GetTextCtrl()->Bind( wxEVT_KEY_DOWN, &AI_CHAT_PANEL::onKeyDown, this );
 
@@ -519,8 +557,434 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
 }
 
 
+AI_CHAT_PANEL::~AI_CHAT_PANEL() = default;
+
+
+wxString AI_CHAT_PANEL::ChipLabel( const wxString& aProviderName, const wxString& aModel )
+{
+    if( aProviderName.IsEmpty() )
+        return T( "Elegir IA" );
+
+    // El nombre del catálogo puede llevar una aclaración entre paréntesis.
+    wxString name = aProviderName.BeforeFirst( '(' ).Trim();
+
+    // El panel es estrecho: con modelo elegido basta su nombre; el proveedor va en la
+    // descripción emergente.
+    wxString label = aModel.IsEmpty() ? name : aModel.AfterLast( '/' );
+
+    if( label.length() > 18 )
+        label = label.Left( 17 ) + wxString::FromUTF8( "…" );
+
+    return label;
+}
+
+
+const PROVIDER_INFO* AI_CHAT_PANEL::findProvider( const std::string& aId ) const
+{
+    for( const PROVIDER_INFO& provider : m_providers )
+    {
+        if( provider.id == aId )
+            return &provider;
+    }
+
+    return nullptr;
+}
+
+
+void AI_CHAT_PANEL::updateChip()
+{
+    const PROVIDER_INFO* provider = findProvider( m_provider );
+    wxString             name;
+
+    if( provider )
+        name = provider->name;
+    else if( !m_provider.empty() )
+        name = wxString::FromUTF8( m_provider );
+
+    m_modelButton->SetLabel( ChipLabel( name, wxString::FromUTF8( m_model ) ) );
+
+    wxString tip = T( "Elegir con qué IA hablar y su modelo" );
+
+    if( !name.IsEmpty() )
+    {
+        tip << wxS( "\n" ) << name;
+
+        if( !m_model.empty() )
+            tip << wxS( " · " ) << wxString::FromUTF8( m_model );
+    }
+
+    m_modelButton->SetToolTip( tip );
+    m_modelButton->GetParent()->Layout();
+}
+
+
+void AI_CHAT_PANEL::setBusy( bool aBusy )
+{
+    m_busy = aBusy;
+    m_send->Enable( !aBusy );
+    m_modelButton->Enable( !aBusy );
+}
+
+
+// ---- Ajustes y claves ---------------------------------------------------------
+
+namespace
+{
+
+const wxString SETTINGS_FILE_NAME = wxS( "kicad_ai_asistente.txt" );
+const wxString SECRET_SERVICE = wxS( "KiCad AI" );
+
+
+wxString SettingsPath()
+{
+    return wxFileName( PATHS::GetUserSettingsPath(), SETTINGS_FILE_NAME ).GetFullPath();
+}
+
+
+std::string Str( const nlohmann::json& aEvent, const char* aKey )
+{
+    auto it = aEvent.find( aKey );
+    return it != aEvent.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+
+wxString WStr( const nlohmann::json& aEvent, const char* aKey )
+{
+    return wxString::FromUTF8( Str( aEvent, aKey ) );
+}
+
+} // namespace
+
+
+void AI_CHAT_PANEL::loadSettings()
+{
+    // La primera vez el archivo no existe y no es un error.
+    if( !wxFileName::FileExists( SettingsPath() ) )
+        return;
+
+    wxLogNull noLog;
+    wxFFile   file( SettingsPath(), wxS( "rb" ) );
+    wxString content;
+
+    if( !file.IsOpened() || !file.ReadAll( &content, wxConvUTF8 ) )
+        return;
+
+    KEY_VALUES values = ParseKeyValues( std::string( content.ToUTF8() ) );
+    m_provider = values["proveedor"];
+    m_model = values["modelo"];
+}
+
+
+void AI_CHAT_PANEL::saveSettings() const
+{
+    wxFileName fn( SettingsPath() );
+
+    if( !fn.DirExists() )
+        fn.Mkdir( wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL );
+
+    wxFFile file( fn.GetFullPath(), wxS( "wb" ) );
+
+    if( file.IsOpened() )
+    {
+        std::string text = SerializeKeyValues( { { "proveedor", m_provider }, { "modelo", m_model } },
+                                               "Asistente de KiCad AI: IA elegida. Las claves "
+                                               "de API van en el almacén seguro del sistema." );
+        file.Write( text.data(), text.size() );
+    }
+}
+
+
+wxString AI_CHAT_PANEL::loadKey( const std::string& aProvider ) const
+{
+    auto it = m_sessionKeys.find( aProvider );
+
+    if( it != m_sessionKeys.end() )
+        return it->second;
+
+    wxString key;
+
+    if( KIPLATFORM::SECRETS::GetSecret( SECRET_SERVICE, wxString::FromUTF8( aProvider ), key ) )
+        return key;
+
+    return wxEmptyString;
+}
+
+
+void AI_CHAT_PANEL::storeKey( const std::string& aProvider, const wxString& aKey )
+{
+    if( KIPLATFORM::SECRETS::StoreSecret( SECRET_SERVICE, wxString::FromUTF8( aProvider ), aKey ) )
+    {
+        m_sessionKeys.erase( aProvider );
+        return;
+    }
+
+    m_sessionKeys[aProvider] = aKey;
+    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
+                   T( "No pude guardar la clave en el almacén seguro del sistema. La uso solo "
+                      "mientras KiCad AI siga abierto." ) } );
+}
+
+
+void AI_CHAT_PANEL::forgetKey()
+{
+    KIPLATFORM::SECRETS::DeleteSecret( SECRET_SERVICE, wxString::FromUTF8( m_provider ) );
+    m_sessionKeys.erase( m_provider );
+    m_configured = false;
+    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, T( "Olvidé la clave de API de este proveedor." ) } );
+}
+
+
+// ---- Motor --------------------------------------------------------------------
+
+void AI_CHAT_PANEL::withProviders( std::function<void()> aThen, std::function<void()> aFailed )
+{
+    if( !m_providers.empty() )
+    {
+        aThen();
+        return;
+    }
+
+    m_engine->Request( { { "cmd", "hello" } },
+            [this, aThen, aFailed]( const nlohmann::json& aEvent )
+            {
+                if( Str( aEvent, "type" ) != "hello" )
+                {
+                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
+
+                    if( aFailed )
+                        aFailed();
+
+                    return;
+                }
+
+                m_providers.clear();
+
+                for( const nlohmann::json& item : aEvent.value( "providers", nlohmann::json::array() ) )
+                {
+                    PROVIDER_INFO info;
+                    info.id = Str( item, "id" );
+                    info.name = WStr( item, "name" );
+                    info.auth = Str( item, "auth" );
+                    info.status = Str( item, "status" );
+                    info.defaultModel = Str( item, "default_model" );
+                    info.kind = Str( item, "kind" );
+                    info.hasEnvKey = item.value( "has_env_key", false );
+
+                    if( !info.id.empty() )
+                        m_providers.push_back( std::move( info ) );
+                }
+
+                const nlohmann::json kicad = aEvent.value( "kicad", nlohmann::json::object() );
+
+                if( !kicad.value( "connected", false ) )
+                {
+                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
+                                   T( "La IA no puede leer la placa todavía: " )
+                                           + WStr( kicad, "detail" ) } );
+                }
+
+                updateChip();
+                aThen();
+            } );
+}
+
+
+void AI_CHAT_PANEL::configure( const std::string& aProvider, const std::string& aModel,
+                               std::function<void()> aThen, std::function<void()> aFailed )
+{
+    const PROVIDER_INFO* provider = findProvider( aProvider );
+
+    auto fail = [&]()
+    {
+        if( aFailed )
+            aFailed();
+    };
+
+    if( !provider )
+    {
+        m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, T( "Elige un proveedor de IA en el botón de arriba." ) } );
+        fail();
+        return;
+    }
+
+    wxString key;
+
+    if( !ensureKey( *provider, key ) )
+    {
+        fail();
+        return;
+    }
+
+    nlohmann::json request = { { "cmd", "configure" }, { "provider", aProvider } };
+
+    if( !aModel.empty() )
+        request["model"] = aModel;
+
+    if( !key.IsEmpty() )
+        request["api_key"] = std::string( key.ToUTF8() );
+
+    m_engine->Request( request,
+            [this, aProvider, aModel, aThen, aFailed]( const nlohmann::json& aEvent )
+            {
+                if( Str( aEvent, "type" ) != "configured" )
+                {
+                    m_configured = false;
+                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
+
+                    if( aFailed )
+                        aFailed();
+
+                    return;
+                }
+
+                m_provider = aProvider;
+                m_model = aModel;
+                m_configured = true;
+                saveSettings();
+                updateChip();
+
+                if( aThen )
+                    aThen();
+            } );
+}
+
+
+bool AI_CHAT_PANEL::ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey )
+{
+    aKey = loadKey( aProvider.id );
+
+    if( !aKey.IsEmpty() || !aProvider.NeedsKey() || aProvider.hasEnvKey )
+        return true;
+
+    wxPasswordEntryDialog dlg( wxGetTopLevelParent( this ),
+                               wxString::Format( T( "Pega tu clave de API de %s. KiCad AI la "
+                                                    "guarda en el almacén seguro del sistema." ),
+                                                 aProvider.name ),
+                               T( "Clave de API" ) );
+
+    if( dlg.ShowModal() != wxID_OK )
+        return false;
+
+    aKey = dlg.GetValue().Trim().Trim( false );
+
+    if( aKey.IsEmpty() )
+        return false;
+
+    storeKey( aProvider.id, aKey );
+    return true;
+}
+
+
+void AI_CHAT_PANEL::chooseProvider( const PROVIDER_INFO& aProvider )
+{
+    std::string id = aProvider.id;
+
+    auto announce = [this, id]()
+    {
+        const PROVIDER_INFO* provider = findProvider( id );
+        wxString name = provider ? provider->name : wxString::FromUTF8( id );
+
+        if( !m_model.empty() )
+            name << wxS( " (" ) << wxString::FromUTF8( m_model ) << wxS( ")" );
+
+        m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, wxString::Format( T( "Ahora hablas con %s." ), name ) } );
+    };
+
+    // Sin modelo por defecto (Ollama, LM Studio, OpenRouter...) hay que elegir uno.
+    if( aProvider.defaultModel.empty() && aProvider.ChoosesModel() )
+        pickModel( aProvider, announce );
+    else
+        configure( id, aProvider.defaultModel, announce );
+}
+
+
+void AI_CHAT_PANEL::chooseModel()
+{
+    if( const PROVIDER_INFO* provider = findProvider( m_provider ) )
+        pickModel( *provider, nullptr );
+}
+
+
+void AI_CHAT_PANEL::pickModel( const PROVIDER_INFO& aProvider, std::function<void()> aThen )
+{
+    wxString key;
+
+    if( !ensureKey( aProvider, key ) )
+        return;
+
+    std::string    id = aProvider.id;
+    std::string    current = id == m_provider ? m_model : aProvider.defaultModel;
+    nlohmann::json request = { { "cmd", "models" }, { "provider", id } };
+
+    if( !key.IsEmpty() )
+        request["api_key"] = std::string( key.ToUTF8() );
+
+    m_engine->Request( request,
+            [this, id, current, aThen]( const nlohmann::json& aEvent )
+            {
+                std::vector<std::string> models;
+
+                if( Str( aEvent, "type" ) == "models" )
+                {
+                    for( const nlohmann::json& model : aEvent.value( "models", nlohmann::json::array() ) )
+                    {
+                        if( model.is_string() )
+                            models.push_back( model.get<std::string>() );
+                    }
+                }
+                else
+                {
+                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
+                }
+
+                std::sort( models.begin(), models.end() );
+
+                wxMenu menu;
+                const int firstId = wxID_HIGHEST + 100;
+                const size_t shown = std::min<size_t>( models.size(), 40 );
+
+                for( size_t i = 0; i < shown; ++i )
+                {
+                    wxMenuItem* item = menu.AppendCheckItem( firstId + static_cast<int>( i ),
+                                                             wxString::FromUTF8( models[i] ) );
+                    item->Check( models[i] == current );
+                }
+
+                if( shown )
+                    menu.AppendSeparator();
+
+                const int otherId = firstId + 1000;
+                menu.Append( otherId, T( "Escribir el nombre de otro modelo…" ) );
+
+                int picked = m_modelButton->GetParent()->GetPopupMenuSelectionFromUser(
+                        menu, m_modelButton->GetPosition() + wxPoint( 0, m_modelButton->GetSize().y ) );
+
+                std::string chosen;
+
+                if( picked == otherId )
+                {
+                    wxTextEntryDialog dlg( wxGetTopLevelParent( this ), T( "Nombre del modelo" ),
+                                           T( "Modelo de IA" ), wxString::FromUTF8( current ) );
+
+                    if( dlg.ShowModal() == wxID_OK )
+                        chosen = std::string( dlg.GetValue().Trim().Trim( false ).ToUTF8() );
+                }
+                else if( picked >= firstId && picked < firstId + static_cast<int>( shown ) )
+                {
+                    chosen = models[picked - firstId];
+                }
+
+                if( !chosen.empty() && ( chosen != m_model || id != m_provider || !m_configured ) )
+                    configure( id, chosen, aThen );
+            } );
+}
+
+
 void AI_CHAT_PANEL::Send()
 {
+    if( m_busy )
+        return;
+
     wxString text = m_input->GetValue();
     text.Trim( true ).Trim( false );
 
@@ -528,27 +992,162 @@ void AI_CHAT_PANEL::Send()
         return;
 
     m_view->Add( { CHAT_MESSAGE::ROLE::USER, text } );
-    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, EngineNotConnectedNotice() } );
     m_input->Clear();
     m_input->GetTextCtrl()->SetFocus();
+    setBusy( true );
+
+    // Si algo falla antes de enviar, el texto vuelve a la caja para no perderlo.
+    auto giveBack = [this, text]()
+    {
+        setBusy( false );
+
+        if( m_input->GetValue().IsEmpty() )
+            m_input->GetTextCtrl()->ChangeValue( text );
+    };
+
+    withProviders(
+            [this, text, giveBack]()
+            {
+                if( m_configured )
+                {
+                    sendToEngine( text );
+                    return;
+                }
+
+                if( !findProvider( m_provider ) )
+                {
+                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
+                                   T( "Elige con qué IA hablar en el botón de arriba y vuelve a "
+                                      "enviar el mensaje." ) } );
+                    giveBack();
+                    return;
+                }
+
+                configure( m_provider, m_model, [this, text]() { sendToEngine( text ); }, giveBack );
+            },
+            giveBack );
+}
+
+
+void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
+{
+    setBusy( true );
+    m_hasAnswer = false;
+
+    m_engine->Request( { { "cmd", "send" }, { "text", std::string( aText.ToUTF8() ) } },
+            [this]( const nlohmann::json& aEvent )
+            {
+                const std::string type = Str( aEvent, "type" );
+
+                if( type == "text" )
+                {
+                    wxString chunk = WStr( aEvent, "text" );
+
+                    if( !m_hasAnswer )
+                    {
+                        // Sin espacios sueltos al empezar una respuesta.
+                        chunk.Trim( false );
+
+                        if( chunk.IsEmpty() )
+                            return;
+
+                        m_answer = m_view->Add( { CHAT_MESSAGE::ROLE::ASSISTANT, chunk } );
+                        m_hasAnswer = true;
+                    }
+                    else
+                    {
+                        m_view->AppendText( m_answer, chunk );
+                    }
+                }
+                else if( type == "tool_call" )
+                {
+                    m_view->Add( { CHAT_MESSAGE::ROLE::TOOL,
+                                   wxString::Format( T( "Usando %s" ), WStr( aEvent, "name" ) ) } );
+                    m_hasAnswer = false;   // lo que siga va en una burbuja nueva
+                }
+                else if( type == "tool_result" )
+                {
+                    if( !aEvent.value( "ok", true ) )
+                    {
+                        m_view->Add( { CHAT_MESSAGE::ROLE::TOOL,
+                                       wxString::Format( T( "%s no funcionó; la IA lo sabe y "
+                                                            "puede corregirse." ),
+                                                         WStr( aEvent, "name" ) ) } );
+                    }
+                }
+                else if( type == "notice" || type == "error" )
+                {
+                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
+                    m_hasAnswer = false;
+                }
+                else if( type == "done" )
+                {
+                    setBusy( false );
+                    m_hasAnswer = false;
+                }
+            } );
 }
 
 
 void AI_CHAT_PANEL::onNewChat( wxCommandEvent& )
 {
+    if( m_busy )
+        return;
+
     m_view->ClearMessages();
     m_input->Clear();
+
+    if( m_engine->IsRunning() )
+        m_engine->Request( { { "cmd", "reset" } }, nullptr );
 }
 
 
 void AI_CHAT_PANEL::onModelMenu( wxCommandEvent& )
 {
-    wxMenu menu;
-    wxMenuItem* item = menu.Append( wxID_ANY, T( "Los modelos se eligen cuando se conecte el motor" ) );
-    item->Enable( false );
+    withProviders(
+            [this]()
+            {
+                wxMenu    menu;
+                const int firstId = wxID_HIGHEST + 1;
+                int       index = 0;
 
-    m_model->GetParent()->PopupMenu( &menu, m_model->GetPosition()
-                                                + wxPoint( 0, m_model->GetSize().y ) );
+                for( const PROVIDER_INFO& provider : m_providers )
+                {
+                    wxString label = provider.name;
+
+                    if( provider.status == "planned" )
+                        label += T( " (más adelante)" );
+
+                    wxMenuItem* item = menu.AppendCheckItem( firstId + index++, label );
+                    item->Check( provider.id == m_provider );
+                    item->Enable( provider.status != "planned" );
+                }
+
+                const PROVIDER_INFO* current = findProvider( m_provider );
+                const int            modelId = firstId + 500;
+                const int            forgetId = firstId + 501;
+
+                if( current )
+                {
+                    menu.AppendSeparator();
+
+                    if( current->ChoosesModel() )
+                        menu.Append( modelId, T( "Cambiar el modelo…" ) );
+
+                    if( current->AcceptsKey() && !loadKey( m_provider ).IsEmpty() )
+                        menu.Append( forgetId, T( "Olvidar la clave de API" ) );
+                }
+
+                int picked = m_modelButton->GetParent()->GetPopupMenuSelectionFromUser(
+                        menu, m_modelButton->GetPosition() + wxPoint( 0, m_modelButton->GetSize().y ) );
+
+                if( picked == modelId )
+                    chooseModel();
+                else if( picked == forgetId )
+                    forgetKey();
+                else if( picked >= firstId && picked < firstId + index )
+                    chooseProvider( m_providers[picked - firstId] );
+            } );
 }
 
 

@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 .env
 
-# Binario de la vista previa de los paneles
-kicad/ai_dock/vista_previa/vista_previa
 build/
+
+# Copia del motor que hacen preparar.sh y preparar.ps1
+kicad/ai_dock/motor/

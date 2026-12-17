@@ -1,0 +1,13 @@
+# Partes del repositorio que forman el motor de IA en Python. preparar.sh y
+# preparar.ps1 las copian a ai_dock/motor, y KiCad AI las instala como el
+# plugin org.niko.kicad-ai junto a los plugins de KiCad. Así KiCad crea su
+# entorno de Python con requirements.txt y el panel lo usa.
+kicad_ai
+providers
+firmware
+ui
+icons
+main.py
+plugin.json
+requirements.txt
+LICENSE
