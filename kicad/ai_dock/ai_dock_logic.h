@@ -29,6 +29,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <string>
@@ -792,6 +794,290 @@ inline std::string SerializeKeyValues( const KEY_VALUES& aValues, const std::str
 
     return out;
 }
+
+// ------------------------------------------------------------------ simulador
+
+/// Una curva del simulador, ya reducida por el motor.
+struct SIM_TRACE
+{
+    std::string         name;
+    std::string         unit;     ///< V, A o dB
+    std::vector<double> x;
+    std::vector<double> y;
+    bool                visible = true;
+};
+
+
+/// Un valor del punto de operación (multímetro).
+struct SIM_VALUE
+{
+    std::string name;
+    std::string unit;
+    double      value = 0.0;
+};
+
+
+/// Lo que devuelve la orden «simulate» del motor.
+struct SIM_RESULT
+{
+    std::string              kind;       ///< tran, op o ac
+    std::string              analysis;   ///< la línea de SPICE que se corrió
+    std::string              title;
+    std::string              bench;      ///< banco .sim.json usado, si hubo
+    std::string              xName;
+    std::string              xUnit;
+    bool                     xLog = false;
+    std::vector<SIM_TRACE>   traces;
+    std::vector<SIM_VALUE>   values;
+    std::vector<std::string> nets;       ///< redes que se pueden sondear
+    std::vector<std::string> missing;    ///< sondas pedidas que no existen
+
+    bool Empty() const { return traces.empty() && values.empty(); }
+};
+
+
+/// Análisis del desplegable, en el orden del menú.
+inline const std::vector<std::string>& SimAnalysisIds()
+{
+    static const std::vector<std::string> ids = { "auto", "tran", "op", "ac" };
+    return ids;
+}
+
+
+/**
+ * Escribe un valor con prefijo del SI y coma decimal: 0.00125 s → «1,25 ms».
+ * Los decibelios y los grados van sin prefijo.
+ */
+inline std::string FormatEng( double aValue, const std::string& aUnit, int aDigits = 3 )
+{
+    const std::string sep = aUnit.empty() ? "" : " ";
+
+    if( !std::isfinite( aValue ) )
+        return "—";
+
+    auto trim = []( std::string aText )
+    {
+        if( aText.find( '.' ) != std::string::npos )
+        {
+            while( !aText.empty() && aText.back() == '0' )
+                aText.pop_back();
+
+            if( !aText.empty() && aText.back() == '.' )
+                aText.pop_back();
+        }
+
+        for( char& c : aText )
+        {
+            if( c == '.' )
+                c = ',';
+        }
+
+        if( aText == "-0" )
+            aText = "0";
+
+        return aText;
+    };
+
+    auto fixed = [&]( double aNumber, int aDecimals )
+    {
+        char buf[64];
+        std::snprintf( buf, sizeof( buf ), "%.*f", std::max( 0, aDecimals ), aNumber );
+        return trim( buf );
+    };
+
+    if( aUnit == "dB" || aUnit == "°" )
+        return fixed( aValue, std::abs( aValue ) >= 100 ? 0 : 1 ) + sep + aUnit;
+
+    // Lo que queda por debajo de 1 f es ruido numérico de ngspice.
+    if( std::abs( aValue ) < 1e-15 )
+        return "0" + sep + aUnit;
+
+    static const char* prefixes[] = { "f", "p", "n", "µ", "m", "", "k", "M", "G", "T" };
+    int exp3 = static_cast<int>( std::floor( std::log10( std::abs( aValue ) ) / 3.0 ) );
+    exp3 = std::clamp( exp3, -5, 4 );
+
+    double mantissa = aValue / std::pow( 10.0, 3 * exp3 );
+    int    decimals = aDigits - 1 - static_cast<int>( std::floor( std::log10( std::abs( mantissa ) ) ) );
+
+    // 999,96 redondea a 1000: pasa al prefijo siguiente.
+    char probe[64];
+    std::snprintf( probe, sizeof( probe ), "%.*f", std::max( 0, decimals ), std::abs( mantissa ) );
+
+    if( std::atof( probe ) >= 1000.0 && exp3 < 4 )
+    {
+        ++exp3;
+        mantissa /= 1000.0;
+        decimals = aDigits - 1;
+    }
+
+    return fixed( mantissa, decimals ) + sep + prefixes[exp3 + 5] + aUnit;
+}
+
+
+/// Marcas «redondas» (1, 2 o 5 por potencia de diez) entre aLo y aHi.
+inline std::vector<double> NiceTicks( double aLo, double aHi, int aMaxTicks )
+{
+    std::vector<double> ticks;
+
+    if( !std::isfinite( aLo ) || !std::isfinite( aHi ) || aHi <= aLo || aMaxTicks < 1 )
+        return ticks;
+
+    const double raw = ( aHi - aLo ) / aMaxTicks;
+    const double mag = std::pow( 10.0, std::floor( std::log10( raw ) ) );
+    const double res = raw / mag;
+    const double step = ( res <= 1.0 ? 1.0 : res <= 2.0 ? 2.0 : res <= 5.0 ? 5.0 : 10.0 ) * mag;
+
+    for( double v = std::ceil( aLo / step - 1e-9 ) * step; v <= aHi + step * 1e-9; v += step )
+        ticks.push_back( std::abs( v ) < step * 1e-9 ? 0.0 : v );
+
+    return ticks;
+}
+
+
+/// Décadas (1, 10, 100...) dentro de un eje logarítmico.
+inline std::vector<double> LogTicks( double aLo, double aHi )
+{
+    std::vector<double> ticks;
+
+    if( !( aLo > 0 ) || !( aHi > aLo ) )
+        return ticks;
+
+    for( double d = std::pow( 10.0, std::ceil( std::log10( aLo ) - 1e-9 ) ); d <= aHi * ( 1 + 1e-9 );
+         d *= 10.0 )
+    {
+        ticks.push_back( d );
+    }
+
+    return ticks;
+}
+
+
+struct PLOT_RANGE
+{
+    double lo = 0.0;
+    double hi = 1.0;
+};
+
+
+/// Rango del eje Y con un poco de aire; una línea plana queda en el centro.
+inline PLOT_RANGE PadRange( double aMin, double aMax )
+{
+    if( !std::isfinite( aMin ) || !std::isfinite( aMax ) || aMin > aMax )
+        return { -1.0, 1.0 };
+
+    const double span = aMax - aMin;
+
+    if( span <= 1e-12 * std::max( 1.0, std::abs( aMax ) ) )
+    {
+        const double c = ( aMin + aMax ) / 2.0;
+        const double half = c == 0.0 ? 1.0 : std::abs( c ) * 0.1;
+        return { c - half, c + half };
+    }
+
+    return { aMin - span * 0.08, aMax + span * 0.08 };
+}
+
+
+/// Valor de una curva en aX, interpolando entre los puntos vecinos.
+inline double InterpolateAt( const std::vector<double>& aX, const std::vector<double>& aY, double aAt )
+{
+    const size_t n = std::min( aX.size(), aY.size() );
+
+    if( n == 0 )
+        return std::nan( "" );
+
+    if( aAt <= aX.front() )
+        return aY.front();
+
+    if( aAt >= aX[n - 1] )
+        return aY[n - 1];
+
+    auto   it = std::upper_bound( aX.begin(), aX.begin() + n, aAt );
+    size_t i = static_cast<size_t>( it - aX.begin() );
+    double x0 = aX[i - 1], x1 = aX[i];
+    double t = x1 > x0 ? ( aAt - x0 ) / ( x1 - x0 ) : 0.0;
+    return aY[i - 1] + ( aY[i] - aY[i - 1] ) * t;
+}
+
+
+/// Lecturas de una curva: lo que mostraría un multímetro y un frecuencímetro.
+struct TRACE_STATS
+{
+    double min = 0.0;
+    double max = 0.0;
+    double mean = 0.0;   ///< media en el tiempo (CC)
+    double rms = 0.0;    ///< valor eficaz
+    double freq = 0.0;   ///< 0 si la señal no se repite
+};
+
+
+inline TRACE_STATS ComputeStats( const std::vector<double>& aX, const std::vector<double>& aY )
+{
+    TRACE_STATS  s;
+    const size_t n = std::min( aX.size(), aY.size() );
+
+    if( n == 0 )
+        return s;
+
+    s.min = *std::min_element( aY.begin(), aY.begin() + n );
+    s.max = *std::max_element( aY.begin(), aY.begin() + n );
+
+    const double duration = aX[n - 1] - aX[0];
+
+    if( n == 1 || duration <= 0 )
+    {
+        s.mean = aY[0];
+        s.rms = std::abs( aY[0] );
+        return s;
+    }
+
+    double area = 0.0, area2 = 0.0;
+
+    for( size_t i = 1; i < n; ++i )
+    {
+        const double dt = aX[i] - aX[i - 1];
+        area += dt * ( aY[i] + aY[i - 1] ) / 2.0;
+        area2 += dt * ( aY[i] * aY[i] + aY[i - 1] * aY[i - 1] ) / 2.0;
+    }
+
+    s.mean = area / duration;
+    s.rms = std::sqrt( std::max( 0.0, area2 / duration ) );
+
+    // Frecuencia: subidas por el nivel medio con un poco de histéresis.
+    const double amplitude = s.max - s.min;
+
+    if( amplitude <= 1e-9 * std::max( 1.0, std::abs( s.max ) ) )
+        return s;
+
+    const double mid = ( s.max + s.min ) / 2.0;
+    const double low = mid - amplitude * 0.1;
+    const double high = mid + amplitude * 0.1;
+    bool         armed = aY[0] < low;
+    double       first = 0.0, last = 0.0;
+    int          rises = 0;
+
+    for( size_t i = 1; i < n; ++i )
+    {
+        if( aY[i] < low )
+        {
+            armed = true;
+        }
+        else if( armed && aY[i] >= high )
+        {
+            armed = false;
+            const double t = aX[i];
+            first = rises == 0 ? t : first;
+            last = t;
+            ++rises;
+        }
+    }
+
+    if( rises >= 2 && last > first )
+        s.freq = ( rises - 1 ) / ( last - first );
+
+    return s;
+}
+
 
 } // namespace AI_DOCK
 

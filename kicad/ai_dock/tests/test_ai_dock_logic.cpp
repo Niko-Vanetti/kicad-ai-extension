@@ -337,6 +337,83 @@ static void TestClickKey()
 }
 
 
+static void TestFormatEng()
+{
+    CHECK( FormatEng( 0.00125, "s" ) == "1,25 ms" );
+    CHECK( FormatEng( 3.3, "V" ) == "3,3 V" );
+    CHECK( FormatEng( -0.5, "V" ) == "-500 mV" );
+    CHECK( FormatEng( 100000, "Hz" ) == "100 kHz" );
+    CHECK( FormatEng( 0, "A" ) == "0 A" );
+    CHECK( FormatEng( 2.2e-6, "A" ) == "2,2 µA" );
+    CHECK( FormatEng( 0.99996, "V" ) == "1 V" );
+    CHECK( FormatEng( 999.96, "Hz" ) == "1 kHz" );
+    CHECK( FormatEng( -20.04, "dB" ) == "-20 dB" );
+    CHECK( FormatEng( -137.2, "dB" ) == "-137 dB" );
+    CHECK( FormatEng( -2.69e-26, "V" ) == "0 V" );
+    CHECK( FormatEng( std::nan( "" ), "V" ) == "—" );
+    CHECK( FormatEng( 5e-3, "" ) == "5m" );
+}
+
+
+static void TestTicks()
+{
+    std::vector<double> t = NiceTicks( 0, 10e-3, 5 );
+    CHECK( t.size() == 6 );
+    CHECK( std::abs( t.back() - 10e-3 ) < 1e-12 );
+
+    t = NiceTicks( -1.08, 1.08, 4 );
+    CHECK( !t.empty() && t.front() >= -1.08 && t.back() <= 1.08 );
+    CHECK( std::find( t.begin(), t.end(), 0.0 ) != t.end() );
+
+    CHECK( NiceTicks( 1, 1, 5 ).empty() );
+
+    std::vector<double> d = LogTicks( 1, 1e6 );
+    CHECK( d.size() == 7 );
+    CHECK( LogTicks( 3, 900 ).size() == 2 );   // 10 y 100
+    CHECK( LogTicks( 0, 10 ).empty() );
+
+    PLOT_RANGE r = PadRange( 0, 1 );
+    CHECK( r.lo < 0 && r.hi > 1 );
+    r = PadRange( 2.5, 2.5 );
+    CHECK( r.lo < 2.5 && r.hi > 2.5 );
+    r = PadRange( 0, 0 );
+    CHECK( r.lo == -1.0 && r.hi == 1.0 );
+}
+
+
+static void TestStats()
+{
+    // Seno de 1 kHz y 1 V de pico durante 5 ms.
+    std::vector<double> x, y;
+
+    for( int i = 0; i <= 5000; ++i )
+    {
+        x.push_back( i * 1e-6 );
+        y.push_back( std::sin( 2 * 3.141592653589793 * 1000 * x.back() ) );
+    }
+
+    TRACE_STATS s = ComputeStats( x, y );
+    CHECK( std::abs( s.max - 1.0 ) < 1e-3 );
+    CHECK( std::abs( s.min + 1.0 ) < 1e-3 );
+    CHECK( std::abs( s.mean ) < 1e-3 );
+    CHECK( std::abs( s.rms - 0.7071 ) < 1e-3 );
+    CHECK( std::abs( s.freq - 1000 ) < 5 );
+
+    TRACE_STATS flat = ComputeStats( { 0, 1, 2 }, { 3.3, 3.3, 3.3 } );
+    CHECK( flat.freq == 0.0 );
+    CHECK( std::abs( flat.mean - 3.3 ) < 1e-12 );
+
+    CHECK( ComputeStats( {}, {} ).max == 0.0 );
+
+    CHECK( std::abs( InterpolateAt( { 0, 1, 2 }, { 0, 10, 0 }, 0.5 ) - 5.0 ) < 1e-12 );
+    CHECK( InterpolateAt( { 0, 1 }, { 4, 6 }, -3 ) == 4.0 );
+    CHECK( InterpolateAt( { 0, 1 }, { 4, 6 }, 9 ) == 6.0 );
+    CHECK( std::isnan( InterpolateAt( {}, {}, 0 ) ) );
+
+    CHECK( SimAnalysisIds().front() == "auto" );
+}
+
+
 int main()
 {
     TestContrast();
@@ -354,6 +431,9 @@ int main()
     TestProblems();
     TestHitMark();
     TestClickKey();
+    TestFormatEng();
+    TestTicks();
+    TestStats();
 
     if( g_failures )
     {
