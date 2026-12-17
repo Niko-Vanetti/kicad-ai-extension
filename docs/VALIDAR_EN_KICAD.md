@@ -197,3 +197,36 @@ Usa una placa de prueba que puedas romper.
 - [ ] **7.3 Firewall.** Al abrir el chat.
   Esperado: Windows no pide permiso de red (el servidor solo escucha en
   127.0.0.1).
+
+## 8. Módulos acoplados (PR #10)
+
+Usa un proyecto de prueba con una hoja raíz y una PCB con contorno.
+
+- [ ] **8.1 Hoja del módulo.** En el chat: «acopla el ESC de ejemplo»
+  (`module_add_to_schematic` con el ejemplo de `module_schema`).
+  Esperado: KiCad abre el esquema sin avisos; aparece el bloque
+  «ESC 4 en 1 de ejemplo» con un pin por señal y, al entrar, los conectores,
+  los agujeros y la tierra. Inspeccionar > ERC no da errores de esa hoja.
+- [ ] **8.2 Esquema abierto.** Repite 8.1 con el esquema abierto en KiCad.
+  Esperado: se niega y pide cerrarlo; no cambia nada.
+- [ ] **8.3 Pasar a la PCB.** F8 en el editor de PCB.
+  Esperado: entran el conector JST, el zócalo y los agujeros, con las huellas
+  de las bibliotecas de KiCad 10.
+- [ ] **8.4 Colocar arriba.** `module_place_on_pcb` en (100, 80) con giro 30°.
+  Esperado: las piezas quedan agrupadas, el contorno sale en serigrafía y Fab,
+  y la verificación da 0,000 mm. Mide con la regla de KiCad dos agujeros:
+  30,5 mm entre centros en el ejemplo.
+- [ ] **8.5 Colocar abajo.** La misma llamada con `side` = `bottom`.
+  Esperado: las piezas pasan a la cara de abajo, espejadas, y los agujeros
+  siguen en el mismo sitio que en la vista de abajo del módulo.
+- [ ] **8.6 Visor 3D.** Ver > Visor 3D.
+  Esperado: se ve la caja del módulo encima (o debajo) de la placa, a la
+  altura del zócalo.
+- [ ] **8.7 Agujeros.** Propiedades de un agujero M3.
+  Esperado: 3,30 mm, como dijo la herramienta.
+- [ ] **8.8 Simulación.** Simula la hoja raíz con el módulo y una batería de
+  16 V en VBAT.
+  Esperado: el simulador encuentra `kicad-ai-modulos.lib`; unos 30 mA de
+  consumo en reposo y 5 V en BEC5V.
+- [ ] **8.9 BOM.** Exporta la BOM para JLCPCB.
+  Esperado: salen el zócalo y el conector JST; los agujeros no.
