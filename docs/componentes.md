@@ -59,14 +59,22 @@ Cuando un parámetro no sale del datasheet, el registro lo dice en
 El simulador de la extensión puede usar estos modelos igual: `SpiceRunner` en
 `kicad_ai/components/runner.py` es el punto de enganche para su ngspice.
 
-## Permiso para subir
+## Compartir con la base comunitaria
 
-- La IA solo puede poner un modelo en cola. Subirlo es un botón de la ventana
-  Componentes que pulsa el usuario, y antes ve qué se envía y qué no.
+- Las piezas de fabricante (número de parte y datasheet público) se comparten
+  por defecto con [kicad-ai-components](https://github.com/Niko-Vanetti/kicad-ai-components).
+  La primera vez, la ventana Componentes muestra un aviso con qué se envía y
+  qué no; hasta que la persona lo lee no sale nada. Puede elegir "compartir
+  siempre" o "preguntarme cada vez", y cambiarlo cuando quiera.
+- Las piezas propias (`propio: true` en `component_build`) nunca salen del
+  equipo.
+- La IA no puede aprobar una subida ni cambiar esa preferencia: solo la
+  ventana, con el token de la sesión.
 - No se deja subir un registro que no cuadró en ngspice, que tenga rutas,
   correos o algo parecido a una clave, o que no diga la página de cada valor.
 - Con `KICAD_AI_COMMUNITY_REPO` y un token de GitHub del usuario
   (`KICAD_AI_GITHUB_TOKEN`), la extensión abre el PR desde un fork del usuario.
+  `KICAD_AI_COMMUNITY_REPO` ya apunta a la base por defecto.
   Sin token, guarda el archivo en `~/.kicad-ai/para-subir` para subirlo a
   mano.
 
@@ -76,6 +84,6 @@ El simulador de la extensión puede usar estos modelos igual: `SpiceRunner` en
 |---|---|
 | `KICAD_AI_HOME` | Carpeta de datos de la extensión (por defecto `~/.kicad-ai`); la biblioteca local va en `components/` |
 | `KICAD_AI_NGSPICE` | Ruta del ejecutable de ngspice si no está en el PATH |
-| `KICAD_AI_COMMUNITY_INDEX` | Dirección https (o carpeta) de la base comunitaria |
-| `KICAD_AI_COMMUNITY_REPO` | Repositorio `dueño/nombre` donde abrir los PR |
+| `KICAD_AI_COMMUNITY_INDEX` | Dirección https (o carpeta) de la base; vacía la desactiva. Por defecto la de kicad-ai-components |
+| `KICAD_AI_COMMUNITY_REPO` | Repositorio `dueño/nombre` donde abrir los PR. Por defecto `Niko-Vanetti/kicad-ai-components` |
 | `KICAD_AI_GITHUB_TOKEN` | Token del usuario para abrir el PR |

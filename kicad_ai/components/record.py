@@ -17,6 +17,11 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 STATUSES = ("auto", "revisado", "medido")
+# fabricante: pieza que se vende con número de parte y datasheet público; se
+# comparte con la base comunitaria. propio: diseño del usuario (un
+# semiconductor nuevo, una pieza interna); nunca sale de su equipo.
+ORIGINS = ("fabricante", "propio")
+DATA_LICENSE = "CC-BY-SA-4.0"
 
 
 def slug(text: str) -> str:
@@ -62,7 +67,8 @@ class ComponentRecord:
     validation: dict[str, Any] = field(default_factory=dict)
     version: str = "1.0.0"
     status: str = "auto"
-    license: str = ""                            # lo fija la base comunitaria
+    license: str = DATA_LICENSE                  # licencia de los datos de la base
+    origin: str = "fabricante"
     schema: int = SCHEMA_VERSION
 
     @property
@@ -99,7 +105,7 @@ class ComponentRecord:
 
 _ALLOWED_TOP = {"id", "schema", "family", "mpn", "manufacturer", "values", "model", "kicad",
                 "sources", "datasheet", "package", "aliases", "derived_from", "validation",
-                "version", "status", "license"}
+                "version", "status", "license", "origin"}
 _SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 _MODEL_NAME = re.compile(r"^KAI_[A-Z0-9_]{1,56}$")
 
@@ -124,6 +130,8 @@ def validate_record_dict(d: dict) -> list[str]:
         errors.append(f"id debe ser {expected}")
     if not _SEMVER.match(str(d.get("version", "1.0.0"))):
         errors.append("version debe ser X.Y.Z")
+    if d.get("origin", "fabricante") not in ORIGINS:
+        errors.append("origin debe ser " + ", ".join(ORIGINS))
     if d.get("status", "auto") not in STATUSES:
         errors.append("status debe ser " + ", ".join(STATUSES))
     name = d["model"].get("name", "")

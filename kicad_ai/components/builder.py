@@ -110,7 +110,8 @@ def build_component(family: str, mpn: str, manufacturer: str, values: dict,
                     pin_map: dict[str, str], sources: dict | None = None,
                     runner: SpiceRunner | None = None, package: str = "",
                     datasheet: dict | None = None, kicad_links: dict | None = None,
-                    derived_from: dict | None = None) -> ComponentRecord:
+                    derived_from: dict | None = None,
+                    origin: str = "fabricante") -> ComponentRecord:
     """Calcula el modelo a partir de los valores del datasheet y lo comprueba.
 
     pin_map: número de pin del encapsulado/símbolo -> pin del modelo
@@ -137,14 +138,15 @@ def build_component(family: str, mpn: str, manufacturer: str, values: dict,
         sources=dict(sources or {}), package=package, datasheet=dict(datasheet or {}),
         model={"name": make_model_name(mpn), "kind": fam.kind, "spice_type": fam.spice_type,
                "params": params, "estimates": estimates},
-        kicad=kicad, validation=validation, derived_from=derived_from,
+        kicad=kicad, validation=validation, derived_from=derived_from, origin=origin,
     )
 
 
 def derive_component(base: ComponentRecord, mpn: str, manufacturer: str, changes: dict,
                      sources: dict, runner: SpiceRunner | None = None,
                      pin_map: dict[str, str] | None = None, package: str | None = None,
-                     datasheet: dict | None = None) -> ComponentRecord:
+                     datasheet: dict | None = None,
+                     origin: str | None = None) -> ComponentRecord:
     """Pieza equivalente: parte del registro base y cambia solo los valores
     que el nuevo datasheet da distintos (por ejemplo rds_on). El ajuste de la
     familia recalcula únicamente lo que depende de ellos."""
@@ -163,4 +165,5 @@ def derive_component(base: ComponentRecord, mpn: str, manufacturer: str, changes
         merged_sources, runner, package if package is not None else base.package,
         datasheet, links,
         derived_from={"id": base.id, "version": base.version, "changed": sorted(changes)},
+        origin=origin or base.origin,
     )

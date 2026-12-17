@@ -25,9 +25,15 @@ Pasa a la IA el datasheet de una pieza y crea su modelo de simulación: lee
 los valores, ajusta el modelo general de su familia (diodo, MOSFET, BJT,
 opamp, LDO) y comprueba en ngspice que cuadre con el datasheet. El modelo se
 engancha al símbolo que ya tienes en KiCad con los campos `Sim.*`; no se
-crean bibliotecas nuevas. Si quieres, lo compartes con la base comunitaria
-desde la ventana **Componentes**, y nada sale de tu ordenador sin que pulses
-el botón. Detalles en `docs/componentes.md`.
+crean bibliotecas nuevas.
+
+Los modelos de piezas de fabricante se comparten por defecto con la base
+comunitaria [kicad-ai-components](https://github.com/Niko-Vanetti/kicad-ai-components),
+para que el siguiente que use esa pieza no repita el trabajo. La primera vez,
+la ventana **Componentes** te explica qué se envía (solo el modelo) y qué no
+(tu proyecto, el PDF, tus claves), y puedes pedir que te pregunte cada vez.
+Las piezas propias, como un semiconductor que inventes, nunca salen de tu
+equipo. Detalles en `docs/componentes.md`.
 
 ## Instalación (KiCad 10.0.9 o posterior)
 
@@ -93,6 +99,14 @@ No llaman a ninguna API ni necesitan KiCad abierto. Las de simulación usan
 ngspice si está instalado y se saltan si no.
 
 Para contribuir, lee `CONTRIBUTING.md`.
+
+## Licencia
+
+El código es software libre con licencia GPL-3.0-or-later (`LICENSE`):
+puedes usarlo, estudiarlo, modificarlo y redistribuirlo, y toda versión
+modificada que distribuyas tiene que seguir abierta con la misma licencia.
+Los modelos de la base comunitaria usan CC-BY-SA-4.0. Más detalle en
+`docs/licencias.md`.
 
 ## Seguridad del servidor local
 

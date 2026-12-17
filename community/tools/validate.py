@@ -43,6 +43,8 @@ def check_file(path: Path, simulate: bool, runner) -> list[str]:
         errors += [f"esquema: {e.message}" for e in jsonschema.Draft202012Validator(SCHEMA).iter_errors(d)]
     if errors:
         return errors
+    if d.get("origin", "fabricante") != "fabricante":
+        errors.append("solo se aceptan piezas de fabricante; las propias no se comparten")
     rec_id = part_id(d["family"], d["manufacturer"], d["mpn"])
     expected = ROOT / "parts" / f"{rec_id}.json"
     if path.resolve() != expected.resolve():

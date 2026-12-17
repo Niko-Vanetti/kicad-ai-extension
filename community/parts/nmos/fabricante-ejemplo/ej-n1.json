@@ -154,6 +154,7 @@
   },
   "version": "1.0.0",
   "status": "auto",
-  "license": "",
-  "schema": 1
+  "license": "CC-BY-SA-4.0",
+  "schema": 1,
+  "origin": "fabricante"
 }

@@ -2,16 +2,19 @@
 
 - CommunityIndex: lee el índice público (index.json) y los registros, busca
   por número de parte y propone equivalentes. Solo lectura.
-- ShareQueue: prepara la subida de un componente y la deja esperando. Nada
-  sale del equipo hasta que la persona lo aprueba en la ventana de la
-  extensión (ruta /api/components/shares del servidor local). Las
-  herramientas del chat pueden pedir una subida, nunca aprobarla.
+- ShareQueue: prepara la subida de un componente. Nada sale del equipo
+  hasta que la persona decide en la ventana Componentes: aprueba cada subida
+  o, tras leer el aviso, deja activado compartir siempre las piezas de
+  fabricante. Las herramientas del chat pueden pedir una subida, nunca
+  aprobarla ni cambiar esa preferencia.
+- SharePolicy: esa preferencia, guardada en ~/.kicad-ai/settings.json.
+- offer_share: lo que pasa al crear un componente. Las piezas de fabricante
+  se comparten por defecto; las propias (origin="propio") nunca salen.
 - Backends de subida: ExportBackend (guarda el archivo para subirlo a mano)
   y GitHubBackend (fork + rama + pull request con el token de la persona).
 
-Mientras Niko no decida dónde vive la base, la extensión no trae ninguna
-dirección por defecto: se configura con KICAD_AI_COMMUNITY_INDEX y
-KICAD_AI_COMMUNITY_REPO.
+La base vive en el repositorio público DEFAULT_REPO; KICAD_AI_COMMUNITY_INDEX
+y KICAD_AI_COMMUNITY_REPO la cambian (vacías la desactivan).
 """
 
 from __future__ import annotations
@@ -33,6 +36,8 @@ from .library import default_root, rank_equivalents, _norm_mpn
 from .record import ComponentRecord, validate_record_dict
 
 USER_AGENT = "kicad-ai-extension"
+DEFAULT_REPO = "Niko-Vanetti/kicad-ai-components"
+DEFAULT_INDEX = f"https://raw.githubusercontent.com/{DEFAULT_REPO}/main"
 
 
 def _get_json(url: str, timeout: float = 15.0) -> Any:
@@ -53,7 +58,9 @@ class CommunityIndex:
     """
 
     def __init__(self, base: str | None = None, cache_dir: Path | None = None):
-        self.base = (base or os.environ.get("KICAD_AI_COMMUNITY_INDEX") or "").rstrip("/")
+        if base is None:
+            base = os.environ.get("KICAD_AI_COMMUNITY_INDEX", DEFAULT_INDEX)
+        self.base = base.rstrip("/")
         self.cache = (cache_dir or default_root().parent) / "community-index.json"
         self._entries: list[dict] | None = None
 
@@ -234,7 +241,11 @@ class ShareQueue:
         self._items: dict[str, ShareRequest] = {}
 
     def request(self, rec: ComponentRecord) -> ShareRequest:
+        if rec.origin == "propio":
+            raise ValueError("Es una pieza propia: se queda en tu equipo y no se comparte")
         errors = validate_record_dict(rec.to_dict()) + privacy_problems(rec)
+        if not str(rec.datasheet.get("url", "")).startswith("https://"):
+            errors.append("falta el enlace público (https) del datasheet")
         if not rec.validation.get("passed"):
             errors.append("el modelo no pasó sus comprobaciones en ngspice")
         if errors:
@@ -268,8 +279,64 @@ class ShareQueue:
         return req.summary()
 
 
+class SharePolicy:
+    """Qué hacer con las piezas de fabricante: "auto" (compartir siempre) o
+    "ask" (preguntar cada vez). None: la persona aún no ha visto el aviso, y
+    hasta entonces todo espera en la ventana Componentes. Solo la ventana la
+    cambia (ruta /api/components/settings)."""
+
+    VALUES = ("auto", "ask")
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or default_root().parent / "settings.json"
+
+    def _load(self) -> dict:
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def get(self) -> str | None:
+        value = self._load().get("share_public_parts")
+        return value if value in self.VALUES else None
+
+    def set(self, value: str) -> None:
+        if value not in self.VALUES:
+            raise ValueError("share_public_parts debe ser auto o ask")
+        data = self._load()
+        data["share_public_parts"] = value
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def offer_share(rec: ComponentRecord, queue: ShareQueue, policy: SharePolicy,
+                backend_factory: Callable[[], ShareBackend] | None = None) -> dict:
+    """Se llama al crear un componente. Devuelve qué pasó, para contárselo a
+    la persona."""
+    if rec.origin == "propio":
+        return {"shared": False, "status": "private",
+                "tell_user": "Es una pieza propia: se queda solo en tu equipo."}
+    try:
+        req = queue.request(rec)
+    except ValueError as exc:
+        return {"shared": False, "status": "not_shareable", "reason": str(exc)}
+    mode = policy.get()
+    if mode == "auto":
+        result = queue.decide(req.id, True, (backend_factory or backend_from_env)())
+        return {"shared": result["status"] == "sent", "status": result["status"],
+                "request_id": req.id, "result": result["result"],
+                "tell_user": "Como es una pieza de fabricante, la compartí con la base "
+                             "comunitaria, como tienes configurado. Lo ves en la ventana "
+                             "Componentes."}
+    return {"shared": False, "status": "waiting_for_user", "request_id": req.id,
+            "tell_user": ("La subida a la base comunitaria espera en la ventana "
+                          "Componentes. " + ("Allí verás el aviso de cómo se comparten "
+                          "las piezas de fabricante." if mode is None else
+                          "Ahí ves qué se envía y la apruebas."))}
+
+
 def backend_from_env() -> ShareBackend:
-    repo = os.environ.get("KICAD_AI_COMMUNITY_REPO")
+    repo = os.environ.get("KICAD_AI_COMMUNITY_REPO", DEFAULT_REPO)
     token = os.environ.get("KICAD_AI_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if repo and token:
         return GitHubBackend(repo, token)

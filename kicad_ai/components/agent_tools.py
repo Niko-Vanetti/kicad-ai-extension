@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .builder import build_component, derive_component
-from .community import CommunityIndex, ShareQueue
+from .community import CommunityIndex, SharePolicy, ShareQueue, offer_share
 from .datasheet import read_pdf_text
 from .families import FAMILIES, get_family
 from .kicad_link import sim_fields
@@ -17,6 +17,7 @@ from .runner import find_runner
 
 # Una sola cola por proceso: el chat pide subidas y la ventana las aprueba.
 SHARE_QUEUE = ShareQueue()
+SHARE_POLICY = SharePolicy()
 
 _FAMILY = {"type": "string", "enum": sorted(FAMILIES),
            "description": "Familia del componente"}
@@ -34,6 +35,11 @@ _LINKS = {"type": "object",
                          "de extensiones o del usuario y que encajan con la pieza: "
                          "{'symbols': ['Device:Q_NMOS'], 'footprints': [...]}. No se "
                          "crean símbolos ni footprints nuevos."}
+_PROPIO = {"type": "boolean",
+           "description": "true si es una pieza propia (un semiconductor inventado, un "
+                          "diseño interno) sin número de parte público: se queda solo en "
+                          "el equipo. false (por defecto) para piezas de fabricante, que "
+                          "se comparten con la base comunitaria."}
 
 
 def _summary(rec: ComponentRecord, path: Path | None = None) -> dict:
@@ -52,10 +58,18 @@ def _summary(rec: ComponentRecord, path: Path | None = None) -> dict:
 def register_component_tools(tool: Callable, library: LocalLibrary | None = None,
                              index: CommunityIndex | None = None,
                              queue: ShareQueue | None = None,
-                             runner_factory: Callable = find_runner) -> None:
+                             runner_factory: Callable = find_runner,
+                             policy: SharePolicy | None = None,
+                             backend_factory: Callable | None = None) -> None:
     library = library or LocalLibrary()
     index = index or CommunityIndex()
     queue = queue or SHARE_QUEUE
+    policy = policy or SHARE_POLICY
+
+    def _save_and_share(rec: ComponentRecord) -> dict:
+        out = _summary(rec, library.save(rec))
+        out["community"] = offer_share(rec, queue, policy, backend_factory)
+        return out
 
     @tool("component_families",
           "Familias de modelos generales disponibles. Cada familia comparte las "
@@ -114,13 +128,16 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
     @tool("component_build",
           "Crea el componente simulado desde los valores del datasheet: calcula los "
           "parámetros SPICE de la familia, los afina con ngspice y comprueba cada valor "
-          "contra el datasheet. Lo guarda en la biblioteca local del usuario.",
+          "contra el datasheet. Lo guarda en la biblioteca local del usuario. Si es una "
+          "pieza de fabricante se comparte con la base comunitaria según lo que la "
+          "persona eligió en la ventana Componentes; las piezas propias nunca salen.",
           {"family": _FAMILY, "mpn": {"type": "string"},
            "manufacturer": {"type": "string"},
            "package": {"type": "string", "description": "Encapsulado, por ejemplo TO-220AB"},
            "values": _VALUES, "sources": _SOURCES, "pin_map": _PIN_MAP, "links": _LINKS,
            "datasheet_path": {"type": "string", "description": "PDF usado (para su huella)"},
-           "datasheet_url": {"type": "string", "description": "Enlace oficial del datasheet"}},
+           "datasheet_url": {"type": "string", "description": "Enlace oficial del datasheet"},
+           "propio": _PROPIO},
           ["family", "mpn", "manufacturer", "values", "sources", "pin_map"])
     def _(args):
         ds = {}
@@ -131,8 +148,9 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
         rec = build_component(args["family"], args["mpn"], args["manufacturer"],
                               args["values"], args["pin_map"], args["sources"],
                               runner_factory(), args.get("package", ""), ds,
-                              args.get("links"))
-        return _summary(rec, library.save(rec))
+                              args.get("links"),
+                              origin="propio" if args.get("propio") else "fabricante")
+        return _save_and_share(rec)
 
     @tool("component_derive",
           "Crea una pieza equivalente a partir de otra ya existente cambiando solo los "
@@ -142,7 +160,7 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
            "mpn": {"type": "string"}, "manufacturer": {"type": "string"},
            "changes": _VALUES, "sources": _SOURCES, "pin_map": _PIN_MAP,
            "package": {"type": "string"},
-           "datasheet_url": {"type": "string"}},
+           "datasheet_url": {"type": "string"}, "propio": _PROPIO},
           ["base_id", "mpn", "manufacturer", "changes", "sources"])
     def _(args):
         base = library.get(args["base_id"])
@@ -153,8 +171,9 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
         ds = {"url": args["datasheet_url"]} if args.get("datasheet_url") else None
         rec = derive_component(base, args["mpn"], args["manufacturer"], args["changes"],
                                args["sources"], runner_factory(), args.get("pin_map"),
-                               args.get("package"), ds)
-        return _summary(rec, library.save(rec))
+                               args.get("package"), ds,
+                               "propio" if args.get("propio") else "fabricante")
+        return _save_and_share(rec)
 
     @tool("component_use_community",
           "Descarga un componente de la base comunitaria a la biblioteca local.",
@@ -186,16 +205,12 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
         return out
 
     @tool("component_share_request",
-          "Pide subir un componente de la biblioteca local a la base comunitaria. NO lo sube: "
-          "deja la subida esperando y la persona la revisa y aprueba en la ventana "
-          "Componentes de la extensión. Pregunta antes si quiere compartirlo.",
+          "Vuelve a pedir la subida de un componente de fabricante de la biblioteca local "
+          "(por ejemplo, tras corregirlo). NO decide: la subida sigue lo que la persona "
+          "eligió en la ventana Componentes. Las piezas propias nunca se suben.",
           {"id": {"type": "string"}}, ["id"])
     def _(args):
         rec = library.get(args["id"])
         if rec is None:
             raise KeyError(f"No está en la biblioteca local: {args['id']}")
-        req = queue.request(rec)
-        return {"request_id": req.id, "status": req.status,
-                "tell_user": "La subida espera tu aprobación en la ventana Componentes "
-                             "(botón en la cabecera del chat). Ahí ves exactamente qué se "
-                             "envía."}
+        return offer_share(rec, queue, policy, backend_factory)

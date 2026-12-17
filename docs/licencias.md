@@ -1,52 +1,79 @@
-# Licencias: opciones para decidir
+# Licencias
 
-Todavía no hay archivo `LICENSE`. Sin él, el código es "todos los derechos
-reservados" aunque el repositorio sea público, y nadie puede contribuir con
-seguridad. Hay que elegir dos licencias: una para el código de la extensión y
-otra para los datos de la base de componentes.
-
-## Código de la extensión
-
-| Licencia | A favor | En contra |
+| Qué | Licencia | Dónde |
 |---|---|---|
-| **Apache-2.0** (recomendada) | Permite usar el código en cualquier proyecto, también en TraceAgent aunque no sea libre. Incluye permiso de patentes de cada contribuidor. Muy conocida por empresas. | Alguien puede hacer una copia cerrada y no devolver mejoras. |
-| MIT | La más corta y simple. Igual de permisiva. | Sin cláusula de patentes. |
-| GPL-3.0 | Toda copia distribuida tiene que seguir abierta. Es la licencia de KiCad. | Obliga a que TraceAgent, si integra este código, se publique también como GPL. Algunas empresas no contribuyen a GPL. |
+| Código de la extensión | GPL-3.0-or-later | `LICENSE` de este repositorio |
+| Modelos de la base comunitaria | CC-BY-SA-4.0 con permiso adicional para diseños | `LICENSE` y `LICENCIA.md` de kicad-ai-components |
+| Herramientas de la base (`tools/`) | GPL-3.0-or-later | `tools/LICENSE` de kicad-ai-components |
 
-Recomendación: **Apache-2.0**, porque el plan es integrar la extensión en
-TraceAgent y una licencia permisiva no condiciona esa decisión. La extensión
-habla con KiCad por su API IPC y no enlaza su código, así que la GPL de KiCad
-no obliga a nada aquí.
+## Por qué estas
 
-## Datos de la base de componentes
+La meta es que el software se pueda mejorar y modificar, que las mejoras se
+queden abiertas y que los modelos de la comunidad sigan disponibles para
+todos.
 
-Lo que se comparte son números sacados de datasheets y parámetros de modelos
-generales. Los hechos sueltos no tienen derechos de autor, pero una base de
-datos sí puede tenerlos (derecho *sui generis* en la Unión Europea), y las
-licencias Creative Commons 4.0 cubren ese derecho.
+- **GPL-3.0-or-later** para el código: cualquiera puede estudiarlo, cambiarlo
+  y redistribuirlo, pero toda versión modificada que se distribuya tiene que
+  publicarse con la misma licencia y su código fuente. Nadie puede cerrar una
+  copia. Es la licencia de KiCad.
+- **CC-BY-SA-4.0** para los datos: cualquier copia o versión modificada de la
+  base que se publique sigue abierta, con la misma licencia y citando su
+  origen. Cubre también el derecho sobre bases de datos. Es la licencia de las
+  bibliotecas oficiales de KiCad. El permiso adicional deja claro que usar un
+  modelo en tus propios diseños no te obliga a nada, igual que hace KiCad.
 
-| Licencia | A favor | En contra |
-|---|---|---|
-| **CC-BY-4.0 con un permiso extra** (recomendada) | Cualquiera puede reutilizar la base, también en productos comerciales, citando a la comunidad. El permiso extra dice que usar un modelo en tus propios esquemáticos, PCBs o simulaciones no exige citar nada, igual que hace la excepción de las bibliotecas de KiCad. | Alguien puede copiar la base en un producto cerrado (citándola). |
-| CC0-1.0 | Máxima reutilización, sin condiciones. Es lo que recomienda Creative Commons para datos. | Nadie está obligado a dar crédito a la comunidad. |
-| CC-BY-SA-4.0 | Igual que las bibliotecas oficiales de KiCad: las bases derivadas siguen abiertas. | Sin una excepción bien escrita, puede parecer que obliga a compartir los diseños que usan los modelos. Más difícil de mezclar con otras bases. |
-| ODbL | Hecha para bases de datos, con "compartir igual". | Compleja de explicar a contribuidores; poco usada en electrónica. |
+## Alternativas que se descartaron
 
-Recomendación: **CC-BY-4.0 con el permiso extra**. Da crédito a la comunidad
-sin poner trabas a quien diseña con los modelos.
+| Licencia | Por qué no |
+|---|---|
+| AGPL-3.0 | Añade la obligación de publicar el código cuando el programa se ofrece como servicio en red. La extensión corre en el equipo del usuario y la base es un repositorio estático, así que no aporta nada y asusta a algunos contribuidores. Si algún día hay un servicio web propio, conviene revisarlo. |
+| ODbL | Está pensada para bases de datos, pero separa base y contenido con reglas difíciles de explicar, y la comunidad de KiCad ya conoce CC-BY-SA. |
+| Apache-2.0, MIT, CC-BY-4.0, CC0 | Permiten copias cerradas, que es justo lo que se quiere evitar. |
 
-## Lo que ninguna licencia arregla
+## Lo que ninguna licencia puede hacer
 
-- **Modelos SPICE de fabricantes**: muchos prohíben redistribuirlos (por
-  ejemplo, los términos de Wolfspeed dicen que el modelo "may not be
-  distributed outside your organization"). Por eso la base guarda solo
-  parámetros sacados de los valores del datasheet, nunca un archivo de modelo
-  del fabricante.
-- **Datasheets**: tampoco se suben los PDF; solo su dirección y su SHA-256.
+**Una licencia no puede obligar a nadie a enviar sus mejoras o sus modelos a
+este repositorio.** La GPL y CC-BY-SA solo obligan a mantener abiertas las
+versiones que alguien distribuya o publique. Una persona puede modificar la
+extensión para uso propio sin publicar nada, y eso es legal.
+
+Por eso compartir los modelos es el **comportamiento por defecto** de la
+extensión y no una cláusula de la licencia:
+
+- Las piezas de fabricante (con número de parte y datasheet público) se
+  comparten con la base comunitaria por defecto. La primera vez, la ventana
+  Componentes explica qué se envía y qué no, y la persona puede elegir que se
+  le pregunte cada vez.
+- Las piezas propias (un semiconductor inventado, un diseño interno) nunca
+  salen del equipo.
+- No hay subidas ocultas: cada envío aparece en la ventana Componentes.
+
+Una condición de uso dentro de la licencia ("solo puedes usar el programa si
+compartes") haría que la extensión dejara de ser software libre y chocaría
+con la GPL, que no permite añadir restricciones.
+
+## Consecuencia para TraceAgent
+
+Si TraceAgent integra código de esta extensión y se distribuye, tendrá que
+publicarse también con GPL-3.0-or-later. Usarla como programa aparte, sin
+copiar su código, no obliga a nada.
+
+## Contribuciones
+
+Quien contribuye código lo publica con GPL-3.0-or-later; quien contribuye un
+modelo, con CC-BY-SA-4.0. No hace falta firmar nada aparte.
+
+## Modelos y datasheets de fabricantes
+
+Muchos fabricantes prohíben redistribuir sus modelos SPICE (los términos de
+Wolfspeed, por ejemplo, dicen que el modelo "may not be distributed outside
+your organization"). Por eso la base guarda solo parámetros sacados de los
+valores publicados en el datasheet y nunca un archivo de modelo del
+fabricante ni el PDF.
 
 ## Fuentes
 
 - Licencia de las bibliotecas de KiCad: https://www.kicad.org/libraries/license/
 - Creative Commons sobre datos y bases de datos: https://wiki.creativecommons.org/wiki/Data
-- Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0
-- CC-BY-4.0: https://creativecommons.org/licenses/by/4.0/
+- GPL-3.0: https://www.gnu.org/licenses/gpl-3.0.html
+- CC-BY-SA-4.0: https://creativecommons.org/licenses/by-sa/4.0/legalcode

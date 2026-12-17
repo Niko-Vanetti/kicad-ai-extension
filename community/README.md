@@ -1,10 +1,11 @@
-# Base comunitaria de componentes simulados (plantilla)
+# kicad-ai-components: base comunitaria de componentes simulados
 
-Esta carpeta es la plantilla del repositorio público donde la comunidad
-comparte los modelos de simulación que la extensión KiCad AI saca de los
-datasheets. Todavía no existe ese repositorio: se crea cuando el dueño del
-proyecto decida dónde vive y con qué licencia (ver `../docs/licencias.md`).
-Mientras esté dentro de la extensión, su carpeta `.github` no hace nada.
+Aquí la comunidad comparte los modelos de simulación que la extensión
+[KiCad AI](https://github.com/Niko-Vanetti/kicad-ai-extension) saca de los
+datasheets, para que nadie tenga que repetir el trabajo con la misma pieza.
+
+Licencia de los datos: CC-BY-SA-4.0 con un permiso adicional para tus diseños
+(ver `LICENCIA.md`). Herramientas de `tools/`: GPL-3.0-or-later.
 
 ## Qué guarda y qué no
 
@@ -27,15 +28,13 @@ No guarda:
 parts/<familia>/<fabricante>/<mpn>.json   un archivo por pieza
 schema/component.schema.json              formato de un registro
 familias/README.md                        valores que pide cada familia (generado)
+index.json                                índice que descarga la extensión (lo regenera la CI)
 tools/validate.py                         revisión automática de un PR
-tools/build_index.py                      genera index.json para la extensión
+tools/build_index.py                      regenera index.json
 tools/families_doc.py                     regenera familias/README.md
-.github/                                  CI, plantillas de issues y PR
-CODEOWNERS.example                        revisores por familia
+.github/                                  CI, plantillas de issues y PR, CODEOWNERS
+LICENSE, LICENCIA.md                      licencia de los datos y qué significa
 ```
-
-`parts/nmos/fabricante-ejemplo/ej-n1.json` es un ejemplo con valores
-inventados; se borra al crear el repositorio.
 
 ## Cómo lo usa la extensión
 
@@ -45,9 +44,10 @@ inventados; se borra al crear el repositorio.
 3. Si no está, busca equivalentes de la misma familia (por ejemplo, un MOSFET
    con la misma Vds y Vgs(th) y otra Rds(on)) y deriva el modelo cambiando
    solo los valores que difieren, con la página del datasheet de cada cambio.
-4. Si el usuario crea un modelo nuevo, la extensión le pregunta antes de
-   subirlo. Nada sale de su ordenador sin que pulse **Subir a la base
-   comunitaria** en la ventana Componentes, y ahí ve exactamente qué se envía.
+4. Si el usuario crea el modelo de una pieza de fabricante, la extensión lo
+   comparte aquí por defecto. La primera vez le explica qué se envía y qué no,
+   y puede elegir que se le pregunte cada vez. Las piezas propias (un
+   semiconductor inventado, un diseño interno) nunca salen de su equipo.
 
 ## Estados de un registro
 

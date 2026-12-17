@@ -26,7 +26,20 @@
 <body>
 <header><strong>Componentes simulados</strong> <span class="muted">· biblioteca local y subidas a la base comunitaria</span></header>
 <main>
-  <section><h2>Subidas que esperan tu permiso</h2><div id="shares" class="muted">Cargando…</div></section>
+  <section id="notice" hidden>
+    <h2>Cómo se comparten los componentes</h2>
+    <p>KiCad AI lo mantiene la comunidad. Cuando creas el modelo de una pieza de fabricante (con número de parte y datasheet público), la extensión lo comparte con la base comunitaria <strong>Niko-Vanetti/kicad-ai-components</strong>, con licencia CC-BY-SA-4.0, para que el siguiente que use esa pieza no tenga que repetir el trabajo.</p>
+    <ul>
+      <li>Se envía solo el archivo del modelo: valores del datasheet con su página, parámetros y resultado de la simulación.</li>
+      <li>No se envía tu proyecto, tu esquemático, tu PCB, el PDF, tus claves ni rutas de tu equipo.</li>
+      <li>Las piezas propias (un semiconductor que inventaste, un diseño interno) nunca salen de tu equipo.</li>
+      <li>Cada envío aparece abajo, y puedes cambiar esta opción cuando quieras.</li>
+    </ul>
+    <button id="auto">Entendido, compartir siempre</button>
+    <button id="ask" class="quiet">Preguntarme cada vez</button>
+  </section>
+  <section><h2>Compartir con la base comunitaria</h2><div id="mode" class="muted"></div></section>
+  <section><h2>Subidas</h2><div id="shares" class="muted">Cargando…</div></section>
   <section><h2>Tu biblioteca local</h2><div id="library" class="muted">Cargando…</div></section>
 </main>
 <script>
@@ -50,7 +63,7 @@ async function loadShares() {
   const box = document.getElementById("shares");
   const { shares } = await api("/api/components/shares");
   box.textContent = "";
-  if (!shares.length) { box.textContent = "No hay subidas pendientes."; box.className = "muted"; return; }
+  if (!shares.length) { box.textContent = "No hay subidas en esta sesión."; box.className = "muted"; return; }
   box.className = "";
   for (const s of shares) {
     const sec = el("div");
@@ -71,6 +84,28 @@ async function loadShares() {
     box.appendChild(sec);
   }
 }
+
+async function loadSettings() {
+  const { share_public_parts: mode } = await api("/api/components/settings");
+  document.getElementById("notice").hidden = mode != null;
+  const box = document.getElementById("mode");
+  box.textContent = "";
+  if (mode == null) { box.textContent = "Lee el aviso de arriba: hasta entonces no se envía nada."; return; }
+  box.appendChild(el("span", mode === "auto"
+    ? "Las piezas de fabricante se comparten siempre. "
+    : "Te pregunto antes de compartir cada pieza. "));
+  const other = el("button", mode === "auto" ? "Preguntarme cada vez" : "Compartir siempre", "quiet");
+  other.onclick = () => setMode(mode === "auto" ? "ask" : "auto");
+  box.appendChild(other);
+}
+
+async function setMode(mode) {
+  try { await api("/api/components/settings", { share_public_parts: mode }); }
+  catch (e) { alert(e.message); }
+  loadSettings(); loadShares();
+}
+document.getElementById("auto").onclick = () => setMode("auto");
+document.getElementById("ask").onclick = () => setMode("ask");
 
 async function decide(id, approve) {
   try { await api(`/api/components/shares/${encodeURIComponent(id)}`, { approve }); }
@@ -94,6 +129,7 @@ async function loadLibrary() {
   box.appendChild(t);
 }
 
+loadSettings().catch(e => { document.getElementById("mode").textContent = e.message; });
 loadShares().catch(e => { document.getElementById("shares").textContent = e.message; });
 loadLibrary().catch(e => { document.getElementById("library").textContent = e.message; });
 setInterval(() => loadShares().catch(() => {}), 4000);

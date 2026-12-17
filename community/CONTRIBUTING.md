@@ -1,8 +1,9 @@
 # Cómo contribuir a la base de componentes
 
-Gracias por compartir. Lo más fácil es hacerlo desde la extensión: en la
-ventana **Componentes** pulsa **Subir a la base comunitaria** y la extensión
-abre el PR por ti. También puedes abrirlo a mano siguiendo estas reglas.
+Gracias por compartir. Lo más fácil es hacerlo desde la extensión: al crear
+el modelo de una pieza de fabricante, la extensión abre el PR por ti (con tu
+token de GitHub) o deja el archivo listo en `~/.kicad-ai/para-subir`. También
+puedes abrirlo a mano siguiendo estas reglas.
 
 ## Reglas de un registro
 
@@ -48,5 +49,7 @@ qué dice el datasheet (página) y qué da la simulación.
 
 ## Licencia
 
-Al abrir un PR aceptas que tu aportación se publique con la licencia de datos
-de este repositorio (archivo `LICENSE`).
+Al enviar un registro aceptas publicarlo con la licencia de este
+repositorio: CC-BY-SA-4.0 con el permiso adicional para diseños
+(`LICENCIA.md`). Los cambios en `tools/` se publican con GPL-3.0-or-later.
+Solo se aceptan piezas de fabricante con datasheet público.

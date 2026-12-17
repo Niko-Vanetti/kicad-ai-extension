@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .agent_tools import SHARE_QUEUE
+from .agent_tools import SHARE_POLICY, SHARE_QUEUE
 from .community import backend_from_env
 from .library import LocalLibrary
 
@@ -35,12 +35,25 @@ def serve_page(handler, token: str, ui_dir: Path) -> None:
 def handle_get(handler, path: str) -> None:
     if path == "/api/components/shares":
         return handler._json(200, {"shares": SHARE_QUEUE.pending()})
+    if path == "/api/components/settings":
+        return handler._json(200, {"share_public_parts": SHARE_POLICY.get()})
     if path == "/api/components/library":
         return handler._json(200, {"components": LocalLibrary().entries()})
     return handler._json(404, {"error": "No existe"})
 
 
 def handle_post(handler, path: str, body: dict) -> None:
+    if path == "/api/components/settings":
+        try:
+            SHARE_POLICY.set(body.get("share_public_parts"))
+        except ValueError as exc:
+            return handler._json(400, {"error": str(exc)})
+        sent = []
+        if SHARE_POLICY.get() == "auto":  # lo que esperaba el aviso sale ahora
+            for item in SHARE_QUEUE.pending():
+                if item["status"] == "waiting_for_user":
+                    sent.append(SHARE_QUEUE.decide(item["request_id"], True, backend_from_env()))
+        return handler._json(200, {"share_public_parts": SHARE_POLICY.get(), "sent": sent})
     m = _SHARE.match(path)
     if not m:
         return handler._json(404, {"error": "No existe"})

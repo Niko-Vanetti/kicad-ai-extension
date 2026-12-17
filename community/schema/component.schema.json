@@ -18,7 +18,9 @@
   "version",
   "status",
   "license",
-  "schema"
+  "schema",
+  "origin",
+  "datasheet"
  ],
  "properties": {
   "id": {
@@ -150,13 +152,16 @@
    "properties": {
     "url": {
      "type": "string",
-     "format": "uri"
+     "pattern": "^https://"
     },
     "sha256": {
      "type": "string",
      "pattern": "^[0-9a-f]{64}$"
     }
-   }
+   },
+   "required": [
+    "url"
+   ]
   },
   "package": {
    "type": "string"
@@ -169,9 +174,28 @@
   },
   "derived_from": {
    "type": [
-    "string",
+    "object",
     "null"
-   ]
+   ],
+   "required": [
+    "id",
+    "version",
+    "changed"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "version": {
+     "type": "string"
+    },
+    "changed": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
   },
   "validation": {
    "type": "object",
@@ -191,10 +215,14 @@
    ]
   },
   "license": {
-   "type": "string"
+   "const": "CC-BY-SA-4.0"
   },
   "schema": {
    "const": 1
+  },
+  "origin": {
+   "const": "fabricante",
+   "description": "Solo piezas de fabricante; las propias no se comparten"
   }
  }
 }

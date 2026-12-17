@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import math
 import sys
 import tempfile
@@ -20,13 +21,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+os.environ["KICAD_AI_COMMUNITY_INDEX"] = ""  # las pruebas no salen a internet
 
 from kicad_ai import server  # noqa: E402
 from kicad_ai.components import (FAMILIES, LocalLibrary, build_component,  # noqa: E402
                                  derive_component, find_runner, make_model_name, part_id)
 from kicad_ai.components.agent_tools import register_component_tools  # noqa: E402
 from kicad_ai.components.community import (CommunityIndex, ExportBackend,  # noqa: E402
-                                           GitHubBackend, ShareQueue, privacy_problems)
+                                           GitHubBackend, SharePolicy, ShareQueue,
+                                           offer_share, privacy_problems)
 from kicad_ai.components.families import fit_diode_points, VT  # noqa: E402
 from kicad_ai.components.kicad_link import (sim_fields, sim_pins,  # noqa: E402
                                             write_project_models)
@@ -185,8 +188,52 @@ class LibraryTests(unittest.TestCase):
 
 class CommunityTests(unittest.TestCase):
     def setUp(self):
-        self.rec = build_component("nmos", "EJ-N1", "Ej", MOS, MOS_PINS, src(MOS))
+        self.rec = build_component("nmos", "EJ-N1", "Ej", MOS, MOS_PINS, src(MOS),
+                                   datasheet={"url": "https://example.com/ej-n1.pdf"})
         self.rec.validation = {"passed": True, "simulator": "ngspice 42", "checks": []}
+
+    def _spy(self, sent):
+        class Spy(ExportBackend):
+            def submit(self, rec):
+                sent.append(rec.id)
+                return {"ok": True}
+        return Spy()
+
+    def test_own_parts_never_leave(self):
+        self.rec.origin = "propio"
+        with self.assertRaises(ValueError):
+            ShareQueue().request(self.rec)
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = SharePolicy(Path(tmp) / "settings.json")
+            policy.set("auto")
+            sent = []
+            out = offer_share(self.rec, ShareQueue(), policy, lambda: self._spy(sent))
+            self.assertEqual(out["status"], "private")
+            self.assertEqual(sent, [])
+
+    def test_needs_public_datasheet_link(self):
+        self.rec.datasheet = {}
+        with self.assertRaises(ValueError):
+            ShareQueue().request(self.rec)
+
+    def test_share_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = SharePolicy(Path(tmp) / "settings.json")
+            sent = []
+            # sin haber visto el aviso: espera en la ventana
+            out = offer_share(self.rec, ShareQueue(), policy, lambda: self._spy(sent))
+            self.assertEqual(out["status"], "waiting_for_user")
+            policy.set("ask")
+            out = offer_share(self.rec, ShareQueue(), policy, lambda: self._spy(sent))
+            self.assertEqual(out["status"], "waiting_for_user")
+            self.assertEqual(sent, [])
+            # tras aceptar el aviso: las piezas de fabricante salen solas
+            policy.set("auto")
+            out = offer_share(self.rec, ShareQueue(), policy, lambda: self._spy(sent))
+            self.assertEqual(out["status"], "sent")
+            self.assertEqual(sent, [self.rec.id])
+            with self.assertRaises(ValueError):
+                policy.set("siempre")
 
     def test_not_shared_without_validation(self):
         self.rec.validation = {"passed": False}
@@ -278,17 +325,25 @@ class ToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             q = ShareQueue()
             register_component_tools(tool, LocalLibrary(tmp), CommunityIndex(""), q,
-                                     runner_factory=lambda: None)
+                                     runner_factory=lambda: None,
+                                     policy=SharePolicy(Path(tmp) / "settings.json"))
             self.assertIn("component_share_request", specs)
             out = handlers["component_build"]({
                 "family": "nmos", "mpn": "EJ-N1", "manufacturer": "Ej", "values": MOS,
                 "sources": src(MOS), "pin_map": MOS_PINS,
                 "links": {"symbols": ["Device:Q_NMOS"]}})
             self.assertFalse(out["validated"])
+            self.assertEqual(out["community"]["status"], "not_shareable")
             fields = handlers["component_sim_fields"]({"id": out["id"]})
             self.assertEqual(fields["existing_symbols"], ["Device:Q_NMOS"])
-            with self.assertRaises(ValueError):  # sin comprobar en ngspice no se comparte
-                handlers["component_share_request"]({"id": out["id"]})
+            # sin comprobar en ngspice no se comparte
+            again = handlers["component_share_request"]({"id": out["id"]})
+            self.assertEqual(again["status"], "not_shareable")
+            self.assertEqual(q.pending(), [])
+            own = handlers["component_build"]({
+                "family": "nmos", "mpn": "MIO-1", "manufacturer": "Yo", "values": MOS,
+                "sources": src(MOS), "pin_map": MOS_PINS, "propio": True})
+            self.assertEqual(own["community"]["status"], "private")
 
 
 class ServerRouteTests(unittest.TestCase):
