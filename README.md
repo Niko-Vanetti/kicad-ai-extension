@@ -146,6 +146,9 @@ No llaman a ninguna API ni necesitan KiCad abierto. Las de simulación usan
 ngspice si está instalado y se saltan si no. Para ver el copiloto en vivo
 sin KiCad: `python main.py --demo-copiloto`.
 
+Lo que falta comprobar con KiCad 10 abierto está, paso a paso, en
+[docs/VALIDAR_EN_KICAD.md](docs/VALIDAR_EN_KICAD.md).
+
 Para contribuir, lee `CONTRIBUTING.md`.
 
 ## Licencia
