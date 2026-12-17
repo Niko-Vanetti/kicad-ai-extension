@@ -176,6 +176,23 @@ recomendación es un dato: posición, capa, net, pieza sugerida, valor, nivel
 `Cmts.User`, dentro de un grupo que se puede quitar. El copiloto decide si
 pone la pieza cuando el usuario lo pide.
 
+Lo que aprendió de placas reales:
+
+- Una net sin cobre no se revisa. En una placa sin pistas, `board_state`
+  lo dice y no sale ninguna caída inventada.
+- La carga de un integrado se reparte entre sus pines de alimentación, y la
+  salida de un regulador (`power_out`) no cuenta como carga. Si hay
+  condensadores en la net pero no hay cobre que llegue a ellos, sale una nota
+  "falta cobre".
+- La tierra de chasis (Earth, PE, SHIELD) no lleva TVS.
+- Una salida de potencia (motor, PNP, relé, o un pin de alimentación) no
+  lleva resistencia en serie, y su TVS se pide con la tensión de trabajo del
+  integrado que la maneja. Un encoder o un cristal no cuentan aunque su nombre
+  diga MOTOR u OUT.
+- Un conector numerado como U (un USB-C como U4) se reconoce por su valor o su
+  huella. Un protector numerado como U (USBLC6) no es la víctima ni el
+  conector.
+
 ### Reglas de la fábrica
 
 `apply_fab_rules()` recibe el apilado y las tolerancias de la fábrica (por
@@ -189,3 +206,9 @@ Monte Carlo ni comparación con mediciones: es el margen que da la fábrica.
 cobre llega USB, UART (con BOOT y EN) o JTAG a un conector o botón, pasando
 por resistencias en serie de hasta 1 kΩ. Dice qué falta. El gestor de firmware
 usa eso para aceptar o rechazar una subida desde la PCB terminada.
+
+En un STM32 busca SWD (PA13/PA14, con NRST), el cargador por UART (PA9/PA10)
+y por USB (PA11/PA12), los dos con BOOT0. Reconoce el pin por su función en el
+símbolo (también `PB8-BOOT0` o `PG10-NRST`) o, si no la tiene, por el nombre
+de la net. El cargador no está en esos pines en todas las familias: la nota
+AN2606 de ST lo confirma para cada una.
