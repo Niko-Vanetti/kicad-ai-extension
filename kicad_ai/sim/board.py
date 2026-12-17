@@ -746,6 +746,44 @@ class Recommendation:
     def to_dict(self) -> dict:
         return {k: getattr(self, k) for k in self.__dataclass_fields__}
 
+    def to_live(self) -> dict:
+        """La misma marca en el formato que acepta el copiloto en vivo
+        (POST /api/live/recommend y live_recommend). Sigue siendo un dato:
+        el copiloto solo coloca la pieza si el usuario lo pide."""
+        kind = _LIVE_KINDS.get(self.kind, "other")
+        ev_source = str(self.evidence.get("source", ""))
+        source = "simulator" if "simula" in ev_source.lower() else "rules"
+        evidence = []
+        for key, value in self.evidence.items():
+            if key == "source" or isinstance(value, (dict, list)):
+                continue
+            num = value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+            evidence.append({"quantity": key, "value": num, "source": source,
+                             "detail": ev_source if num is not None else f"{ev_source}: {value}"})
+        part = dict(self.part)
+        criteria = "; ".join(f"{k}: {v}" for k, v in part.items()
+                             if k not in ("type", "value", "library") and v)
+        out = {
+            "kind": kind,
+            "title": self.message,
+            "reason": self.reason,
+            "severity": _LIVE_SEVERITY.get(self.severity, "info"),
+            "anchor": {"x_mm": self.x_mm, "y_mm": self.y_mm, "layer": self.layer,
+                       "net": self.net or None, "near_ref": self.near.get("ref"),
+                       "near_pad": self.near.get("pad"),
+                       "to_net": part.get("to_net")},
+            "evidence": evidence,
+        }
+        if part:
+            out["part"] = {"value": str(part.get("value", "")), "criteria": criteria,
+                           "symbol_lib_id": part.get("library")}
+        return out
+
+
+_LIVE_KINDS = {"capacitor": "capacitor", "bobina": "inductor", "ferrita": "ferrite",
+               "tvs": "tvs", "resistencia": "resistor", "pista": "track_width"}
+_LIVE_SEVERITY = {"rojo": "critical", "amarillo": "warning", "info": "info"}
+
 
 SEVERITY_ORDER = {"rojo": 0, "amarillo": 1, "info": 2}
 
