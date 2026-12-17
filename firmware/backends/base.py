@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from ..pin_bridge import PinProbe, PinTrace
 from ..targets import Target
@@ -31,6 +32,10 @@ class SimRun:
     fail_text: str | None = None
     # Entradas que el circuito le da al chip: (t_us, "D" o "A", gpio, valor).
     stimulus: list[tuple[float, str, int, int]] = field(default_factory=list)
+    # Red Wi-Fi simulada (network.NetworkPlan) y reloj: realtime=True sigue el reloj
+    # de la PC, para usar la página del firmware desde el navegador.
+    network: Any = None
+    realtime: bool = False
 
 
 @dataclass
@@ -43,6 +48,7 @@ class SimResult:
     warnings: list[str] = field(default_factory=list)
     level: str = ""                   # qué tan fiel fue: ver targets.LEVEL_*
     upload: dict | None = None        # revisión del cableado de subida (upload.py)
+    network: dict | None = None       # red Wi-Fi simulada (network.NetworkPlan.to_dict)
 
     def to_dict(self, max_lines: int = 200) -> dict:
         return {
@@ -59,6 +65,7 @@ class SimResult:
             "warnings": self.warnings[:50],
             "level": self.level,
             "upload": self.upload,
+            "network": self.network,
             "note": self.note,
         }
 

@@ -64,7 +64,10 @@
    "qemu_gpio": {
     "machine": "esp32-picsimlab",
     "lib": "libqemu-xtensa",
-    "gpio_count": 40
+    "gpio_count": 40,
+    "wifi": {
+     "model": "esp32_wifi"
+    }
    }
   },
   {
@@ -290,7 +293,11 @@
    "qemu_gpio": {
     "machine": "esp32c3-picsimlab",
     "lib": "libqemu-riscv32",
-    "gpio_count": 22
+    "gpio_count": 22,
+    "wifi": {
+     "model": "esp32c3_wifi",
+     "efuse_mac": true
+    }
    }
   },
   {

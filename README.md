@@ -103,7 +103,49 @@ lógica de los pines en el circuito con cualquier variante.
 
 `qemu_gpio` usa `libqemu-xtensa` o `libqemu-riscv32`, que se compilan con
 `build_libqemu-esp32.sh` de ese repositorio y se buscan en
-`KICAD_AI_LIBQEMU_DIR` o en `~/.local/share/kicad-ai/qemu-picsimlab`.
+`KICAD_AI_LIBQEMU_DIR` o en `~/.local/share/kicad-ai/qemu-picsimlab`. Para la
+red Wi-Fi simulada, antes de compilar se aplica
+`firmware/qemu-patches/0001-esp32-wifi-router-wpa2.patch`
+(`git apply` sobre la rama `picsimlab-esp32`; GPL-2.0-or-later, como QEMU).
+
+### Red Wi-Fi simulada: la página del ESP32 en el navegador de la PC
+
+Si el firmware se conecta al Wi-Fi y sirve una página, la placa simulada se
+puede dejar encendida (`firmware_live_start`) y la página se abre desde el
+navegador de la PC; cada botón corre en el código máquina del chip y mueve sus
+pines, que también llegan al simulador del circuito.
+
+- El parche le da al QEMU con GPIO un **router** con el SSID y la contraseña
+  que lee del código, con **WPA2-PSK real**: saludo de 4 pasos, clave derivada
+  de la contraseña (PBKDF2), MIC y cifrado de la clave de grupo. Si la
+  contraseña no coincide, el router la rechaza y el firmware recibe el mismo
+  error que en una red de verdad. Con `router` se simula la red de tu casa con
+  otro nombre o clave.
+- Detrás del router está la **subred del código** (por ejemplo 192.168.1.0/24,
+  puerta de enlace .1). Con IP fija el ESP32 usa la suya; con DHCP recibe la
+  primera libre (.100).
+- Los puertos del servidor (80, o los de `WebServer server(8080)`,
+  `config.server_port`, etc.) se **reenvían a la PC**. Si la PC tiene la IP del
+  ESP32 como alias, la página se abre en esa misma dirección
+  (http://192.168.1.50/); si no, en http://localhost/ (u otro puerto libre).
+  Los comandos para el alias los corre la persona como administrador; la
+  extensión solo los muestra (`firmware_network_plan`):
+  - Linux: `sudo ip addr add 192.168.1.50/32 dev lo`
+  - macOS: `sudo ifconfig lo0 alias 192.168.1.50 255.255.255.255`
+  - Windows: adaptador de bucle de Microsoft y
+    `netsh interface ipv4 add address "Loopback" 192.168.1.50 255.255.255.255`
+- `share: "lan"` abre la página también a otros equipos de la red de la PC
+  (por ejemplo, el teléfono).
+
+Se lee el código de ESP-IDF (`wifi_config_t`, `esp_netif_set_ip_info`,
+`IP4_ADDR`, `httpd`) y de Arduino (`WiFi.begin`, `IPAddress`, `WiFi.config`,
+`WebServer`). `firmware_new_project` con `template: "webctl"` crea un ejemplo
+con dos botones que encienden y apagan un LED.
+
+Hoy el radio Wi-Fi se emula en **ESP32 y ESP32-C3** (los dos chips del QEMU con
+GPIO). Las demás variantes con Wi-Fi (S2, S3, C2, C5, C6, C61) todavía no tienen
+un emulador libre de su radio; H2 y P4 no tienen Wi-Fi. Solo modo estación;
+el modo punto de acceso todavía no.
 
 Las señales se pueden guardar en VCD (`firmware/vcd.py`) para abrirlas en
 GTKWave o en el osciloscopio del simulador. `firmware/targets.json` tiene la
@@ -137,6 +179,11 @@ python -m unittest discover tests
 No llaman a ninguna API ni necesitan KiCad abierto. Las de firmware usan
 programas falsos en lugar de idf.py y QEMU, netlists y PCB armadas con los
 nombres de pines reales de KiCad, y el simulador `host` con gcc.
+
+`tests/test_network_real.py` enciende la placa de verdad (ESP-IDF + libqemu
+con el parche): compila el control web para ESP32 y ESP32-C3, entra por WPA2,
+pulsa los botones por HTTP y revisa el GPIO. Corre con
+`KICAD_AI_REAL_TESTS=1`.
 
 ## Seguridad del servidor local
 

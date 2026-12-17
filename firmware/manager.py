@@ -15,6 +15,9 @@ fuente en la PC, con pines, todas las variantes). Todos son libres y locales.
 
 from __future__ import annotations
 
+import atexit
+import dataclasses
+import itertools
 import subprocess
 import tempfile
 from pathlib import Path
@@ -23,9 +26,11 @@ from typing import Callable
 from . import build as build_mod
 from .backends import (HostBackend, QemuBackend, QemuGpioBackend, SimBackend, SimResult,
                        SimRun, SimulationError)
+from .live import LiveSession, start_process
 from .netlist import export_netlist_command, find_esp32_refs, parse_netlist
 from .pin_bridge import PinBridge, PinProbe, pin_aliases, probes_from_nodes
-from .project import create_idf_project
+from .network import NetworkPlan, WifiNetwork, detect_network, is_soft_ap, plan_network
+from .project import create_idf_project, create_webctl_project
 from .targets import Target, all_targets, get_target
 from .toolchain import LineSink, ToolStatus, detect_tools, install_plan
 from .pcb import is_pcb_text, read_pcb
@@ -44,6 +49,8 @@ class FirmwareManager:
         self._detect = detect
         self._tools: ToolStatus | None = None
         self.pins = pins or PinBridge()
+        self.live: dict[str, LiveSession] = {}
+        self._live_ids = itertools.count(1)
 
     # ---- herramientas ----------------------------------------------------
 
@@ -65,7 +72,12 @@ class FirmwareManager:
 
     # ---- proyecto y compilación -----------------------------------------
 
-    def new_project(self, path: Path, name: str = "firmware", blink_gpio: int = 2) -> list[str]:
+    def new_project(self, path: Path, name: str = "firmware", blink_gpio: int = 2,
+                    template: str = "blink", wifi: dict | None = None) -> list[str]:
+        """template: "blink" o "webctl" (página con botones por Wi-Fi e IP fija)."""
+        if template == "webctl":
+            return [str(p) for p in create_webctl_project(Path(path), name, blink_gpio,
+                                                          **(wifi or {}))]
         return [str(p) for p in create_idf_project(Path(path), name, blink_gpio)]
 
     def build(self, project: Path, target_id: str, kind: str = "auto",
@@ -137,6 +149,115 @@ class FirmwareManager:
         except (KeyError, ValueError) as exc:
             raise FirmwareError(str(exc)) from exc
 
+    # ---- red Wi-Fi simulada ----------------------------------------------
+
+    def detect_network(self, project: Path, overrides: dict | None = None) -> WifiNetwork | None:
+        """Red que el código espera (SSID, contraseña, IP fija, puertos). `overrides`
+        corrige lo que no se pudo leer: static_ip, gateway, netmask, ports, channel."""
+        net = detect_network(Path(project))
+        overrides = {k: v for k, v in (overrides or {}).items() if v not in (None, "", [])}
+        if net is None:
+            if "ssid" not in overrides:
+                return None
+            net = WifiNetwork(ssid=overrides["ssid"])
+        fields = {f.name for f in dataclasses.fields(WifiNetwork)}
+        return dataclasses.replace(net, **{k: v for k, v in overrides.items() if k in fields})
+
+    def _network_for(self, target: Target, project: Path, workdir: Path, share: str,
+                     wifi: dict | None, router: dict | None) -> NetworkPlan | None:
+        wifi_dev = (target.qemu_gpio or {}).get("wifi")
+        net = self.detect_network(project, wifi)
+        if net is None:
+            if is_soft_ap(project):
+                raise FirmwareError("El código arma su propio punto de acceso (modo AP). La "
+                                    "red simulada todavía solo cubre el modo estación.")
+            return None
+        if not wifi_dev:
+            return None
+        if router:
+            # El router simulado es tu red de casa: si su nombre o clave no coinciden con
+            # los del código, el ESP32 no conecta, igual que en la vida real.
+            net = dataclasses.replace(net, ssid=router.get("ssid") or net.ssid,
+                                      password=router.get("password", net.password),
+                                      channel=int(router.get("channel") or net.channel))
+        return plan_network(net, wifi_dev, workdir, project, share)
+
+    def network_plan(self, project: Path, target_id: str, share: str = "auto",
+                     wifi: dict | None = None) -> dict:
+        """Lo que pasaría con la red al encender la placa, sin encenderla."""
+        target = get_target(target_id)
+        net = self.detect_network(Path(project), wifi)
+        if net is None:
+            return {"wifi": False, "note": "El código no conecta a una red Wi-Fi como estación."}
+        wifi_dev = (target.qemu_gpio or {}).get("wifi")
+        if not wifi_dev:
+            return {"wifi": True, "network": net.to_dict(), "supported": False,
+                    "note": f"El QEMU con GPIO todavía no emula el radio Wi-Fi de {target.name}; "
+                            "hoy la red simulada corre en ESP32 y ESP32-C3."}
+        plan = plan_network(net, wifi_dev, self.workdir / "plan", Path(project), share)
+        return {"wifi": True, "supported": True, **plan.to_dict()}
+
+    def start_live(self, project: Path, target_id: str, schematic: Path | None = None,
+                   mcu_ref: str | None = None, share: str = "auto", wifi: dict | None = None,
+                   router: dict | None = None, kind: str = "auto",
+                   on_line: LineSink | None = None, wait_s: float = 0.0) -> LiveSession:
+        """Compila, sube y deja la placa encendida en tiempo real (QEMU con GPIO).
+
+        Si el firmware conecta al Wi-Fi, su servidor queda abierto en la PC: en la IP
+        del código si la PC la tiene como alias, o en http://localhost:<puerto>/."""
+        target = get_target(target_id)
+        project = Path(project)
+        backend = QemuGpioBackend()
+        reason = backend.unavailable_reason(target, self.tools())
+        if reason:
+            raise FirmwareError(reason)
+        probes: list[PinProbe] = []
+        note = ""
+        if schematic is not None:
+            upload = self.check_upload(Path(schematic), target.id, mcu_ref)
+            if not upload.ok:
+                raise FirmwareError("La subida falló: " + upload.summary())
+            probes = self.probes_from_netlist(Path(schematic), upload.mcu_ref, target.id)
+            note = upload.summary()
+        session_id = f"{target.id}-{next(self._live_ids)}"
+        workdir = self.workdir / "live" / session_id
+        workdir.mkdir(parents=True, exist_ok=True)
+        plan = self._network_for(target, project, workdir, share, wifi, router)
+        build = self.build(project, target.id, kind, on_line)
+        sim = SimRun(target, workdir, flash_image=self.flash(build), elf=build.elf,
+                     project=project, probes=probes, timeout_ms=0, network=plan,
+                     realtime=True)
+        try:
+            config = backend.write_config(sim, self.tools())
+        except SimulationError as exc:
+            raise FirmwareError(str(exc)) from exc
+        process = start_process(backend.command(config), workdir)
+        session = LiveSession(session_id, target.id, workdir, process, plan, probes, note=note)
+        if not self.live:
+            atexit.register(self.stop_live)   # no deja placas encendidas al cerrar
+        self.live[session_id] = session
+        if wait_s and plan is not None:
+            session.wait_ready(wait_s)
+        return session
+
+    def live_status(self, session_id: str | None = None) -> dict:
+        if session_id is None:
+            return {"sessions": [s.status(max_lines=5) for s in self.live.values()]}
+        session = self.live.get(session_id)
+        if session is None:
+            raise FirmwareError(f"No hay una placa encendida con id {session_id}.")
+        return session.status()
+
+    def stop_live(self, session_id: str | None = None) -> list[str]:
+        ids = [session_id] if session_id else list(self.live)
+        stopped = []
+        for sid in ids:
+            session = self.live.pop(sid, None)
+            if session is not None:
+                session.stop()
+                stopped.append(sid)
+        return stopped
+
     # ---- ejecución --------------------------------------------------------
 
     def _backends(self, project: Path | None = None,
@@ -176,7 +297,9 @@ class FirmwareManager:
                  probes: list[PinProbe] | None = None, timeout_ms: int = 10_000,
                  expect_text: str | None = None, fail_text: str | None = None,
                  stimulus: list[tuple[float, str, int, int]] | None = None,
-                 kind: str = "auto", on_line: LineSink | None = None) -> SimResult:
+                 kind: str = "auto", on_line: LineSink | None = None,
+                 wifi: dict | None = None, router: dict | None = None,
+                 share: str = "local") -> SimResult:
         """Sube el firmware de `project` a la placa simulada y la ejecuta.
 
         Con `schematic` (un .kicad_sch, una netlist .net o un .kicad_pcb) primero
@@ -200,6 +323,9 @@ class FirmwareManager:
         workdir.mkdir(parents=True, exist_ok=True)
         sim = SimRun(target, workdir, project=project, probes=probes, timeout_ms=timeout_ms,
                      expect_text=expect_text, fail_text=fail_text, stimulus=list(stimulus or []))
+        if isinstance(chosen, QemuGpioBackend):
+            # Con Wi-Fi en el código, la placa arranca con su router simulado al lado.
+            sim.network = self._network_for(target, project, workdir, share, wifi, router)
         if chosen.needs_image:
             build = self.build(project, target.id, kind, on_line)
             sim.flash_image = self.flash(build)
@@ -217,6 +343,8 @@ class FirmwareManager:
         else:
             result.note = ("Sin esquema: es solo una prueba del firmware, sin placa. "
                            + result.note).strip()
+        if sim.network is not None:
+            result.network = sim.network.to_dict()
         if result.trace is not None:
             self.pins.publish(result.trace)
         elif probes:

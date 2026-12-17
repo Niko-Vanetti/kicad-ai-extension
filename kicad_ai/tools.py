@@ -111,15 +111,23 @@ def build_tools(bridge: KiCadBridge, firmware: FirmwareManager | None = None
         return firmware.status(args["target"])
 
     @tool("firmware_new_project",
-          "Crea un proyecto ESP-IDF mínimo (parpadeo de un GPIO y mensajes por consola) "
-          "en una carpeta. No pisa archivos existentes.",
+          "Crea un proyecto ESP-IDF en una carpeta, sin pisar archivos existentes. template "
+          "'blink': parpadea un GPIO y escribe por consola. template 'webctl': se conecta al "
+          "Wi-Fi (WPA2) con IP fija y sirve una página con botones Encender y Apagar que "
+          "mueven el GPIO.",
           {"path": {"type": "string", "description": "Carpeta del proyecto"},
            "name": {"type": "string", "description": "Nombre del proyecto (letras, números, _)"},
-           "blink_gpio": {"type": "integer", "description": "GPIO que parpadea (2 por defecto)"}},
+           "blink_gpio": {"type": "integer", "description": "GPIO del LED (2 por defecto)"},
+           "template": {"type": "string", "enum": ["blink", "webctl"]},
+           "wifi": {"type": "object", "description":
+                    "Solo webctl: ssid, password, ip, gateway, netmask",
+                    "properties": {k: {"type": "string"} for k in
+                                   ("ssid", "password", "ip", "gateway", "netmask")}}},
           ["path"])
     def _(args):
         return {"created": firmware.new_project(Path(args["path"]), args.get("name", "firmware"),
-                                                int(args.get("blink_gpio", 2)))}
+                                                int(args.get("blink_gpio", 2)),
+                                                args.get("template", "blink"), args.get("wifi"))}
 
     @tool("firmware_build",
           "Compila con ESP-IDF (idf.py) o Arduino-ESP32 (arduino-cli) para la variante "
@@ -178,6 +186,68 @@ def build_tools(bridge: KiCadBridge, firmware: FirmwareManager | None = None
                                    args.get("mcu_ref"), timeout_ms=int(args.get("timeout_ms", 10_000)),
                                    expect_text=args.get("expect_text"), stimulus=stimulus)
         return result.to_dict()
+
+    _wifi_fix = {"type": "object", "description":
+                 "Corrige lo que no se leyó del código: ssid, password, static_ip, gateway, "
+                 "netmask, ports (lista), channel",
+                 "properties": {"ssid": {"type": "string"}, "password": {"type": "string"},
+                                "static_ip": {"type": "string"}, "gateway": {"type": "string"},
+                                "netmask": {"type": "string"}, "channel": {"type": "integer"},
+                                "ports": {"type": "array", "items": {"type": "integer"}}}}
+    _share = {"type": "string", "enum": ["auto", "local", "lan"], "description":
+              "auto: en la IP del código si la PC la tiene como alias, si no en localhost; "
+              "local: solo localhost; lan: también desde otros equipos de la red de la PC"}
+
+    @tool("firmware_network_plan",
+          "Lee del código la red Wi-Fi que espera el firmware (SSID, si tiene contraseña, "
+          "IP fija, puertos del servidor) y dice en qué dirección de la PC se abrirá su "
+          "página. Si la PC no tiene la IP del ESP32, trae los comandos para añadirla como "
+          "alias; esos los corre la persona como administrador, nunca tú. No enciende nada.",
+          {"project": {"type": "string", "description": "Carpeta del proyecto"},
+           "target": _target, "share": _share, "wifi": _wifi_fix},
+          ["project", "target"])
+    def _(args):
+        return firmware.network_plan(Path(args["project"]), args["target"],
+                                     args.get("share", "auto"), args.get("wifi"))
+
+    @tool("firmware_live_start",
+          "Compila, sube y deja encendida la placa simulada en tiempo real (QEMU con GPIO: "
+          "ESP32 y ESP32-C3). Si el firmware se conecta al Wi-Fi, un router simulado con el "
+          "SSID y la contraseña del código (WPA2 real) le da red, y su servidor web se abre "
+          "desde el navegador de la PC: los botones mueven los pines de verdad. Devuelve el "
+          "id, las URL y el estado. Con 'router' simulas tu red de casa: si su nombre o "
+          "clave no coinciden con el código, el ESP32 no conecta, como en la vida real.",
+          {"project": {"type": "string", "description": "Carpeta del proyecto"},
+           "target": _target, "schematic": _schematic,
+           "mcu_ref": {"type": "string", "description": "Referencia del ESP32, p. ej. U1"},
+           "share": _share, "wifi": _wifi_fix,
+           "router": {"type": "object", "description": "ssid, password y channel del router",
+                      "properties": {"ssid": {"type": "string"},
+                                     "password": {"type": "string"},
+                                     "channel": {"type": "integer"}}},
+           "wait_s": {"type": "number", "description": "Espera hasta que la página conteste "
+                      "(60 por defecto)"}},
+          ["project", "target"])
+    def _(args):
+        session = firmware.start_live(
+            Path(args["project"]), args["target"],
+            Path(args["schematic"]) if args.get("schematic") else None, args.get("mcu_ref"),
+            args.get("share", "auto"), args.get("wifi"), args.get("router"),
+            wait_s=float(args.get("wait_s", 60)))
+        return session.status()
+
+    @tool("firmware_live_status",
+          "Estado de una placa encendida: consola serie reciente, nivel de cada pin, Wi-Fi, "
+          "IP que tomó y URL. Sin id, lista todas.",
+          {"id": {"type": "string"}})
+    def _(args):
+        return firmware.live_status(args.get("id"))
+
+    @tool("firmware_live_stop",
+          "Apaga una placa encendida (o todas, sin id) y libera sus puertos.",
+          {"id": {"type": "string"}})
+    def _(args):
+        return {"stopped": firmware.stop_live(args.get("id"))}
 
     def execute(name: str, args: dict) -> Any:
         handler = handlers.get(name)

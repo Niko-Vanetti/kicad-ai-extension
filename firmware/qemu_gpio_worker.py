@@ -8,6 +8,13 @@ reiniciar dentro del mismo proceso. No importa nada del paquete, a propósito.
 config.json:
   lib, machine, rom_dir, flash_image, events, end_us, gpios (lista de GPIO),
   stimulus: [[t_us, "D"|"A", gpio_o_canal, valor], ...]
+  extra_args: argumentos de QEMU que se añaden (red Wi-Fi, eFuse)
+  env: variables que lee el router Wi-Fi simulado (SSID, contraseña, canal)
+  realtime: true = reloj de la PC (para usar la página desde el navegador);
+            false = tiempo virtual con -icount (pruebas repetibles)
+  end_us: 0 = corre hasta que lo detengan
+  relays: [[host, puerto, "127.0.0.1", puerto_de_qemu], ...] puertos de la PC que se
+          pasan al reenvío de QEMU (para la IP del ESP32 como alias, o para la LAN)
 """
 
 from __future__ import annotations
@@ -15,6 +22,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -40,9 +48,50 @@ class Callbacks(ctypes.Structure):
     ]
 
 
+def _pump(src: socket.socket, dst: socket.socket) -> None:
+    try:
+        while True:
+            data = src.recv(65536)
+            if not data:
+                break
+            dst.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for s in (src, dst):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def start_relay(host: str, port: int, target_host: str, target_port: int) -> None:
+    """Pasa cada conexión de host:port a target_host:target_port (el reenvío de QEMU)."""
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((host, int(port)))
+    server.listen(16)
+
+    def serve() -> None:
+        while True:
+            client, _addr = server.accept()
+            try:
+                upstream = socket.create_connection((target_host, int(target_port)), timeout=10)
+                upstream.settimeout(None)
+            except OSError:
+                client.close()
+                continue
+            for a, b in ((client, upstream), (upstream, client)):
+                threading.Thread(target=_pump, args=(a, b), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+
+
 def main(config_path: str) -> int:
     with open(config_path, encoding="utf-8") as fh:
         cfg = json.load(fh)
+    # El router Wi-Fi simulado lee su nombre y contraseña de aquí al arrancar.
+    os.environ.update({str(k): str(v) for k, v in (cfg.get("env") or {}).items()})
     lib = ctypes.CDLL(cfg["lib"], mode=getattr(ctypes, "RTLD_GLOBAL", 0))
     events = open(cfg["events"], "w", encoding="utf-8", buffering=1)
     lock = threading.Lock()
@@ -72,10 +121,13 @@ def main(config_path: str) -> int:
         if 1 <= slot <= len(gpios):  # slot -1 = señal de sincronía, no es un pin
             emit("dir", f"{gpios[slot - 1]} {'out' if value else 'in'}")
 
+    out = sys.stdout.buffer
+
     def on_uart(uart: int, byte: int) -> None:
-        sys.stdout.write(chr(byte))
+        # Bytes tal cual: el firmware escribe UTF-8 (tildes, ñ) y así llega entero.
+        out.write(bytes((byte & 0xFF,)))
         if byte == 10:
-            sys.stdout.flush()
+            out.flush()
 
     keep = Callbacks(WRITE_PIN(on_write), DIR_PIN(on_dir),
                      I2C_EVENT(lambda *_a: 0), SPI_EVENT(lambda *_a: 0),
@@ -86,20 +138,25 @@ def main(config_path: str) -> int:
     set_apin = lib.qemu_picsimlab_set_apin
     set_apin.argtypes = [ctypes.c_int, ctypes.c_int]
 
+    # La consola serie llega por la función de retorno de la UART; sin -serial null
+    # QEMU la imprimiría otra vez por su cuenta.
     argv = [b"qemu", b"-M", cfg["machine"].encode(), b"-nographic",
+            b"-serial", b"null", b"-monitor", b"none",
             b"-L", cfg["rom_dir"].encode(),
-            b"-drive", f"file={cfg['flash_image']},if=mtd,format=raw".encode(),
-            b"-icount", b"shift=3,align=off,sleep=off", b"-rtc", b"clock=vm"]
+            b"-drive", f"file={cfg['flash_image']},if=mtd,format=raw".encode()]
+    argv += [str(a).encode() for a in cfg.get("extra_args") or []]
+    if not cfg.get("realtime"):
+        argv += [b"-icount", b"shift=3,align=off,sleep=off", b"-rtc", b"clock=vm"]
     c_argv = (ctypes.c_char_p * (len(argv) + 1))(*argv, None)
     lib.qemu_init.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_char_p)]
     events.write(f"@KSIM start 0.000 {cfg['machine']}\n")
 
-    end_ns = int(cfg["end_us"]) * 1000
+    end_ns = int(cfg["end_us"]) * 1000 or (1 << 62)
     stimulus = sorted(cfg.get("stimulus") or [], key=lambda s: s[0])
     slot_of = {g: i + 1 for i, g in enumerate(gpios)}
 
     def finish(code: int) -> None:
-        sys.stdout.flush()
+        out.flush()
         t = min(now_ns(), end_ns)
         with lock:
             events.write(f"@KSIM end {t // 1000}.{t % 1000:03d}\n")
@@ -120,6 +177,8 @@ def main(config_path: str) -> int:
                 finish(0)
             time.sleep(0.001)
 
+    for relay in cfg.get("relays") or []:
+        start_relay(*relay)
     lib.qemu_init(len(argv), c_argv)
     threading.Thread(target=watchdog, daemon=True).start()
     lib.qemu_main_loop()

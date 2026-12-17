@@ -181,7 +181,9 @@ def install_plan(target: Target, status: ToolStatus, want_qemu: bool = True) -> 
     if want_qemu and target.qemu_gpio and target.qemu_gpio["lib"] not in status.libqemu:
         steps.append({
             "what": f"Compilar {target.qemu_gpio['lib']} (QEMU con GPIO, GPL-2.0) desde la rama "
-                    "picsimlab-esp32 del fork de lcgamboa con build_libqemu-esp32.sh, y poner "
+                    "picsimlab-esp32 del fork de lcgamboa con build_libqemu-esp32.sh (antes, "
+                    "para la red Wi-Fi simulada, git apply de "
+                    "firmware/qemu-patches/0001-esp32-wifi-router-wpa2.patch), y poner "
                     f"la biblioteca y las ROM esp32*-rom.bin en {LIBQEMU_DEFAULT_DIR} "
                     f"o en la carpeta de {LIBQEMU_ENV}",
             "where": "https://github.com/lcgamboa/qemu/tree/picsimlab-esp32",
