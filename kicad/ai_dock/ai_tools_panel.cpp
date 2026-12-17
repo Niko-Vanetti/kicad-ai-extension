@@ -5,6 +5,7 @@
  */
 
 #include "ai_tools_panel.h"
+#include "ai_components_page.h"
 #include "ai_dock_logic.h"
 #include "ai_engine.h"
 
@@ -606,7 +607,22 @@ ROW_LIST::ROW_LIST( wxWindow* aParent, const wxString& aEmpty ) :
 void ROW_LIST::SetRows( std::vector<ROW> aRows )
 {
     m_rows = std::move( aRows );
+    m_selected = -1;
     SetCursor( m_rows.empty() || !OnRowClicked ? wxNullCursor : wxCursor( wxCURSOR_HAND ) );
+    Refresh();
+}
+
+
+void ROW_LIST::SetSelected( int aRow )
+{
+    m_selected = aRow;
+    Refresh();
+}
+
+
+void ROW_LIST::ScrollToTop()
+{
+    m_scroll = 0;
     Refresh();
 }
 
@@ -696,9 +712,35 @@ void ROW_LIST::onPaint( wxPaintEvent& )
     clampScroll();
     int y = -m_scroll;
 
-    for( const ROW& row : m_rows )
+    // Corta con «…» lo que no cabe en el ancho.
+    auto fit = [&gc]( const wxString& aText, double aWidth )
     {
-        const int h = rowHeight( row );
+        double w = 0, h = 0;
+        gc->GetTextExtent( aText, &w, &h );
+
+        if( w <= aWidth || aText.IsEmpty() )
+            return aText;
+
+        size_t lo = 0, hi = aText.length();
+
+        while( lo < hi )
+        {
+            const size_t mid = ( lo + hi + 1 ) / 2;
+            gc->GetTextExtent( aText.Left( mid ) + wxS( "…" ), &w, &h );
+
+            if( w <= aWidth )
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+
+        return aText.Left( lo ) + wxS( "…" );
+    };
+
+    for( size_t index = 0; index < m_rows.size(); ++index )
+    {
+        const ROW& row = m_rows[index];
+        const int  h = rowHeight( row );
 
         if( y > size.y )
             break;
@@ -712,6 +754,18 @@ void ROW_LIST::onPaint( wxPaintEvent& )
         const wxColour text = row.dimmed ? theme.Dim() : theme.Text();
         const double   r = FromDIP( 4 );
 
+        if( static_cast<int>( index ) == m_selected )
+        {
+            gc->SetPen( *wxTRANSPARENT_PEN );
+            gc->SetBrush( wxBrush( theme.Bg2() ) );
+            gc->DrawRoundedRectangle( -FromDIP( 4 ), y, size.x - FromDIP( 2 ), h - FromDIP( 2 ),
+                                      FromDIP( 4 ) );
+            // Una raya de acento a la derecha: el gris solo no se distingue bien.
+            gc->SetBrush( wxBrush( theme.Accent() ) );
+            gc->DrawRectangle( size.x - FromDIP( 5 ), y + FromDIP( 3 ), FromDIP( 2 ),
+                               h - FromDIP( 8 ) );
+        }
+
         if( row.colour.IsOk() )
         {
             gc->SetPen( wxPen( row.colour, FromDIP( 2 ) ) );
@@ -720,16 +774,20 @@ void ROW_LIST::onPaint( wxPaintEvent& )
         }
 
         const int textX = row.colour.IsOk() ? FromDIP( 16 ) : 0;
-        gc->SetFont( theme.Font(), text );
-        gc->DrawText( row.text, textX, y + FromDIP( 3 ) );
+        double    asideW = 0;
 
         if( !row.aside.IsEmpty() )
         {
-            double w = 0, th = 0;
+            double th = 0;
             gc->SetFont( theme.SmallFont(), row.dimmed ? theme.Dim() : theme.Muted() );
-            gc->GetTextExtent( row.aside, &w, &th );
-            gc->DrawText( row.aside, size.x - w - FromDIP( 12 ), y + FromDIP( 5 ) );
+            gc->GetTextExtent( row.aside, &asideW, &th );
+            gc->DrawText( row.aside, size.x - asideW - FromDIP( 12 ), y + FromDIP( 5 ) );
+            asideW += FromDIP( 8 );
         }
+
+        gc->SetFont( theme.Font(), text );
+        gc->DrawText( fit( row.text, size.x - textX - asideW - FromDIP( 12 ) ), textX,
+                      y + FromDIP( 3 ) );
 
         if( !row.detail.IsEmpty() )
         {
@@ -738,7 +796,7 @@ void ROW_LIST::onPaint( wxPaintEvent& )
 
             for( const wxString& line : wxSplit( row.detail, '\n', '\0' ) )
             {
-                gc->DrawText( line, textX, dy );
+                gc->DrawText( fit( line, size.x - textX - FromDIP( 12 ) ), textX, dy );
                 dy += FromDIP( 16 );
             }
         }
@@ -867,10 +925,8 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
     m_book = new wxSimplebook( this );
     m_book->SetBackgroundColour( theme.Bg0() );
     m_book->AddPage( buildSimulationPage( m_book ), T( "Simulación" ) );
-    m_book->AddPage( buildEmptyPage( m_book, T( "Componentes" ),
-                                     T( "Aquí buscarás piezas en tus bibliotecas de KiCad, en las "
-                                        "de extensiones y en la base comunitaria de modelos." ) ),
-                     T( "Componentes" ) );
+    m_components = new COMPONENTS_PAGE( m_book );
+    m_book->AddPage( m_components, T( "Componentes" ) );
     m_book->AddPage( buildEmptyPage( m_book, T( "Fabricación" ),
                                      T( "Aquí saldrán la lista de materiales y los archivos para "
                                         "JLCPCB, con stock y sustitutos." ) ),
@@ -1010,6 +1066,7 @@ void AI_TOOLS_PANEL::SetPage( int aPage )
 
     // Los controles del simulador solo tienen sentido en su pestaña.
     m_simToolbar->ShowItems( aPage == SIMULATION );
+    m_components->SetActive( aPage == COMPONENTS );
     fitToolbar();
     Layout();
 }
@@ -1094,10 +1151,12 @@ void AI_TOOLS_PANEL::onAnalysisMenu( wxCommandEvent& )
 
 // ------------------------------------------------------------------- simulación
 
-void AI_TOOLS_PANEL::AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame )
+void AI_TOOLS_PANEL::AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame,
+                                   const wxString& aEditor )
 {
     m_engine = aEngine;
     m_frame = aFrame;
+    m_components->AttachEngine( aEngine, aFrame, aEditor );
 }
 
 

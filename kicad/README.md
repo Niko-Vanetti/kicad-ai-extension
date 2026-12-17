@@ -35,7 +35,10 @@ este repositorio, el mismo que usa el resto de la extensión:
    esquemático, el análisis (`auto`, `tran`, `op`, `ac`), las sondas y la ruta
    de `kicad-cli`; exporta la netlist, la corre en ngspice y devuelve las
    curvas ya reducidas (600 puntos por sonda) o los valores del punto de
-   operación.
+   operación. `components` busca en las bibliotecas de símbolos (devuelve los
+   mejores y el total), `component` da la ficha de un símbolo, y `shares`,
+   `share_decide` y `share_policy` llevan la cola de modelos por compartir.
+   Cada orden de componentes corre en su propio hilo para no frenar el chat.
 4. Las claves de API se guardan en el almacén seguro del sistema (llavero de
    Windows, Llavero de macOS, Secret Service en Linux). El proveedor y el
    modelo elegidos se guardan en `kicad_ai_asistente.txt`, sin claves.
@@ -52,7 +55,8 @@ raíz de este repositorio.
 | `ai_dock/ai_problem_list.*` | La lista de problemas del asistente. |
 | `ai_dock/ai_tools_panel.*` | El panel de abajo: osciloscopio, multímetro, sondas y lecturas. |
 | `ai_dock/ai_canvas_link.*` | Zonas de color, círculos con «!», la ventanita de recomendación y Alt + clic sobre el lienzo. |
-| `ai_dock/sch/` | Se compila dentro del editor de esquemas: ubica cada problema en sus redes y abre la hoja donde está. |
+| `ai_dock/ai_components_page.*` | La pestaña Componentes: búsqueda, ficha y cola de subidas. |
+| `ai_dock/sch/` | Se compila dentro del editor de esquemas: ubica cada problema en sus redes y abre la hoja donde está, y coloca en el cursor la pieza elegida en Componentes. |
 | `patches/` | Los cambios mínimos a KiCad: enlazar `ai_dock`, crear los paneles y añadirlos al menú Ver. |
 | `preparar.sh` / `preparar.ps1` | Descargan KiCad en `BASE_TAG`, copian `ai_dock` y aplican los parches. |
 | `dependencias-ubuntu.txt` | Paquetes para compilar en Ubuntu 24.04. |

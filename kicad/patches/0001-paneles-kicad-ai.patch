@@ -22,8 +22,8 @@ index aca6f794..8cc19618 100644
          pads_common
          pcm )
  
-+# KiCad AI: dónde van los «!» de la IA en el esquemático (usa clases de eeschema)
-+target_sources( eeschema_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_locator.cpp )
++# KiCad AI: los «!» de la IA y colocar piezas desde el panel (usan clases de eeschema)
++target_sources( eeschema_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_locator.cpp ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_placer.cpp )
 +
  # Since we're not using target_link_libraries, we need to explicitly
  # declare the dependency

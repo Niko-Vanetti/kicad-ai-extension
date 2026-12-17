@@ -32,6 +32,7 @@ namespace AI_DOCK
 {
 
 class AI_ENGINE;
+class COMPONENTS_PAGE;
 
 /// Color fijo de cada canal del osciloscopio (la pantalla siempre es oscura).
 wxColour TraceColour( size_t aIndex );
@@ -97,6 +98,10 @@ public:
     void SetRows( std::vector<ROW> aRows );
     void SetEmptyText( const wxString& aText );
 
+    /// Resalta una fila (-1: ninguna). SetRows quita el resaltado.
+    void SetSelected( int aRow );
+    void ScrollToTop();
+
     /// Clic en una fila (índice).
     std::function<void( int )> OnRowClicked;
 
@@ -111,6 +116,7 @@ private:
     std::vector<ROW> m_rows;
     wxString         m_empty;
     int              m_scroll = 0;   ///< píxeles desplazados con la rueda
+    int              m_selected = -1;
 };
 
 
@@ -135,8 +141,11 @@ public:
 
     SCOPE_VIEW* GetScope() const { return m_scope; }
 
-    /// El simulador usa el motor del asistente de este mismo editor.
-    void AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame );
+    /// El simulador y los componentes usan el motor del asistente de este mismo
+    /// editor; aEditor es "pcbnew" o "eeschema".
+    void AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame, const wxString& aEditor );
+
+    COMPONENTS_PAGE* GetComponents() const { return m_components; }
 
     /// Corre la simulación del esquemático del proyecto.
     void Simulate();
@@ -168,6 +177,7 @@ private:
     FLAT_BUTTON*  m_addProbe = nullptr;
     TAB_STRIP*    m_view;
     SCOPE_VIEW*   m_scope;
+    COMPONENTS_PAGE* m_components = nullptr;
     ROW_LIST*     m_probeList = nullptr;
     ROW_LIST*     m_readings = nullptr;
     wxWindow*     m_bar = nullptr;

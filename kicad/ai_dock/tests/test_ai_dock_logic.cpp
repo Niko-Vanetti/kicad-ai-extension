@@ -414,6 +414,42 @@ static void TestStats()
 }
 
 
+static void TestComponents()
+{
+    CHECK( GroupThousands( 22937 ) == "22.937" );
+    CHECK( GroupThousands( 231 ) == "231" );
+    CHECK( GroupThousands( 1000000 ) == "1.000.000" );
+    CHECK( GroupThousands( 0 ) == "0" );
+
+    CHECK( FootprintSummary( "Package_TO_SOT_SMD:SOT-223", "SOT?223*" )
+           == "Package_TO_SOT_SMD:SOT-223" );
+    CHECK( FootprintSummary( "", "TO-???* *_Diode_*" ) == "Libre; acepta TO-???*, *_Diode_*" );
+    CHECK( FootprintSummary( "", "a b  c d e f" ) == "Libre; acepta a, b, c, d y 2 más" );
+    CHECK( FootprintSummary( "", "  " ) == "Sin huella: la eliges al asignar huellas" );
+
+    CHECK( IsWebLink( "https://www.ti.com/lit/ds/symlink/tps7a02.pdf" ) );
+    CHECK( IsWebLink( "http://example.com" ) );
+    CHECK( !IsWebLink( "~" ) );
+    CHECK( !IsWebLink( "${KICAD10_SYMBOL_DIR}/hoja.pdf" ) );
+
+    CHECK( SourceName( "kicad" ) == "biblioteca oficial de KiCad" );
+    CHECK( SourceName( "proyecto" ) == "biblioteca de este proyecto" );
+    CHECK( !( SourceColour( "kicad" ) == SourceColour( "tuya" ) ) );
+    CHECK( SourceColour( "otra" ) == SourceColour( "kicad" ) );
+
+    CHECK( SimStatusText( "simbolo" ).find( "símbolo" ) != std::string::npos );
+    CHECK( SimStatusText( "ia" ).find( "datasheet" ) != std::string::npos );
+    CHECK( SimStatusText( "" ).find( "Todavía" ) == 0 );
+
+    COMPONENT_HIT hit;
+    hit.libId = "Device:D_TVS";
+    hit.description = "Bidirectional TVS diode";
+    CHECK( AskAboutPart( hit ) == "Sobre la pieza Device:D_TVS (Bidirectional TVS diode): " );
+    hit.description.clear();
+    CHECK( AskAboutPart( hit ) == "Sobre la pieza Device:D_TVS: " );
+}
+
+
 int main()
 {
     TestContrast();
@@ -434,6 +470,7 @@ int main()
     TestFormatEng();
     TestTicks();
     TestStats();
+    TestComponents();
 
     if( g_failures )
     {

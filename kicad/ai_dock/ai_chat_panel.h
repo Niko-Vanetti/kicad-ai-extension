@@ -153,6 +153,9 @@ public:
     /// Escribe un mensaje a la IA como si lo hubiera escrito la persona.
     void Ask( const wxString& aText );
 
+    /// Deja el texto en la caja del chat, sin enviarlo, para que la persona lo termine.
+    void Prefill( const wxString& aText );
+
 private:
     void onNewChat( wxCommandEvent& aEvent );
     void onModelMenu( wxCommandEvent& aEvent );
