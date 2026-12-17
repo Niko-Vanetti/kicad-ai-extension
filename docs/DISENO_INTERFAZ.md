@@ -83,3 +83,17 @@ abajo: osciloscopio, analizador lógico, multímetro y frecuencia.
 | 4 | El chat conectado al motor de IA |
 | 5 | El simulador en el panel de abajo, con sondas sobre el lienzo |
 | 6 | Copiloto: zonas y marcas por color, lista de problemas, búsqueda de piezas |
+
+## Así se ve hoy (fase 3)
+
+Capturas de KiCad AI compilado desde KiCad 10.0.9 en Linux, con una
+configuración nueva y la ventana a 1280 × 720. El chat todavía avisa de que el
+motor no está conectado y el simulador de que llega en la fase 5. El panel de
+abajo oculta primero las lecturas y luego las sondas cuando falta ancho, para
+que el osciloscopio no quede aplastado.
+
+![Editor de placas de KiCad AI](img/captura-fase3-editor-placas.png)
+
+![Editor de esquemas de KiCad AI](img/captura-fase3-editor-esquemas.png)
+
+![Ver > Paneles con las casillas de KiCad AI](img/captura-fase3-menu-paneles.png)

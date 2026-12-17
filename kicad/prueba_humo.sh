@@ -27,25 +27,34 @@ XVFB=$!
 trap 'kill $XVFB 2>/dev/null || true; rm -rf "$CONFIG"' EXIT
 sleep 2
 
+# Sin gestor de ventanas no se puede enfocar una ventana, así que el asistente
+# de primera vez de KiCad ("KiCad Setup") se pasa con clics en Siguiente.
+pasar_asistente() {
+    for _ in $(seq 1 10); do
+        local w
+        w=$(xdotool search --onlyvisible --name "KiCad Setup|Configuración de KiCad" 2>/dev/null | head -1 || true)
+        [ -z "$w" ] && return 0
+        eval "$(xdotool getwindowgeometry --shell "$w")"
+        xdotool mousemove $((X + WIDTH - 150)) $((Y + HEIGHT - 28)) click 1
+        sleep 2
+    done
+}
+
 abrir() {
     local programa="$1" captura="$2"
     "$PREFIJO/bin/$programa" >"$CAPTURAS/$programa.log" 2>&1 &
     local pid=$!
 
-    # La primera vez KiCad puede preguntar por la configuración y las
-    # bibliotecas: se acepta lo que propone con Intro.
     for _ in $(seq 1 40); do
         sleep 1
         kill -0 "$pid" 2>/dev/null || { echo "$programa se cerró solo"; cat "$CAPTURAS/$programa.log"; return 1; }
-        if xdotool search --onlyvisible --name "Editor|Editor de" >/dev/null 2>&1; then
-            break
-        fi
-        xdotool key --clearmodifiers Return 2>/dev/null || true
+        xdotool search --onlyvisible --name "Editor" >/dev/null 2>&1 && break
     done
 
-    sleep 6
-    xdotool search --onlyvisible --name "Editor" windowactivate --sync windowsize 1600 900 2>/dev/null || true
-    sleep 3
+    sleep 4
+    pasar_asistente
+    sleep 4
+    kill -0 "$pid" 2>/dev/null || { echo "$programa se cerró solo"; cat "$CAPTURAS/$programa.log"; return 1; }
     import -window root "$CAPTURAS/$captura"
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -54,5 +63,7 @@ abrir() {
 
 abrir pcbnew editor-placas.png
 abrir eeschema editor-esquemas.png
-ls "$CONFIG"/kicad/*/kicad_ai_paneles.txt >/dev/null 2>&1 && \
-    echo "Estado de paneles guardado: $(cat "$CONFIG"/kicad/*/kicad_ai_paneles.txt | grep -v '^#' | tr '\n' ' ')"
+estado=$(find "$CONFIG" -name kicad_ai_paneles.txt | head -1)
+if [ -n "$estado" ]; then
+    echo "Estado de los paneles: $(grep -v '^#' "$estado" | tr '\n' ' ')"
+fi

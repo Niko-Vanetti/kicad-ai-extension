@@ -345,6 +345,30 @@ wxWindow* AI_TOOLS_PANEL::buildSimulationPage( wxWindow* aParent )
     wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
     vs->Add( hs, 1, wxEXPAND | wxALL, FromDIP( 12 ) );
     page->SetSizer( vs );
+
+    // Si el panel es estrecho, el osciloscopio manda: primero se ocultan las
+    // lecturas y después las sondas, para que la señal nunca quede aplastada.
+    page->Bind( wxEVT_SIZE,
+                [this, page, probes, readings]( wxSizeEvent& aEvent )
+                {
+                    aEvent.Skip();
+                    const int gap = FromDIP( 12 );
+                    const int required = probes->GetMinSize().x + gap + FromDIP( 380 ) + gap
+                                         + readings->GetMinSize().x + 2 * gap;
+                    const int hide = CountItemsToHide( aEvent.GetSize().x, required,
+                                                       { readings->GetMinSize().x + gap,
+                                                         probes->GetMinSize().x + gap } );
+                    const bool showReadings = hide < 1;
+                    const bool showProbes = hide < 2;
+
+                    if( readings->IsShown() != showReadings || probes->IsShown() != showProbes )
+                    {
+                        readings->Show( showReadings );
+                        probes->Show( showProbes );
+                        page->CallAfter( [page]() { page->Layout(); } );
+                    }
+                } );
+
     return page;
 }
 
