@@ -220,7 +220,9 @@ def _load_board(path: str):
             from .kicad_bridge import KiCadBridge
             return Board.from_pcb_text(KiCadBridge().board_text(), source="KiCad (placa abierta)")
         except Exception as exc:
-            if not path or not os.path.isfile(path):
+            # Sin ruta, el editor aún está abriendo el proyecto. Con una ruta
+            # que no existe, el proyecto no tiene placa (p. ej. solo esquema).
+            if not path:
                 raise RuntimeError("KiCad todavía no responde; vuelvo a intentarlo en unos segundos.") from exc
     if path and os.path.isfile(path):
         return Board.from_pcb_file(path)

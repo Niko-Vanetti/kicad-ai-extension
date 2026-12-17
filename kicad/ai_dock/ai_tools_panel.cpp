@@ -439,7 +439,7 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
         {
             const PLOT_RANGE& range = ranges[units[u]];
             std::vector<double> yticks = NiceTicks( range.lo, range.hi,
-                                                    std::max( 2, plot.height / FromDIP( 34 ) ) );
+                                                    std::max( 3, plot.height / FromDIP( 28 ) ) );
 
             for( double yt : yticks )
             {
