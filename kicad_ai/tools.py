@@ -3,8 +3,10 @@ entregan a cualquier proveedor (y, en la fase 2, al servidor MCP)."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable
 
+from firmware import FirmwareManager
 from providers import ToolSpec
 
 from . import calculators
@@ -15,7 +17,10 @@ def _num(desc: str) -> dict:
     return {"type": "number", "description": desc}
 
 
-def build_tools(bridge: KiCadBridge) -> tuple[list[ToolSpec], Callable[[str, dict], Any]]:
+def build_tools(bridge: KiCadBridge, firmware: FirmwareManager | None = None
+                ) -> tuple[list[ToolSpec], Callable[[str, dict], Any]]:
+    firmware = firmware or FirmwareManager()
+    last_build: dict[str, Any] = {}
     handlers: dict[str, Callable[[dict], Any]] = {}
     specs: list[ToolSpec] = []
 
@@ -86,6 +91,69 @@ def build_tools(bridge: KiCadBridge) -> tuple[list[ToolSpec], Callable[[str, dic
           ["width_mm", "height_mm"])
     def _(args):
         return calculators.microstrip_impedance(**args)
+
+    _target = {"type": "string", "description": "Variante: esp32, esp32s2, esp32s3, esp32c2, "
+               "esp32c3, esp32c5, esp32c6, esp32c61, esp32h2, esp32p4..."}
+
+    @tool("firmware_targets",
+          "Variantes ESP32 soportadas: si compilan con ESP-IDF o Arduino y en qué emulador "
+          "corren (wokwi = pines y periféricos, qemu = local, solo consola).")
+    def _(args):
+        return firmware.targets()
+
+    @tool("firmware_status",
+          "Herramientas instaladas para una variante (ESP-IDF, QEMU, wokwi-cli, arduino-cli, "
+          "kicad-cli), qué emuladores están listos y qué falta instalar. No instala nada.",
+          {"target": _target}, ["target"])
+    def _(args):
+        return firmware.status(args["target"])
+
+    @tool("firmware_new_project",
+          "Crea un proyecto ESP-IDF mínimo (parpadeo de un GPIO y mensajes por consola) "
+          "en una carpeta. No pisa archivos existentes.",
+          {"path": {"type": "string", "description": "Carpeta del proyecto"},
+           "name": {"type": "string", "description": "Nombre del proyecto (letras, números, _)"},
+           "blink_gpio": {"type": "integer", "description": "GPIO que parpadea (2 por defecto)"}},
+          ["path"])
+    def _(args):
+        return {"created": firmware.new_project(Path(args["path"]), args.get("name", "firmware"),
+                                                int(args.get("blink_gpio", 2)))}
+
+    @tool("firmware_build",
+          "Compila con ESP-IDF (idf.py) o Arduino-ESP32 (arduino-cli) para la variante "
+          "elegida y arma la imagen de flash que se carga en la placa simulada.",
+          {"project": {"type": "string", "description": "Carpeta del proyecto o sketch"},
+           "target": _target,
+           "kind": {"type": "string", "enum": ["auto", "idf", "arduino"]}},
+          ["project", "target"])
+    def _(args):
+        build = firmware.build(Path(args["project"]), args["target"], args.get("kind", "auto"))
+        image = firmware.flash(build)
+        last_build.update(build=build, image=image, project=Path(args["project"]))
+        return {**build.to_dict(), "flash_image": str(image)}
+
+    @tool("firmware_run",
+          "Ejecuta el último firmware compilado en el emulador. Con 'schematic' lee qué GPIO "
+          "van a qué red y entrega sus señales al simulador del circuito. backend: auto, "
+          "wokwi (sube el firmware a la nube de Wokwi; úsalo solo si la persona lo aceptó) o "
+          "qemu (local, sin pines).",
+          {"backend": {"type": "string", "enum": ["auto", "wokwi", "qemu"]},
+           "schematic": {"type": "string", "description": "Ruta del .kicad_sch (opcional)"},
+           "mcu_ref": {"type": "string", "description": "Referencia del ESP32, p. ej. U1"},
+           "timeout_ms": {"type": "integer", "description": "Tiempo de simulación en ms"},
+           "expect_text": {"type": "string", "description": "Termina bien al ver este texto"}},
+          [])
+    def _(args):
+        if not last_build:
+            raise ValueError("Primero compila con firmware_build.")
+        probes = []
+        if args.get("schematic"):
+            probes = firmware.probes_from_schematic(Path(args["schematic"]), args.get("mcu_ref"))
+        result = firmware.run(last_build["build"], last_build["image"],
+                              args.get("backend", "auto"), probes,
+                              int(args.get("timeout_ms", 10_000)), args.get("expect_text"),
+                              project=last_build["project"])
+        return result.to_dict()
 
     def execute(name: str, args: dict) -> Any:
         handler = handlers.get(name)

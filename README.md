@@ -55,6 +55,33 @@ Las direcciones de las APIs marcadas con `"verified": false` en
 `providers/catalog.json` se revisan en la documentación de cada proveedor
 antes de publicar.
 
+## Firmware ESP32 (prototipo)
+
+El paquete `firmware/` compila y ejecuta firmware de toda la familia ESP32 como
+si lo subieras a la placa real:
+
+1. **Compila** con las herramientas oficiales de Espressif: ESP-IDF
+   (`idf.py set-target` + `idf.py build`) o Arduino-ESP32 (`arduino-cli`).
+   ESP-IDF se instala y se activa con el ESP-IDF Installation Manager (`eim`).
+2. **Sube** el firmware: arma la imagen de flash completa (bootloader, tabla de
+   particiones y app en sus direcciones), la misma que esptool escribiría.
+3. **Ejecuta** la imagen en un emulador y muestra la consola serie:
+   - **Wokwi** (ESP32, S2, S3, C3, C5, C6, C61, H2, P4, S31): simula GPIO y
+     periféricos. Corre en la nube de Wokwi, así que el firmware se sube allí;
+     necesita `wokwi-cli` y un token en `WOKWI_CLI_TOKEN`.
+   - **QEMU de Espressif** (ESP32, S3, C3; C6 compilando QEMU desde su rama):
+     local y sin internet, pero no emula los GPIO.
+4. **Pines al esquema**: lee la netlist del esquemático con `kicad-cli`, saca
+   qué GPIO va a qué red y entrega los flancos de cada pin por
+   `firmware/pin_bridge.py` al simulador del circuito.
+
+El ESP32-C2, el ESP32-H21 y el ESP32-H4 se compilan pero no tienen emulador.
+`firmware/targets.json` tiene la tabla completa con sus fuentes.
+
+La extensión nunca instala herramientas sola: `firmware_status` dice qué falta
+y con qué comando. Los nombres de pines de las placas de Wokwi están sin
+comprobar contra una simulación real (`"pins_verified": false`).
+
 ## Estructura
 
 ```
@@ -62,6 +89,7 @@ plugin.json        manifiesto del plugin IPC (botón en el editor de PCB)
 main.py            arranca el servidor local y abre el chat
 kicad_ai/          servidor, agente, herramientas y conexión con KiCad
 providers/         capa de proveedores de IA, separable (no depende de KiCad)
+firmware/          compilar, flashear y emular ESP32; puente de pines (no depende de KiCad)
 ui/index.html      ventana del chat
 tests/             pruebas sin red ni KiCad
 ```
@@ -75,7 +103,8 @@ TraceAgent cuando llegue la integración.
 python -m unittest discover tests
 ```
 
-No llaman a ninguna API ni necesitan KiCad abierto.
+No llaman a ninguna API ni necesitan KiCad abierto. Las de firmware usan
+programas falsos en lugar de idf.py, QEMU y wokwi-cli.
 
 ## Seguridad del servidor local
 
