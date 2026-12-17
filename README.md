@@ -17,7 +17,27 @@ Esta es la base (fase 1 del plan):
   pista IPC-2221, impedancia de microcinta).
 - Búsqueda de datasheets en internet con la búsqueda web de Claude.
 
-Todavía no escribe el esquemático ni mueve componentes.
+- Copiloto en vivo: la IA marca en la placa real dónde falta un condensador,
+  una bobina o un TVS y por qué; tú apruebas y ella lo coloca en un paso que se
+  deshace con Ctrl+Z (ver `docs/copiloto.md`).
+
+Todavía no escribe el esquemático: la API de KiCad 10 no lo permite.
+
+## Componentes simulados desde datasheets
+
+Pasa a la IA el datasheet de una pieza y crea su modelo de simulación: lee
+los valores, ajusta el modelo general de su familia (diodo, MOSFET, BJT,
+opamp, LDO) y comprueba en ngspice que cuadre con el datasheet. El modelo se
+engancha al símbolo que ya tienes en KiCad con los campos `Sim.*`; no se
+crean bibliotecas nuevas.
+
+Los modelos de piezas de fabricante se comparten por defecto con la base
+comunitaria [kicad-ai-components](https://github.com/Niko-Vanetti/kicad-ai-components),
+para que el siguiente que use esa pieza no repita el trabajo. La primera vez,
+la ventana **Componentes** te explica qué se envía (solo el modelo) y qué no
+(tu proyecto, el PDF, tus claves), y puedes pedir que te pregunte cada vez.
+Las piezas propias, como un semiconductor que inventes, nunca salen de tu
+equipo. Detalles en `docs/componentes.md`.
 
 ## Instalación (KiCad 10.0.9 o posterior)
 
@@ -161,14 +181,61 @@ y con qué comando.
 plugin.json        manifiesto del plugin IPC (botón en el editor de PCB)
 main.py            arranca el servidor local y abre el chat
 kicad_ai/          servidor, agente, herramientas y conexión con KiCad
+kicad_ai/live/     copiloto en vivo: la IA marca y edita la PCB abierta contigo
 providers/         capa de proveedores de IA, separable (no depende de KiCad)
 firmware/          compilar, revisar la subida, emular ESP32; puente de pines (no depende de KiCad)
+kicad_ai/components/  componentes simulados: familias, ajuste, base comunitaria
 ui/index.html      ventana del chat
+ui/live.html       ventana del copiloto en vivo (docs/copiloto.md)
+ui/componentes.html  ventana Componentes (biblioteca y permiso para subir)
+community/         plantilla del repositorio de la base comunitaria
+docs/              diseño, licencias y pasos para publicar
+ui/fab.html        ventana de fabricación (BOM, stock, sustitutos)
+kicad_ai/fab/      reglas de fábrica, BOM/CPL, stock, sustitutos, gerbers
 tests/             pruebas sin red ni KiCad
 ```
 
 `providers/` no importa nada de KiCad, así que se puede copiar dentro de
 TraceAgent cuando llegue la integración.
+
+## Simulador del circuito
+
+El botón **Abrir simulador** de la ventana del chat abre la ventana del
+simulador. El chat usa las mismas herramientas (`sim_*` y `esd_*`), así que lo
+que pide la IA se ve en esa ventana. Corre con ngspice: la biblioteca que trae
+KiCad 10 o, si no la encuentra, el programa `ngspice` (ruta propia en
+`KICAD_AI_NGSPICE`).
+
+- Modos de vista, uno a la vez: voltaje, corriente (positiva y negativa, con
+  sentido convencional o de electrones), lógica, osciloscopio, multímetro
+  (también frecuencia, periodo y ciclo útil), tiempos, ESD y placa.
+- Placa real (`board_*`): lee la PCB abierta en KiCad o un `.kicad_pcb` y
+  simula sobre su cobre: cada trozo de pista con su R, L y C, cada vía entre
+  capa y capa, cada relleno por capa. El osciloscopio y el multímetro miden
+  en pads, pistas y vías de cualquier capa, y entre capas
+  (`v([via@x,y:F.Cu],[via@x,y:B.Cu])`).
+- Revisión de la placa: desacoplo, corriente por pista (IPC-2152), ESD y
+  TVS, carcasas, ferritas y pares. Devuelve recomendaciones como datos
+  (posición, net, pieza, valor y motivo), las pinta en rojo o amarillo en la
+  ventana y puede dibujarlas en Cmts.User. Nunca coloca componentes.
+- Caminos de programación de cada ESP32 (USB, UART con arranque y EN, JTAG)
+  hasta los conectores de la placa, para la parte del firmware.
+- Stackup y tolerancias del fabricante (`board_fab_rules`): impedancia y
+  retardo en el peor caso que garantiza la fábrica.
+- Longitud por net (a mano o medida en la PCB): cada ramal se simula como una
+  línea de transmisión con el retardo del stackup.
+- Descargas electrostáticas: busca dónde poner el TVS en la pista entre el pad
+  que se toca y el integrado.
+- No crea componentes ni bibliotecas: usa el esquemático tal como está y los
+  campos de simulación de KiCad 10 (`Sim.*`).
+
+Detalle en `kicad_ai/sim/README.md`.
+
+## Fabricación
+
+Prepara gerbers, BOM, CPL y reglas de DRC con las tolerancias de la fábrica
+(JLCPCB primero), revisa stock y propone sustitutos que apruebas tú. No sube
+nada ni hace pedidos. Detalles en [docs/fabricacion.md](docs/fabricacion.md).
 
 ## Pruebas
 
@@ -176,14 +243,29 @@ TraceAgent cuando llegue la integración.
 python -m unittest discover tests
 ```
 
-No llaman a ninguna API ni necesitan KiCad abierto. Las de firmware usan
+No llaman a ninguna API ni necesitan KiCad abierto. Las de simulación usan
+ngspice si está instalado y se saltan si no. Las de firmware usan
 programas falsos en lugar de idf.py y QEMU, netlists y PCB armadas con los
-nombres de pines reales de KiCad, y el simulador `host` con gcc.
+nombres de pines reales de KiCad, y el simulador `host` con gcc. Para ver el copiloto en vivo
+sin KiCad: `python main.py --demo-copiloto`.
 
 `tests/test_network_real.py` enciende la placa de verdad (ESP-IDF + libqemu
 con el parche): compila el control web para ESP32 y ESP32-C3, entra por WPA2,
 pulsa los botones por HTTP y revisa el GPIO. Corre con
 `KICAD_AI_REAL_TESTS=1`.
+
+Lo que falta comprobar con KiCad 10 abierto está, paso a paso, en
+[docs/VALIDAR_EN_KICAD.md](docs/VALIDAR_EN_KICAD.md).
+
+Para contribuir, lee `CONTRIBUTING.md`.
+
+## Licencia
+
+El código es software libre con licencia GPL-3.0-or-later (`LICENSE`):
+puedes usarlo, estudiarlo, modificarlo y redistribuirlo, y toda versión
+modificada que distribuyas tiene que seguir abierta con la misma licencia.
+Los modelos de la base comunitaria usan CC-BY-SA-4.0. Más detalle en
+`docs/licencias.md`.
 
 ## Seguridad del servidor local
 

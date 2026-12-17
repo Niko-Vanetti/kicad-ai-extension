@@ -1,0 +1,31 @@
+name: Modelo incorrecto
+description: Un modelo de la base no se comporta como dice el datasheet
+labels: ["modelo-incorrecto"]
+body:
+  - type: input
+    id: pieza
+    attributes:
+      label: Pieza (id o número de parte)
+    validations:
+      required: true
+  - type: input
+    id: valor
+    attributes:
+      label: Qué valor falla
+      placeholder: "Rds(on) a Vgs = 4,5 V"
+    validations:
+      required: true
+  - type: textarea
+    id: datasheet
+    attributes:
+      label: Qué dice el datasheet
+      description: Página, tabla o figura y el valor.
+    validations:
+      required: true
+  - type: textarea
+    id: simulacion
+    attributes:
+      label: Qué da la simulación
+      description: Circuito de prueba y resultado. Si tienes medidas reales, adjúntalas.
+    validations:
+      required: true

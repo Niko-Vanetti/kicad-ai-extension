@@ -706,7 +706,7 @@ class AgentToolTests(unittest.TestCase):
     def test_tools_registered(self):
         from kicad_ai.tools import build_tools
 
-        specs, execute = build_tools(object(), FirmwareManager(detect=ToolStatus))
+        specs, execute = build_tools(object(), firmware=FirmwareManager(detect=ToolStatus))
         names = {s.name for s in specs}
         self.assertTrue({"firmware_targets", "firmware_status", "firmware_build",
                          "firmware_run", "firmware_new_project", "firmware_upload_check"} <= names)
