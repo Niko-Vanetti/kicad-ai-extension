@@ -75,5 +75,5 @@ herramienta lo dice y da las parecidas; no inventa una.
 - El modelo 3D es una caja con la forma del contorno, no el módulo real.
 - Si un módulo tiene varios conectores, el consumo de una salida de un conector
   se cuenta en ese mismo conector.
-- Nada de esto se ha probado todavía en KiCad 10 real; ver la sección 8 de
-  [VALIDAR_EN_KICAD.md](VALIDAR_EN_KICAD.md).
+- Nada de esto se ha probado todavía en KiCad 10 real; los pasos para probarlo
+  van en [VALIDAR_EN_KICAD.md](VALIDAR_EN_KICAD.md).
