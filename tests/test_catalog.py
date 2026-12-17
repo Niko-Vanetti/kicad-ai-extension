@@ -65,10 +65,10 @@ POWER = '''(kicad_symbol_lib
 
 def _libs(tmp_path):
     stock = tmp_path / "stock"
-    stock.mkdir()
+    stock.mkdir(exist_ok=True)
     (stock / "Device.kicad_sym").write_text(DEVICE, encoding="utf-8")
     symdir = stock / "Regulator_Linear.kicad_symdir"
-    symdir.mkdir()
+    symdir.mkdir(exist_ok=True)
     (symdir / "AMS1117-3.3.kicad_sym").write_text(REG_PARENT, encoding="utf-8")
     (symdir / "AZ1117-3.3.kicad_sym").write_text(REG_CHILD, encoding="utf-8")
     (stock / "power.kicad_sym").write_text(POWER, encoding="utf-8")

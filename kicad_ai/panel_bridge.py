@@ -13,6 +13,11 @@ Peticiones (entrada):
     {"id": 6, "cmd": "problems", "board_path": "proyecto.kicad_pcb"}
     {"id": 7, "cmd": "simulate", "schematic": "proyecto.kicad_sch", "analysis": "auto",
      "probes": ["/salida"], "kicad_cli": "ruta/a/kicad-cli"}
+    {"id": 8, "cmd": "components", "query": "diodo tvs", "project_dir": "carpeta"}
+    {"id": 9, "cmd": "component", "lib_id": "Device:D_TVS", "project_dir": "carpeta"}
+    {"id": 10, "cmd": "shares"}
+    {"id": 11, "cmd": "share_decide", "request_id": "...", "approve": true}
+    {"id": 12, "cmd": "share_policy", "value": "ask"}
     {"cmd": "quit"}
 
 Respuestas (salida): cada línea lleva el "id" de la petición a la que
@@ -24,6 +29,12 @@ o error).
 tiene abierta) en otro hilo, así que puede llegar mientras el chat responde.
 "simulate" corre el esquemático con ngspice, también en otro hilo, y devuelve
 las curvas ya reducidas (ver kicad_ai/sim/panel.py).
+"components" busca piezas en las bibliotecas que ya tiene el usuario y
+"component" da la ficha de una (ver kicad_ai/components/panel.py); las dos
+corren en otro hilo. "shares", "share_decide" y "share_policy" llevan la cola
+de subidas a la base comunitaria: solo el panel las manda, cuando la persona
+pulsa Subir, Descartar o elige qué hacer con sus piezas; el modelo de IA no
+puede aprobar una subida.
 
 Las claves de API llegan del panel, que las guarda en el almacén seguro del
 sistema; aquí solo viven en memoria. Nada de lo que imprima el motor se mezcla
@@ -53,6 +64,7 @@ class PanelBridge:
         self._worker: threading.Thread | None = None
         self._checker: threading.Thread | None = None
         self._simulator: threading.Thread | None = None
+        self._lookups: list[threading.Thread] = []
         self._board_loader = None
 
     # ---- utilidades -------------------------------------------------------
@@ -92,6 +104,8 @@ class PanelBridge:
                 self._problems(rid, request)
             elif cmd == "simulate":
                 self._simulate(rid, request)
+            elif cmd in ("components", "component", "shares", "share_decide", "share_policy"):
+                self._components(rid, cmd, request)
             elif cmd == "reset":
                 if self.busy():
                     raise RuntimeError("Espera a que termine la respuesta anterior.")
@@ -193,8 +207,40 @@ class PanelBridge:
                                            daemon=True)
         self._simulator.start()
 
+    def _components(self, rid, cmd: str, request: dict) -> None:
+        from .components import panel
+        project = request.get("project_dir") or None
+
+        def job() -> dict:
+            if cmd == "components":
+                return {"type": "components", **panel.search(
+                    str(request.get("query", "")), project,
+                    limit=int(request.get("limit") or 60),
+                    include_power=bool(request.get("include_power")))}
+            if cmd == "component":
+                return {"type": "component", **panel.detail(str(request.get("lib_id", "")), project)}
+            if cmd == "shares":
+                return {"type": "shares", **panel.shares()}
+            if cmd == "share_decide":
+                return {"type": "share", "share": panel.decide(
+                    str(request.get("request_id", "")), request.get("approve") is True)}
+            return {"type": "share_policy", **panel.set_policy(str(request.get("value", "")))}
+
+        def run() -> None:
+            try:
+                self._reply(rid, _plain(job()))
+            except Exception as exc:
+                self._reply(rid, {"type": "error", "text": _message(exc)})
+
+        # Cada búsqueda va en su hilo: son rápidas y el panel descarta las
+        # respuestas viejas mientras se escribe.
+        self._lookups = [t for t in self._lookups if t.is_alive()]
+        thread = threading.Thread(target=run, name=f"kicad-ai-{cmd}", daemon=True)
+        self._lookups.append(thread)
+        thread.start()
+
     def wait(self, timeout: float | None = None) -> None:
-        for thread in (self._worker, self._checker, self._simulator):
+        for thread in (self._worker, self._checker, self._simulator, *self._lookups):
             if thread is not None:
                 thread.join(timeout)
 
