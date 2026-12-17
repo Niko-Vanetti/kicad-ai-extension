@@ -1,0 +1,27 @@
+{
+  "$schema": "https://go.kicad.org/api/schemas/v1",
+  "identifier": "org.niko.kicad-ai",
+  "name": "KiCad AI",
+  "description": "Chat de IA que diseña el circuito, busca datasheets y simula.",
+  "runtime": {
+    "type": "python"
+  },
+  "actions": [
+    {
+      "identifier": "open-chat",
+      "name": "Abrir chat de IA",
+      "description": "Abre la ventana del chat de diseño con IA",
+      "show-button": false,
+      "scopes": [
+        "pcb"
+      ],
+      "entrypoint": "main.py",
+      "icons-light": [
+        "icons/chat-light.png"
+      ],
+      "icons-dark": [
+        "icons/chat-dark.png"
+      ]
+    }
+  ]
+}

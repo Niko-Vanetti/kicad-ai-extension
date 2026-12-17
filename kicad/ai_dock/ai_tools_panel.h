@@ -34,7 +34,7 @@ public:
     void SetTitle( const wxString& aTitle );
     void SetMessage( const wxString& aMessage );
 
-    const wxString& GetMessage() const { return m_message; }
+    const wxString& Message() const { return m_message; }
 
 private:
     void onPaint( wxPaintEvent& aEvent );

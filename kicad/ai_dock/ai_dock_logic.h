@@ -37,29 +37,29 @@
 namespace AI_DOCK
 {
 
-struct RGB
+struct COLOR_RGB
 {
     uint8_t r = 0;
     uint8_t g = 0;
     uint8_t b = 0;
 
-    bool operator==( const RGB& aOther ) const
+    bool operator==( const COLOR_RGB& aOther ) const
     {
         return r == aOther.r && g == aOther.g && b == aOther.b;
     }
 };
 
 
-inline RGB Hex( uint32_t aValue )
+inline COLOR_RGB Hex( uint32_t aValue )
 {
-    return RGB{ static_cast<uint8_t>( ( aValue >> 16 ) & 0xFF ),
+    return COLOR_RGB{ static_cast<uint8_t>( ( aValue >> 16 ) & 0xFF ),
                 static_cast<uint8_t>( ( aValue >> 8 ) & 0xFF ),
                 static_cast<uint8_t>( aValue & 0xFF ) };
 }
 
 
 /// Mezcla lineal de dos colores; aT = 0 devuelve aA, aT = 1 devuelve aB.
-inline RGB Mix( const RGB& aA, const RGB& aB, double aT )
+inline COLOR_RGB Mix( const COLOR_RGB& aA, const COLOR_RGB& aB, double aT )
 {
     aT = std::clamp( aT, 0.0, 1.0 );
 
@@ -68,12 +68,12 @@ inline RGB Mix( const RGB& aA, const RGB& aB, double aT )
         return static_cast<uint8_t>( std::lround( a + ( b - a ) * aT ) );
     };
 
-    return RGB{ ch( aA.r, aB.r ), ch( aA.g, aB.g ), ch( aA.b, aB.b ) };
+    return COLOR_RGB{ ch( aA.r, aB.r ), ch( aA.g, aB.g ), ch( aA.b, aB.b ) };
 }
 
 
 /// Luminancia relativa según WCAG 2.x.
-inline double RelativeLuminance( const RGB& aColor )
+inline double RelativeLuminance( const COLOR_RGB& aColor )
 {
     auto lin = []( uint8_t c )
     {
@@ -86,7 +86,7 @@ inline double RelativeLuminance( const RGB& aColor )
 
 
 /// Contraste WCAG entre dos colores (de 1 a 21).
-inline double ContrastRatio( const RGB& aA, const RGB& aB )
+inline double ContrastRatio( const COLOR_RGB& aA, const COLOR_RGB& aB )
 {
     double la = RelativeLuminance( aA );
     double lb = RelativeLuminance( aB );
@@ -98,7 +98,7 @@ inline double ContrastRatio( const RGB& aA, const RGB& aB )
 }
 
 
-inline bool IsDark( const RGB& aColor )
+inline bool IsDark( const COLOR_RGB& aColor )
 {
     return RelativeLuminance( aColor ) < 0.18;
 }
@@ -109,16 +109,16 @@ inline bool IsDark( const RGB& aColor )
  * Acerca aColor al blanco (o al negro) hasta que tenga al menos aMinRatio de
  * contraste con todos los fondos de aBackgrounds.
  */
-inline RGB EnsureContrast( RGB aColor, const std::vector<RGB>& aBackgrounds, double aMinRatio,
+inline COLOR_RGB EnsureContrast( COLOR_RGB aColor, const std::vector<COLOR_RGB>& aBackgrounds, double aMinRatio,
                            bool aTowardWhite )
 {
-    const RGB target = aTowardWhite ? Hex( 0xFFFFFF ) : Hex( 0x000000 );
+    const COLOR_RGB target = aTowardWhite ? Hex( 0xFFFFFF ) : Hex( 0x000000 );
 
-    auto worst = [&]( const RGB& aCandidate )
+    auto worst = [&]( const COLOR_RGB& aCandidate )
     {
         double w = 21.0;
 
-        for( const RGB& bg : aBackgrounds )
+        for( const COLOR_RGB& bg : aBackgrounds )
             w = std::min( w, ContrastRatio( aCandidate, bg ) );
 
         return w;
@@ -139,22 +139,22 @@ struct PALETTE
 {
     bool dark = true;
 
-    RGB bg0;        ///< fondo del panel (igual al de KiCad)
-    RGB bg1;        ///< cabeceras y barras
-    RGB bg2;        ///< tarjetas y burbujas de la IA
-    RGB bg3;        ///< cajas de texto y botón al pasar el ratón
-    RGB line;       ///< bordes finos
-    RGB text;       ///< texto principal
-    RGB muted;      ///< texto secundario
-    RGB dim;        ///< texto de ayuda dentro de cajas vacías
-    RGB accent;     ///< botón principal y selección
-    RGB onAccent;   ///< texto sobre el botón principal
-    RGB ok;         ///< aprobar, todo bien
-    RGB warn;       ///< aviso
-    RGB error;      ///< error, sonda negativa del multímetro
-    RGB userBubble; ///< burbuja de los mensajes del usuario
-    RGB channel1;   ///< sonda 1 del osciloscopio
-    RGB channel2;   ///< sonda 2 del osciloscopio
+    COLOR_RGB bg0;        ///< fondo del panel (igual al de KiCad)
+    COLOR_RGB bg1;        ///< cabeceras y barras
+    COLOR_RGB bg2;        ///< tarjetas y burbujas de la IA
+    COLOR_RGB bg3;        ///< cajas de texto y botón al pasar el ratón
+    COLOR_RGB line;       ///< bordes finos
+    COLOR_RGB text;       ///< texto principal
+    COLOR_RGB muted;      ///< texto secundario
+    COLOR_RGB dim;        ///< texto de ayuda dentro de cajas vacías
+    COLOR_RGB accent;     ///< botón principal y selección
+    COLOR_RGB onAccent;   ///< texto sobre el botón principal
+    COLOR_RGB ok;         ///< aprobar, todo bien
+    COLOR_RGB warn;       ///< aviso
+    COLOR_RGB error;      ///< error, sonda negativa del multímetro
+    COLOR_RGB userBubble; ///< burbuja de los mensajes del usuario
+    COLOR_RGB channel1;   ///< sonda 1 del osciloscopio
+    COLOR_RGB channel2;   ///< sonda 2 del osciloscopio
 };
 
 
@@ -166,13 +166,13 @@ struct PALETTE
  * son fijos para que el verde de "Aprobar" o el rojo de un error signifiquen
  * siempre lo mismo.
  */
-inline PALETTE MakePalette( const RGB& aWindowBackground )
+inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
 {
     PALETTE p;
     p.dark = IsDark( aWindowBackground );
 
-    const RGB white = Hex( 0xFFFFFF );
-    const RGB black = Hex( 0x000000 );
+    const COLOR_RGB white = Hex( 0xFFFFFF );
+    const COLOR_RGB black = Hex( 0x000000 );
 
     p.bg0 = aWindowBackground;
 
@@ -216,7 +216,7 @@ inline PALETTE MakePalette( const RGB& aWindowBackground )
 
     // Los grises de texto se ajustan al fondo real: en un tema muy claro o
     // poco común siguen siendo legibles.
-    const std::vector<RGB> panels{ p.bg0, p.bg1, p.bg2, p.bg3 };
+    const std::vector<COLOR_RGB> panels{ p.bg0, p.bg1, p.bg2, p.bg3 };
     const bool             towardWhite = p.dark;
 
     p.text  = EnsureContrast( p.text, panels, 7.0, towardWhite );
@@ -224,7 +224,7 @@ inline PALETTE MakePalette( const RGB& aWindowBackground )
     p.dim   = EnsureContrast( p.dim, panels, 4.6, towardWhite );
     p.line  = EnsureContrast( p.line, { p.bg0 }, 1.3, towardWhite );
 
-    for( RGB* status : { &p.ok, &p.warn, &p.error, &p.channel1, &p.channel2 } )
+    for( COLOR_RGB* status : { &p.ok, &p.warn, &p.error, &p.channel1, &p.channel2 } )
         *status = EnsureContrast( *status, panels, 3.0, towardWhite );
 
     return p;
@@ -314,7 +314,7 @@ inline std::string SerializePaneState( const PANE_STATE& aState )
  */
 enum class ISSUE_KIND
 {
-    ERROR,  ///< rojo: error eléctrico o de fabricación
+    FAULT,  ///< rojo: error eléctrico o de fabricación
     SIGNAL, ///< amarillo: problema de señal
     PART,   ///< verde: falta una pieza recomendada
     TIP     ///< azul: mejora opcional
@@ -322,11 +322,11 @@ enum class ISSUE_KIND
 
 
 /// Color del tipo de problema. No depende del tema: va sobre el lienzo.
-inline RGB IssueColour( ISSUE_KIND aKind )
+inline COLOR_RGB IssueColour( ISSUE_KIND aKind )
 {
     switch( aKind )
     {
-    case ISSUE_KIND::ERROR:  return Hex( 0xFF4D4D );
+    case ISSUE_KIND::FAULT:  return Hex( 0xFF4D4D );
     case ISSUE_KIND::SIGNAL: return Hex( 0xFFD23F );
     case ISSUE_KIND::PART:   return Hex( 0x3DDC84 );
     case ISSUE_KIND::TIP:    return Hex( 0x5AA9FF );
@@ -337,7 +337,7 @@ inline RGB IssueColour( ISSUE_KIND aKind )
 
 
 /// Contorno oscuro que acompaña a la zona para que se vea sobre cualquier cobre.
-inline RGB IssueOutline()
+inline COLOR_RGB IssueOutline()
 {
     return Hex( 0x000000 );
 }

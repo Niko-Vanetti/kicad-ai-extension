@@ -6,6 +6,18 @@
  *   c++ -std=c++20 -I.. test_ai_dock_logic.cpp -o test_ai_dock_logic
  */
 
+// windows.h define macros con nombres comunes (RGB, ERROR, min, max...). Aquí
+// se imitan para que un nombre que choque con ellos falle también en Linux.
+#define RGB( r, g, b ) 0
+#define ERROR 0
+#define TRANSPARENT 1
+#define OPAQUE 2
+#define DELETE 0x10000
+#define IN
+#define OUT
+#define NEAR
+#define FAR
+
 #include "ai_dock_logic.h"
 
 #include <cstdio>
@@ -155,7 +167,7 @@ static void TestWrapNoWidth()
 
 static void TestIssueColours()
 {
-    const ISSUE_KIND kinds[] = { ISSUE_KIND::ERROR, ISSUE_KIND::SIGNAL, ISSUE_KIND::PART,
+    const ISSUE_KIND kinds[] = { ISSUE_KIND::FAULT, ISSUE_KIND::SIGNAL, ISSUE_KIND::PART,
                                  ISSUE_KIND::TIP };
 
     // Cada color se distingue del contorno oscuro y de los demás colores.
@@ -168,8 +180,8 @@ static void TestIssueColours()
             if( a == b )
                 continue;
 
-            RGB ca = IssueColour( a );
-            RGB cb = IssueColour( b );
+            COLOR_RGB ca = IssueColour( a );
+            COLOR_RGB cb = IssueColour( b );
             int dist = std::abs( ca.r - cb.r ) + std::abs( ca.g - cb.g ) + std::abs( ca.b - cb.b );
             CHECK( dist >= 120 );
         }

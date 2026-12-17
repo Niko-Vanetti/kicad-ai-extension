@@ -1,0 +1,210 @@
+"""Puente entre el panel nativo «Asistente de diseño» de KiCad AI y el motor.
+
+KiCad AI arranca este módulo como proceso hijo (python -m kicad_ai.panel_bridge)
+y le habla por la entrada y la salida estándar: un objeto JSON por línea, en
+UTF-8. No abre puertos ni ventanas.
+
+Peticiones (entrada):
+    {"id": 1, "cmd": "hello"}
+    {"id": 2, "cmd": "configure", "provider": "openai", "model": "...", "api_key": "..."}
+    {"id": 3, "cmd": "models", "provider": "openai", "api_key": "..."}
+    {"id": 4, "cmd": "send", "text": "Revisa la placa"}
+    {"id": 5, "cmd": "reset"}
+    {"cmd": "quit"}
+
+Respuestas (salida): cada línea lleva el "id" de la petición a la que
+responde. "send" devuelve los eventos del proveedor (text, tool_call,
+tool_result, notice, error) y termina siempre con {"type": "done"}; las demás
+devuelven un solo evento (hello, configured, models, ok o error).
+
+Las claves de API llegan del panel, que las guarda en el almacén seguro del
+sistema; aquí solo viven en memoria. Nada de lo que imprima el motor se mezcla
+con el protocolo: la salida estándar normal se desvía a la de errores.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+import threading
+from typing import Any, Callable, Iterable, TextIO
+
+PROTOCOL_VERSION = 1
+
+
+class PanelBridge:
+    """Atiende las peticiones del panel. Las respuestas salen por ``write``,
+    que debe ser seguro entre hilos."""
+
+    def __init__(self, write: Callable[[dict], None], controller=None,
+                 kicad_status: Callable[[], dict] | None = None) -> None:
+        self._write = write
+        self._controller = controller
+        self._kicad_status = kicad_status or _kicad_status
+        self._worker: threading.Thread | None = None
+
+    # ---- utilidades -------------------------------------------------------
+
+    def controller(self):
+        if self._controller is None:
+            from .agent import ChatController
+            self._controller = ChatController()
+        return self._controller
+
+    def _reply(self, request_id: Any, event: dict) -> None:
+        self._write({"id": request_id, **event})
+
+    def busy(self) -> bool:
+        return self._worker is not None and self._worker.is_alive()
+
+    # ---- peticiones -------------------------------------------------------
+
+    def handle(self, request: dict) -> bool:
+        """Atiende una petición. Devuelve False cuando hay que terminar."""
+        cmd = request.get("cmd")
+        rid = request.get("id")
+
+        if cmd == "quit":
+            return False
+
+        try:
+            if cmd == "hello":
+                self._hello(rid)
+            elif cmd == "configure":
+                self._configure(rid, request)
+            elif cmd == "models":
+                self._models(rid, request)
+            elif cmd == "send":
+                self._send(rid, str(request.get("text", "")).strip())
+            elif cmd == "reset":
+                if self.busy():
+                    raise RuntimeError("Espera a que termine la respuesta anterior.")
+                self.controller().reset()
+                self._reply(rid, {"type": "ok"})
+            else:
+                self._reply(rid, {"type": "error", "text": f"Orden desconocida: {cmd}"})
+        except Exception as exc:  # el panel siempre recibe una respuesta
+            self._reply(rid, {"type": "error", "text": _message(exc)})
+        return True
+
+    def _hello(self, rid) -> None:
+        from providers import get_catalog
+        providers = [
+            {key: entry.get(key) for key in
+             ("id", "name", "kind", "auth", "status", "default_model", "env_key", "has_env_key",
+              "description")}
+            for entry in get_catalog()
+        ]
+        self._reply(rid, {
+            "type": "hello",
+            "protocol": PROTOCOL_VERSION,
+            "providers": providers,
+            "active": self.controller().provider_id,
+            "kicad": self._kicad_status(),
+        })
+
+    def _configure(self, rid, request: dict) -> None:
+        if self.busy():
+            raise RuntimeError("Espera a que termine la respuesta anterior.")
+        provider = str(request.get("provider", ""))
+        self.controller().configure(provider, request.get("model") or None,
+                                    request.get("api_key") or None)
+        self._reply(rid, {"type": "configured", "provider": provider,
+                          "model": request.get("model") or None})
+
+    def _models(self, rid, request: dict) -> None:
+        from providers.registry import list_models
+        models = list_models(str(request.get("provider", "")), request.get("api_key") or None)
+        self._reply(rid, {"type": "models", "models": list(models)})
+
+    def _send(self, rid, text: str) -> None:
+        if not text:
+            raise ValueError("Mensaje vacío")
+        if self.busy():
+            raise RuntimeError("Espera a que termine la respuesta anterior.")
+
+        def run() -> None:
+            try:
+                for event in self.controller().send(text):
+                    if event.get("type") == "done":
+                        continue
+                    self._reply(rid, _plain(event))
+            except Exception as exc:
+                self._reply(rid, {"type": "error", "text": _message(exc)})
+            finally:
+                self._reply(rid, {"type": "done"})
+
+        self._worker = threading.Thread(target=run, name="kicad-ai-chat", daemon=True)
+        self._worker.start()
+
+    def wait(self, timeout: float | None = None) -> None:
+        if self._worker is not None:
+            self._worker.join(timeout)
+
+
+def _plain(event: dict) -> dict:
+    """Deja el evento listo para JSON: lo que no se pueda serializar pasa a texto."""
+    return json.loads(json.dumps(event, ensure_ascii=False, default=str))
+
+
+def _message(exc: BaseException) -> str:
+    from providers import ProviderError
+    if isinstance(exc, (ProviderError, ValueError, RuntimeError)):
+        return str(exc)
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _kicad_status() -> dict:
+    """Si el motor puede hablar con el KiCad que lo arrancó."""
+    import os
+    if not os.environ.get("KICAD_API_SOCKET"):
+        return {"connected": False,
+                "detail": "El servidor de API de KiCad está apagado. Actívalo en "
+                          "Preferencias > Plugins > Habilitar servidor de API."}
+    try:
+        from .kicad_bridge import KiCadBridge
+        return {"connected": True, "detail": KiCadBridge().version()}
+    except Exception as exc:
+        return {"connected": False, "detail": str(exc)}
+
+
+def serve(lines: Iterable[str], out: TextIO, bridge_factory=PanelBridge) -> None:
+    """Lee peticiones línea a línea hasta "quit" o el fin de la entrada."""
+    lock = threading.Lock()
+
+    def write(event: dict) -> None:
+        data = json.dumps(event, ensure_ascii=False, default=str)
+        with lock:
+            out.write(data + "\n")
+            out.flush()
+
+    bridge = bridge_factory(write)
+
+    for raw in lines:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            request = json.loads(raw)
+            if not isinstance(request, dict):
+                raise ValueError("Se esperaba un objeto JSON")
+        except ValueError as exc:
+            write({"id": None, "type": "error", "text": f"Petición no válida: {exc}"})
+            continue
+        if not bridge.handle(request):
+            break
+
+
+def main() -> None:
+    # El protocolo usa la salida estándar real; cualquier print del motor va a
+    # la salida de errores para no romper las líneas JSON.
+    protocol_out = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n",
+                                    line_buffering=True)
+    sys.stdout = sys.stderr
+    stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8")
+    serve(stdin, protocol_out)
+
+
+if __name__ == "__main__":
+    main()

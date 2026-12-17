@@ -1,0 +1,4 @@
+# KiCad instala estas dependencias en el entorno virtual propio del plugin.
+kicad-python>=0.9.3
+anthropic>=2.22.0
+pypdf>=6.0

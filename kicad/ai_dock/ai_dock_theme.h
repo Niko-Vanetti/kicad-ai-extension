@@ -31,15 +31,15 @@ inline wxString T( const char* aUtf8 )
 }
 
 
-inline wxColour ToWx( const RGB& aColor )
+inline wxColour ToWx( const COLOR_RGB& aColor )
 {
     return wxColour( aColor.r, aColor.g, aColor.b );
 }
 
 
-inline RGB FromWx( const wxColour& aColor )
+inline COLOR_RGB FromWx( const wxColour& aColor )
 {
-    return RGB{ aColor.Red(), aColor.Green(), aColor.Blue() };
+    return COLOR_RGB{ aColor.Red(), aColor.Green(), aColor.Blue() };
 }
 
 

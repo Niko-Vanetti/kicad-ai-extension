@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KiCad AI · Fabricación</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f7f7f5; --panel:#fff; --ink:#1d1d1b; --muted:#6b6b66; --line:#dcdcd6; --accent:#2f6f4f; --warn:#b26b00; --bad:#c0392b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1b1c1a; --panel:#242522; --ink:#ececea; --muted:#a3a39c; --line:#3a3b37; --accent:#7cc49d; --warn:#e0a24a; --bad:#ef7d6f; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:10px 14px; border-bottom:1px solid var(--line); background:var(--panel); display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  header strong { margin-right:auto; }
+  main { padding:14px; display:grid; gap:14px; max-width:1100px; margin:auto; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+  h2 { font-size:16px; margin:0 0 8px; }
+  select, input, button { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
+  button { cursor:pointer; background:var(--accent); color:var(--panel); border-color:var(--accent); }
+  button.quiet { background:transparent; color:var(--ink); border-color:var(--line); }
+  button.danger { background:transparent; color:var(--bad); border-color:var(--bad); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .muted { color:var(--muted); font-size:13px; }
+  .ok { color:var(--accent); } .poco, .desconocido, .review { color:var(--warn); }
+  .agotado, .no_encontrado, .sin_numero, .numero_invalido, .err { color:var(--bad); }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap:4px 16px; font-size:14px; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Fabricación</strong>
+  <input id="pcb" placeholder="Ruta del .kicad_pcb (vacío = la abierta)" size="40" aria-label="Placa">
+  <button id="load" class="quiet" type="button">Cargar</button>
+</header>
+<main>
+  <section>
+    <h2>Fábrica y pedido</h2>
+    <div class="row">
+      <select id="fab" aria-label="Fábrica"></select>
+      <label>Capas <select id="layers"><option>1</option><option selected>2</option><option>4</option><option>6</option></select></label>
+      <label>Cobre <select id="oz"><option value="1">1 oz</option><option value="2">2 oz</option></select></label>
+      <label>Espesor <input id="thick" type="number" step="0.1" value="1.6" style="width:70px"> mm</label>
+      <label>Acabado <select id="surface"><option>HASL</option><option>LeadFree HASL</option><option>ENIG</option><option>OSP</option></select></label>
+      <label><input id="imp" type="checkbox"> Control de impedancia</label>
+      <button id="setup" type="button">Guardar y escribir reglas de DRC</button>
+      <button id="toSim" class="quiet" type="button" title="Lleva el stackup y las tolerancias de la fábrica a la placa del simulador">Usar en el simulador</button>
+    </div>
+    <p class="muted" id="fabinfo"></p>
+    <div class="grid" id="rules"></div>
+  </section>
+  <section>
+    <h2>Lista de componentes y stock</h2>
+    <div class="row">
+      <label>Placas a montar <input id="boards" type="number" value="5" min="1" style="width:70px"></label>
+      <button id="stock" type="button">Revisar stock</button>
+      <button id="export" class="quiet" type="button">Generar todo (DRC, gerbers, BOM, CPL)</button>
+    </div>
+    <p class="muted" id="stockinfo"></p>
+    <table><thead><tr><th>Referencias</th><th>Pieza</th><th>Tipo</th><th>Stock</th><th>Necesarias</th><th>Estado</th><th></th></tr></thead>
+    <tbody id="lines"></tbody></table>
+  </section>
+  <section>
+    <h2>Sustitutos por aprobar</h2>
+    <p class="muted">Nada cambia en la BOM hasta que apruebas. Las piezas marcadas "revisar datasheet" son semiconductores o circuitos integrados.</p>
+    <div id="proposals"></div>
+    <div id="cands"></div>
+  </section>
+  <section>
+    <h2>Resultado</h2>
+    <pre id="out" class="muted" style="white-space:pre-wrap"></pre>
+  </section>
+</main>
+<script>
+const token = new URLSearchParams(location.search).get("t") || "";
+const $ = (id) => document.getElementById(id);
+const headers = { "Content-Type": "application/json", "X-Session-Token": token };
+function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+async function api(path, body) {
+  const res = await fetch(path, { method: body ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+const pcb = () => $("pcb").value.trim();
+async function tool(name, args) { return (await api("/api/fab/tool", { name, args: Object.assign({ pcb_path: pcb() || undefined }, args || {}) })).result; }
+function show(x) { $("out").textContent = typeof x === "string" ? x : JSON.stringify(x, null, 2); }
+function fail(e) { $("out").textContent = "Error: " + e.message; $("out").className = "err"; }
+
+async function load() {
+  $("out").className = "muted";
+  try {
+    const s = await api("/api/fab/state?pcb=" + encodeURIComponent(pcb()));
+    $("pcb").value = s.pcb;
+    $("fab").replaceChildren(...s.fabs.map(f => { const o = el("option", f.name); o.value = f.id; return o; }));
+    const o = s.fab.options;
+    $("fab").value = s.fab.fab; $("layers").value = o.layers; $("oz").value = o.copper_oz;
+    $("thick").value = o.board_thickness; $("surface").value = o.surface; $("imp").checked = !!o.impedance_control;
+    renderFab(s.fab); renderProposals(s.proposals);
+  } catch (e) { fail(e); }
+}
+function renderFab(f) {
+  $("fabinfo").textContent = `${f.name}: datos revisados el ${f.checked_on}. Stackup ${f.stackup ? f.stackup.name : "-"}. ${f.tolerances.impedance_note}`;
+  const labels = { track_width: "Ancho de pista", clearance: "Separación", via_hole: "Agujero de vía", via_diameter: "Diámetro de vía", annular_ring: "Anillo", copper_to_edge: "Cobre al borde", hole_to_hole: "Agujero a agujero", silk_line_width: "Línea de serigrafía", silk_text_height: "Texto de serigrafía", mask_dam: "Puente de máscara" };
+  $("rules").replaceChildren(...Object.entries(labels).map(([k, l]) => el("div", `${l}: ${f.rules_mm[k]} mm`)));
+  $("rules").appendChild(el("div", `Tolerancia de ancho: ±${f.tolerances.track_width_pct} %`));
+  $("rules").appendChild(el("div", `Espesor final: ${f.tolerances.board_thickness.join(" a ")} mm`));
+}
+function renderProposals(props) {
+  const box = $("proposals"); box.replaceChildren();
+  for (const [id, p] of Object.entries(props || {})) {
+    if (p.status !== "pending") continue;
+    const d = el("div"); d.style.margin = "6px 0";
+    d.appendChild(el("div", `${p.refs.join(", ")}: ${p.original} → ${p.candidate.lcsc} (${p.candidate.mfr}, ${p.candidate.library_type}, stock ${p.candidate.stock ?? "?"})`));
+    d.appendChild(el("div", p.candidate.description, "muted"));
+    for (const c of p.checks) d.appendChild(el("div", `${c.ok === false ? "✗" : c.ok ? "✓" : "?"} ${c.check}: ${c.original ?? ""} → ${c.candidate ?? ""} ${c.note || ""}`, c.ok === false ? "err" : c.ok ? "ok" : "review"));
+    if (p.needs_datasheet_review) d.appendChild(el("div", "Revisar datasheet. Notas: " + (p.review_notes || "(sin notas)"), "review"));
+    const yes = el("button", "Aprobar"); yes.type = "button";
+    yes.onclick = async () => { try { await api("/api/fab/approve", { pcb: pcb(), proposal: id }); load(); } catch (e) { fail(e); } };
+    const no = el("button", "Rechazar", "danger"); no.type = "button";
+    no.onclick = async () => { try { await api("/api/fab/reject", { pcb: pcb(), proposal: id }); load(); } catch (e) { fail(e); } };
+    const r = el("div", undefined, "row"); r.append(yes, no); d.appendChild(r); box.appendChild(d);
+  }
+  if (!box.children.length) box.appendChild(el("p", "No hay propuestas pendientes.", "muted"));
+}
+async function checkStock() {
+  try {
+    const r = await tool("fab_check_stock", { boards: +$("boards").value || 5 });
+    $("stockinfo").textContent = `Fuente: ${r.source}, leído ${r.read_at}. ` + Object.entries(r.counts).map(([k, v]) => `${k}: ${v}`).join(", ");
+    $("lines").replaceChildren(...r.lines.map(l => {
+      const tr = el("tr");
+      tr.append(el("td", l.designators.join(", ")), el("td", l.part || "-"), el("td", l.info ? l.info.library_type : "-"),
+                el("td", l.info && l.info.stock != null ? String(l.info.stock) : "?"), el("td", String(l.needed)), el("td", l.status + (l.message ? ": " + l.message : ""), l.status));
+      const td = el("td");
+      if (["agotado", "poco", "no_encontrado"].includes(l.status) && l.part) {
+        const b = el("button", "Buscar sustitutos", "quiet"); b.type = "button";
+        b.onclick = () => findSubs(l.part, l.needed); td.appendChild(b);
+      }
+      tr.appendChild(td); return tr;
+    }));
+  } catch (e) { fail(e); }
+}
+async function findSubs(part, needed) {
+  try {
+    const r = await tool("fab_find_substitutes", { part, needed });
+    const box = $("cands"); box.replaceChildren(el("h3", `Candidatos para ${part}`));
+    if (!r.candidates.length) box.appendChild(el("p", r.message || "No encontré candidatos equivalentes con stock.", "muted"));
+    for (const c of r.candidates) {
+      const d = el("div"); d.style.margin = "6px 0";
+      d.appendChild(el("div", `${c.part.lcsc} · ${c.part.mfr} · ${c.part.library_type} · stock ${c.part.stock ?? "?"}`));
+      d.appendChild(el("div", c.part.description, "muted"));
+      if (c.needs_datasheet_review) d.appendChild(el("div", "Pídele al chat que compare los datasheets y lo proponga.", "review"));
+      else { const b = el("button", "Proponer este", "quiet"); b.type = "button";
+        b.onclick = async () => { try { await tool("fab_propose_substitute", { part, candidate: c.part.lcsc, reason: "sin stock" }); load(); } catch (e) { fail(e); } };
+        d.appendChild(b); }
+      box.appendChild(d);
+    }
+  } catch (e) { fail(e); }
+}
+$("load").onclick = load;
+$("setup").onclick = async () => {
+  try {
+    const r = await tool("fab_setup", { fab: $("fab").value, layers: +$("layers").value, copper_oz: +$("oz").value,
+      board_thickness: +$("thick").value, surface: $("surface").value, impedance_control: $("imp").checked });
+    show(r); if (r.ok) renderFab(r.fab);
+  } catch (e) { fail(e); }
+};
+$("stock").onclick = checkStock;
+$("toSim").onclick = async () => { try { show(await api("/api/fab/to_sim", { pcb: pcb() })); } catch (e) { fail(e); } };
+$("export").onclick = async () => { show("Generando..."); try { show(await tool("fab_export", { boards: +$("boards").value || 5 })); } catch (e) { fail(e); } };
+load();
+</script>
+</body>
+</html>
