@@ -95,7 +95,7 @@ abajo: osciloscopio, analizador lógico, multímetro y frecuencia.
 |---|---|
 | 3 | Compilación de KiCad AI, los dos paneles, el tema, Ver > Paneles, el diseño guardado |
 | 4 (listo) | El chat conectado al motor de IA y a los proveedores |
-| 5 | El simulador en el panel de abajo, con sondas sobre el lienzo |
+| 5 (listo en parte) | El simulador en el panel de abajo: osciloscopio, multímetro y respuesta en frecuencia. Falta clavar sondas sobre el lienzo |
 | 6 (listo) | Zonas y marcas por color, lista de problemas, búsqueda de piezas |
 
 ## Así se ve hoy (fase 3)
@@ -139,3 +139,31 @@ es la instancia que nombra la placa, y acercó la vista. Los cuatro problemas
 que pasan por `S_OUT+` quedan en fila sobre el cable.
 
 ![Círculos con ! sobre una red del esquema](img/captura-fase6-esquema-marcas.png)
+
+## Así se ve la fase 5: el simulador
+
+Capturas con el ejemplo `rectifier` de KiCad (`demos/simulation`). Simular
+exporta la netlist del esquema guardado con `kicad-cli`, la corre en ngspice
+y dibuja el resultado sin crear piezas ni bibliotecas nuevas. El análisis sale
+del banco `<proyecto>.sim.json` si existe, si no del esquema (`.tran`, `.ac`,
+`.op`) y si tampoco, de la fuente más lenta: cinco periodos.
+
+En el osciloscopio, el cursor sigue al ratón y las lecturas de la derecha dan
+el valor en ese instante, el mínimo, el máximo, la media, el valor eficaz y la
+frecuencia. «+ Añadir» ofrece todas las redes y la corriente de cada pieza; la
+corriente va en el eje de la derecha. Tocar una sonda la oculta o la muestra.
+
+![Osciloscopio con cursor y corriente en R1](img/captura-fase5-osciloscopio.png)
+
+El barrido de CA usa eje logarítmico de frecuencia y ganancia en dB.
+
+![Respuesta en frecuencia](img/captura-fase5-respuesta-ca.png)
+
+El punto de operación sale como la pantalla de un multímetro; si no caben
+todas las tarjetas, la lista completa queda en Lecturas.
+
+![Punto de operación como multímetro](img/captura-fase5-multimetro.png)
+
+Si el esquema tiene cambios sin guardar, el título lo avisa: se simula lo
+guardado. Las sondas clavadas en el lienzo y los modos de vista sobre el
+esquema llegan después.
