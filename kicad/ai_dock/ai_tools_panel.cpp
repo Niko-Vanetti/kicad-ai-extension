@@ -324,19 +324,33 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
     {
         // Punto de operación: tarjetas como la pantalla de un multímetro.
         const wxFont valueFont = theme.BoldFont().Scaled( 1.35f );
-        const int    cardW = FromDIP( 170 );
+        const int    gap = FromDIP( 8 );
+        const int    cols = std::max( 1, ( plot.width + gap ) / ( FromDIP( 120 ) + gap ) );
+        const int    cardW = ( plot.width - gap * ( cols - 1 ) ) / cols;
         const int    cardH = FromDIP( 50 );
-        const int gap = FromDIP( 8 );
-        const int cols = std::max( 1, ( plot.width + gap ) / ( cardW + gap ) );
-        int       i = 0;
+        const int    rows = std::max( 1, ( size.y - plot.y + gap ) / ( cardH + gap ) );
+        const int    total = static_cast<int>( m_result->values.size() );
+        const int    fit = std::min( total, rows * cols );
+        int          i = 0;
 
         for( const SIM_VALUE& v : m_result->values )
         {
             const int x = plot.x + ( i % cols ) * ( cardW + gap );
             const int y = plot.y + ( i / cols ) * ( cardH + gap );
 
-            if( y + cardH > size.y )
+            if( i == fit )
                 break;
+
+            if( i == fit - 1 && fit < total )
+            {
+                // No caben todas: la última tarjeta dice cuántas faltan.
+                FillRoundRect( gc.get(), wxRect2DDouble( x, y, cardW, cardH ), FromDIP( 4 ),
+                               screen.ChangeLightness( 112 ) );
+                gc->SetFont( theme.Font(), label );
+                gc->DrawText( wxString::Format( T( "+%d más en Lecturas" ), total - i ),
+                              x + FromDIP( 8 ), y + FromDIP( 16 ) );
+                break;
+            }
 
             FillRoundRect( gc.get(), wxRect2DDouble( x, y, cardW, cardH ), FromDIP( 4 ),
                            screen.ChangeLightness( 120 ) );
@@ -714,7 +728,7 @@ void ROW_LIST::onPaint( wxPaintEvent& )
             double w = 0, th = 0;
             gc->SetFont( theme.SmallFont(), row.dimmed ? theme.Dim() : theme.Muted() );
             gc->GetTextExtent( row.aside, &w, &th );
-            gc->DrawText( row.aside, size.x - w - FromDIP( 8 ), y + FromDIP( 5 ) );
+            gc->DrawText( row.aside, size.x - w - FromDIP( 12 ), y + FromDIP( 5 ) );
         }
 
         if( !row.detail.IsEmpty() )
@@ -1247,12 +1261,22 @@ void AI_TOOLS_PANEL::updateReadings()
 {
     if( m_result.traces.empty() )
     {
-        m_readings->SetEmptyText( m_result.kind == "op"
-                                          ? T( "Los valores están en la pantalla del multímetro." )
-                                          : T( "Sin lecturas todavía. Aquí salen el mínimo, el "
-                                               "máximo, la media, el valor eficaz y la frecuencia "
-                                               "de cada sonda." ) );
-        m_readings->SetRows( {} );
+        m_readings->SetEmptyText( T( "Sin lecturas todavía. Aquí salen el mínimo, el máximo, la "
+                                     "media, el valor eficaz y la frecuencia de cada sonda." ) );
+
+        // Punto de operación: la lista completa, por si el multímetro no muestra todas.
+        std::vector<ROW_LIST::ROW> rows;
+
+        for( const SIM_VALUE& v : m_result.values )
+        {
+            ROW_LIST::ROW row;
+            row.colour = v.unit == "V" ? TraceColour( 0 ) : TraceColour( 1 );
+            row.text = W( v.name );
+            row.aside = W( FormatEng( v.value, v.unit, 4 ) );
+            rows.push_back( row );
+        }
+
+        m_readings->SetRows( std::move( rows ) );
         return;
     }
 
