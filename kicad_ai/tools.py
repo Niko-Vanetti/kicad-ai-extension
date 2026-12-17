@@ -105,6 +105,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None
     # Fabricación (kicad_ai/fab): reglas y tolerancias de la fábrica, BOM, CPL, stock.
     from .fab.agent_tools import register_fab_tools
     register_fab_tools(tool, bridge)
+    # Módulos ya hechos (ESC, BEC...) acoplados a la placa (kicad_ai/modules).
+    from .modules.tools import register_module_tools
+    register_module_tools(tool, bridge)
 
     def execute(name: str, args: dict) -> Any:
         handler = handlers.get(name)
