@@ -1,0 +1,59 @@
+"""Conecta el chat con un proveedor de IA y las herramientas de KiCad."""
+
+from __future__ import annotations
+
+import threading
+from typing import Iterator
+
+from providers import ProviderError, Session, create_session
+
+from .kicad_bridge import KiCadBridge
+from .tools import build_tools
+
+SYSTEM_PROMPT = """Eres el asistente de diseño electrónico de una extensión de KiCad 10.
+Trabajas con la persona en español, salvo que escriba en otro idioma.
+
+Cómo trabajas:
+1. Antes de diseñar, propones el circuito (bloques, componentes clave, alimentación,
+   microcontrolador) y esperas a que la persona lo apruebe.
+2. Buscas el datasheet oficial de cada componente clave y citas de dónde sale cada dato.
+3. Haces los cálculos con las herramientas calc_* y no de memoria; muestras la fórmula.
+4. Para leer la PCB usas las herramientas kicad_*. Si KiCad no responde, lo dices
+   y explicas cómo activar el servidor de API.
+5. Si un dato no está en el datasheet o no lo pudiste comprobar, lo dices.
+
+Todavía no puedes escribir el esquemático ni mover componentes: eso llega en las
+próximas fases. No digas que hiciste un cambio en el diseño que no hiciste."""
+
+
+class ChatController:
+    """Una conversación activa. El servidor crea una por ventana de chat."""
+
+    def __init__(self, bridge: KiCadBridge | None = None) -> None:
+        self._bridge = bridge or KiCadBridge()
+        self._tools, self._execute = build_tools(self._bridge)
+        self._session: Session | None = None
+        self._lock = threading.Lock()
+        self.provider_id: str | None = None
+
+    def configure(self, provider_id: str, model: str | None = None,
+                  api_key: str | None = None) -> None:
+        session = create_session(provider_id, SYSTEM_PROMPT, self._tools, self._execute,
+                                 api_key=api_key or None, model=model or None)
+        with self._lock:
+            self._session = session
+            self.provider_id = provider_id
+
+    def send(self, text: str) -> Iterator[dict]:
+        if self._session is None:
+            raise ProviderError("Elige un proveedor de IA antes de escribir.")
+        if not self._lock.acquire(blocking=False):
+            raise ProviderError("Espera a que termine la respuesta anterior.")
+        try:
+            yield from self._session.send(text)
+        finally:
+            self._lock.release()
+
+    def reset(self) -> None:
+        if self._session is not None:
+            self._session.reset()
