@@ -223,6 +223,23 @@ class Review(unittest.TestCase):
             self.assertIn(key, rec)
         self.assertEqual(rec["part"]["type"], "tvs")
 
+    def test_recommendation_in_live_copilot_format(self):
+        from kicad_ai.sim.board import Recommendation
+        out = review(Board.from_pcb_text(ESP_BOARD), checks=["esd"])
+        rec = next(r for r in out["recommendations"] if r["net"] == "/KEY")
+        live = Recommendation(**rec).to_live()
+        self.assertEqual(live["kind"], "tvs")
+        self.assertIn(live["severity"], ("info", "warning", "critical"))
+        self.assertEqual(live["anchor"]["x_mm"], rec["x_mm"])
+        self.assertTrue(live["title"] and live["reason"])
+        try:
+            from kicad_ai.live.model import recommendation_from_dict
+        except ImportError:
+            return  # el copiloto en vivo aún no está en esta rama
+        parsed = recommendation_from_dict(live)
+        self.assertEqual(parsed.kind, "tvs")
+        self.assertEqual(parsed.anchor.net, "/KEY")
+
 
 if __name__ == "__main__":
     unittest.main()
