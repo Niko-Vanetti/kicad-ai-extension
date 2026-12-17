@@ -37,6 +37,7 @@
   <a id="simLink" class="quiet" target="_blank" rel="noopener" style="color:inherit">Abrir simulador</a>
   <a id="live" target="kicad-ai-live" title="Recomendaciones marcadas en la placa, aprobar y deshacer">Copiloto en vivo</a>
   <a id="components" class="quiet" target="_blank" rel="noopener">Componentes</a>
+  <a id="fabLink" class="quiet" target="_blank" rel="noopener" style="color:inherit">Fabricación</a>
 </header>
 <main id="log" aria-live="polite"></main>
 <form id="form">
@@ -51,6 +52,7 @@ const headers = { "Content-Type": "application/json", "X-Session-Token": token }
 let catalog = [];
 $("simLink").href = "/sim?t=" + encodeURIComponent(token);
 $("live").href = "/live?t=" + encodeURIComponent(token);
+$("fabLink").href = "/fab?t=" + encodeURIComponent(token);
 
 function add(cls, text) {
   const div = document.createElement("div");

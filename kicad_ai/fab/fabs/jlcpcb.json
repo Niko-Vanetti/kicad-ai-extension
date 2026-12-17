@@ -1,0 +1,595 @@
+{
+  "id": "jlcpcb",
+  "name": "JLCPCB",
+  "assembly_supplier": "LCSC",
+  "checked_on": "2026-12-17",
+  "sources": {
+    "capabilities": "https://jlcpcb.com/capabilities/pcb-capabilities",
+    "stackups": "https://jlcpcb.com/quote/pcbOrderFaq/PCB%20Stackup",
+    "cpl": "https://jlcpcb.com/help/article/pick-place-file-for-pcb-assembly",
+    "bom": "https://jlcpcb.com/help/article/how-to-generate-bom-and-centroid-files-from-kicad-8"
+  },
+  "notes": [
+    "Valores en mm salvo que se diga otra cosa.",
+    "Las constantes dieléctricas de la página de capacidades y la de stackups no coinciden; se usa la de capacidades y la otra queda como límite del rango.",
+    "La constante del núcleo (core) de 4 y 6 capas no está publicada; se usa la de 2 capas (4.5) y se marca como supuesta."
+  ],
+  "rules": {
+    "by_copper": {
+      "1oz": {
+        "two_layer": {
+          "track_width": 0.1,
+          "clearance": 0.1
+        },
+        "multilayer": {
+          "track_width": 0.09,
+          "clearance": 0.09
+        }
+      },
+      "2oz": {
+        "two_layer": {
+          "track_width": 0.16,
+          "clearance": 0.16
+        },
+        "multilayer": {
+          "track_width": 0.15,
+          "clearance": 0.15
+        }
+      }
+    },
+    "via_hole": 0.15,
+    "via_diameter": 0.25,
+    "via_hole_thin_enig": 0.1,
+    "via_diameter_thin_enig": 0.2,
+    "annular_ring": {
+      "two_layer_1oz": {
+        "min": 0.18,
+        "recommended": 0.25
+      },
+      "two_layer_2oz": {
+        "min": 0.254,
+        "recommended": 0.254
+      },
+      "multilayer_1oz": {
+        "min": 0.15,
+        "recommended": 0.2
+      },
+      "multilayer_2oz": {
+        "min": 0.254,
+        "recommended": 0.254
+      }
+    },
+    "npth_annular": 0.45,
+    "pth_min_drill": 0.15,
+    "plated_slot_min": {
+      "two_layer": 0.5,
+      "multilayer": 0.35
+    },
+    "copper_to_edge": 0.2,
+    "copper_to_vcut": 0.4,
+    "smd_pad_to_pad": 0.15,
+    "min_smd_pad": 0.25,
+    "hole_to_hole_via": 0.2,
+    "hole_to_hole_pad": 0.45,
+    "via_hole_to_track": 0.2,
+    "pth_hole_to_track": {
+      "min": 0.28,
+      "recommended": 0.35
+    },
+    "npth_hole_to_track": 0.2,
+    "inner_via_hole_to_copper": 0.2,
+    "inner_pth_hole_to_copper": 0.3,
+    "silk_line_width": 0.15,
+    "silk_text_height": 1.0,
+    "silk_to_pad": 0.15,
+    "mask_dam": {
+      "1oz": 0.1,
+      "1oz_black_white": 0.13,
+      "2oz": 0.2
+    },
+    "castellated": {
+      "hole": 0.5,
+      "hole_to_edge": 1.0,
+      "hole_to_hole": 0.5,
+      "min_board": [
+        10,
+        10
+      ],
+      "min_thickness": 0.6
+    }
+  },
+  "tolerances": {
+    "track_width_pct": 20,
+    "pth_hole_plus": 0.13,
+    "pth_hole_minus": 0.08,
+    "plated_slot_plus": 0.13,
+    "plated_slot_minus": 0.08,
+    "npth_slot": 0.2,
+    "outline": 0.1,
+    "outline_cnc_regular": 0.2,
+    "vscore": 0.4,
+    "board_thickness_pct_ge_1mm": 10,
+    "board_thickness_abs_lt_1mm": 0.1,
+    "impedance_pct": 10,
+    "impedance_pct_on_request": 5
+  },
+  "materials": {
+    "fr4_2layer": {
+      "er": 4.5,
+      "source": "capabilities"
+    },
+    "7628": {
+      "er": 4.4,
+      "er_alt": 4.6,
+      "source": "capabilities; stackups dice 4.6"
+    },
+    "3313": {
+      "er": 4.1,
+      "source": "capabilities"
+    },
+    "2313": {
+      "er": 4.05,
+      "source": "stackups"
+    },
+    "2116": {
+      "er": 4.16,
+      "er_alt": 4.25,
+      "source": "capabilities; stackups dice 4.25"
+    },
+    "core": {
+      "er": 4.5,
+      "assumed": true,
+      "source": "no publicado; se toma el FR-4 de 2 capas"
+    },
+    "solder_mask": {
+      "er": 3.8,
+      "thickness_min": 0.01
+    }
+  },
+  "copper_thickness": {
+    "1oz": 0.035,
+    "2oz": 0.07,
+    "inner_0.5oz": 0.0175,
+    "inner_1oz": 0.035
+  },
+  "stackups": {
+    "2L": {
+      "layers": 2,
+      "description": "FR-4 de 2 capas: un núcleo entre las dos caras.",
+      "dielectrics": [
+        {
+          "between": [
+            "F.Cu",
+            "B.Cu"
+          ],
+          "material": "fr4_2layer",
+          "thickness": "board"
+        }
+      ]
+    },
+    "JLC7628": {
+      "layers": 4,
+      "board_thickness": 1.6,
+      "dielectrics": [
+        {
+          "between": [
+            "F.Cu",
+            "In1.Cu"
+          ],
+          "material": "7628",
+          "thickness": 0.2
+        },
+        {
+          "between": [
+            "In1.Cu",
+            "In2.Cu"
+          ],
+          "material": "core",
+          "thickness": 1.065
+        },
+        {
+          "between": [
+            "In2.Cu",
+            "B.Cu"
+          ],
+          "material": "7628",
+          "thickness": 0.2
+        }
+      ]
+    },
+    "JLC2313": {
+      "layers": 4,
+      "board_thickness": 1.6,
+      "dielectrics": [
+        {
+          "between": [
+            "F.Cu",
+            "In1.Cu"
+          ],
+          "material": "2313",
+          "thickness": 0.1
+        },
+        {
+          "between": [
+            "In1.Cu",
+            "In2.Cu"
+          ],
+          "material": "core",
+          "thickness": 1.265
+        },
+        {
+          "between": [
+            "In2.Cu",
+            "B.Cu"
+          ],
+          "material": "2313",
+          "thickness": 0.1
+        }
+      ]
+    },
+    "JLC6L2313": {
+      "layers": 6,
+      "board_thickness": 1.6,
+      "dielectrics": [
+        {
+          "between": [
+            "F.Cu",
+            "In1.Cu"
+          ],
+          "material": "2313",
+          "thickness": 0.1
+        },
+        {
+          "between": [
+            "In1.Cu",
+            "In2.Cu"
+          ],
+          "material": "core",
+          "thickness": 0.565
+        },
+        {
+          "between": [
+            "In2.Cu",
+            "In3.Cu"
+          ],
+          "material": "2116",
+          "thickness": 0.127
+        },
+        {
+          "between": [
+            "In3.Cu",
+            "In4.Cu"
+          ],
+          "material": "core",
+          "thickness": 0.565
+        },
+        {
+          "between": [
+            "In4.Cu",
+            "B.Cu"
+          ],
+          "material": "2313",
+          "thickness": 0.1
+        }
+      ]
+    }
+  },
+  "assembly": {
+    "bom_headers": [
+      "Comment",
+      "Designator",
+      "Footprint",
+      "JLCPCB Part #"
+    ],
+    "cpl_headers": [
+      "Designator",
+      "Mid X",
+      "Mid Y",
+      "Layer",
+      "Rotation"
+    ],
+    "layer_names": {
+      "top": "Top",
+      "bottom": "Bottom"
+    },
+    "rotation": "grados, positivo antihorario",
+    "bottom_rotation": "mirror",
+    "bottom_rotation_note": "JLCPCB cambió varias veces cómo lee la rotación de la cara inferior. Revisa las piezas de abajo en su vista previa antes de pagar.",
+    "part_fields": [
+      "JLCPCB Part #",
+      "JLCPCB Part",
+      "JLCPCB PN",
+      "JLCPCB P/N",
+      "JLCPCB Part No.",
+      "JLCPCB Part Number",
+      "LCSC Part #",
+      "LCSC Part",
+      "LCSC PN",
+      "LCSC P/N",
+      "LCSC Part No.",
+      "LCSC Part Number",
+      "LCSC",
+      "JLC",
+      "JLCPCB"
+    ],
+    "rotation_fields": [
+      "JLCPCB Rotation Offset",
+      "FT Rotation Offset",
+      "Rotation Offset",
+      "RotOffset"
+    ],
+    "position_fields": [
+      "JLCPCB Position Offset",
+      "FT Position Offset",
+      "Position Offset",
+      "PosOffset"
+    ],
+    "attrition_note": "JLCPCB cobra piezas de más por merma; el stock se revisa con un margen.",
+    "rotation_corrections": {
+      "note": "Lista comunitaria de correcciones por paquete (la misma que usan KiBot y JLCKicadTools). Se aplica la primera que coincide. No es de JLCPCB: revisa su vista previa.",
+      "first_match": [
+        {
+          "pattern": "^(.*?_|V)?QFN-(16|20|24|28|40)(-|_|$)",
+          "degrees": 270
+        },
+        {
+          "pattern": "^BatteryHolder_Keystone_1060_1x2032",
+          "degrees": -180
+        },
+        {
+          "pattern": "^Bosch_LGA-",
+          "degrees": 90
+        },
+        {
+          "pattern": "^CP_EIA-",
+          "degrees": 180
+        },
+        {
+          "pattern": "^CP_Elec_",
+          "degrees": 180
+        },
+        {
+          "pattern": "^C_Elec_",
+          "degrees": 180
+        },
+        {
+          "pattern": "^DFN-",
+          "degrees": 270
+        },
+        {
+          "pattern": "^D_SOT-23",
+          "degrees": 180
+        },
+        {
+          "pattern": "^Diodes_PowerDI3333-8",
+          "degrees": 270
+        },
+        {
+          "pattern": "^ESP32-W",
+          "degrees": 270
+        },
+        {
+          "pattern": "^HTSSOP-",
+          "degrees": 270
+        },
+        {
+          "pattern": "^JST_GH_SM",
+          "degrees": 180
+        },
+        {
+          "pattern": "^JST_PH_S",
+          "degrees": 180
+        },
+        {
+          "pattern": "^LED_WS2812B-2020_PLCC4_2.0x2.0mm",
+          "degrees": 90
+        },
+        {
+          "pattern": "^LED_WS2812B_PLCC4",
+          "degrees": 180
+        },
+        {
+          "pattern": "^LQFP-",
+          "degrees": 270
+        },
+        {
+          "pattern": "^MSOP-",
+          "degrees": 270
+        },
+        {
+          "pattern": "^PUIAudio_SMT_0825_S_4_R*",
+          "degrees": 270
+        },
+        {
+          "pattern": "^PinHeader_2x03_P1\\.27mm_Vertical",
+          "degrees": -90
+        },
+        {
+          "pattern": "^PinHeader_2x05_P1\\.27mm_Vertical",
+          "degrees": -90
+        },
+        {
+          "pattern": "^PowerPAK_SO-8_Single",
+          "degrees": 270
+        },
+        {
+          "pattern": "^QFN-",
+          "degrees": 270
+        },
+        {
+          "pattern": "^Quectel_L80-R",
+          "degrees": 270
+        },
+        {
+          "pattern": "^RP2040-QFN-56",
+          "degrees": 270
+        },
+        {
+          "pattern": "^R_Array_Concave_",
+          "degrees": 90
+        },
+        {
+          "pattern": "^R_Array_Convex_",
+          "degrees": 90
+        },
+        {
+          "pattern": "^Relay_DPDT_Omron_G6K-2F-Y",
+          "degrees": 270
+        },
+        {
+          "pattern": "^SC-74-6",
+          "degrees": 180
+        },
+        {
+          "pattern": "^SO-",
+          "degrees": 270
+        },
+        {
+          "pattern": "^SOIC-",
+          "degrees": 270
+        },
+        {
+          "pattern": "^SOIC127P798X216-8N",
+          "degrees": 270
+        },
+        {
+          "pattern": "^SOP-(?!(18_|4_))",
+          "degrees": 270
+        },
+        {
+          "pattern": "^SOT-143",
+          "degrees": 180
+        },
+        {
+          "pattern": "^SOT-223",
+          "degrees": 180
+        },
+        {
+          "pattern": "^SOT-23",
+          "degrees": 180
+        },
+        {
+          "pattern": "^SOT-353",
+          "degrees": 180
+        },
+        {
+          "pattern": "^SOT-363",
+          "degrees": 180
+        },
+        {
+          "pattern": "^SOT-89",
+          "degrees": 180
+        },
+        {
+          "pattern": "^SSOP-",
+          "degrees": 270
+        },
+        {
+          "pattern": "^SW_DIP_SPSTx01_Slide_Copal_CHS-01B_W7.62mm_P1.27mm",
+          "degrees": -180
+        },
+        {
+          "pattern": "^SW_SPST_B3",
+          "degrees": 90
+        },
+        {
+          "pattern": "^TDSON-8-1",
+          "degrees": 270
+        },
+        {
+          "pattern": "^TO-277",
+          "degrees": 90
+        },
+        {
+          "pattern": "^TQFP-",
+          "degrees": 270
+        },
+        {
+          "pattern": "^TSOP-6",
+          "degrees": 270
+        },
+        {
+          "pattern": "^TSOT-23",
+          "degrees": 180
+        },
+        {
+          "pattern": "^TSSOP-",
+          "degrees": 270
+        },
+        {
+          "pattern": "^Transformer_Ethernet_Pulse_HX0068ANL",
+          "degrees": 270
+        },
+        {
+          "pattern": "^UDFN-10",
+          "degrees": 270
+        },
+        {
+          "pattern": "^USB_C_Receptacle_HRO_TYPE-C-31-M-12*",
+          "degrees": 180
+        },
+        {
+          "pattern": "^USON-10",
+          "degrees": 270
+        },
+        {
+          "pattern": "^VSON-8_",
+          "degrees": 270
+        },
+        {
+          "pattern": "^VSSOP-10_",
+          "degrees": 270
+        },
+        {
+          "pattern": "^VSSOP-8_",
+          "degrees": 180
+        },
+        {
+          "pattern": "^VSSOP-8_3.0x3.0mm_P0.65mm",
+          "degrees": 270
+        }
+      ]
+    },
+    "position_corrections": [
+      {
+        "pattern": "^PinHeader_2x03_P1\\.27mm_Vertical",
+        "dx": -1.27,
+        "dy": -0.64
+      },
+      {
+        "pattern": "^PinHeader_2x05_P1\\.27mm_Vertical",
+        "dx": -2.54,
+        "dy": -0.64
+      },
+      {
+        "pattern": "^USB_C_Receptacle_XKB_U262-16XN-4BVC11",
+        "dx": 0.0,
+        "dy": -1.44
+      }
+    ]
+  },
+  "gerbers": {
+    "layers_common": [
+      "F.SilkS",
+      "B.SilkS",
+      "F.Mask",
+      "B.Mask",
+      "F.Paste",
+      "B.Paste",
+      "Edge.Cuts"
+    ],
+    "subtract_soldermask": true,
+    "protel_extensions": true,
+    "x2": false,
+    "netlist": false,
+    "drill": {
+      "format": "excellon",
+      "separate_th": true,
+      "oval": "alternate",
+      "units": "mm",
+      "zeros": "decimal",
+      "origin": "absolute",
+      "map": true
+    }
+  }
+}

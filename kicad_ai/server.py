@@ -18,6 +18,7 @@ from .agent import ChatController
 from .sim import http as sim_http
 from .live import http as live_http
 from .components import http_routes as components_http
+from .fab import http as fab_http
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -54,7 +55,7 @@ def make_handler(controller: ChatController, token: str):
             path = urlparse(self.path).path
             if path == "/health":
                 return self._json(200, {"ok": True})
-            pages = {"/": "index.html", "/sim": "sim.html", "/live": "live.html"}
+            pages = {"/": "index.html", "/sim": "sim.html", "/live": "live.html", "/fab": "fab.html"}
             if path in pages:
                 query = parse_qs(urlparse(self.path).query)
                 if query.get("t", [""])[0] != token:
@@ -73,6 +74,9 @@ def make_handler(controller: ChatController, token: str):
                 return components_http.serve_page(self, token, UI_DIR)
             if not self._authorized():
                 return self._json(403, {"error": "Token no válido"})
+            if path.startswith("/api/fab/"):
+                return self._json(*fab_http.handle_get(path, parse_qs(urlparse(self.path).query),
+                                                       controller.bridge))
             if path == "/api/providers":
                 return self._json(200, {"providers": get_catalog(),
                                         "active": controller.provider_id})
@@ -112,6 +116,9 @@ def make_handler(controller: ChatController, token: str):
                     return self._stream_chat(str(body.get("text", "")).strip())
                 if path.startswith("/api/components/"):
                     return components_http.handle_post(self, path, body)
+                if path.startswith("/api/fab/"):
+                    return self._json(*fab_http.handle_post(path, body, controller.execute_tool,
+                                                            controller.bridge))
             except ProviderError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(404, {"error": "No existe"})

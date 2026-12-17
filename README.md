@@ -89,6 +89,8 @@ ui/live.html       ventana del copiloto en vivo (docs/copiloto.md)
 ui/componentes.html  ventana Componentes (biblioteca y permiso para subir)
 community/         plantilla del repositorio de la base comunitaria
 docs/              diseño, licencias y pasos para publicar
+ui/fab.html        ventana de fabricación (BOM, stock, sustitutos)
+kicad_ai/fab/      reglas de fábrica, BOM/CPL, stock, sustitutos, gerbers
 tests/             pruebas sin red ni KiCad
 ```
 
@@ -127,6 +129,12 @@ KiCad 10 o, si no la encuentra, el programa `ngspice` (ruta propia en
   campos de simulación de KiCad 10 (`Sim.*`).
 
 Detalle en `kicad_ai/sim/README.md`.
+
+## Fabricación
+
+Prepara gerbers, BOM, CPL y reglas de DRC con las tolerancias de la fábrica
+(JLCPCB primero), revisa stock y propone sustitutos que apruebas tú. No sube
+nada ni hace pedidos. Detalles en [docs/fabricacion.md](docs/fabricacion.md).
 
 ## Pruebas
 
