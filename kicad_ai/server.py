@@ -15,6 +15,7 @@ from providers import ProviderError, get_catalog
 from providers.registry import list_models
 
 from .agent import ChatController
+from .live import http as live_http
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -51,11 +52,12 @@ def make_handler(controller: ChatController, token: str):
             path = urlparse(self.path).path
             if path == "/health":
                 return self._json(200, {"ok": True})
-            if path == "/":
+            pages = {"/": "index.html", "/live": "live.html"}
+            if path in pages:
                 query = parse_qs(urlparse(self.path).query)
                 if query.get("t", [""])[0] != token:
                     return self._json(403, {"error": "Abre el chat desde KiCad."})
-                html = (UI_DIR / "index.html").read_bytes()
+                html = (UI_DIR / pages[path]).read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
@@ -70,6 +72,8 @@ def make_handler(controller: ChatController, token: str):
             if path == "/api/providers":
                 return self._json(200, {"providers": get_catalog(),
                                         "active": controller.provider_id})
+            if path.startswith("/api/live/"):
+                return self._json(*live_http.handle_get(path, controller.live_session()))
             return self._json(404, {"error": "No existe"})
 
         def do_POST(self):
@@ -81,6 +85,8 @@ def make_handler(controller: ChatController, token: str):
             except (ValueError, json.JSONDecodeError) as exc:
                 return self._json(400, {"error": str(exc)})
 
+            if path.startswith("/api/live/"):
+                return self._json(*live_http.handle_post(path, body, controller.live_session()))
             try:
                 if path == "/api/session":
                     controller.configure(body.get("provider", ""), body.get("model"),

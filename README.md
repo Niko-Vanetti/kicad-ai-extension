@@ -17,7 +17,11 @@ Esta es la base (fase 1 del plan):
   pista IPC-2221, impedancia de microcinta).
 - Búsqueda de datasheets en internet con la búsqueda web de Claude.
 
-Todavía no escribe el esquemático ni mueve componentes.
+- Copiloto en vivo: la IA marca en la placa real dónde falta un condensador,
+  una bobina o un TVS y por qué; tú apruebas y ella lo coloca en un paso que se
+  deshace con Ctrl+Z (ver `docs/copiloto.md`).
+
+Todavía no escribe el esquemático: la API de KiCad 10 no lo permite.
 
 ## Instalación (KiCad 10.0.9 o posterior)
 
@@ -61,8 +65,10 @@ antes de publicar.
 plugin.json        manifiesto del plugin IPC (botón en el editor de PCB)
 main.py            arranca el servidor local y abre el chat
 kicad_ai/          servidor, agente, herramientas y conexión con KiCad
+kicad_ai/live/     copiloto en vivo: la IA marca y edita la PCB abierta contigo
 providers/         capa de proveedores de IA, separable (no depende de KiCad)
 ui/index.html      ventana del chat
+ui/live.html       ventana del copiloto en vivo (docs/copiloto.md)
 tests/             pruebas sin red ni KiCad
 ```
 
@@ -75,7 +81,8 @@ TraceAgent cuando llegue la integración.
 python -m unittest discover tests
 ```
 
-No llaman a ninguna API ni necesitan KiCad abierto.
+No llaman a ninguna API ni necesitan KiCad abierto. Para ver el copiloto en
+vivo sin KiCad: `python main.py --demo-copiloto`.
 
 ## Seguridad del servidor local
 

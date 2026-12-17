@@ -15,7 +15,9 @@ def _num(desc: str) -> dict:
     return {"type": "number", "description": desc}
 
 
-def build_tools(bridge: KiCadBridge) -> tuple[list[ToolSpec], Callable[[str, dict], Any]]:
+def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None
+                ) -> tuple[list[ToolSpec], Callable[[str, dict], Any]]:
+    """live: función que devuelve la sesión en vivo (ver kicad_ai/live)."""
     handlers: dict[str, Callable[[dict], Any]] = {}
     specs: list[ToolSpec] = []
 
@@ -86,6 +88,10 @@ def build_tools(bridge: KiCadBridge) -> tuple[list[ToolSpec], Callable[[str, dic
           ["width_mm", "height_mm"])
     def _(args):
         return calculators.microstrip_impedance(**args)
+
+    if live is not None:
+        from .live.tools import register_live_tools
+        register_live_tools(tool, live)
 
     def execute(name: str, args: dict) -> Any:
         handler = handlers.get(name)
