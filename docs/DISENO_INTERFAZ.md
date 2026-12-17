@@ -46,14 +46,19 @@ de su tipo:
   cobre.
 - **Editor de esquemas:** en vez de iluminar una zona, la red lleva una marca
   como las sondas, un círculo de color con un **!**.
-- **Pasar el ratón** sobre la zona o la marca, o **Alt + clic** (la tecla se
-  cambia en Preferencias > Teclas rápidas), muestra la recomendación, por
-  ejemplo «Diodo TVS» con el motivo medido.
-- **Clic** sobre la zona o la marca le pide a la IA que busque la pieza
-  adecuada para ese sitio en tus bibliotecas de KiCad, de extensiones o
-  propias. La IA no crea bibliotecas ni componentes nuevos por su cuenta.
-- Las marcas se dibujan en una capa temporal («IA · zonas»), que no se guarda
-  en el archivo y se puede ocultar en Apariencia.
+- **Pasar el ratón** sobre la zona o la marca muestra la recomendación en una
+  ventanita: el tipo, qué pasa con la medida («3.1 mm en paralelo, 0.09 pF
+  entre ellas») y el sitio.
+- **Alt + clic** deja esa ventanita fija y abre el problema en la lista. La
+  tecla se cambia en el menú **⋯** de la lista de problemas (Alt, Ctrl o
+  Mayús).
+- **Buscar pieza** o **Buscar solución**, en la ventanita o en la lista, le
+  pide a la IA que busque la pieza adecuada para ese sitio en tus bibliotecas
+  de KiCad, de extensiones o propias. La IA no crea bibliotecas ni componentes
+  nuevos por su cuenta.
+- Si varios problemas caen sobre el mismo cable del esquema, sus círculos se
+  ponen en fila en vez de taparse.
+- Las marcas se dibujan encima del lienzo y no se guardan en el archivo.
 
 ## Lista de problemas
 
@@ -64,10 +69,19 @@ lo que está mal, ordenada por tipo y con un punto del mismo color que su zona.
 - Al hacer clic se abre: qué pasa, con las medidas sobre el cobre real
   (separación, longitud en paralelo, capacidad parásita, porcentaje de
   diafonía, distancia al borde), de dónde sale cada dato y los botones
-  **Buscar solución** e **Ignorar**. El lienzo lleva la vista a su zona.
-- En la placa revisa, entre otras cosas, la separación entre pistas y su
-  capacidad parásita, la distancia al borde y a otras piezas, el rizado de las
-  alimentaciones y los lazos de corriente.
+  **Buscar solución** e **Ignorar**. El lienzo lleva la vista a su zona y se
+  acerca si la zona se ve muy pequeña.
+- En el esquema, si el problema está en otra hoja, se abre esa hoja. Si la
+  placa nombra la instancia (por ejemplo `/ampli_ht_horizontal/S_OUT+`), se
+  abre la hoja de esa instancia.
+- La lista se revisa sola al abrir la placa, al guardarla y después de cada
+  respuesta de la IA que usó herramientas. El botón ↻ la revisa a mano.
+- Hoy revisa en la placa la separación entre pistas en paralelo (capacidad
+  parásita y diafonía), la distancia del cobre al borde frente al mínimo de
+  JLCPCB, y lo que encuentra la revisión del simulador: desacople lejos del
+  integrado, pistas estrechas para su corriente, protección ESD (TVS),
+  ferritas y pares desigualados. El rizado de las alimentaciones y los lazos
+  de corriente llegan con el simulador del panel de abajo.
 
 ## Instrumentos
 
@@ -82,7 +96,7 @@ abajo: osciloscopio, analizador lógico, multímetro y frecuencia.
 | 3 | Compilación de KiCad AI, los dos paneles, el tema, Ver > Paneles, el diseño guardado |
 | 4 (listo) | El chat conectado al motor de IA y a los proveedores |
 | 5 | El simulador en el panel de abajo, con sondas sobre el lienzo |
-| 6 | Copiloto: zonas y marcas por color, lista de problemas, búsqueda de piezas |
+| 6 (listo) | Zonas y marcas por color, lista de problemas, búsqueda de piezas |
 
 ## Así se ve hoy (fase 3)
 
@@ -108,3 +122,20 @@ la placa, el motor lo leyó de KiCad por su API y la respuesta llegó al chat.
 ![Lista de modelos del proveedor](img/captura-fase4-modelos.png)
 
 ![El chat leyendo la placa abierta](img/captura-fase4-chat-placa.png)
+
+## Así se ve la fase 6: problemas en la placa y en el esquema
+
+Capturas con el ejemplo `complex_hierarchy` que trae KiCad. A la izquierda,
+la lista de problemas con uno abierto; en el lienzo, las zonas amarillas
+(señal) y la verde (falta una pieza). Al pasar el ratón o con Alt + clic sale
+la recomendación con su botón para buscar la solución.
+
+![Lista de problemas y zonas de color en la placa](img/captura-fase6-lista-y-zonas.png)
+
+![Recomendación fija con Alt + clic](img/captura-fase6-recomendacion-placa.png)
+
+En el esquema, el clic en la lista abrió la hoja `ampli_ht_horizontal`, que
+es la instancia que nombra la placa, y acercó la vista. Los cuatro problemas
+que pasan por `S_OUT+` quedan en fila sobre el cable.
+
+![Círculos con ! sobre una red del esquema](img/captura-fase6-esquema-marcas.png)
