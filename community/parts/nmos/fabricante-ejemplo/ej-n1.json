@@ -1,0 +1,159 @@
+{
+  "id": "nmos/fabricante-ejemplo/ej-n1",
+  "family": "nmos",
+  "mpn": "EJ-N1",
+  "manufacturer": "Fabricante Ejemplo",
+  "values": {
+    "polarity": "n",
+    "vds_max": 55,
+    "vgs_th_min": 1,
+    "vgs_th_max": 2,
+    "rds_on": 0.022,
+    "vgs_rds_on": 10,
+    "id_rds_on": 25,
+    "gfs": 21,
+    "id_gfs": 25,
+    "vds_gfs": 25,
+    "ciss": 1.7e-09,
+    "coss": 4e-10,
+    "crss": 1.5e-10,
+    "vds_cap": 25,
+    "vsd": 1.0,
+    "is_vsd": 25
+  },
+  "model": {
+    "name": "KAI_EJ_N1",
+    "kind": "model",
+    "spice_type": "VDMOS",
+    "params": {
+      "vto": 1.5,
+      "kp": 8.82,
+      "rd": 0.006096506021616179,
+      "rs": 0.0022,
+      "lambda": 0.01,
+      "ksubthres": 0.1,
+      "cgdmin": 1.2435336251492242e-10,
+      "cgdmax": 6.21766812574612e-10,
+      "a": 0.3,
+      "cgs": 1.5499999999999998e-09,
+      "cjo": 1.464866319270579e-09,
+      "vj": 0.75,
+      "m": 0.5,
+      "is": 3.968985658797646e-16,
+      "n": 1.0,
+      "rb": 0.0,
+      "bv": 55.0
+    },
+    "estimates": [
+      "cgdmax = 5 × Crss: leer Crss a 1 V de la curva C-Vds para afinarlo"
+    ]
+  },
+  "kicad": {
+    "sim_device": "NMOS",
+    "sim_type": "VDMOS",
+    "pin_map": {
+      "1": "G",
+      "2": "D",
+      "3": "S"
+    },
+    "symbols": [
+      "Transistor_FET:IRF540N"
+    ],
+    "footprints": [
+      "Package_TO_SOT_THT:TO-220-3_Vertical"
+    ]
+  },
+  "sources": {
+    "polarity": "p. 2, tabla de características (ejemplo inventado)",
+    "vds_max": "p. 2, tabla de características (ejemplo inventado)",
+    "vgs_th_min": "p. 2, tabla de características (ejemplo inventado)",
+    "vgs_th_max": "p. 2, tabla de características (ejemplo inventado)",
+    "rds_on": "p. 2, tabla de características (ejemplo inventado)",
+    "vgs_rds_on": "p. 2, tabla de características (ejemplo inventado)",
+    "id_rds_on": "p. 2, tabla de características (ejemplo inventado)",
+    "gfs": "p. 2, tabla de características (ejemplo inventado)",
+    "id_gfs": "p. 2, tabla de características (ejemplo inventado)",
+    "vds_gfs": "p. 2, tabla de características (ejemplo inventado)",
+    "ciss": "p. 2, tabla de características (ejemplo inventado)",
+    "coss": "p. 2, tabla de características (ejemplo inventado)",
+    "crss": "p. 2, tabla de características (ejemplo inventado)",
+    "vds_cap": "p. 2, tabla de características (ejemplo inventado)",
+    "vsd": "p. 2, tabla de características (ejemplo inventado)",
+    "is_vsd": "p. 2, tabla de características (ejemplo inventado)"
+  },
+  "datasheet": {
+    "url": "https://example.com/ej-n1.pdf",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "package": "TO-220",
+  "aliases": [],
+  "derived_from": null,
+  "validation": {
+    "simulator": "ngspice-cli 42",
+    "checks": [
+      {
+        "name": "rds_on",
+        "description": "Rds(on) a Vgs=10.0 V e Id=25.0 A",
+        "target": 0.022,
+        "tolerance_pct": 3.0,
+        "simulated": 0.0219524,
+        "error_pct": -0.22,
+        "passed": true
+      },
+      {
+        "name": "gfs",
+        "description": "gfs a Id=25.0 A",
+        "target": 21.0,
+        "tolerance_pct": 15.0,
+        "simulated": 22.2727,
+        "error_pct": 6.06,
+        "passed": true
+      },
+      {
+        "name": "ciss",
+        "description": "Ciss a Vds=25.0 V",
+        "target": 1.7e-09,
+        "tolerance_pct": 10.0,
+        "simulated": 1.7e-09,
+        "error_pct": 0.0,
+        "passed": true
+      },
+      {
+        "name": "crss",
+        "description": "Crss a Vds=25.0 V",
+        "target": 1.5e-10,
+        "tolerance_pct": 15.0,
+        "simulated": 1.5e-10,
+        "error_pct": 0.0,
+        "passed": true
+      },
+      {
+        "name": "coss",
+        "description": "Coss a Vds=25.0 V",
+        "target": 4e-10,
+        "tolerance_pct": 15.0,
+        "simulated": 4.00001e-10,
+        "error_pct": 0.0,
+        "passed": true
+      },
+      {
+        "name": "vsd",
+        "description": "Vsd del diodo de cuerpo a 25.0 A",
+        "target": 1.0,
+        "tolerance_pct": 5.0,
+        "simulated": 1.0005,
+        "error_pct": 0.05,
+        "passed": true
+      }
+    ],
+    "passed": true,
+    "date": "2026-12-17",
+    "tuning": [
+      "crss: cgdmin 1.5e-10 -> 1.244e-10"
+    ]
+  },
+  "version": "1.0.0",
+  "status": "auto",
+  "license": "",
+  "schema": 1
+}

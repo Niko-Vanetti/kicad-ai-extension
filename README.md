@@ -19,6 +19,16 @@ Esta es la base (fase 1 del plan):
 
 Todavía no escribe el esquemático ni mueve componentes.
 
+## Componentes simulados desde datasheets
+
+Pasa a la IA el datasheet de una pieza y crea su modelo de simulación: lee
+los valores, ajusta el modelo general de su familia (diodo, MOSFET, BJT,
+opamp, LDO) y comprueba en ngspice que cuadre con el datasheet. El modelo se
+engancha al símbolo que ya tienes en KiCad con los campos `Sim.*`; no se
+crean bibliotecas nuevas. Si quieres, lo compartes con la base comunitaria
+desde la ventana **Componentes**, y nada sale de tu ordenador sin que pulses
+el botón. Detalles en `docs/componentes.md`.
+
 ## Instalación (KiCad 10.0.9 o posterior)
 
 1. En KiCad: Preferencias > Plugins, activa **Habilitar servidor de API**.
@@ -62,7 +72,11 @@ plugin.json        manifiesto del plugin IPC (botón en el editor de PCB)
 main.py            arranca el servidor local y abre el chat
 kicad_ai/          servidor, agente, herramientas y conexión con KiCad
 providers/         capa de proveedores de IA, separable (no depende de KiCad)
+kicad_ai/components/  componentes simulados: familias, ajuste, base comunitaria
 ui/index.html      ventana del chat
+ui/componentes.html  ventana Componentes (biblioteca y permiso para subir)
+community/         plantilla del repositorio de la base comunitaria
+docs/              diseño, licencias y pasos para publicar
 tests/             pruebas sin red ni KiCad
 ```
 
@@ -75,7 +89,10 @@ TraceAgent cuando llegue la integración.
 python -m unittest discover tests
 ```
 
-No llaman a ninguna API ni necesitan KiCad abierto.
+No llaman a ninguna API ni necesitan KiCad abierto. Las de simulación usan
+ngspice si está instalado y se saltan si no.
+
+Para contribuir, lee `CONTRIBUTING.md`.
 
 ## Seguridad del servidor local
 

@@ -1,0 +1,13 @@
+# Copiar a .github/CODEOWNERS al crear el repositorio y poner usuarios reales.
+# Cada familia tiene sus revisores; el modelo general y las herramientas, los
+# mantenedores.
+*                         @mantenedores
+/parts/diode/             @revisores-diodos
+/parts/nmos/              @revisores-mosfet
+/parts/pmos/              @revisores-mosfet
+/parts/npn/               @revisores-bjt
+/parts/pnp/               @revisores-bjt
+/parts/opamp/             @revisores-analogica
+/parts/ldo/               @revisores-analogica
+/schema/                  @mantenedores
+/tools/                   @mantenedores

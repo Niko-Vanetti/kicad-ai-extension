@@ -33,6 +33,7 @@
   <input id="key" type="password" placeholder="Clave de API (no se guarda)" size="22" aria-label="Clave de API">
   <button id="connect" type="button">Conectar</button>
   <button id="reset" type="button" class="quiet">Nueva conversación</button>
+  <a id="components" class="quiet" target="_blank" rel="noopener">Componentes</a>
 </header>
 <main id="log" aria-live="polite"></main>
 <form id="form">
@@ -41,6 +42,7 @@
 </form>
 <script>
 const token = new URLSearchParams(location.search).get("t") || "";
+document.getElementById("components").href = "/componentes?t=" + encodeURIComponent(token);
 const $ = (id) => document.getElementById(id);
 const headers = { "Content-Type": "application/json", "X-Session-Token": token };
 let catalog = [];

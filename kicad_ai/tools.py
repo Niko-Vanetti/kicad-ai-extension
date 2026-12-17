@@ -8,6 +8,7 @@ from typing import Any, Callable
 from providers import ToolSpec
 
 from . import calculators
+from .components.agent_tools import register_component_tools
 from .kicad_bridge import KiCadBridge
 
 
@@ -29,6 +30,9 @@ def build_tools(bridge: KiCadBridge) -> tuple[list[ToolSpec], Callable[[str, dic
             handlers[name] = fn
             return fn
         return register
+
+    # Componentes simulados desde datasheets (kicad_ai/components)
+    register_component_tools(tool)
 
     @tool("kicad_board_summary",
           "Resumen de la PCB abierta en KiCad: capas de cobre, huellas, redes, "

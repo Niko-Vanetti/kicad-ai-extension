@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KiCad AI · Componentes</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f7f7f5; --panel:#fff; --ink:#1d1d1b; --muted:#6b6b66; --line:#dcdcd6; --accent:#2f6f4f; --bad:#c0392b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1b1c1a; --panel:#242522; --ink:#ececea; --muted:#a3a39c; --line:#3a3b37; --accent:#7cc49d; --bad:#e57368; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:12px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
+  main { padding:16px; display:grid; gap:16px; max-width:1100px; margin:auto; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  h2 { font-size:16px; margin:0 0 8px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .ok { color:var(--accent); } .bad { color:var(--bad); }
+  pre { max-height:320px; overflow:auto; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px; font-size:12px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  td, th { border-bottom:1px solid var(--line); padding:4px 6px; text-align:left; }
+  button { font:inherit; padding:6px 12px; border-radius:6px; border:1px solid var(--accent); background:var(--accent); color:var(--panel); cursor:pointer; margin-right:8px; }
+  button.quiet { background:transparent; color:var(--ink); border-color:var(--line); }
+  ul { margin:4px 0 8px 18px; padding:0; }
+</style>
+</head>
+<body>
+<header><strong>Componentes simulados</strong> <span class="muted">· biblioteca local y subidas a la base comunitaria</span></header>
+<main>
+  <section><h2>Subidas que esperan tu permiso</h2><div id="shares" class="muted">Cargando…</div></section>
+  <section><h2>Tu biblioteca local</h2><div id="library" class="muted">Cargando…</div></section>
+</main>
+<script>
+const token = new URLSearchParams(location.search).get("t") || "";
+const headers = { "Content-Type": "application/json", "X-Session-Token": token };
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+
+async function api(path, body) {
+  const res = await fetch(path, { method: body ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function list(title, items) {
+  const box = el("div"); box.appendChild(el("div", title, "muted"));
+  const ul = el("ul"); items.forEach(t => ul.appendChild(el("li", t))); box.appendChild(ul); return box;
+}
+
+async function loadShares() {
+  const box = document.getElementById("shares");
+  const { shares } = await api("/api/components/shares");
+  box.textContent = "";
+  if (!shares.length) { box.textContent = "No hay subidas pendientes."; box.className = "muted"; return; }
+  box.className = "";
+  for (const s of shares) {
+    const sec = el("div");
+    sec.appendChild(el("strong", `${s.content.manufacturer} ${s.content.mpn} → ${s.path_in_database}`));
+    sec.appendChild(el("div", s.validated ? "Comprobado en ngspice" : "Sin comprobar", s.validated ? "ok" : "bad"));
+    sec.appendChild(list("Se envía:", s.what_is_sent));
+    sec.appendChild(list("No se envía:", s.what_is_not_sent));
+    sec.appendChild(el("pre", JSON.stringify(s.content, null, 2)));
+    if (s.status === "waiting_for_user") {
+      const yes = el("button", "Subir a la base comunitaria");
+      const no = el("button", "Descartar", "quiet");
+      yes.onclick = () => decide(s.request_id, true);
+      no.onclick = () => decide(s.request_id, false);
+      sec.append(yes, no);
+    } else {
+      sec.appendChild(el("div", `Estado: ${s.status} ${JSON.stringify(s.result)}`, "muted"));
+    }
+    box.appendChild(sec);
+  }
+}
+
+async function decide(id, approve) {
+  try { await api(`/api/components/shares/${encodeURIComponent(id)}`, { approve }); }
+  catch (e) { alert(e.message); }
+  loadShares();
+}
+
+async function loadLibrary() {
+  const box = document.getElementById("library");
+  const { components } = await api("/api/components/library");
+  box.textContent = "";
+  if (!components.length) { box.textContent = "Todavía no hay componentes."; return; }
+  const t = el("table"); const h = el("tr");
+  ["Componente", "Familia", "Versión", "Comprobado"].forEach(x => h.appendChild(el("th", x)));
+  t.appendChild(h);
+  for (const c of components) {
+    const r = el("tr");
+    [`${c.manufacturer} ${c.mpn}`, c.family, c.version, c.validated ? "sí" : "no"].forEach(x => r.appendChild(el("td", x)));
+    t.appendChild(r);
+  }
+  box.appendChild(t);
+}
+
+loadShares().catch(e => { document.getElementById("shares").textContent = e.message; });
+loadLibrary().catch(e => { document.getElementById("library").textContent = e.message; });
+setInterval(() => loadShares().catch(() => {}), 4000);
+</script>
+</body>
+</html>

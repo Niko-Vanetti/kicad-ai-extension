@@ -1,0 +1,32 @@
+# Revisión automática de cada PR de la base comunitaria.
+# Solo se activa cuando esta carpeta sea la raíz de su propio repositorio.
+name: Validar registros
+on:
+  pull_request:
+    paths: ["parts/**", "schema/**", "tools/**"]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Código de la extensión (las reglas y las familias viven allí)
+        uses: actions/checkout@v4
+        with:
+          repository: OWNER/kicad-ai-extension  # cambiar por el repositorio público
+          path: extension
+      - name: Instalar ngspice
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ngspice
+          pip install jsonschema
+      - name: Formato, fuentes y simulación
+        run: PYTHONPATH=extension python tools/validate.py --simular
+      - name: Índice
+        run: PYTHONPATH=extension python tools/build_index.py > index.json

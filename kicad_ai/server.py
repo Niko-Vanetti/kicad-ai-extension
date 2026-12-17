@@ -15,6 +15,7 @@ from providers import ProviderError, get_catalog
 from providers.registry import list_models
 
 from .agent import ChatController
+from .components import http_routes as components_http
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -65,11 +66,15 @@ def make_handler(controller: ChatController, token: str):
                 self.end_headers()
                 self.wfile.write(html)
                 return
+            if path == "/componentes":
+                return components_http.serve_page(self, token, UI_DIR)
             if not self._authorized():
                 return self._json(403, {"error": "Token no válido"})
             if path == "/api/providers":
                 return self._json(200, {"providers": get_catalog(),
                                         "active": controller.provider_id})
+            if path.startswith("/api/components/"):
+                return components_http.handle_get(self, path)
             return self._json(404, {"error": "No existe"})
 
         def do_POST(self):
@@ -94,6 +99,8 @@ def make_handler(controller: ChatController, token: str):
                     return self._json(200, {"ok": True})
                 if path == "/api/chat":
                     return self._stream_chat(str(body.get("text", "")).strip())
+                if path.startswith("/api/components/"):
+                    return components_http.handle_post(self, path, body)
             except ProviderError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(404, {"error": "No existe"})
