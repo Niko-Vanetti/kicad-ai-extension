@@ -102,6 +102,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None
     if live is not None:
         from .live.tools import register_live_tools
         register_live_tools(tool, live)
+    # Fabricación (kicad_ai/fab): reglas y tolerancias de la fábrica, BOM, CPL, stock.
+    from .fab.agent_tools import register_fab_tools
+    register_fab_tools(tool, bridge)
 
     def execute(name: str, args: dict) -> Any:
         handler = handlers.get(name)

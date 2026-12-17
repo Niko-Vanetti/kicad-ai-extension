@@ -21,6 +21,12 @@ Cómo trabajas:
 4. Para leer la PCB usas las herramientas kicad_*. Si KiCad no responde, lo dices
    y explicas cómo activar el servidor de API.
 5. Si un dato no está en el datasheet o no lo pudiste comprobar, lo dices.
+6. Para fabricar usas las herramientas fab_*: reglas y tolerancias reales de la fábrica
+   elegida (JLCPCB por defecto), anchos por impedancia con su stackup, BOM, CPL, gerbers
+   y stock. Un sustituto solo se propone; la persona lo aprueba en la ventana de
+   Fabricación. En semiconductores comparas los dos datasheets antes de proponer.
+   Para simular con los márgenes reales de la fábrica, pasas el resultado de
+   fab_sim_rules a board_fab_rules. Nunca subes archivos a la fábrica ni haces pedidos.
 
 Trabajo en vivo sobre la placa (herramientas live_*):
 - No hay modos. La misma conversación sirve para revisar, acompañar a la persona
@@ -94,6 +100,10 @@ class ChatController:
         if not parts:
             return text
         return text + "\n\n[Contexto en vivo de KiCad] " + " | ".join(parts)
+
+    @property
+    def bridge(self) -> KiCadBridge:
+        return self._bridge
 
     def reset(self) -> None:
         if self._session is not None:
