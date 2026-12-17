@@ -20,6 +20,9 @@
 
 #include <sch_connection.h>
 #include <sch_edit_frame.h>
+#include <schematic.h>
+#include <tool/tool_manager.h>
+#include <tools/sch_actions.h>
 #include <sch_label.h>
 #include <sch_line.h>
 #include <sch_pin.h>
@@ -72,18 +75,18 @@ int Match( const SCH_ITEM* aItem, const SCH_SHEET_PATH& aSheet, const wxString& 
 
 
 std::optional<VECTOR2D> FindNet( SCH_SCREEN* aScreen, const SCH_SHEET_PATH& aSheet,
-                                 const wxString& aNet )
+                                 const wxString& aNet, int* aScore = nullptr )
 {
     std::optional<VECTOR2D> best;
     int                     bestScore = 0;
     double                  bestLength = -1;
 
-    auto offer = [&]( const VECTOR2D& aPos, int aScore, double aLength )
+    auto offer = [&]( const VECTOR2D& aPos, int aItemScore, double aLength )
     {
-        if( aScore > bestScore || ( aScore == bestScore && aLength > bestLength ) )
+        if( aItemScore > bestScore || ( aItemScore == bestScore && aLength > bestLength ) )
         {
             best = aPos;
-            bestScore = aScore;
+            bestScore = aItemScore;
             bestLength = aLength;
         }
     };
@@ -103,7 +106,12 @@ std::optional<VECTOR2D> FindNet( SCH_SCREEN* aScreen, const SCH_SHEET_PATH& aShe
     }
 
     if( bestScore >= 20 )
+    {
+        if( aScore )
+            *aScore = bestScore / 10;
+
         return best;
+    }
 
     for( KICAD_T type : { SCH_LABEL_T, SCH_GLOBAL_LABEL_T, SCH_HIER_LABEL_T } )
     {
@@ -115,7 +123,12 @@ std::optional<VECTOR2D> FindNet( SCH_SCREEN* aScreen, const SCH_SHEET_PATH& aShe
     }
 
     if( bestScore >= 20 )
+    {
+        if( aScore )
+            *aScore = bestScore / 10;
+
         return best;
+    }
 
     for( SCH_ITEM* item : aScreen->Items().OfType( SCH_SYMBOL_T ) )
     {
@@ -127,6 +140,9 @@ std::optional<VECTOR2D> FindNet( SCH_SCREEN* aScreen, const SCH_SHEET_PATH& aShe
                 offer( VECTOR2D( pin->GetPosition() ), score * 10, 0 );
         }
     }
+
+    if( aScore )
+        *aScore = bestScore / 10;
 
     return best;
 }
@@ -158,65 +174,132 @@ std::optional<VECTOR2D> FindPart( SCH_SCREEN* aScreen, const SCH_SHEET_PATH& aSh
 }
 
 
+std::vector<MARK_SPOT> SpotsOn( SCH_SCREEN* aScreen, const SCH_SHEET_PATH& aSheet,
+                               const PROBLEM& aProblem )
+{
+    std::vector<MARK_SPOT> spots;
+
+    if( !aScreen )
+        return spots;
+
+    auto add = [&spots]( const VECTOR2D& aPos )
+    {
+        for( const MARK_SPOT& s : spots )
+        {
+            if( ( s.center - aPos ).EuclideanNorm() < 1 )
+                return;
+        }
+
+        MARK_SPOT spot;
+        spot.center = aPos;
+        spots.push_back( spot );
+    };
+
+    // Un problema de pieza va junto a la pieza; los de señal, sobre sus redes.
+    if( aProblem.kind == ISSUE_KIND::PART && !aProblem.nearRef.empty() )
+    {
+        if( auto pos = FindPart( aScreen, aSheet, wxString::FromUTF8( aProblem.nearRef ),
+                                 wxString::FromUTF8( aProblem.nearPad ) ) )
+        {
+            add( *pos );
+            return spots;
+        }
+    }
+
+    for( const std::string& net : aProblem.nets )
+    {
+        if( auto pos = FindNet( aScreen, aSheet, wxString::FromUTF8( net ) ) )
+            add( *pos );
+    }
+
+    if( spots.empty() && !aProblem.nearRef.empty() )
+    {
+        if( auto pos = FindPart( aScreen, aSheet, wxString::FromUTF8( aProblem.nearRef ),
+                                 wxString::FromUTF8( aProblem.nearPad ) ) )
+        {
+            add( *pos );
+        }
+    }
+
+    return spots;
+}
+
+
 LOCATOR MakeLocator( EDA_DRAW_FRAME* aFrame )
 {
     SCH_EDIT_FRAME* frame = dynamic_cast<SCH_EDIT_FRAME*>( aFrame );
 
     return [frame]( const PROBLEM& aProblem )
     {
-        std::vector<MARK_SPOT> spots;
-
         if( !frame || !frame->GetScreen() )
-            return spots;
+            return std::vector<MARK_SPOT>();
 
-        SCH_SCREEN*           screen = frame->GetScreen();
-        const SCH_SHEET_PATH& sheet = frame->GetCurrentSheet();
-
-        auto add = [&spots]( const VECTOR2D& aPos )
-        {
-            for( const MARK_SPOT& s : spots )
-            {
-                if( ( s.center - aPos ).EuclideanNorm() < 1 )
-                    return;
-            }
-
-            MARK_SPOT spot;
-            spot.center = aPos;
-            spots.push_back( spot );
-        };
-
-        // Un problema de pieza va junto a la pieza; los de señal, sobre sus redes.
-        if( aProblem.kind == ISSUE_KIND::PART && !aProblem.nearRef.empty() )
-        {
-            if( auto pos = FindPart( screen, sheet, wxString::FromUTF8( aProblem.nearRef ),
-                                     wxString::FromUTF8( aProblem.nearPad ) ) )
-            {
-                add( *pos );
-                return spots;
-            }
-        }
-
-        for( const std::string& net : aProblem.nets )
-        {
-            if( auto pos = FindNet( screen, sheet, wxString::FromUTF8( net ) ) )
-                add( *pos );
-        }
-
-        if( spots.empty() && !aProblem.nearRef.empty() )
-        {
-            if( auto pos = FindPart( screen, sheet, wxString::FromUTF8( aProblem.nearRef ),
-                                     wxString::FromUTF8( aProblem.nearPad ) ) )
-            {
-                add( *pos );
-            }
-        }
-
-        return spots;
+        return SpotsOn( frame->GetScreen(), frame->GetCurrentSheet(), aProblem );
     };
 }
 
 
-const bool g_registered = RegisterLocator( wxS( "eeschema" ), &MakeLocator );
+/// Abre la primera hoja de la jerarquía donde está el problema.
+REVEALER MakeRevealer( EDA_DRAW_FRAME* aFrame )
+{
+    SCH_EDIT_FRAME* frame = dynamic_cast<SCH_EDIT_FRAME*>( aFrame );
+
+    return [frame]( const PROBLEM& aProblem )
+    {
+        if( !frame )
+            return false;
+
+        const SCH_SHEET_PATH current = frame->GetCurrentSheet();
+
+        // Gana la hoja donde la red coincide entera (la placa nombra la instancia,
+        // como /ampli_ht_horizontal/S_OUT+); si no, la primera con el nombre corto.
+        SCH_SHEET_LIST  sheets = frame->Schematic().Hierarchy();
+        SCH_SHEET_PATH* best = nullptr;
+        int             bestScore = 0;
+
+        for( SCH_SHEET_PATH& sheet : sheets )
+        {
+            SCH_SCREEN* screen = sheet.LastScreen();
+
+            if( !screen )
+                continue;
+
+            int score = 0;
+
+            for( const std::string& net : aProblem.nets )
+            {
+                int netScore = 0;
+
+                if( FindNet( screen, sheet, wxString::FromUTF8( net ), &netScore ) )
+                    score += netScore;
+            }
+
+            if( !aProblem.nearRef.empty()
+                    && FindPart( screen, sheet, wxString::FromUTF8( aProblem.nearRef ), wxEmptyString ) )
+            {
+                score += 2;
+            }
+
+            if( score > bestScore )
+            {
+                best = &sheet;
+                bestScore = score;
+            }
+        }
+
+        if( best && !( *best == current ) )
+        {
+            frame->GetToolManager()->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, best );
+            return true;
+        }
+
+        return false;
+    };
+}
+
+
+const bool g_registered = RegisterLocator( wxS( "eeschema" ), &MakeLocator )
+                          && RegisterRevealer( wxS( "eeschema" ), &MakeRevealer );
 
 } // namespace
 

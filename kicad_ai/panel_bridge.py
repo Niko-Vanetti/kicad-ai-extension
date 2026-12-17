@@ -189,12 +189,12 @@ def _load_board(path: str):
         try:
             from .kicad_bridge import KiCadBridge
             return Board.from_pcb_text(KiCadBridge().board_text(), source="KiCad (placa abierta)")
-        except Exception:
-            if not path:
-                raise
+        except Exception as exc:
+            if not path or not os.path.isfile(path):
+                raise RuntimeError("KiCad todavía no responde; vuelvo a intentarlo en unos segundos.") from exc
     if path and os.path.isfile(path):
         return Board.from_pcb_file(path)
-    raise FileNotFoundError("No hay placa que revisar: abre la PCB del proyecto o guárdala.")
+    raise RuntimeError("No hay placa que revisar: abre la PCB del proyecto o guárdala.")
 
 
 def _kicad_status() -> dict:

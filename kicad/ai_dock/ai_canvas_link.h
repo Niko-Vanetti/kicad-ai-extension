@@ -47,7 +47,11 @@ struct MARK_SPOT
     VECTOR2D center;
     BOX2D    box;            ///< zona a iluminar (solo en la placa)
     bool     hasBox = false; ///< sin zona se dibuja un círculo con «!»
+    int      stack = 0;      ///< círculos en el mismo sitio: se ponen uno al lado del otro
 };
+
+/// Separación en píxeles entre círculos apilados.
+constexpr double BANG_STEP_PX = 25.0;
 
 
 /// Busca dónde poner las marcas de un problema en el editor (ninguna si no está a la vista).
@@ -60,6 +64,12 @@ using LOCATOR_FACTORY = std::function<LOCATOR( EDA_DRAW_FRAME* )>;
  * marcas salen de las coordenadas en mm del problema (sirve para la placa).
  */
 bool RegisterLocator( const wxString& aEditor, LOCATOR_FACTORY aFactory );
+
+/// Lleva la vista a donde está el problema (otra hoja del esquemático). true si cambió.
+using REVEALER = std::function<bool( const PROBLEM& )>;
+using REVEALER_FACTORY = std::function<REVEALER( EDA_DRAW_FRAME* )>;
+
+bool RegisterRevealer( const wxString& aEditor, REVEALER_FACTORY aFactory );
 
 
 class MARKS_ITEM;
@@ -106,6 +116,7 @@ private:
     EDA_DRAW_FRAME*             m_frame;
     wxString                    m_editor;
     LOCATOR                     m_locator;
+    REVEALER                    m_revealer;
     std::unique_ptr<MARKS_ITEM> m_item;
     bool                        m_attached = false;
     std::vector<PROBLEM>        m_problems;

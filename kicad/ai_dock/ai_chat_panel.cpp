@@ -557,10 +557,13 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
 
     m_problemList->OnSelect = [this]( int aIndex )
     {
-        if( m_canvas && !m_canvas->Select( aIndex, true ) )
-        {
-            m_problemList->SetStatus( T( "Ese problema no está en esta hoja del esquemático." ) );
-        }
+        if( !m_canvas )
+            return;
+
+        if( m_canvas->Select( aIndex, true ) )
+            m_problemList->SetStatus( wxEmptyString );
+        else
+            m_problemList->SetStatus( T( "No encontré ese problema en el esquemático." ) );
     };
 
     m_problemList->OnSearch = [this]( int aIndex )
@@ -1383,6 +1386,7 @@ void AI_CHAT_PANEL::RefreshProblems()
             [this]( const nlohmann::json& aEvent )
             {
                 m_checking = false;
+                m_boardFailed = false;
 
                 if( Str( aEvent, "type" ) == "problems" )
                 {
@@ -1397,12 +1401,18 @@ void AI_CHAT_PANEL::RefreshProblems()
                         }
                     }
 
+                    m_retriesLeft = 3;
                     m_problemList->SetStatus( wxEmptyString );
                     showProblems();
                 }
                 else
                 {
+                    // KiCad puede no estar listo justo al abrir: se reintenta solo.
+                    if( m_retriesLeft > 0 )
+                        m_retriesLeft--;
+
                     m_problemList->SetStatus( WStr( aEvent, "text" ), true );
+                    m_boardFailed = true;
                 }
 
                 if( m_checkAgain )
@@ -1433,15 +1443,22 @@ void AI_CHAT_PANEL::showProblems()
 
 void AI_CHAT_PANEL::onBoardTimer( wxTimerEvent& )
 {
-    if( m_checking || m_watchedBoard.IsEmpty() )
+    if( m_checking )
         return;
 
-    // Al guardar la placa (o al abrir otra) se revisa sola.
-    wxString  path = boardPath();
+    // Al abrir, guardar o cambiar de placa se revisa sola.
+    wxString path = boardPath();
+
+    if( path.IsEmpty() )
+        return;
+
     long long stamp = FileStamp( path );
 
-    if( path != m_watchedBoard || stamp != m_boardStamp )
+    if( path != m_watchedBoard || stamp != m_boardStamp
+            || ( m_boardFailed && m_retriesLeft > 0 ) )
+    {
         RefreshProblems();
+    }
 }
 
 

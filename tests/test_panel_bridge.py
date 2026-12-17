@@ -150,6 +150,20 @@ class PanelBridgeTests(unittest.TestCase):
         self.assertEqual(event["type"], "error")
         self.assertIn("No hay placa", event["text"])
 
+    def test_problems_while_kicad_is_not_ready_says_it_will_retry(self):
+        """Justo al abrir, la API de KiCad aún no contesta: el aviso es claro."""
+        old = os.environ.get("KICAD_API_SOCKET")
+        os.environ["KICAD_API_SOCKET"] = "ipc:///no/existe.sock"
+        try:
+            [event] = run([{"id": 4, "cmd": "problems", "board_path": ""}])
+        finally:
+            if old is None:
+                os.environ.pop("KICAD_API_SOCKET", None)
+            else:
+                os.environ["KICAD_API_SOCKET"] = old
+        self.assertEqual(event["type"], "error")
+        self.assertIn("KiCad todavía no responde", event["text"])
+
     def test_the_real_process_speaks_one_json_object_per_line(self):
         """Arranca el módulo como lo hace KiCad AI y comprueba que nada más que
         JSON sale por la salida estándar."""

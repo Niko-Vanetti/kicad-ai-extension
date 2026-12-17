@@ -215,6 +215,8 @@ private:
     wxTimer                      m_boardTimer;
     wxString                     m_watchedBoard;
     long long                    m_boardStamp = 0;
+    int                          m_retriesLeft = 3;   // reintentos tras un fallo
+    bool                         m_boardFailed = false;
 };
 
 } // namespace AI_DOCK

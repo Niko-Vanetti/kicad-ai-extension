@@ -42,6 +42,13 @@ std::map<wxString, LOCATOR_FACTORY>& Locators()
 }
 
 
+std::map<wxString, REVEALER_FACTORY>& Revealers()
+{
+    static std::map<wxString, REVEALER_FACTORY> revealers;
+    return revealers;
+}
+
+
 KIGFX::COLOR4D ToColor4D( const COLOR_RGB& aColor, double aAlpha = 1.0 )
 {
     return KIGFX::COLOR4D( aColor.r / 255.0, aColor.g / 255.0, aColor.b / 255.0, aAlpha );
@@ -89,6 +96,13 @@ bool RegisterLocator( const wxString& aEditor, LOCATOR_FACTORY aFactory )
 }
 
 
+bool RegisterRevealer( const wxString& aEditor, REVEALER_FACTORY aFactory )
+{
+    Revealers()[aEditor] = std::move( aFactory );
+    return true;
+}
+
+
 // ------------------------------------------------------------------- dibujo
 
 struct DRAW_MARK
@@ -129,7 +143,10 @@ public:
         const double                   px = aView->ToWorld( 1.0 );
         const KIGFX::COLOR4D           outline = ToColor4D( IssueOutline() );
 
-        gal.SetLayerDepth( gal.GetMinDepth() );
+        // Con OpenGL dos dibujos a la misma profundidad no se tapan: el primero gana.
+        // Cada trazo va un poco más arriba que el anterior, así el último queda encima
+        // (en KiCad, menos profundidad es más arriba).
+        m_depth = gal.GetMinDepth() + 0.01 * ( 8.0 * marks.size() + 2.0 );
 
         // Primero las no elegidas, para que la elegida quede encima.
         for( int pass = 0; pass < 2; ++pass )
@@ -150,9 +167,19 @@ public:
     }
 
 private:
-    static void stroke( KIGFX::GAL& aGal, const std::deque<VECTOR2D>& aPts, double aWidth,
-                        const KIGFX::COLOR4D& aColour )
+    mutable double m_depth = 0.0;
+
+    void above( KIGFX::GAL& aGal ) const
     {
+        m_depth = std::max( m_depth - 0.01, aGal.GetMinDepth() );
+        aGal.SetLayerDepth( m_depth );
+    }
+
+    void stroke( KIGFX::GAL& aGal, const std::deque<VECTOR2D>& aPts, double aWidth,
+                 const KIGFX::COLOR4D& aColour ) const
+    {
+        above( aGal );
+
         aGal.SetIsFill( true );
         aGal.SetIsStroke( false );
         aGal.SetFillColor( aColour );
@@ -161,8 +188,8 @@ private:
             aGal.DrawSegment( aPts[i], aPts[( i + 1 ) % aPts.size()], aWidth );
     }
 
-    static void drawZone( KIGFX::GAL& aGal, const DRAW_MARK& aMark, const KIGFX::COLOR4D& aColour,
-                          const KIGFX::COLOR4D& aOutline, double aPx )
+    void drawZone( KIGFX::GAL& aGal, const DRAW_MARK& aMark, const KIGFX::COLOR4D& aColour,
+                   const KIGFX::COLOR4D& aOutline, double aPx ) const
     {
         BOX2D box = aMark.spot.box;
         box.Inflate( 4 * aPx );
@@ -173,6 +200,7 @@ private:
         aGal.SetIsFill( true );
         aGal.SetIsStroke( false );
         aGal.SetFillColor( aColour.WithAlpha( alpha ) );
+        above( aGal );
         aGal.DrawPolygon( pts );
 
         // Contorno oscuro y encima el trazo del color: se ve sobre cobre de cualquier color.
@@ -181,10 +209,10 @@ private:
         stroke( aGal, pts, w * aPx, aColour );
     }
 
-    static void drawBang( KIGFX::GAL& aGal, const DRAW_MARK& aMark, const KIGFX::COLOR4D& aColour,
-                          const KIGFX::COLOR4D& aOutline, double aPx )
+    void drawBang( KIGFX::GAL& aGal, const DRAW_MARK& aMark, const KIGFX::COLOR4D& aColour,
+                   const KIGFX::COLOR4D& aOutline, double aPx ) const
     {
-        const VECTOR2D c = aMark.spot.center;
+        const VECTOR2D c = aMark.spot.center + VECTOR2D( aMark.spot.stack * BANG_STEP_PX * aPx, 0 );
         const double   r = ( aMark.hover || aMark.selected ? 11 : 9.5 ) * aPx;
 
         aGal.SetIsStroke( false );
@@ -193,17 +221,21 @@ private:
         if( aMark.selected )
         {
             // Aro del color alrededor, como una sonda elegida.
-            aGal.SetFillColor( aColour.WithAlpha( 0.30 ) );
+            aGal.SetFillColor( aColour.WithAlpha( 0.45 ) );
+            above( aGal );
             aGal.DrawCircle( c, r + 6 * aPx );
         }
 
         aGal.SetFillColor( aOutline );
+        above( aGal );
         aGal.DrawCircle( c, r + 1.8 * aPx );
         aGal.SetFillColor( aColour );
+        above( aGal );
         aGal.DrawCircle( c, r );
 
         // El «!» en negro: trazo y punto.
         aGal.SetFillColor( aOutline );
+        above( aGal );
         aGal.DrawSegment( c + VECTOR2D( 0, -r * 0.55 ), c + VECTOR2D( 0, r * 0.12 ), r * 0.24 );
         aGal.DrawCircle( c + VECTOR2D( 0, r * 0.48 ), r * 0.14 );
     }
@@ -349,6 +381,9 @@ CANVAS_LINK::CANVAS_LINK( EDA_DRAW_FRAME* aFrame, const wxString& aEditor ) :
         };
     }
 
+    if( auto it = Revealers().find( aEditor ); it != Revealers().end() )
+        m_revealer = it->second( aFrame );
+
     Bind( wxEVT_TIMER, &CANVAS_LINK::onHoverTimer, this, m_hoverTimer.GetId() );
     Bind( wxEVT_TIMER, &CANVAS_LINK::onPollTimer, this, m_pollTimer.GetId() );
 
@@ -436,6 +471,32 @@ void CANVAS_LINK::relocate()
     for( size_t i = 0; i < m_problems.size() && m_locator; ++i )
         m_spots[i] = m_locator( m_problems[i] );
 
+    // Varios problemas sobre el mismo cable darían círculos encimados: se ponen en fila.
+    if( m_frame )
+    {
+        const double             closeBy = 0.5 * m_frame->GetIuScale().IU_PER_MM;
+        std::vector<VECTOR2D>    taken;
+
+        for( std::vector<MARK_SPOT>& spots : m_spots )
+        {
+            for( MARK_SPOT& spot : spots )
+            {
+                if( spot.hasBox )
+                    continue;
+
+                spot.stack = 0;
+
+                for( const VECTOR2D& other : taken )
+                {
+                    if( ( other - spot.center ).EuclideanNorm() < closeBy )
+                        spot.stack++;
+                }
+
+                taken.push_back( spot.center );
+            }
+        }
+    }
+
     if( m_frame )
         m_screen = m_frame->GetScreen();
 
@@ -482,6 +543,13 @@ bool CANVAS_LINK::Select( int aIndex, bool aCenter )
     m_selected = aIndex;
     redraw();
 
+    // En el esquemático el problema puede estar en otra hoja: se abre esa hoja.
+    if( aIndex >= 0 && m_spots[aIndex].empty() && aCenter && m_revealer
+            && m_revealer( m_problems[aIndex] ) )
+    {
+        relocate();
+    }
+
     if( aIndex < 0 || m_spots[aIndex].empty() )
         return aIndex < 0;
 
@@ -489,7 +557,24 @@ bool CANVAS_LINK::Select( int aIndex, bool aCenter )
     {
         const MARK_SPOT& spot = m_spots[aIndex].front();
         KIGFX::VIEW*     view = m_frame->GetCanvas()->GetView();
-        view->SetCenter( spot.hasBox ? spot.box.GetCenter() : spot.center );
+        const VECTOR2D   center = spot.hasBox ? spot.box.GetCenter() : spot.center;
+
+        // Si la zona se ve muy pequeña, se acerca hasta que ocupe un tercio de la vista;
+        // nunca se aleja, así no se pierde el zoom que uno ya tenía.
+        // Un círculo con «!» no tiene zona: se acerca como si fuera de 25 mm.
+        const double side = spot.hasBox ? std::max( spot.box.GetWidth(), spot.box.GetHeight() )
+                                        : 25.0 * m_frame->GetIuScale().IU_PER_MM;
+
+        {
+            const BOX2D  viewport = view->GetViewport();
+            const double want = side * 3.0;
+            const double have = std::min( viewport.GetWidth(), viewport.GetHeight() );
+
+            if( side > 0 && have > want * 1.5 )
+                view->SetScale( view->GetScale() * have / want, center );
+        }
+
+        view->SetCenter( center );
         m_frame->GetCanvas()->ForceRefresh();
     }
 
@@ -509,7 +594,19 @@ int CANVAS_LINK::hitAt( const wxPoint& aScreenPos ) const
     std::vector<MARK_SHAPE> shapes;
     std::vector<int>        owners;
 
+    // La marca elegida va primero: si otra está en el mismo sitio, gana la elegida.
+    std::vector<size_t> order;
+
+    if( m_selected >= 0 && m_selected < static_cast<int>( m_spots.size() ) )
+        order.push_back( static_cast<size_t>( m_selected ) );
+
     for( size_t i = 0; i < m_spots.size(); ++i )
+    {
+        if( static_cast<int>( i ) != m_selected )
+            order.push_back( i );
+    }
+
+    for( size_t i : order )
     {
         for( const MARK_SPOT& spot : m_spots[i] )
         {
@@ -522,7 +619,7 @@ int CANVAS_LINK::hitAt( const wxPoint& aScreenPos ) const
             }
             else
             {
-                shape.cx = spot.center.x;
+                shape.cx = spot.center.x + spot.stack * BANG_STEP_PX * px;
                 shape.cy = spot.center.y;
                 shape.radius = 11 * px;
             }
