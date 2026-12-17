@@ -66,6 +66,21 @@ class NgspiceCLI:
         return values
 
 
+_LIBRARY_SUFFIXES = (".so", ".dll", ".dylib")
+
+
+def _is_library(path: str) -> bool:
+    name = Path(path).name.lower()
+    return name.endswith(_LIBRARY_SUFFIXES) or ".so." in name
+
+
 def find_runner() -> NgspiceCLI | None:
-    exe = os.environ.get("KICAD_AI_NGSPICE") or shutil.which("ngspice")
+    """El programa ngspice. KICAD_AI_NGSPICE_BIN lo fija; KICAD_AI_NGSPICE es
+    la biblioteca compartida que usa el simulador (sim/engine.py), así que
+    solo cuenta aquí si apunta a un programa y no a una biblioteca."""
+    exe = os.environ.get("KICAD_AI_NGSPICE_BIN")
+    lib_or_exe = os.environ.get("KICAD_AI_NGSPICE")
+    if not exe and lib_or_exe and not _is_library(lib_or_exe):
+        exe = lib_or_exe
+    exe = exe or shutil.which("ngspice")
     return NgspiceCLI(exe) if exe else None

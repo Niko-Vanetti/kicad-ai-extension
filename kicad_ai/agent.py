@@ -57,7 +57,8 @@ class ChatController:
 
     def configure(self, provider_id: str, model: str | None = None,
                   api_key: str | None = None) -> None:
-        session = create_session(provider_id, SYSTEM_PROMPT, self._tools, self._execute,
+        from .user_rules import system_rules
+        session = create_session(provider_id, SYSTEM_PROMPT + system_rules(), self._tools, self._execute,
                                  api_key=api_key or None, model=model or None)
         with self._lock:
             self._session = session
