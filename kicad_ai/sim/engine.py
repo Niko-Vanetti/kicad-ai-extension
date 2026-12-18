@@ -106,10 +106,14 @@ def _candidate_libraries() -> list[str]:
     env = os.environ.get("KICAD_AI_NGSPICE")
     found: list[str] = [env] if env else []
     if sys.platform.startswith("win"):
-        for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),):
-            kicad = Path(base) / "KiCad"
+        roots = [Path(os.environ.get("ProgramFiles", r"C:\Program Files"))]
+        if local := os.environ.get("LOCALAPPDATA"):
+            roots.append(Path(local) / "Programs")
+        for base in roots:
+            kicad = base / "KiCad"
             if kicad.is_dir():
                 found += [str(p) for p in sorted(kicad.glob("*/bin/libngspice*.dll"), reverse=True)]
+                found += [str(p) for p in sorted(kicad.glob("*/bin/ngspice.dll"), reverse=True)]
     elif sys.platform == "darwin":
         found += [str(p) for p in Path("/Applications/KiCad/KiCad.app/Contents/Frameworks")
                   .glob("libngspice*.dylib")]
@@ -203,6 +207,12 @@ class NgspiceShared:
         ident = ctypes.c_int(0)
         lib.ngSpice_Init_Sync(self._keep[6], self._keep[7], self._keep[8],
                               ctypes.byref(ident), None)
+        if sys.platform.startswith("win") and not os.environ.get("SPICE_SCRIPTS"):
+            # KiCad instala los modelos XSPICE aparte de la biblioteca y no
+            # incluye spinit. Las comillas simples permiten rutas con espacios.
+            model_dir = Path(path).parent.parent / "lib" / "ngspice"
+            for model in sorted(model_dir.glob("*.cm")):
+                self._cmd(f"codemodel '{model.as_posix()}'")
 
     @classmethod
     def get(cls, path: str) -> "NgspiceShared":
