@@ -1526,4 +1526,16 @@ void AI_CHAT_PANEL::Ask( const wxString& aText )
         Send();
 }
 
+
+void AI_CHAT_PANEL::Prefill( const wxString& aText )
+{
+    wxTextCtrl* text = m_input->GetTextCtrl();
+    text->ChangeValue( aText );
+    text->SetInsertionPointEnd();
+    wxCommandEvent changed( wxEVT_TEXT, text->GetId() );
+    changed.SetEventObject( text );
+    text->ProcessWindowEvent( changed );
+    text->SetFocus();
+}
+
 } // namespace AI_DOCK

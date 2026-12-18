@@ -63,9 +63,14 @@ def expand(uri: str, variables: dict[str, str]) -> str:
     return _VAR.sub(lambda m: variables.get(m.group(1) or m.group(2), m.group(0)), uri)
 
 
-def parse_lib_table(path: Path, variables: dict[str, str]) -> dict[str, Path]:
-    if not path.exists():
+def parse_lib_table(path: Path, variables: dict[str, str],
+                    _seen: frozenset = frozenset()) -> dict[str, Path]:
+    """Bibliotecas de una tabla sym-lib-table o fp-lib-table. En KiCad 10 una
+    entrada de tipo "Table" apunta a otra tabla (la global suele traer así las
+    bibliotecas oficiales): se leen sus bibliotecas también."""
+    if not path.exists() or path.resolve() in _seen or len(_seen) > 8:
         return {}
+    seen = _seen | {path.resolve()}
     tree = sexpr.parse(path.read_text(encoding="utf-8"))
     out: dict[str, Path] = {}
     for lib in sexpr.children(tree, "lib"):
@@ -73,8 +78,16 @@ def parse_lib_table(path: Path, variables: dict[str, str]) -> dict[str, Path]:
             continue
         name = sexpr.value(lib, "name")
         uri = sexpr.value(lib, "uri")
-        if name and uri:
-            out[str(name)] = Path(expand(str(uri), variables))
+        if not (name and uri):
+            continue
+        target = Path(expand(str(uri), variables))
+        if str(sexpr.value(lib, "type") or "").lower() == "table":
+            if not target.is_absolute():
+                target = path.parent / target
+            for nick, lib_path in parse_lib_table(target, variables, seen).items():
+                out.setdefault(nick, lib_path)
+            continue
+        out[str(name)] = target
     return out
 
 

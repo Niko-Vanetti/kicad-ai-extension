@@ -83,6 +83,31 @@ lo que está mal, ordenada por tipo y con un punto del mismo color que su zona.
   ferritas y pares desigualados. El rizado de las alimentaciones y los lazos
   de corriente llegan con el simulador del panel de abajo.
 
+## Componentes
+
+La pestaña Componentes del panel de abajo tiene tres columnas.
+
+- **Buscar en tus bibliotecas:** busca mientras escribes en todas las tablas
+  de símbolos que KiCad conoce: la oficial (también las tablas anidadas de
+  KiCad 10), la de extensiones, la tuya y la del proyecto. Acepta palabras en
+  español («diodo tvs», «regulador 3.3»). Cada resultado lleva un punto del
+  color de su origen y dice cuántos hay en total.
+- **Pieza:** la ficha del símbolo elegido: biblioteca, descripción, huella (la
+  fija o qué huellas acepta), si ya se puede simular, los modelos que creó la
+  IA y lo que hay en la base comunitaria. **Colocar** deja la pieza en el
+  cursor del editor de esquemas, como Añadir símbolo de KiCad, y siempre sale
+  de su biblioteca de origen. **Preguntar a la IA** escribe en el chat una
+  pregunta sobre esa pieza sin enviarla. **Datasheet** abre el enlace del
+  símbolo.
+- **Por compartir:** los modelos que creó la IA esperan aquí a que pulses
+  **Subir** o **Descartar**. Antes de decidir se lee qué sale de tu equipo y
+  qué no. Sin cuenta de GitHub conectada, Subir guarda el modelo en
+  `~/.kicad-ai/para-subir` para subirlo a mano, y la fila lo dice así en vez
+  de «subido». Debajo eliges si tus modelos de fabricante se suben siempre o
+  se pregunta cada vez.
+
+Si falta ancho, la columna Por compartir se oculta primero.
+
 ## Instrumentos
 
 Las sondas son círculos con su signo o su canal (+, −, 1, 2) clavados en una
@@ -97,6 +122,7 @@ abajo: osciloscopio, analizador lógico, multímetro y frecuencia.
 | 4 (listo) | El chat conectado al motor de IA y a los proveedores |
 | 5 (listo en parte) | El simulador en el panel de abajo: osciloscopio, multímetro y respuesta en frecuencia. Falta clavar sondas sobre el lienzo |
 | 6 (listo) | Zonas y marcas por color, lista de problemas, búsqueda de piezas |
+| 7 (listo) | Pestaña Componentes: buscar en tus bibliotecas, ficha, colocar en el esquema y la cola de subidas |
 
 ## Así se ve hoy (fase 3)
 
@@ -167,3 +193,13 @@ todas las tarjetas, la lista completa queda en Lecturas.
 Si el esquema tiene cambios sin guardar, el título lo avisa: se simula lo
 guardado. Las sondas clavadas en el lienzo y los modos de vista sobre el
 esquema llegan después.
+
+## Así se ve la fase 7: Componentes
+
+La búsqueda «regulador 3.3» sobre las 22.942 piezas de las bibliotecas de
+KiCad 10.0.9, con la ficha del AZ1084-3.3. En la cola hay dos modelos de
+prueba: uno espera permiso y el otro ya se guardó en el equipo porque no hay
+cuenta de GitHub conectada. La base comunitaria todavía no publicó su índice,
+y la ficha lo dice sin tratarlo como error.
+
+![Pestaña Componentes](img/captura-fase7-componentes.png)

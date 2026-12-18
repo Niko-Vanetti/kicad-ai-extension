@@ -1079,6 +1079,147 @@ inline TRACE_STATS ComputeStats( const std::vector<double>& aX, const std::vecto
     return s;
 }
 
+// ------------------------------------------------------------- componentes
+
+/// Una pieza encontrada en las bibliotecas del usuario (respuesta «components»).
+struct COMPONENT_HIT
+{
+    std::string libId;
+    std::string lib;
+    std::string name;
+    std::string value;
+    std::string description;
+    std::string footprint;
+    std::string fpFilters;   ///< los filtros de huella del símbolo, separados por espacios
+    std::string datasheet;
+    std::string source;   ///< "kicad", "extensión", "tuya" o "proyecto"
+    std::string sim;      ///< "simbolo", "ia" o vacío
+};
+
+
+/// Lo que se lee en la fila «Huella» de la ficha: la huella fija, o qué huellas
+/// acepta el símbolo cuando la deja libre (como hacen casi todos los de KiCad).
+inline std::string FootprintSummary( const std::string& aFootprint,
+                                     const std::string& aFilters )
+{
+    if( !aFootprint.empty() )
+        return aFootprint;
+
+    std::vector<std::string> filters;
+    std::string              word;
+
+    for( char c : aFilters + " " )
+    {
+        if( c == ' ' || c == '\t' )
+        {
+            if( !word.empty() )
+                filters.push_back( word );
+
+            word.clear();
+        }
+        else
+        {
+            word += c;
+        }
+    }
+
+    if( filters.empty() )
+        return "Sin huella: la eliges al asignar huellas";
+
+    std::string out = "Libre; acepta ";
+    const size_t shown = std::min<size_t>( filters.size(), 4 );
+
+    for( size_t i = 0; i < shown; ++i )
+        out += ( i ? ", " : "" ) + filters[i];
+
+    if( filters.size() > shown )
+        out += " y " + std::to_string( filters.size() - shown ) + " más";
+
+    return out;
+}
+
+
+/// Color del punto de cada resultado según de dónde viene la biblioteca.
+inline COLOR_RGB SourceColour( const std::string& aSource )
+{
+    if( aSource == "proyecto" )
+        return Hex( 0xFFD23F );
+
+    if( aSource == "tuya" )
+        return Hex( 0x3DDC84 );
+
+    if( aSource == "extensión" )
+        return Hex( 0xC792EA );
+
+    return Hex( 0x5AA9FF );
+}
+
+
+/// De dónde viene la biblioteca, dicho para la ficha.
+inline std::string SourceName( const std::string& aSource )
+{
+    if( aSource == "proyecto" )
+        return "biblioteca de este proyecto";
+
+    if( aSource == "tuya" )
+        return "biblioteca tuya";
+
+    if( aSource == "extensión" )
+        return "biblioteca de una extensión";
+
+    return "biblioteca oficial de KiCad";
+}
+
+
+/// Si la pieza ya se puede simular, en palabras.
+inline std::string SimStatusText( const std::string& aSim )
+{
+    if( aSim == "simbolo" )
+        return "Se simula con el modelo que trae el símbolo";
+
+    if( aSim == "ia" )
+        return "Se simula con un modelo creado desde su datasheet";
+
+    return "Todavía sin modelo: la IA puede crearlo desde el datasheet";
+}
+
+
+/// Enlace que se puede abrir en el navegador (KiCad pone «~» cuando no hay).
+inline bool IsWebLink( const std::string& aText )
+{
+    return aText.rfind( "https://", 0 ) == 0 || aText.rfind( "http://", 0 ) == 0;
+}
+
+
+/// 22937 → "22.937", como se escriben los miles en español.
+inline std::string GroupThousands( long long aValue )
+{
+    std::string digits = std::to_string( aValue < 0 ? -aValue : aValue );
+    std::string out;
+
+    for( size_t i = 0; i < digits.size(); ++i )
+    {
+        if( i > 0 && ( digits.size() - i ) % 3 == 0 )
+            out += '.';
+
+        out += digits[i];
+    }
+
+    return aValue < 0 ? "-" + out : out;
+}
+
+
+/// Texto que se deja escrito en el chat al pulsar «Preguntar a la IA».
+inline std::string AskAboutPart( const COMPONENT_HIT& aHit )
+{
+    std::string text = "Sobre la pieza " + aHit.libId;
+
+    if( !aHit.description.empty() )
+        text += " (" + aHit.description + ")";
+
+    return text + ": ";
+}
+
 
 } // namespace AI_DOCK
 

@@ -8,6 +8,7 @@
 
 #include "ai_chat_panel.h"
 #include "ai_tools_panel.h"
+#include "ai_components_page.h"
 
 #include <map>
 
@@ -239,8 +240,14 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
                                     .FloatingSize( aFrame->FromDIP( wxSize( 1000, 320 ) ) )
                                     .Show( true ) );
 
-    // El simulador habla con el mismo motor que el asistente.
-    tools->AttachEngine( chat->Engine(), aFrame );
+    // El simulador y los componentes hablan con el mismo motor que el asistente.
+    tools->AttachEngine( chat->Engine(), aFrame, aEditor );
+
+    // «Preguntar a la IA» en la pestaña Componentes deja la pregunta empezada en el chat.
+    tools->GetComponents()->OnAskAssistant = [chat]( const wxString& aText )
+    {
+        chat->Prefill( aText );
+    };
 
     // Al cerrar el editor se recuerda qué paneles estaban abiertos.
     aFrame->Bind( wxEVT_CLOSE_WINDOW,

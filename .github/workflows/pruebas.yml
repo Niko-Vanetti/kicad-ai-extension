@@ -19,8 +19,9 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y ngspice
-          pip install -r requirements.txt
-      - run: python -m unittest discover tests -v
+          pip install -r requirements.txt pytest
+      # pytest corre también las pruebas escritas como funciones; unittest las salta.
+      - run: python -m pytest tests -v
 
   paneles:
     name: Lógica de los paneles

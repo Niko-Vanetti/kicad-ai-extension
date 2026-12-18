@@ -543,10 +543,9 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
 
     SetBackgroundStyle( wxBG_STYLE_PAINT );
 
-    long style = wxBORDER_NONE;
-
-    if( aMultiline )
-        style |= wxTE_MULTILINE | wxTE_NO_VSCROLL | wxTE_PROCESS_ENTER;
+    // También la caja de una línea es multilínea por dentro: la entrada de una
+    // línea de GTK dibuja su propio marco aunque no lleve borde.
+    long style = wxBORDER_NONE | wxTE_MULTILINE | wxTE_NO_VSCROLL | wxTE_PROCESS_ENTER;
 
     m_text = new wxTextCtrl( this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
                              style );
@@ -555,7 +554,30 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
     m_text->SetFont( theme.Font() );
 
     if( aMultiline )
+    {
         m_text->SetMinSize( wxSize( -1, FromDIP( 44 ) ) );
+    }
+    else
+    {
+        m_text->SetMinSize( wxSize( -1, m_text->GetCharHeight() + FromDIP( 6 ) ) );
+
+        // Intro no parte la línea: avisa como una caja de una línea (wxEVT_TEXT_ENTER).
+        m_text->Bind( wxEVT_KEY_DOWN,
+                      [this]( wxKeyEvent& aEvent )
+                      {
+                          if( aEvent.GetKeyCode() == WXK_RETURN
+                              || aEvent.GetKeyCode() == WXK_NUMPAD_ENTER )
+                          {
+                              wxCommandEvent enter( wxEVT_TEXT_ENTER, m_text->GetId() );
+                              enter.SetEventObject( m_text );
+                              enter.SetString( m_text->GetValue() );
+                              m_text->ProcessWindowEvent( enter );
+                              return;
+                          }
+
+                          aEvent.Skip();
+                      } );
+    }
 
     m_hint = new wxStaticText( this, wxID_ANY, aHint );
     m_hint->SetBackgroundColour( theme.Bg3() );
@@ -568,7 +590,7 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
     m_footer = new wxBoxSizer( wxHORIZONTAL );
 
     wxBoxSizer* top = new wxBoxSizer( wxVERTICAL );
-    top->Add( m_text, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
+    top->Add( m_text, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( aMultiline ? 10 : 7 ) );
     top->Add( m_footer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 6 ) );
     SetSizer( top );
 
