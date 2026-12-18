@@ -156,6 +156,34 @@ class PanelBridgeTests(unittest.TestCase):
         self.assertTrue(first["upload"]["ok"])
         self.assertEqual((second["type"], second["action"]), ("error", "volar"))
 
+    def test_modules_overview_and_place_without_api(self):
+        import tempfile
+        from test_modules import VARS, full_spec, new_project
+        from kicad_ai.modules.kicad_libs import LibIndex
+        from kicad_ai.modules.mating import plan as make_plan
+        from kicad_ai.modules.schematic import add_module_sheet
+        from kicad_ai.modules.spec import parse_spec
+        old = os.environ.pop("KICAD_API_SOCKET", None)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                proj = new_project(Path(tmp))
+                ix = LibIndex(proj, VARS, use_global=False)
+                spec, _, _ = parse_spec(full_spec())
+                add_module_sheet(proj, spec, make_plan(spec, ix), ix)
+                sch = str(proj / "demo.kicad_sch")
+                first, = run([{"id": 3, "cmd": "modules", "action": "overview",
+                               "schematic_path": sch, "editor": "eeschema"}])
+                second, = run([{"id": 4, "cmd": "modules", "action": "place",
+                                "schematic_path": sch, "editor": "pcbnew",
+                                "instance": first["selected"], "x": 10, "y": 10}])
+        finally:
+            if old is not None:
+                os.environ["KICAD_API_SOCKET"] = old
+        self.assertEqual((first["id"], first["type"], first["action"]), (3, "modules", "overview"))
+        self.assertEqual(first["modules"][0]["state"], "missing")
+        self.assertEqual((second["type"], second["action"]), ("error", "place"))
+        self.assertIn("servidor de API", second["text"])
+
     def test_problems_without_a_board_is_an_error(self):
         old = os.environ.pop("KICAD_API_SOCKET", None)
         try:

@@ -11,6 +11,7 @@
 #include "ai_components_page.h"
 #include "ai_fab_page.h"
 #include "ai_firmware_page.h"
+#include "ai_modules_page.h"
 
 #include <map>
 
@@ -259,6 +260,12 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
 
     // «Pedir a la IA» en Firmware deja escrita la pregunta sobre el código o el cableado.
     tools->GetFirmware()->OnAskAssistant = [chat]( const wxString& aText )
+    {
+        chat->Prefill( aText );
+    };
+
+    // «Añadir módulo» y «Pedir a la IA» en Módulos dejan escrita la petición en el chat.
+    tools->GetModules()->OnAskAssistant = [chat]( const wxString& aText )
     {
         chat->Prefill( aText );
     };

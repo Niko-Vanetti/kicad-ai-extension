@@ -188,15 +188,29 @@ def place_module(board, record: dict, x: float, y: float, rotation: float = 0.0,
         if add_3d and project_dir:
             model_path = _attach_body(fps, parts, spec, placement, Path(project_dir), instance,
                                       want_back, warnings, k)
+        group_name = f"Módulo {spec.name} (KiCad AI)"
+        _remove_group(board, group_name, k)
         board.update_items(changed)
         shapes = _outline_shapes(spec, placement, want_back, k)
         created = board.create_items(shapes)
-        group_name = f"Módulo {spec.name} (KiCad AI)"
-        _replace_group(board, group_name, list(fps.values()) + list(created), k)
         board.push_commit(commit, f"KiCad AI: colocar módulo {spec.name}")
     except Exception:
         board.drop_commit(commit)
         raise
+
+    # El grupo va en un paso aparte: dentro del mismo paso KiCad resuelve sus miembros
+    # contra los footprints de antes de moverlos y contra un contorno que aún no existe,
+    # y al confirmar el grupo queda vacío (KiCad 10.0.9).
+    commit = board.begin_commit()
+    try:
+        g = k["Group"]()
+        g._proto.name = group_name
+        g.items = list(find_module_footprints(board, instance).values()) + list(created)
+        board.create_items([g])
+        board.push_commit(commit, f"KiCad AI: agrupar módulo {spec.name}")
+    except Exception:
+        board.drop_commit(commit)
+        warnings.append("no pude agrupar el módulo; el resto quedó colocado")
 
     verify = verify_module(board, record, placement)
     warnings += _neighbours(board, spec, placement, set(fps_ids(fps)))
@@ -282,17 +296,20 @@ def _outline_shapes(spec, placement: Placement, back: bool, k) -> list:
     return shapes
 
 
-def _replace_group(board, name: str, items: list, k) -> None:
-    for g in board.get_groups():
+def _remove_group(board, name: str, k) -> None:
+    """Quita el grupo anterior del módulo y el contorno que dibujamos con él."""
+    try:
+        groups = board.get_groups()
+    except Exception:
+        # kipy falla al leer un grupo que se quedó sin miembros: se busca sin ellos.
+        from kipy.proto.common.types import KiCadObjectType
+        groups = board.get_items(types=[KiCadObjectType.KOT_PCB_GROUP])
+    for g in groups:
         if g.name == name:
             old_shapes = [i for i in g.items if not isinstance(i, k["FootprintInstance"])]
             if old_shapes:
                 board.remove_items(old_shapes)
             board.remove_items([g])
-    g = k["Group"]()
-    g._proto.name = name
-    g.items = items
-    board.create_items([g])
 
 
 def _attach_body(fps, parts, spec, placement, project_dir: Path, instance: str, back: bool,

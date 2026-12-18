@@ -7,6 +7,9 @@ posterior**. Cada paso dice qué probar, cómo, qué debe pasar y de qué PR vie
 Marca cada casilla al terminarla. Si algo falla, anota debajo del paso qué
 salió (mensaje, captura o archivo) para arreglarlo.
 
+Lo que quedó pendiente al pausar el trabajo el 18 de diciembre está en
+[PENDIENTE.md](PENDIENTE.md).
+
 Estado de main al escribir esta lista: PRs #2 a #8 fusionados, 142 pruebas
 automáticas pasan. El PR #1 (firmware) entra después; su sección queda marcada.
 
@@ -295,3 +298,10 @@ Usa un proyecto de prueba con una hoja raíz y una PCB con contorno.
   consumo en reposo y 5 V en BEC5V.
 - [ ] **8.9 BOM.** Exporta la BOM para JLCPCB.
   Esperado: salen el zócalo y el conector JST; los agujeros no.
+- [ ] **8.10 Pestaña Módulos.** En el editor de PCB de KiCad AI, con el servidor
+  de API activado (Preferencias > Plugins), abre la pestaña Módulos, elige el
+  ESC, pon el centro, el giro y la cara, y pulsa «Colocar en la placa».
+  Esperado: las piezas quedan agrupadas bajo el módulo; al guardar y pulsar
+  «Volver a revisar» el estado pasa a «Encaja». Mueve un agujero, guarda y
+  revisa: el estado pasa a «Se movió algo». Ctrl+Z dos veces deja la placa
+  como estaba.

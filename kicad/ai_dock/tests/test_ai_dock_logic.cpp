@@ -458,6 +458,22 @@ static void TestFirmware()
 }
 
 
+static void TestModules()
+{
+    CHECK( AddModulePrompt().find( "datasheet" ) != std::string::npos );
+    CHECK( AskAboutModule( "ESC", { "MH1: el tornillo no entra." }, { "J2: juego" }, { "SDA" } )
+           == "El módulo ESC no encaja: MH1: el tornillo no entra. ¿Cómo lo resuelvo con piezas "
+              "de mis bibliotecas?" );
+    CHECK( AskAboutModule( "ESC", {}, { "J2: juego de acople", "J1: r_out" }, { "SDA" } )
+           == "Al módulo ESC le faltan datos del datasheet: J2: juego de acople; J1: r_out. "
+              "¿Me ayudas a completarlos?" );
+    CHECK( AskAboutModule( "ESC", {}, {}, { "SDA", "SCL" } )
+           == "Las señales SDA, SCL del módulo ESC están sin unir en el esquema. ¿A qué redes "
+              "las conecto?" );
+    CHECK( AskAboutModule( "ESC", {}, {}, {} ) == "Revisa cómo quedó el módulo ESC en la placa." );
+}
+
+
 static void TestComponents()
 {
     CHECK( GroupThousands( 22937 ) == "22.937" );
@@ -517,6 +533,7 @@ int main()
     TestComponents();
     TestFabrication();
     TestFirmware();
+    TestModules();
 
     if( g_failures )
     {

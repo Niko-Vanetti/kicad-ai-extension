@@ -109,6 +109,9 @@ def register_module_tools(tool, bridge) -> None:
         res = place_module(bridge._board(), rec, args["x"], args["y"], args.get("rotation", 0.0),
                            args.get("side", "top"), args["project_dir"],
                            fab=fabmod.get_profile(args.get("fab")))
+        from .panel import save_place
+        save_place(args["project_dir"], rec["sheet"]["instance"], args["x"], args["y"],
+                   args.get("rotation", 0.0), args.get("side", "top"))
         return res.to_dict()
 
     @tool("module_sim_model",

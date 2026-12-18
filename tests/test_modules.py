@@ -381,8 +381,11 @@ class PcbTest(unittest.TestCase):
             res = place_module(self.board, self.rec, 100, 80, 30, side=side, project_dir=self.tmp)
             self.assertTrue(res.ok, res.verify)
             self.assertEqual(res.verify["J2"]["worst_mm"], 0.0)
-        self.assertEqual(len(self.board.commits), 2)
+        self.assertEqual(len(self.board.commits), 4)  # colocar y agrupar, en cada cara
         self.assertEqual(len(self.board.groups), 1)  # se reemplaza, no se duplica
+        # El grupo guarda los 6 footprints y el contorno (en KiCad, si se creara en el
+        # mismo paso que el movimiento se quedaría vacío).
+        self.assertEqual(len(self.board.groups[0].items), len(self.rec["plan"]["parts"]) + 9)
         self.assertEqual(len(self.board.shapes), 9)  # 4+4 tramos del contorno y el texto
         self.assertTrue(any(p.suffix == ".wrl" for p in (self.tmp / "kicad-ai" / "3d").iterdir()))
 

@@ -14,6 +14,7 @@ add_library( ai_dock STATIC
     ai_components_page.cpp
     ai_fab_page.cpp
     ai_firmware_page.cpp
+    ai_modules_page.cpp
     ai_engine.cpp
     ai_problem_list.cpp
     ai_canvas_link.cpp

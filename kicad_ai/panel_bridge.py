@@ -21,6 +21,8 @@ Peticiones (entrada):
     {"id": 13, "cmd": "fab", "action": "overview", "board_path": "proyecto.kicad_pcb"}
     {"id": 14, "cmd": "firmware", "action": "overview", "board_path": "proyecto.kicad_pcb",
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew"}
+    {"id": 15, "cmd": "modules", "action": "overview", "board_path": "proyecto.kicad_pcb",
+     "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew", "instance": "..."}
     {"cmd": "quit"}
 
 Respuestas (salida): cada línea lleva el "id" de la petición a la que
@@ -43,6 +45,10 @@ overview, option (key, value), stock (boards), substitutes (part, needed),
 use_substitute (part, candidate), decide (proposal, approve), revert (refs) y
 prepare (boards, kicad_cli). Todo corre en otro hilo; prepare, de uno en uno.
 Nada de esto sube archivos ni hace pedidos.
+"modules" lleva la pestaña Módulos (ver kicad_ai/modules/panel.py) con "action":
+overview (instance) y place (instance, x, y, rotation, side). place mueve las
+piezas del módulo en la PCB abierta por la API de KiCad, en un solo paso de
+deshacer; corre en otro hilo y de una en una.
 
 Las claves de API llegan del panel, que las guarda en el almacén seguro del
 sistema; aquí solo viven en memoria. Nada de lo que imprima el motor se mezcla
@@ -75,6 +81,7 @@ class PanelBridge:
         self._lookups: list[threading.Thread] = []
         self._preparer: threading.Thread | None = None
         self._flasher: threading.Thread | None = None
+        self._placer: threading.Thread | None = None
         self._board_loader = None
 
     # ---- utilidades -------------------------------------------------------
@@ -118,6 +125,8 @@ class PanelBridge:
                 self._fab(rid, request)
             elif cmd == "firmware":
                 self._firmware(rid, request)
+            elif cmd == "modules":
+                self._modules(rid, request)
             elif cmd in ("components", "component", "shares", "share_decide", "share_policy"):
                 self._components(rid, cmd, request)
             elif cmd == "reset":
@@ -346,9 +355,46 @@ class PanelBridge:
             self._lookups.append(thread)
         thread.start()
 
+    def _modules(self, rid, request: dict) -> None:
+        from .modules import panel as mod
+        action = str(request.get("action") or "overview")
+        where = (str(request.get("board_path") or ""), str(request.get("schematic_path") or ""),
+                 str(request.get("editor") or "pcbnew"))
+        instance = str(request.get("instance") or "") or None
+        if action == "place" and self._placer is not None and self._placer.is_alive():
+            raise RuntimeError("Ya estoy colocando un módulo; espera a que termine.")
+
+        def job() -> dict:
+            if action == "overview":
+                out = mod.overview(*where, instance=instance)
+            elif action == "place":
+                if not instance:
+                    raise ValueError("Falta decir qué módulo colocar.")
+                out = mod.place(*where, instance, float(request.get("x", 0)),
+                                float(request.get("y", 0)),
+                                float(request.get("rotation") or 0),
+                                str(request.get("side") or "top"))
+            else:
+                raise ValueError(f"Acción desconocida: {action}")
+            return {"type": "modules", "action": action, **out}
+
+        def run() -> None:
+            try:
+                self._reply(rid, _plain(job()))
+            except Exception as exc:
+                self._reply(rid, {"type": "error", "action": action, "text": _message(exc)})
+
+        thread = threading.Thread(target=run, name=f"kicad-ai-modules-{action}", daemon=True)
+        if action == "place":
+            self._placer = thread
+        else:
+            self._lookups = [t for t in self._lookups if t.is_alive()]
+            self._lookups.append(thread)
+        thread.start()
+
     def wait(self, timeout: float | None = None) -> None:
         for thread in (self._worker, self._checker, self._simulator, self._preparer,
-                       self._flasher, *self._lookups):
+                       self._flasher, self._placer, *self._lookups):
             if thread is not None:
                 thread.join(timeout)
 
