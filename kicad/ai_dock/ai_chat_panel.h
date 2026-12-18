@@ -6,8 +6,9 @@
 
 /**
  * @file ai_chat_panel.h
- * Panel izquierdo «Asistente de diseño»: solo la IA. En esta fase muestra la
- * conversación y la caja de texto; el motor de IA se conecta en la fase 4.
+ * Panel izquierdo «Asistente de diseño»: solo la IA. Habla con el motor de IA
+ * en Python (AI_ENGINE), que usa el proveedor que la persona elija: API de
+ * Anthropic, Claude Code, OpenAI, Gemini, Ollama y los demás del catálogo.
  */
 
 #ifndef AI_CHAT_PANEL_H
@@ -15,6 +16,9 @@
 
 #include "ai_dock_widgets.h"
 
+#include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -31,7 +35,8 @@ struct CHAT_MESSAGE
     {
         USER,
         ASSISTANT,
-        NOTICE ///< aviso del propio panel, no de la IA
+        NOTICE, ///< aviso del propio panel o error, no de la IA
+        TOOL    ///< la IA usa una herramienta (leer la placa, calcular...)
     };
 
     ROLE     role;
@@ -50,7 +55,12 @@ class CHAT_VIEW : public wxScrolledCanvas
 public:
     explicit CHAT_VIEW( wxWindow* aParent );
 
-    void Add( const CHAT_MESSAGE& aMessage );
+    /// Añade un mensaje y devuelve su posición en la conversación.
+    size_t Add( const CHAT_MESSAGE& aMessage );
+
+    /// Añade texto al final de un mensaje (las respuestas llegan a trozos).
+    void AppendText( size_t aIndex, const wxString& aText );
+
     void ClearMessages();
 
     const std::vector<CHAT_MESSAGE>& Messages() const { return m_messages; }
@@ -71,6 +81,8 @@ private:
     void onMouse( wxMouseEvent& aEvent );
 
     void relayout();
+    void scrollToEnd();
+    bool atEnd() const;
     void paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize );
 
     std::vector<CHAT_MESSAGE> m_messages;
@@ -81,28 +93,87 @@ private:
 };
 
 
+class AI_ENGINE;
+
+
+/// Un proveedor del catálogo del motor (providers/catalog.json).
+struct PROVIDER_INFO
+{
+    std::string id;
+    wxString    name;
+    std::string auth;          ///< "api_key", "none", "console_login_or_api_key"...
+    std::string status;        ///< "planned" si aún no está disponible
+    std::string defaultModel;
+    std::string kind;          ///< "anthropic", "openai_compat", "claude_code_cli"...
+    bool        hasEnvKey = false;
+
+    bool NeedsKey() const { return auth == "api_key"; }
+    bool AcceptsKey() const { return auth == "api_key" || auth == "console_login_or_api_key"; }
+
+    /// Proveedores con lista de modelos: sin modelo por defecto hay que elegir uno.
+    bool ChoosesModel() const { return kind == "openai_compat" || kind == "anthropic"; }
+};
+
+
 class AI_CHAT_PANEL : public wxPanel
 {
 public:
     explicit AI_CHAT_PANEL( wxWindow* aParent );
+    ~AI_CHAT_PANEL() override;
 
     CHAT_VIEW* GetChatView() const { return m_view; }
 
     /// Envía el texto de la caja (lo mismo que pulsar Intro o el botón).
     void Send();
 
-    /// Aviso que sale mientras el motor de IA no está conectado.
-    static wxString EngineNotConnectedNotice();
+    /// Nombre corto del proveedor y el modelo para el botón de la cabecera.
+    static wxString ChipLabel( const wxString& aProviderName, const wxString& aModel );
 
 private:
     void onNewChat( wxCommandEvent& aEvent );
     void onModelMenu( wxCommandEvent& aEvent );
     void onKeyDown( wxKeyEvent& aEvent );
 
+    /// Pide al motor el catálogo (una vez) y luego llama a aThen, o a aFailed
+    /// si el motor no responde (el aviso ya queda en la conversación).
+    void withProviders( std::function<void()> aThen, std::function<void()> aFailed = nullptr );
+
+    /// Configura el motor con el proveedor y el modelo. Llama a aThen si salió
+    /// bien y a aFailed si falló o la persona no dio la clave.
+    void configure( const std::string& aProvider, const std::string& aModel,
+                    std::function<void()> aThen, std::function<void()> aFailed = nullptr );
+
+    void chooseProvider( const PROVIDER_INFO& aProvider );
+    void chooseModel();
+    void pickModel( const PROVIDER_INFO& aProvider, std::function<void()> aThen );
+    bool ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey );
+    void forgetKey();
+    void sendToEngine( const wxString& aText );
+    void setBusy( bool aBusy );
+    void updateChip();
+
+    const PROVIDER_INFO* findProvider( const std::string& aId ) const;
+    wxString             loadKey( const std::string& aProvider ) const;
+    void                 storeKey( const std::string& aProvider, const wxString& aKey );
+    void                 loadSettings();
+    void                 saveSettings() const;
+
     CHAT_VIEW*   m_view;
     TEXT_BOX*    m_input;
     FLAT_BUTTON* m_send;
-    FLAT_BUTTON* m_model;
+    FLAT_BUTTON* m_modelButton;
+
+    std::unique_ptr<AI_ENGINE> m_engine;
+    std::vector<PROVIDER_INFO> m_providers;
+    std::string                m_provider;      ///< elegido por la persona
+    std::string                m_model;
+    bool                       m_configured = false; ///< el motor ya tiene ese proveedor
+    bool                       m_busy = false;
+    size_t                     m_answer = 0;    ///< mensaje que recibe el texto en curso
+    bool                       m_hasAnswer = false;
+
+    /// Claves que no se pudieron guardar en el almacén del sistema: solo en memoria.
+    std::map<std::string, wxString> m_sessionKeys;
 };
 
 } // namespace AI_DOCK

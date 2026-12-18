@@ -79,8 +79,8 @@ abajo: osciloscopio, analizador lógico, multímetro y frecuencia.
 
 | Fase | Contenido |
 |---|---|
-| 3 (este cambio) | Compilación de KiCad AI, los dos paneles, el tema, Ver > Paneles, el diseño guardado |
-| 4 | El chat conectado al motor de IA |
+| 3 | Compilación de KiCad AI, los dos paneles, el tema, Ver > Paneles, el diseño guardado |
+| 4 (listo) | El chat conectado al motor de IA y a los proveedores |
 | 5 | El simulador en el panel de abajo, con sondas sobre el lienzo |
 | 6 | Copiloto: zonas y marcas por color, lista de problemas, búsqueda de piezas |
 
@@ -97,3 +97,14 @@ que el osciloscopio no quede aplastado.
 ![Editor de esquemas de KiCad AI](img/captura-fase3-editor-esquemas.png)
 
 ![Ver > Paneles con las casillas de KiCad AI](img/captura-fase3-menu-paneles.png)
+
+## Así se ve la fase 4: el chat conectado
+
+El botón de arriba del asistente elige el proveedor y, si no trae uno por
+defecto, muestra los modelos que ofrece. En la captura, un servidor local con
+la misma API que Ollama hace de proveedor de prueba: la IA pidió el resumen de
+la placa, el motor lo leyó de KiCad por su API y la respuesta llegó al chat.
+
+![Lista de modelos del proveedor](img/captura-fase4-modelos.png)
+
+![El chat leyendo la placa abierta](img/captura-fase4-chat-placa.png)

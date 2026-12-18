@@ -474,6 +474,136 @@ inline int CountItemsToHide( int aAvailable, int aRequired, const std::vector<in
     return hide;
 }
 
+/**
+ * Junta en líneas completas lo que llega del motor de IA por la tubería, que
+ * puede cortar una línea en cualquier punto (incluso en medio de una letra
+ * UTF-8). Devuelve solo las líneas terminadas en «\n», sin el «\r» final.
+ * Una línea más larga que el límite se descarta entera, para que un motor
+ * roto no llene la memoria.
+ */
+class LINE_BUFFER
+{
+public:
+    explicit LINE_BUFFER( size_t aMaxLine = 8 * 1024 * 1024 ) : m_maxLine( aMaxLine ) {}
+
+    std::vector<std::string> Feed( const std::string& aChunk )
+    {
+        std::vector<std::string> lines;
+
+        for( char c : aChunk )
+        {
+            if( c == '\n' )
+            {
+                if( !m_dropping )
+                {
+                    if( !m_pending.empty() && m_pending.back() == '\r' )
+                        m_pending.pop_back();
+
+                    lines.push_back( std::move( m_pending ) );
+                }
+
+                m_pending.clear();
+                m_dropping = false;
+                continue;
+            }
+
+            if( m_dropping )
+                continue;
+
+            if( m_pending.size() >= m_maxLine )
+            {
+                m_pending.clear();
+                m_dropping = true;
+                ++m_dropped;
+                continue;
+            }
+
+            m_pending.push_back( c );
+        }
+
+        return lines;
+    }
+
+    /// Lo que queda sin terminar (por ejemplo, al cerrarse el motor).
+    const std::string& Pending() const { return m_pending; }
+
+    /// Cuántas líneas se descartaron por largas.
+    int Dropped() const { return m_dropped; }
+
+    void Clear()
+    {
+        m_pending.clear();
+        m_dropping = false;
+    }
+
+private:
+    size_t      m_maxLine;
+    std::string m_pending;
+    bool        m_dropping = false;
+    int         m_dropped = 0;
+};
+
+
+/**
+ * Ajustes sencillos del asistente en un archivo de texto «clave=valor», por
+ * ejemplo «proveedor=openai» y «modelo=gpt-5». Las claves no llevan «=» ni
+ * saltos de línea; los valores no llevan saltos de línea. Las claves de API
+ * nunca van aquí: se guardan en el almacén seguro del sistema.
+ */
+using KEY_VALUES = std::map<std::string, std::string>;
+
+
+inline KEY_VALUES ParseKeyValues( const std::string& aText )
+{
+    KEY_VALUES values;
+    size_t     pos = 0;
+
+    while( pos < aText.size() )
+    {
+        size_t      end = aText.find( '\n', pos );
+        std::string line = aText.substr( pos, end == std::string::npos ? std::string::npos
+                                                                       : end - pos );
+        pos = end == std::string::npos ? aText.size() : end + 1;
+
+        if( !line.empty() && line.back() == '\r' )
+            line.pop_back();
+
+        if( line.empty() || line[0] == '#' )
+            continue;
+
+        size_t eq = line.find( '=' );
+
+        if( eq == std::string::npos || eq == 0 )
+            continue;
+
+        values[line.substr( 0, eq )] = line.substr( eq + 1 );
+    }
+
+    return values;
+}
+
+
+inline std::string SerializeKeyValues( const KEY_VALUES& aValues, const std::string& aComment )
+{
+    std::string out;
+
+    if( !aComment.empty() )
+        out += "# " + aComment + "\n";
+
+    for( const auto& [key, value] : aValues )
+    {
+        if( key.empty() || key[0] == '#' || key.find_first_of( "=\n\r" ) != std::string::npos
+            || value.find_first_of( "\n\r" ) != std::string::npos )
+        {
+            continue;
+        }
+
+        out += key + "=" + value + "\n";
+    }
+
+    return out;
+}
+
 } // namespace AI_DOCK
 
 #endif // AI_DOCK_LOGIC_H

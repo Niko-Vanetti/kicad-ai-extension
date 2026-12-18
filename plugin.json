@@ -11,7 +11,7 @@
       "identifier": "open-chat",
       "name": "Abrir chat de IA",
       "description": "Abre la ventana del chat de diseño con IA",
-      "show-button": true,
+      "show-button": false,
       "scopes": [
         "pcb"
       ],

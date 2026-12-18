@@ -233,6 +233,52 @@ static void TestItemsToHide()
 }
 
 
+static void TestLineBuffer()
+{
+    LINE_BUFFER buf;
+
+    // Una línea cortada en tres trozos, con \r de Windows.
+    CHECK( buf.Feed( "{\"id\":1," ).empty() );
+    CHECK( buf.Feed( "\"type\":\"te" ).empty() );
+    std::vector<std::string> lines = buf.Feed( "xt\"}\r\n{\"id\":2}\n{\"id\"" );
+    CHECK( lines.size() == 2 );
+    CHECK( lines[0] == "{\"id\":1,\"type\":\"text\"}" );
+    CHECK( lines[1] == "{\"id\":2}" );
+    CHECK( buf.Pending() == "{\"id\"" );
+
+    // Una letra UTF-8 partida entre dos trozos se junta intacta.
+    std::string n = "ñ";
+    CHECK( buf.Feed( ":3,\"t\":\"" + n.substr( 0, 1 ) ).empty() );
+    lines = buf.Feed( n.substr( 1 ) + "\"}\n" );
+    CHECK( lines.size() == 1 && lines[0] == "{\"id\":3,\"t\":\"ñ\"}" );
+
+    // Líneas vacías se entregan (el motor las ignora); una línea demasiado larga
+    // se descarta entera y la siguiente llega bien.
+    LINE_BUFFER small( 8 );
+    lines = small.Feed( "\n0123456789abc\nok\n" );
+    CHECK( lines.size() == 2 );
+    CHECK( lines[0].empty() );
+    CHECK( lines[1] == "ok" );
+    CHECK( small.Dropped() == 1 );
+}
+
+
+static void TestKeyValues()
+{
+    KEY_VALUES kv = ParseKeyValues( "# comentario\r\nproveedor=openai\r\nmodelo=gpt=5\n\n=nada\nsin_igual\nvacío=\n" );
+    CHECK( kv.size() == 3 );
+    CHECK( kv["proveedor"] == "openai" );
+    CHECK( kv["modelo"] == "gpt=5" );   // el valor puede llevar '='
+    CHECK( kv.count( "vacío" ) && kv["vacío"].empty() );
+
+    KEY_VALUES out = { { "proveedor", "ollama" }, { "mal\nclave", "x" }, { "nota", "dos\nlíneas" },
+                       { "modelo", "llama3.2" } };
+    std::string text = SerializeKeyValues( out, "Asistente de KiCad AI" );
+    CHECK( text == "# Asistente de KiCad AI\nmodelo=llama3.2\nproveedor=ollama\n" );
+    CHECK( ParseKeyValues( text ).size() == 2 );
+}
+
+
 int main()
 {
     TestContrast();
@@ -245,6 +291,8 @@ int main()
     TestIssueColours();
     TestPaneState();
     TestItemsToHide();
+    TestLineBuffer();
+    TestKeyValues();
 
     if( g_failures )
     {

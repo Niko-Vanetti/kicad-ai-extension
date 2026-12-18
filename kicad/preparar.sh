@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Prepara el código de KiCad AI: descarga KiCad en la etiqueta de BASE_TAG,
-# copia los paneles (ai_dock) y aplica los parches de kicad/patches.
+# copia los paneles (ai_dock) con el motor de IA y aplica los parches de
+# kicad/patches.
 #
 # Uso: kicad/preparar.sh [carpeta_destino] [etiqueta]
 #   carpeta_destino  por defecto: build/kicad-src
@@ -26,6 +27,15 @@ fi
 
 rm -rf "$DESTINO/ai_dock"
 cp -R "$AQUI/ai_dock" "$DESTINO/ai_dock"
+
+# El motor de IA en Python va dentro de ai_dock/motor (ver motor.txt).
+rm -rf "$DESTINO/ai_dock/motor"
+mkdir -p "$DESTINO/ai_dock/motor"
+grep -v '^#' "$AQUI/motor.txt" | while read -r parte; do
+    [ -n "$parte" ] || continue
+    cp -R "$AQUI/../$parte" "$DESTINO/ai_dock/motor/"
+done
+find "$DESTINO/ai_dock/motor" -name __pycache__ -type d -prune -exec rm -rf {} +
 
 for parche in "$AQUI"/patches/*.patch; do
     echo "Aplicando $(basename "$parche")"

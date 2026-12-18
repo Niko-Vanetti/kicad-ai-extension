@@ -1,0 +1,143 @@
+"""Pruebas del puente entre el panel nativo de KiCad AI y el motor."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from kicad_ai.panel_bridge import PanelBridge, serve  # noqa: E402
+from providers import ProviderError  # noqa: E402
+
+
+class FakeController:
+    def __init__(self, events=None, fail=None):
+        self.provider_id = None
+        self.configured = None
+        self.events = events or [{"type": "text", "text": "Hola"}, {"type": "done"}]
+        self.fail = fail
+        self.resets = 0
+
+    def configure(self, provider, model=None, api_key=None):
+        if provider == "nadie":
+            raise ProviderError("Proveedor desconocido: nadie")
+        self.provider_id = provider
+        self.configured = (provider, model, api_key)
+
+    def send(self, text):
+        if self.fail:
+            raise self.fail
+        for event in self.events:
+            yield event
+
+    def reset(self):
+        self.resets += 1
+
+
+def run(requests, controller=None):
+    out = io.StringIO()
+    holder = {}
+
+    def factory(write):
+        bridge = PanelBridge(write, controller=controller or FakeController(),
+                             kicad_status=lambda: {"connected": False, "detail": "sin KiCad"})
+        holder["bridge"] = bridge
+        return bridge
+
+    class Lines:
+        """Espera a que termine cada envío antes de leer la siguiente línea,
+        para que el orden de la salida sea fijo en la prueba."""
+
+        def __iter__(self):
+            for request in requests:
+                if "bridge" in holder:
+                    holder["bridge"].wait(5)
+                yield request if isinstance(request, str) else json.dumps(request)
+            if "bridge" in holder:
+                holder["bridge"].wait(5)
+
+    serve(Lines(), out, bridge_factory=factory)
+    return [json.loads(line) for line in out.getvalue().splitlines()]
+
+
+class PanelBridgeTests(unittest.TestCase):
+    def test_hello_lists_the_providers_and_kicad_state(self):
+        [hello] = run([{"id": 1, "cmd": "hello"}])
+        self.assertEqual(hello["id"], 1)
+        self.assertEqual(hello["type"], "hello")
+        self.assertEqual(hello["protocol"], 1)
+        ids = [p["id"] for p in hello["providers"]]
+        self.assertIn("anthropic", ids)
+        self.assertIn("ollama", ids)
+        self.assertFalse(hello["kicad"]["connected"])
+
+    def test_configure_then_send_streams_and_ends_with_done(self):
+        controller = FakeController(events=[
+            {"type": "text", "text": "Re"}, {"type": "tool_call", "name": "kicad_board_summary",
+                                             "input": {}},
+            {"type": "tool_result", "name": "kicad_board_summary", "ok": True},
+            {"type": "text", "text": "visado"}, {"type": "done"}])
+        events = run([{"id": 1, "cmd": "configure", "provider": "openai", "model": "gpt",
+                       "api_key": "k"},
+                      {"id": 2, "cmd": "send", "text": "  Revisa la placa  "}], controller)
+        self.assertEqual(events[0], {"id": 1, "type": "configured", "provider": "openai",
+                                     "model": "gpt"})
+        self.assertEqual(controller.configured, ("openai", "gpt", "k"))
+        sent = [e for e in events if e["id"] == 2]
+        self.assertEqual([e["type"] for e in sent],
+                         ["text", "tool_call", "tool_result", "text", "done"])
+        self.assertEqual(sum(1 for e in sent if e["type"] == "done"), 1)
+
+    def test_provider_errors_reach_the_panel(self):
+        events = run([{"id": 7, "cmd": "configure", "provider": "nadie"}])
+        self.assertEqual(events, [{"id": 7, "type": "error",
+                                   "text": "Proveedor desconocido: nadie"}])
+
+    def test_a_failing_send_still_ends_with_done(self):
+        controller = FakeController(fail=ProviderError("Elige un proveedor de IA antes de escribir."))
+        events = run([{"id": 3, "cmd": "send", "text": "hola"}], controller)
+        self.assertEqual([e["type"] for e in events], ["error", "done"])
+        self.assertIn("Elige un proveedor", events[0]["text"])
+
+    def test_empty_message_and_bad_json_are_reported(self):
+        events = run(["{no es json", {"id": 4, "cmd": "send", "text": "   "},
+                      {"id": 5, "cmd": "volar"}])
+        self.assertEqual(events[0]["id"], None)
+        self.assertIn("no válida", events[0]["text"])
+        self.assertEqual(events[1], {"id": 4, "type": "error", "text": "Mensaje vacío"})
+        self.assertEqual(events[2]["text"], "Orden desconocida: volar")
+
+    def test_reset_and_quit(self):
+        controller = FakeController()
+        events = run([{"id": 1, "cmd": "reset"}, {"cmd": "quit"}, {"id": 2, "cmd": "reset"}],
+                     controller)
+        self.assertEqual(events, [{"id": 1, "type": "ok"}])
+        self.assertEqual(controller.resets, 1)
+
+    def test_the_real_process_speaks_one_json_object_per_line(self):
+        """Arranca el módulo como lo hace KiCad AI y comprueba que nada más que
+        JSON sale por la salida estándar."""
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        env.pop("KICAD_API_SOCKET", None)
+        proc = subprocess.run(
+            [sys.executable, "-m", "kicad_ai.panel_bridge"],
+            input='{"id": 1, "cmd": "hello"}\n{"id": 2, "cmd": "send", "text": "¿Qué tal?"}\n'
+                  '{"cmd": "quit"}\n',
+            capture_output=True, text=True, encoding="utf-8", cwd=ROOT, env=env, timeout=60)
+        lines = [json.loads(line) for line in proc.stdout.splitlines()]
+        self.assertEqual(lines[0]["type"], "hello")
+        self.assertIn("servidor de API", lines[0]["kicad"]["detail"])
+        second = [e for e in lines if e["id"] == 2]
+        # Sin proveedor elegido, el motor lo dice y cierra la respuesta.
+        self.assertEqual(second[0]["type"], "error")
+
+
+if __name__ == "__main__":
+    unittest.main()

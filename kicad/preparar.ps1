@@ -1,5 +1,6 @@
 # Prepara el código de KiCad AI en Windows: descarga KiCad en la etiqueta de
-# BASE_TAG, copia los paneles (ai_dock) y aplica los parches de kicad/patches.
+# BASE_TAG, copia los paneles (ai_dock) con el motor de IA y aplica los
+# parches de kicad/patches.
 #
 # Uso: kicad\preparar.ps1 [-Destino build\kicad-src] [-Etiqueta 10.0.9]
 #
@@ -30,6 +31,15 @@ if (Test-Path (Join-Path $Destino ".git")) {
 $panelesDestino = Join-Path $Destino "ai_dock"
 if (Test-Path $panelesDestino) { Remove-Item -Recurse -Force $panelesDestino }
 Copy-Item -Recurse (Join-Path $PSScriptRoot "ai_dock") $panelesDestino
+
+# El motor de IA en Python va dentro de ai_dock/motor (ver motor.txt).
+$motorDestino = Join-Path $panelesDestino "motor"
+if (Test-Path $motorDestino) { Remove-Item -Recurse -Force $motorDestino }
+New-Item -ItemType Directory -Force $motorDestino | Out-Null
+Get-Content (Join-Path $PSScriptRoot "motor.txt") | Where-Object { $_ -and -not $_.StartsWith("#") } | ForEach-Object {
+    Copy-Item -Recurse (Join-Path $PSScriptRoot "..\$_") $motorDestino
+}
+Get-ChildItem -Path $motorDestino -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 
 Get-ChildItem (Join-Path $PSScriptRoot "patches\*.patch") | Sort-Object Name | ForEach-Object {
     Write-Host "Aplicando $($_.Name)"

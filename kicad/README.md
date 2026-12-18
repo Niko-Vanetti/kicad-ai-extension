@@ -14,6 +14,28 @@ HTML ni ventanas aparte; los paneles se acoplan como el de Propiedades.
 
 El aspecto final está en `docs/DISENO_INTERFAZ.md`.
 
+## Cómo habla el asistente con la IA
+
+El panel en C++ solo dibuja. Quien habla con la IA es el motor en Python de
+este repositorio, el mismo que usa el resto de la extensión:
+
+1. KiCad AI instala el motor como plugin de la API de KiCad
+   (`org.niko.kicad-ai`, carpeta `plugins` de KiCad). La lista de lo que se
+   copia está en `motor.txt`.
+2. Con el servidor de API encendido (Preferencias > Plugins > Habilitar
+   servidor de API), KiCad crea solo su entorno de Python e instala
+   `requirements.txt`. El panel usa ese Python; si aún no existe, usa el
+   intérprete configurado en KiCad o el del sistema.
+3. El panel arranca `python -m kicad_ai.panel_bridge` y le habla con una línea
+   JSON por mensaje (`hello`, `configure`, `models`, `send`, `reset`, `quit`).
+   Las respuestas llegan por partes: texto, herramienta usada, avisos y `done`.
+4. Las claves de API se guardan en el almacén seguro del sistema (llavero de
+   Windows, Llavero de macOS, Secret Service en Linux). El proveedor y el
+   modelo elegidos se guardan en `kicad_ai_asistente.txt`, sin claves.
+
+Para probar el motor sin reinstalar KiCad AI, apunta `KICAD_AI_MOTOR` a la
+raíz de este repositorio.
+
 ## Qué hay aquí
 
 | Ruta | Qué es |
@@ -24,7 +46,6 @@ El aspecto final está en `docs/DISENO_INTERFAZ.md`.
 | `preparar.sh` / `preparar.ps1` | Descargan KiCad en `BASE_TAG`, copian `ai_dock` y aplican los parches. |
 | `dependencias-ubuntu.txt` | Paquetes para compilar en Ubuntu 24.04. |
 | `prueba_humo.sh` | Abre los dos editores en una pantalla virtual y saca capturas. |
-| `ai_dock/vista_previa/` | Ventana de prueba con los paneles, sin compilar KiCad (solo hace falta wxWidgets). |
 
 ## Compilar en Linux
 
