@@ -7,6 +7,9 @@ posterior**. Cada paso dice qué probar, cómo, qué debe pasar y de qué PR vie
 Marca cada casilla al terminarla. Si algo falla, anota debajo del paso qué
 salió (mensaje, captura o archivo) para arreglarlo.
 
+Lo que quedó pendiente al pausar el trabajo el 18 de diciembre está en
+[PENDIENTE.md](PENDIENTE.md).
+
 Estado de main al escribir esta lista: PRs #2 a #8 fusionados, 142 pruebas
 automáticas pasan. El PR #1 (firmware) entra después; su sección queda marcada.
 
