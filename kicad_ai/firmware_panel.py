@@ -27,7 +27,8 @@ from firmware.pcb import is_pcb_text
 from firmware.pin_bridge import PinTrace
 from firmware.targets import all_targets, get_target
 from firmware.toolchain import ToolStatus, detect_tools, install_plan
-from firmware.upload import Board, check_upload, classify, find_mcus, target_from_part
+from firmware.upload import (PATH_NAMES, Board, check_upload, classify, find_mcus,
+                             target_from_part)
 
 LEVELS = [("auto", "Automático"), ("qemu_gpio", "QEMU con pines"),
           ("qemu", "QEMU de Espressif"), ("host", "Simulador propio")]
@@ -249,6 +250,8 @@ def overview(board_path: str = "", schematic_path: str = "", editor: str = "pcbn
     try:
         report = check_upload(text, target.id, mcu["ref"])
         out["upload"] = {**report.to_dict(), "summary": report.summary()}
+        for path in out["upload"]["paths"]:
+            path["name"] = PATH_NAMES.get(path["path"], path["path"])
     except (KeyError, ValueError) as exc:
         out["upload_error"] = str(exc)
     if out["folder"]["kind"]:
