@@ -1,0 +1,150 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 420f18bc..119272b7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1231,6 +1231,7 @@ add_subdirectory( thirdparty )
+ add_subdirectory( libs )
+ add_subdirectory( scripting )
+ add_subdirectory( common )
++add_subdirectory( ai_dock )            # KiCad AI: paneles de IA
+ add_subdirectory( 3d-viewer )
+ add_subdirectory( eeschema )
+ add_subdirectory( gerbview )
+diff --git a/eeschema/CMakeLists.txt b/eeschema/CMakeLists.txt
+index aca6f794..8f150d8c 100644
+--- a/eeschema/CMakeLists.txt
++++ b/eeschema/CMakeLists.txt
+@@ -624,6 +624,7 @@ target_include_directories( eeschema_kiface_objects
+ target_link_libraries( eeschema_kiface_objects
+     PUBLIC
+         common
++        ai_dock     # KiCad AI
+         pads_common
+         pcm )
+ 
+diff --git a/eeschema/menubar.cpp b/eeschema/menubar.cpp
+index a6f206e9..140ec414 100644
+--- a/eeschema/menubar.cpp
++++ b/eeschema/menubar.cpp
+@@ -38,6 +38,7 @@
+ #include <widgets/wx_menubar.h>
+ #include <widgets/panel_remote_symbol.h>
+ #include <advanced_config.h>
++#include <ai_dock.h>                // KiCad AI
+ 
+ 
+ void SCH_EDIT_FRAME::doReCreateMenuBar()
+@@ -176,6 +177,7 @@ void SCH_EDIT_FRAME::doReCreateMenuBar()
+     // Show / Hide Panels submenu
+     ACTION_MENU* showHidePanels = new ACTION_MENU( false, selTool );
+     showHidePanels->SetTitle( _( "Panels" ) );
++    AI_DOCK::AddPanelsToMenu( showHidePanels );                 // KiCad AI
+ 
+     showHidePanels->Add( ACTIONS::showProperties,    ACTION_MENU::CHECK );
+     showHidePanels->Add( ACTIONS::showSearch,        ACTION_MENU::CHECK );
+diff --git a/eeschema/sch_edit_frame.cpp b/eeschema/sch_edit_frame.cpp
+index 16387181..88f7f71b 100644
+--- a/eeschema/sch_edit_frame.cpp
++++ b/eeschema/sch_edit_frame.cpp
+@@ -131,6 +131,7 @@
+ #endif
+ 
+ #include <dialog_change_symbols.h>
++#include <ai_dock.h>                // KiCad AI
+ 
+ 
+ #define DIFF_SYMBOLS_DIALOG_NAME wxT( "DiffSymbolsDialog" )
+@@ -300,6 +301,8 @@ SCH_EDIT_FRAME::SCH_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+                       .DestroyOnClose( false )
+                       .Show( m_show_search ) );
+ 
++    AI_DOCK::Install( this, m_auimgr, wxS( "eeschema" ) );       // KiCad AI
++
+     RestoreAuiLayout();
+     FinishAUIInitialization();
+ 
+@@ -321,6 +324,7 @@ SCH_EDIT_FRAME::SCH_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+         remoteSymbolPane.Show( aui_cfg.remote_symbol_show );
+ 
+     updateSelectionFilterVisbility();
++    AI_DOCK::AfterLayoutRestore( this, m_auimgr );              // KiCad AI
+ 
+     // The selection filter doesn't need to grow in the vertical direction when docked
+     selectionFilterPane.dock_proportion = 0;
+@@ -709,6 +713,7 @@ void SCH_EDIT_FRAME::setupTools()
+     m_toolManager->RegisterTool( new SCH_NAVIGATE_TOOL );
+     m_toolManager->RegisterTool( new PROPERTIES_TOOL );
+     m_toolManager->RegisterTool( new EMBED_TOOL );
++    AI_DOCK::RegisterTools( m_toolManager );                    // KiCad AI
+     m_toolManager->InitTools();
+ 
+     // Run the selection tool, it is supposed to be always active
+diff --git a/pcbnew/CMakeLists.txt b/pcbnew/CMakeLists.txt
+index 02cd40bb..4df7982c 100644
+--- a/pcbnew/CMakeLists.txt
++++ b/pcbnew/CMakeLists.txt
+@@ -843,6 +843,7 @@ make_lexer(
+ target_link_libraries( pcbnew_kiface_objects
+     PRIVATE
+         common
++        ai_dock     # KiCad AI
+         core
+         nlohmann_json
+         rectpack2d
+diff --git a/pcbnew/menubar_pcb_editor.cpp b/pcbnew/menubar_pcb_editor.cpp
+index 3efc3c0b..1d3dc044 100644
+--- a/pcbnew/menubar_pcb_editor.cpp
++++ b/pcbnew/menubar_pcb_editor.cpp
+@@ -37,6 +37,7 @@
+ #include <tools/pcb_actions.h>
+ #include <tools/pcb_selection_tool.h>
+ #include <widgets/wx_menubar.h>
++#include <ai_dock.h>                // KiCad AI
+ 
+ 
+ void PCB_EDIT_FRAME::doReCreateMenuBar()
+@@ -216,6 +217,7 @@ void PCB_EDIT_FRAME::doReCreateMenuBar()
+ 
+     ACTION_MENU* showHidePanels = new ACTION_MENU( false, selTool );
+     showHidePanels->SetTitle( _( "Panels" ) );
++    AI_DOCK::AddPanelsToMenu( showHidePanels );                 // KiCad AI
+     showHidePanels->Add( ACTIONS::showProperties,                 ACTION_MENU::CHECK );
+     showHidePanels->Add( PCB_ACTIONS::showSearch,                 ACTION_MENU::CHECK );
+     showHidePanels->Add( PCB_ACTIONS::showLayersManager,          ACTION_MENU::CHECK );
+diff --git a/pcbnew/pcb_edit_frame.cpp b/pcbnew/pcb_edit_frame.cpp
+index 5db881c3..8303fbc6 100644
+--- a/pcbnew/pcb_edit_frame.cpp
++++ b/pcbnew/pcb_edit_frame.cpp
+@@ -153,6 +153,7 @@
+ #include <richio.h>
+ 
+ #include "../scripting/python_scripting.h"
++#include <ai_dock.h>                // KiCad AI
+ 
+ using namespace std::placeholders;
+ 
+@@ -411,6 +412,8 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+                       .DestroyOnClose( false )
+                       .CloseButton( true ) );
+ 
++    AI_DOCK::Install( this, m_auimgr, wxS( "pcbnew" ) );         // KiCad AI
++
+     RestoreAuiLayout();
+ 
+     m_auimgr.GetPane( "LayersManager" ).Show( m_ShowLayerManagerTools );
+@@ -427,6 +430,7 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+ 
+     // wx 3.3.3 turns a -1 min height into 1, and a legacy perspective restores one
+     selectionFilterPane.min_size.y = m_selectionFilterPanel->GetBestSize().y;
++    AI_DOCK::AfterLayoutRestore( this, m_auimgr );              // KiCad AI
+     FinishAUIInitialization();
+ 
+     // FinishAUIInitialization only hides the primary "InfoBar" pane; the
+@@ -980,6 +984,7 @@ void PCB_EDIT_FRAME::setupTools()
+     m_toolManager->RegisterTool( new MULTICHANNEL_TOOL );
+     m_toolManager->RegisterTool( new EMBED_TOOL );
+     m_toolManager->RegisterTool( new DRC_RULE_EDITOR_TOOL );
++    AI_DOCK::RegisterTools( m_toolManager );                    // KiCad AI
+     m_toolManager->InitTools();
+ 
+     for( TOOL_BASE* tool : m_toolManager->Tools() )

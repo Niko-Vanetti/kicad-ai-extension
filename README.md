@@ -5,6 +5,16 @@ datasheets, hace los cálculos y, en las próximas fases, dibuja el esquemático
 la PCB y simula. El plan completo está en el Doc
 "Extensión de KiCad con IA: plan de arquitectura".
 
+## KiCad AI: la interfaz nueva
+
+La interfaz se está rehaciendo dentro de KiCad, en C++: KiCad AI es el KiCad
+estable de siempre, compilado desde su etiqueta, con el asistente a la izquierda
+y las herramientas (simulación, componentes, fabricación, firmware y módulos)
+abajo, como paneles nativos junto a Propiedades. El diseño aprobado está en
+[docs/DISENO_INTERFAZ.md](docs/DISENO_INTERFAZ.md) y cómo compilarlo en
+[kicad/README.md](kicad/README.md). El motor en Python de esta carpeta se queda
+y es lo que los paneles conectarán en las fases siguientes.
+
 ## Estado
 
 Esta es la base (fase 1 del plan):
@@ -193,6 +203,7 @@ docs/              diseño, licencias y pasos para publicar
 ui/fab.html        ventana de fabricación (BOM, stock, sustitutos)
 kicad_ai/fab/      reglas de fábrica, BOM/CPL, stock, sustitutos, gerbers
 tests/             pruebas sin red ni KiCad
+kicad/             KiCad AI: paneles nativos en C++ y parches sobre KiCad estable
 ```
 
 `providers/` no importa nada de KiCad, así que se puede copiar dentro de
@@ -253,6 +264,12 @@ sin KiCad: `python main.py --demo-copiloto`.
 con el parche): compila el control web para ESP32 y ESP32-C3, entra por WPA2,
 pulsa los botones por HTTP y revisa el GPIO. Corre con
 `KICAD_AI_REAL_TESTS=1`.
+
+La lógica de los paneles de KiCad AI tiene sus propias pruebas en C++:
+
+```
+c++ -std=c++20 -I kicad/ai_dock kicad/ai_dock/tests/test_ai_dock_logic.cpp -o /tmp/t && /tmp/t
+```
 
 Lo que falta comprobar con KiCad 10 abierto está, paso a paso, en
 [docs/VALIDAR_EN_KICAD.md](docs/VALIDAR_EN_KICAD.md).

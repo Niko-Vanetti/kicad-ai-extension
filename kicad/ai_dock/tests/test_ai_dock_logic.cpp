@@ -1,0 +1,257 @@
+/*
+ * KiCad AI - pruebas de la lógica pura de los paneles.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Se compila sola, sin KiCad ni wxWidgets:
+ *   c++ -std=c++20 -I.. test_ai_dock_logic.cpp -o test_ai_dock_logic
+ */
+
+// windows.h define macros con nombres comunes (RGB, ERROR, min, max...). Aquí
+// se imitan para que un nombre que choque con ellos falle también en Linux.
+#define RGB( r, g, b ) 0
+#define ERROR 0
+#define TRANSPARENT 1
+#define OPAQUE 2
+#define DELETE 0x10000
+#define IN
+#define OUT
+#define NEAR
+#define FAR
+
+#include "ai_dock_logic.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+using namespace AI_DOCK;
+
+static int g_failures = 0;
+static int g_checks = 0;
+
+#define CHECK( cond )                                                                    \
+    do                                                                                   \
+    {                                                                                    \
+        ++g_checks;                                                                      \
+        if( !( cond ) )                                                                  \
+        {                                                                                \
+            ++g_failures;                                                                \
+            std::fprintf( stderr, "FALLO %s:%d: %s\n", __FILE__, __LINE__, #cond );      \
+        }                                                                                \
+    } while( 0 )
+
+
+// Cada carácter mide 10 px (los de varios bytes UTF-8 cuentan como uno).
+static int Measure( const std::string& aText )
+{
+    int chars = 0;
+
+    for( unsigned char c : aText )
+    {
+        if( ( c & 0xC0 ) != 0x80 )
+            ++chars;
+    }
+
+    return chars * 10;
+}
+
+
+static void TestContrast()
+{
+    CHECK( std::abs( ContrastRatio( Hex( 0x000000 ), Hex( 0xFFFFFF ) ) - 21.0 ) < 0.01 );
+    CHECK( std::abs( ContrastRatio( Hex( 0x777777 ), Hex( 0x777777 ) ) - 1.0 ) < 0.001 );
+    CHECK( IsDark( Hex( 0x1E1E1E ) ) );
+    CHECK( !IsDark( Hex( 0xF0F0F0 ) ) );
+}
+
+
+// Los fondos con los que se ve KiCad: el oscuro de Windows 11, el de las notas
+// de Niko, el de GTK Adwaita oscuro y varios claros.
+static void TestPaletteReadable()
+{
+    const uint32_t backgrounds[] = { 0x1E1E1E, 0x252526, 0x202020, 0x2B2B2B, 0x303030,
+                                     0x353535, 0xF0F0F0, 0xFAFAFA, 0xFFFFFF, 0xE9E9E9 };
+
+    for( uint32_t hex : backgrounds )
+    {
+        PALETTE p = MakePalette( Hex( hex ) );
+
+        CHECK( p.bg0 == Hex( hex ) );
+        CHECK( p.dark == IsDark( Hex( hex ) ) );
+
+        // Texto principal: AAA (7:1) sobre todos los fondos del panel.
+        CHECK( ContrastRatio( p.text, p.bg0 ) >= 7.0 );
+        CHECK( ContrastRatio( p.text, p.bg2 ) >= 7.0 );
+        CHECK( ContrastRatio( p.text, p.bg3 ) >= 7.0 );
+
+        // Texto secundario y de ayuda: AA (4.5:1).
+        CHECK( ContrastRatio( p.muted, p.bg0 ) >= 4.5 );
+        CHECK( ContrastRatio( p.muted, p.bg2 ) >= 4.5 );
+        CHECK( ContrastRatio( p.dim, p.bg3 ) >= 4.5 );
+
+        // Texto del botón principal y de la burbuja del usuario.
+        CHECK( ContrastRatio( p.onAccent, p.accent ) >= 4.5 );
+        CHECK( ContrastRatio( p.text, p.userBubble ) >= 4.5 );
+
+        // Colores de estado legibles sobre las tarjetas.
+        CHECK( ContrastRatio( p.ok, p.bg2 ) >= 3.0 );
+        CHECK( ContrastRatio( p.warn, p.bg2 ) >= 3.0 );
+        CHECK( ContrastRatio( p.error, p.bg2 ) >= 3.0 );
+        CHECK( ContrastRatio( p.channel1, p.bg2 ) >= 3.0 );
+        CHECK( ContrastRatio( p.channel2, p.bg2 ) >= 3.0 );
+
+        // Los niveles de fondo se distinguen entre sí (el borde se ve).
+        CHECK( !( p.bg0 == p.bg2 ) );
+        CHECK( ContrastRatio( p.line, p.bg0 ) >= 1.25 );
+    }
+}
+
+
+static void TestWrapBasic()
+{
+    auto lines = WrapText( "hola mundo cruel", 100, Measure );
+    CHECK( lines.size() == 2 );
+    CHECK( lines[0] == "hola mundo" );
+    CHECK( lines[1] == "cruel" );
+
+    lines = WrapText( "cabe", 100, Measure );
+    CHECK( lines.size() == 1 && lines[0] == "cabe" );
+}
+
+
+static void TestWrapNewlines()
+{
+    auto lines = WrapText( "uno\n\ndos", 100, Measure );
+    CHECK( lines.size() == 3 );
+    CHECK( lines[0] == "uno" );
+    CHECK( lines[1].empty() );
+    CHECK( lines[2] == "dos" );
+
+    lines = WrapText( "", 100, Measure );
+    CHECK( lines.size() == 1 && lines[0].empty() );
+}
+
+
+static void TestWrapLongWord()
+{
+    auto lines = WrapText( "R1 abcdefghijklmno fin", 50, Measure );
+    // "R1" cabe; la palabra larga se corta en trozos de 5 caracteres.
+    CHECK( lines.size() == 5 );
+    CHECK( lines[0] == "R1" );
+    CHECK( lines[1] == "abcde" );
+    CHECK( lines[2] == "fghij" );
+    CHECK( lines[3] == "klmno" );
+    CHECK( lines[4] == "fin" );
+}
+
+
+static void TestWrapUtf8()
+{
+    // "ñ" y "ó" ocupan dos bytes; nunca se deben partir por la mitad.
+    auto lines = WrapText( "ñññññóóó", 50, Measure );
+    CHECK( lines.size() == 2 );
+    CHECK( lines[0] == "ñññññ" );
+    CHECK( lines[1] == "óóó" );
+
+    for( const std::string& line : lines )
+        CHECK( Measure( line ) <= 50 );
+}
+
+
+static void TestWrapNoWidth()
+{
+    auto lines = WrapText( "texto", 0, Measure );
+    CHECK( lines.size() == 1 && lines[0] == "texto" );
+}
+
+
+static void TestIssueColours()
+{
+    const ISSUE_KIND kinds[] = { ISSUE_KIND::FAULT, ISSUE_KIND::SIGNAL, ISSUE_KIND::PART,
+                                 ISSUE_KIND::TIP };
+
+    // Cada color se distingue del contorno oscuro y de los demás colores.
+    for( ISSUE_KIND a : kinds )
+    {
+        CHECK( ContrastRatio( IssueColour( a ), IssueOutline() ) >= 4.5 );
+
+        for( ISSUE_KIND b : kinds )
+        {
+            if( a == b )
+                continue;
+
+            COLOR_RGB ca = IssueColour( a );
+            COLOR_RGB cb = IssueColour( b );
+            int dist = std::abs( ca.r - cb.r ) + std::abs( ca.g - cb.g ) + std::abs( ca.b - cb.b );
+            CHECK( dist >= 120 );
+        }
+    }
+
+    // El texto de la lista va sobre el fondo del asistente: los colores son legibles
+    // como puntos (contraste 3:1) en los fondos oscuros de KiCad.
+    for( uint32_t bg : { 0x1E1E1Eu, 0x252526u, 0x2B2B2Bu, 0x353535u } )
+    {
+        for( ISSUE_KIND a : kinds )
+            CHECK( ContrastRatio( IssueColour( a ), Hex( bg ) ) >= 3.0 );
+    }
+}
+
+
+static void TestPaneState()
+{
+    PANE_STATE empty = ParsePaneState( "" );
+    CHECK( empty.empty() );
+
+    PANE_STATE st = ParsePaneState( "# comentario\r\npcbnew.asistente=1\r\n"
+                                    "  pcbnew.herramientas=0  \n"
+                                    "roto\n=1\nclave=2\nclave=11\neeschema.asistente=1" );
+    CHECK( st.size() == 3 );
+    CHECK( st["pcbnew.asistente"] == true );
+    CHECK( st["pcbnew.herramientas"] == false );
+    CHECK( st["eeschema.asistente"] == true );
+
+    // Ida y vuelta.
+    PANE_STATE again = ParsePaneState( SerializePaneState( st ) );
+    CHECK( again == st );
+
+    // Claves que no se pueden guardar se descartan sin romper el archivo.
+    PANE_STATE bad{ { "a=b", true }, { "ok", false }, { "", true }, { "x\ny", true } };
+    PANE_STATE back = ParsePaneState( SerializePaneState( bad ) );
+    CHECK( back.size() == 1 );
+    CHECK( back.count( "ok" ) == 1 && back["ok"] == false );
+}
+
+
+static void TestItemsToHide()
+{
+    CHECK( CountItemsToHide( 1000, 800, { 100, 50 } ) == 0 );
+    CHECK( CountItemsToHide( 750, 800, { 100, 50 } ) == 1 );
+    CHECK( CountItemsToHide( 690, 800, { 100, 50 } ) == 2 );
+    CHECK( CountItemsToHide( 100, 800, { 100, 50 } ) == 2 );
+    CHECK( CountItemsToHide( 700, 800, { 100, 50 } ) == 1 );
+    CHECK( CountItemsToHide( 10, 800, {} ) == 0 );
+}
+
+
+int main()
+{
+    TestContrast();
+    TestPaletteReadable();
+    TestWrapBasic();
+    TestWrapNewlines();
+    TestWrapLongWord();
+    TestWrapUtf8();
+    TestWrapNoWidth();
+    TestIssueColours();
+    TestPaneState();
+    TestItemsToHide();
+
+    if( g_failures )
+    {
+        std::fprintf( stderr, "%d de %d comprobaciones fallaron\n", g_failures, g_checks );
+        return EXIT_FAILURE;
+    }
+
+    std::printf( "%d comprobaciones correctas\n", g_checks );
+    return EXIT_SUCCESS;
+}

@@ -1,0 +1,33 @@
+# Pruebas rápidas en cada PR: el motor en Python y la lógica de los paneles
+# de KiCad AI (C++ sin wxWidgets).
+name: Pruebas
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  motor:
+    name: Motor en Python
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ngspice
+          pip install -r requirements.txt
+      - run: python -m unittest discover tests -v
+
+  paneles:
+    name: Lógica de los paneles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cd kicad/ai_dock/tests
+          c++ -std=c++20 -Wall -Wextra -Werror -I.. test_ai_dock_logic.cpp -o test_ai_dock_logic
+          ./test_ai_dock_logic

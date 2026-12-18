@@ -1,0 +1,4 @@
+# Los parches de KiCad se aplican sobre código con saltos LF; en Windows,
+# git no debe convertirlos a CRLF al descargar el repositorio.
+kicad/patches/*.patch text eol=lf
+*.sh text eol=lf

@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 .env
+
+# Binario de la vista previa de los paneles
+kicad/ai_dock/vista_previa/vista_previa
+build/

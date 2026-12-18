@@ -1,0 +1,479 @@
+/*
+ * KiCad AI - paneles nativos de IA para KiCad
+ * Copyright (C) 2026 Niko Vanetti y colaboradores
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file ai_dock_logic.h
+ * Lógica pura de los paneles (sin wxWidgets) para poder probarla sola:
+ * la paleta de colores que se deriva del fondo de KiCad y el corte de texto
+ * en líneas para las burbujas del chat.
+ */
+
+#ifndef AI_DOCK_LOGIC_H
+#define AI_DOCK_LOGIC_H
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace AI_DOCK
+{
+
+struct COLOR_RGB
+{
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+
+    bool operator==( const COLOR_RGB& aOther ) const
+    {
+        return r == aOther.r && g == aOther.g && b == aOther.b;
+    }
+};
+
+
+inline COLOR_RGB Hex( uint32_t aValue )
+{
+    return COLOR_RGB{ static_cast<uint8_t>( ( aValue >> 16 ) & 0xFF ),
+                static_cast<uint8_t>( ( aValue >> 8 ) & 0xFF ),
+                static_cast<uint8_t>( aValue & 0xFF ) };
+}
+
+
+/// Mezcla lineal de dos colores; aT = 0 devuelve aA, aT = 1 devuelve aB.
+inline COLOR_RGB Mix( const COLOR_RGB& aA, const COLOR_RGB& aB, double aT )
+{
+    aT = std::clamp( aT, 0.0, 1.0 );
+
+    auto ch = [aT]( uint8_t a, uint8_t b )
+    {
+        return static_cast<uint8_t>( std::lround( a + ( b - a ) * aT ) );
+    };
+
+    return COLOR_RGB{ ch( aA.r, aB.r ), ch( aA.g, aB.g ), ch( aA.b, aB.b ) };
+}
+
+
+/// Luminancia relativa según WCAG 2.x.
+inline double RelativeLuminance( const COLOR_RGB& aColor )
+{
+    auto lin = []( uint8_t c )
+    {
+        double s = c / 255.0;
+        return s <= 0.04045 ? s / 12.92 : std::pow( ( s + 0.055 ) / 1.055, 2.4 );
+    };
+
+    return 0.2126 * lin( aColor.r ) + 0.7152 * lin( aColor.g ) + 0.0722 * lin( aColor.b );
+}
+
+
+/// Contraste WCAG entre dos colores (de 1 a 21).
+inline double ContrastRatio( const COLOR_RGB& aA, const COLOR_RGB& aB )
+{
+    double la = RelativeLuminance( aA );
+    double lb = RelativeLuminance( aB );
+
+    if( la < lb )
+        std::swap( la, lb );
+
+    return ( la + 0.05 ) / ( lb + 0.05 );
+}
+
+
+inline bool IsDark( const COLOR_RGB& aColor )
+{
+    return RelativeLuminance( aColor ) < 0.18;
+}
+
+
+
+/**
+ * Acerca aColor al blanco (o al negro) hasta que tenga al menos aMinRatio de
+ * contraste con todos los fondos de aBackgrounds.
+ */
+inline COLOR_RGB EnsureContrast( COLOR_RGB aColor, const std::vector<COLOR_RGB>& aBackgrounds, double aMinRatio,
+                           bool aTowardWhite )
+{
+    const COLOR_RGB target = aTowardWhite ? Hex( 0xFFFFFF ) : Hex( 0x000000 );
+
+    auto worst = [&]( const COLOR_RGB& aCandidate )
+    {
+        double w = 21.0;
+
+        for( const COLOR_RGB& bg : aBackgrounds )
+            w = std::min( w, ContrastRatio( aCandidate, bg ) );
+
+        return w;
+    };
+
+    for( int step = 0; step <= 40 && worst( aColor ) < aMinRatio; ++step )
+        aColor = Mix( aColor, target, 0.08 );
+
+    return aColor;
+}
+
+/**
+ * Colores de los paneles. Los fondos salen del fondo real de la ventana de
+ * KiCad, así el panel se ve como Propiedades o Apariencia y no como una
+ * ventana aparte con controles blancos.
+ */
+struct PALETTE
+{
+    bool dark = true;
+
+    COLOR_RGB bg0;        ///< fondo del panel (igual al de KiCad)
+    COLOR_RGB bg1;        ///< cabeceras y barras
+    COLOR_RGB bg2;        ///< tarjetas y burbujas de la IA
+    COLOR_RGB bg3;        ///< cajas de texto y botón al pasar el ratón
+    COLOR_RGB line;       ///< bordes finos
+    COLOR_RGB text;       ///< texto principal
+    COLOR_RGB muted;      ///< texto secundario
+    COLOR_RGB dim;        ///< texto de ayuda dentro de cajas vacías
+    COLOR_RGB accent;     ///< botón principal y selección
+    COLOR_RGB onAccent;   ///< texto sobre el botón principal
+    COLOR_RGB ok;         ///< aprobar, todo bien
+    COLOR_RGB warn;       ///< aviso
+    COLOR_RGB error;      ///< error, sonda negativa del multímetro
+    COLOR_RGB userBubble; ///< burbuja de los mensajes del usuario
+    COLOR_RGB channel1;   ///< sonda 1 del osciloscopio
+    COLOR_RGB channel2;   ///< sonda 2 del osciloscopio
+};
+
+
+/**
+ * Arma la paleta a partir del fondo de la ventana de KiCad.
+ *
+ * Con fondo oscuro (el tema oscuro de Windows o de GTK) los niveles suben un
+ * poco de brillo sobre ese fondo; con fondo claro bajan. Los colores de acento
+ * son fijos para que el verde de "Aprobar" o el rojo de un error signifiquen
+ * siempre lo mismo.
+ */
+inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
+{
+    PALETTE p;
+    p.dark = IsDark( aWindowBackground );
+
+    const COLOR_RGB white = Hex( 0xFFFFFF );
+    const COLOR_RGB black = Hex( 0x000000 );
+
+    p.bg0 = aWindowBackground;
+
+    if( p.dark )
+    {
+        p.bg1        = Mix( p.bg0, white, 0.020 );
+        p.bg2        = Mix( p.bg0, white, 0.045 );
+        p.bg3        = Mix( p.bg0, white, 0.075 );
+        p.line       = Mix( p.bg0, white, 0.120 );
+        p.text       = Hex( 0xD6D6D6 );
+        p.muted      = Hex( 0x9B9BA0 );
+        p.dim        = Hex( 0x8A8A90 );
+        p.accent     = Hex( 0x1F6FCC );
+        p.onAccent   = Hex( 0xFFFFFF );
+        p.ok         = Hex( 0x3FB950 );
+        p.warn       = Hex( 0xE3A33B );
+        p.error      = Hex( 0xF05252 );
+        p.userBubble = Hex( 0x2C4A6E );
+        p.channel1   = Hex( 0xF2D33C );
+        p.channel2   = Hex( 0x36C5D9 );
+    }
+    else
+    {
+        p.bg1        = Mix( p.bg0, black, 0.025 );
+        p.bg2        = RelativeLuminance( p.bg0 ) > 0.85 ? Mix( p.bg0, black, 0.030 )
+                                                             : Mix( p.bg0, white, 0.60 );
+        p.bg3        = Mix( p.bg0, black, 0.050 );
+        p.line       = Mix( p.bg0, black, 0.160 );
+        p.text       = Hex( 0x1F1F22 );
+        p.muted      = Hex( 0x55555C );
+        p.dim        = Hex( 0x6A6A72 );
+        p.accent     = Hex( 0x1A6FD1 );
+        p.onAccent   = Hex( 0xFFFFFF );
+        p.ok         = Hex( 0x1F7A33 );
+        p.warn       = Hex( 0x9A5F00 );
+        p.error      = Hex( 0xC62828 );
+        p.userBubble = Hex( 0xDBE8F7 );
+        p.channel1   = Hex( 0x9A7700 );
+        p.channel2   = Hex( 0x00838F );
+    }
+
+    // Los grises de texto se ajustan al fondo real: en un tema muy claro o
+    // poco común siguen siendo legibles.
+    const std::vector<COLOR_RGB> panels{ p.bg0, p.bg1, p.bg2, p.bg3 };
+    const bool             towardWhite = p.dark;
+
+    p.text  = EnsureContrast( p.text, panels, 7.0, towardWhite );
+    p.muted = EnsureContrast( p.muted, panels, 4.6, towardWhite );
+    p.dim   = EnsureContrast( p.dim, panels, 4.6, towardWhite );
+    p.line  = EnsureContrast( p.line, { p.bg0 }, 1.3, towardWhite );
+
+    for( COLOR_RGB* status : { &p.ok, &p.warn, &p.error, &p.channel1, &p.channel2 } )
+        *status = EnsureContrast( *status, panels, 3.0, towardWhite );
+
+    return p;
+}
+
+
+/**
+ * Estado de los paneles de KiCad AI que se guarda aparte del diseño de KiCad.
+ *
+ * El diseño de paneles de KiCad (la «perspectiva» de wxAUI) se comparte con el
+ * KiCad oficial, que no conoce estos paneles; si el oficial guarda el diseño,
+ * wxWidgets 3.2 oculta al cargarlo los paneles que no aparecen en él. Por eso
+ * KiCad AI recuerda en su propio archivo si cada panel estaba abierto.
+ *
+ * Formato: una línea «clave=0|1» por panel, por ejemplo «pcbnew.asistente=1».
+ * Las líneas vacías, las que empiezan por «#» y las mal formadas se ignoran.
+ */
+using PANE_STATE = std::map<std::string, bool>;
+
+
+inline PANE_STATE ParsePaneState( const std::string& aText )
+{
+    PANE_STATE state;
+    size_t     pos = 0;
+
+    while( pos <= aText.size() )
+    {
+        size_t      end = aText.find( '\n', pos );
+        std::string line = aText.substr( pos, end == std::string::npos ? std::string::npos
+                                                                       : end - pos );
+        pos = end == std::string::npos ? aText.size() + 1 : end + 1;
+
+        // Quita espacios y el \r de los archivos guardados en Windows.
+        auto isSpace = []( char c ) { return c == ' ' || c == '\t' || c == '\r'; };
+
+        while( !line.empty() && isSpace( line.back() ) )
+            line.pop_back();
+
+        size_t first = 0;
+
+        while( first < line.size() && isSpace( line[first] ) )
+            ++first;
+
+        line.erase( 0, first );
+
+        if( line.empty() || line[0] == '#' )
+            continue;
+
+        size_t eq = line.find( '=' );
+
+        if( eq == std::string::npos || eq == 0 || eq + 2 != line.size() )
+            continue;
+
+        char value = line[eq + 1];
+
+        if( value != '0' && value != '1' )
+            continue;
+
+        state[line.substr( 0, eq )] = value == '1';
+    }
+
+    return state;
+}
+
+
+inline std::string SerializePaneState( const PANE_STATE& aState )
+{
+    std::string out = "# Paneles de KiCad AI abiertos (1) o cerrados (0)\n";
+
+    for( const auto& [key, shown] : aState )
+    {
+        // Una clave con '=' o saltos de línea no se podría volver a leer.
+        if( key.empty() || key.find_first_of( "=\n\r#" ) != std::string::npos )
+            continue;
+
+        out += key + "=" + ( shown ? "1" : "0" ) + "\n";
+    }
+
+    return out;
+}
+
+
+/**
+ * Tipos de problema que señala la IA sobre el lienzo. Cada uno tiene su color
+ * fijo, el mismo en la lista del asistente y en la zona o la marca del lienzo
+ * (ver docs/DISENO_INTERFAZ.md).
+ */
+enum class ISSUE_KIND
+{
+    FAULT,  ///< rojo: error eléctrico o de fabricación
+    SIGNAL, ///< amarillo: problema de señal
+    PART,   ///< verde: falta una pieza recomendada
+    TIP     ///< azul: mejora opcional
+};
+
+
+/// Color del tipo de problema. No depende del tema: va sobre el lienzo.
+inline COLOR_RGB IssueColour( ISSUE_KIND aKind )
+{
+    switch( aKind )
+    {
+    case ISSUE_KIND::FAULT:  return Hex( 0xFF4D4D );
+    case ISSUE_KIND::SIGNAL: return Hex( 0xFFD23F );
+    case ISSUE_KIND::PART:   return Hex( 0x3DDC84 );
+    case ISSUE_KIND::TIP:    return Hex( 0x5AA9FF );
+    }
+
+    return Hex( 0xFFD23F );
+}
+
+
+/// Contorno oscuro que acompaña a la zona para que se vea sobre cualquier cobre.
+inline COLOR_RGB IssueOutline()
+{
+    return Hex( 0x000000 );
+}
+
+
+/**
+ * Corta un texto en líneas que caben en aMaxWidth.
+ *
+ * aMeasure devuelve el ancho en píxeles de un trozo de texto (en la app lo
+ * mide wxDC::GetTextExtent; en las pruebas, una función simple). Respeta los
+ * saltos de línea del texto y corta palabras más largas que una línea.
+ * El texto es UTF-8; nunca corta en medio de un carácter.
+ */
+inline std::vector<std::string> WrapText( const std::string& aText, int aMaxWidth,
+                                          const std::function<int( const std::string& )>& aMeasure )
+{
+    std::vector<std::string> lines;
+
+    if( aMaxWidth <= 0 )
+    {
+        lines.push_back( aText );
+        return lines;
+    }
+
+    // Avanza al inicio del siguiente carácter UTF-8.
+    auto nextChar = [&aText]( size_t aPos )
+    {
+        size_t i = aPos + 1;
+
+        while( i < aText.size() && ( static_cast<unsigned char>( aText[i] ) & 0xC0 ) == 0x80 )
+            ++i;
+
+        return i;
+    };
+
+    size_t start = 0;
+
+    while( start <= aText.size() )
+    {
+        size_t end = aText.find( '\n', start );
+
+        if( end == std::string::npos )
+            end = aText.size();
+
+        std::string paragraph = aText.substr( start, end - start );
+        std::string current;
+        size_t      pos = 0;
+
+        if( paragraph.empty() )
+            lines.emplace_back();
+
+        while( pos < paragraph.size() )
+        {
+            size_t wordEnd = paragraph.find( ' ', pos );
+
+            if( wordEnd == std::string::npos )
+                wordEnd = paragraph.size();
+
+            std::string word = paragraph.substr( pos, wordEnd - pos );
+            std::string candidate = current.empty() ? word : current + " " + word;
+
+            if( aMeasure( candidate ) <= aMaxWidth )
+            {
+                current = candidate;
+            }
+            else if( !current.empty() && aMeasure( word ) <= aMaxWidth )
+            {
+                lines.push_back( current );
+                current = word;
+            }
+            else
+            {
+                // La palabra sola no cabe: se corta por caracteres.
+                if( !current.empty() )
+                {
+                    lines.push_back( current );
+                    current.clear();
+                }
+
+                std::string piece;
+                size_t      i = 0;
+
+                while( i < word.size() )
+                {
+                    size_t      n = nextChar( i ) - i;
+                    std::string grown = piece + word.substr( i, n );
+
+                    if( !piece.empty() && aMeasure( grown ) > aMaxWidth )
+                    {
+                        lines.push_back( piece );
+                        piece = word.substr( i, n );
+                    }
+                    else
+                    {
+                        piece = grown;
+                    }
+
+                    i += n;
+                }
+
+                current = piece;
+            }
+
+            pos = wordEnd + 1;
+        }
+
+        if( !current.empty() )
+            lines.push_back( current );
+
+        if( end == aText.size() )
+            break;
+
+        start = end + 1;
+    }
+
+    return lines;
+}
+
+/**
+ * Cuántos controles opcionales hay que ocultar para que una barra quepa.
+ *
+ * @param aAvailable ancho disponible.
+ * @param aRequired ancho que pide la barra con todo visible.
+ * @param aDropWidths ancho que libera cada control opcional, en el orden en que se ocultan.
+ * @return número de controles a ocultar, empezando por el primero de aDropWidths.
+ */
+inline int CountItemsToHide( int aAvailable, int aRequired, const std::vector<int>& aDropWidths )
+{
+    int hide = 0;
+
+    while( aRequired > aAvailable && hide < static_cast<int>( aDropWidths.size() ) )
+        aRequired -= aDropWidths[hide++];
+
+    return hide;
+}
+
+} // namespace AI_DOCK
+
+#endif // AI_DOCK_LOGIC_H

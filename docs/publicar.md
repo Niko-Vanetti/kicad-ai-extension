@@ -37,7 +37,7 @@ otros repositorios.
 3. En los dos, activar **Settings > Code security > Private vulnerability
    reporting** (lo usa `SECURITY.md`) y proteger `main` (PR obligatorio y CI
    verde).
-4. Con la extensión pública, mover `docs/ci-propuesto.yml` a
-   `.github/workflows/ci.yml`.
+4. Hecho: la extensión ya es pública y la CI está en
+   `.github/workflows/pruebas.yml`.
 5. Fusionar el PR #3 cuando esté revisado; hasta entonces la CI de la base no
    encuentra el código de componentes en `main` de la extensión.

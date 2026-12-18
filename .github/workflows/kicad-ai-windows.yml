@@ -1,0 +1,74 @@
+# Compila KiCad AI para Windows con MSVC y vcpkg, igual que el KiCad oficial,
+# y deja una carpeta portátil "KiCad AI" como artefacto. Se instala junto al
+# KiCad oficial y comparte su configuración.
+#
+# La primera ejecución compila todas las dependencias (wxWidgets, OpenCascade,
+# Python, ngspice...) y tarda horas; se guardan en caché para las siguientes.
+name: KiCad AI · Windows
+on:
+  push:
+    branches: [main]
+    paths: ["kicad/**", ".github/workflows/kicad-ai-windows.yml"]
+  pull_request:
+    paths: ["kicad/**", ".github/workflows/kicad-ai-windows.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kicad-ai-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compilar:
+    runs-on: windows-2022
+    timeout-minutes: 355
+    env:
+      VCPKG_ROOT: C:\vcpkg-kicad
+      VCPKG_BINARY_SOURCES: clear;files,C:\vcpkg-binarios,readwrite
+      VCPKG_DEFAULT_TRIPLET: x64-windows
+    steps:
+      - uses: actions/checkout@v4
+      - name: Código de KiCad con los paneles
+        shell: pwsh
+        run: kicad\preparar.ps1 -Destino C:\k\src
+      - name: vcpkg
+        shell: pwsh
+        run: |
+          git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          New-Item -ItemType Directory -Force C:\vcpkg-binarios | Out-Null
+      - uses: actions/cache/restore@v4
+        with:
+          path: C:\vcpkg-binarios
+          key: vcpkg-win-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.run_id }}
+          restore-keys: vcpkg-win-${{ hashFiles('kicad/BASE_TAG') }}-
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Configurar (instala las dependencias con vcpkg)
+        shell: pwsh
+        run: >
+          cmake -G Ninja -S C:/k/src -B C:/k/build
+          -DCMAKE_TOOLCHAIN_FILE="C:/vcpkg-kicad/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_INSTALL_PREFIX="C:/k/KiCad AI"
+          -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_SPICE_QA=OFF
+          -DKICAD_USE_SENTRY=OFF
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: C:\vcpkg-binarios
+          key: vcpkg-win-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.run_id }}
+      - name: Compilar
+        shell: pwsh
+        run: cmake --build C:\k\build --parallel 4
+      - name: Pruebas de los paneles
+        shell: pwsh
+        run: C:\k\build\ai_dock\ai_dock_logic_tests.exe
+      - name: Instalar
+        shell: pwsh
+        run: cmake --install C:\k\build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KiCad-AI-Windows-x64
+          path: C:\k\KiCad AI
