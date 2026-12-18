@@ -1221,6 +1221,108 @@ inline std::string AskAboutPart( const COMPONENT_HIT& aHit )
 }
 
 
+// ------------------------------------------------------------------- fabricación
+
+/// Estado de stock de una línea de la BOM tal como lo da el motor.
+inline std::string StockStatusText( const std::string& aStatus )
+{
+    if( aStatus == "ok" )
+        return "En stock";
+    if( aStatus == "poco" )
+        return "No alcanza el stock";
+    if( aStatus == "agotado" )
+        return "Agotado";
+    if( aStatus == "sin_numero" )
+        return "Sin número de LCSC";
+    if( aStatus == "numero_invalido" )
+        return "Número de LCSC no válido";
+    if( aStatus == "no_encontrado" )
+        return "No está en el catálogo";
+    if( aStatus == "desconocido" )
+        return "Sin dato de stock";
+    return "Stock sin revisar";
+}
+
+
+/// Color del punto: verde si se puede montar, ámbar si hay que mirarlo, rojo si
+/// así no se puede pedir, gris si aún no se revisó.
+inline COLOR_RGB StockStatusColour( const std::string& aStatus )
+{
+    if( aStatus == "ok" )
+        return COLOR_RGB{ 0x3f, 0xb9, 0x50 };
+    if( aStatus == "poco" || aStatus == "desconocido" )
+        return COLOR_RGB{ 0xe3, 0xa0, 0x08 };
+    if( aStatus.empty() )
+        return COLOR_RGB{ 0x6e, 0x76, 0x81 };
+    return COLOR_RGB{ 0xf8, 0x51, 0x49 };
+}
+
+
+/// "básica", "preferida" o "extendida": JLCPCB cobra montaje aparte por cada
+/// pieza extendida distinta.
+inline std::string LibraryTypeText( const std::string& aType )
+{
+    if( aType == "basic" )
+        return "básica";
+    if( aType == "preferred" )
+        return "preferida";
+    if( aType == "extended" )
+        return "extendida (JLCPCB cobra su carga en la máquina)";
+    return "";
+}
+
+
+/// Precio en dólares con coma decimal: 0,0052 USD.
+inline std::string FormatUsd( double aValue, int aDecimals = 2 )
+{
+    char buf[48];
+    std::snprintf( buf, sizeof( buf ), "%.*f", aDecimals, aValue );
+    std::string text = buf;
+
+    if( size_t dot = text.find( '.' ); dot != std::string::npos )
+    {
+        std::string whole = text.substr( 0, dot );
+        bool        negative = !whole.empty() && whole[0] == '-';
+        long long   number = std::atoll( negative ? whole.c_str() + 1 : whole.c_str() );
+        text = ( negative ? "-" : "" ) + GroupThousands( number ) + "," + text.substr( dot + 1 );
+    }
+
+    return text + " USD";
+}
+
+
+/// Las referencias de una línea, cortas: "R1, R2, R3 y 4 más".
+inline std::string JoinDesignators( const std::vector<std::string>& aRefs, size_t aShown = 4 )
+{
+    std::string out;
+    const size_t shown = std::min( aShown, aRefs.size() );
+
+    for( size_t i = 0; i < shown; ++i )
+        out += ( i ? ", " : "" ) + aRefs[i];
+
+    if( aRefs.size() > shown )
+        out += " y " + std::to_string( aRefs.size() - shown ) + " más";
+
+    return out;
+}
+
+
+/// Lo que queda escrito en el chat al pedirle a la IA un sustituto revisado.
+inline std::string AskForSubstitute( const std::vector<std::string>& aRefs,
+                                     const std::string& aPart, const std::string& aValue )
+{
+    std::string text = "Busca un sustituto para " + JoinDesignators( aRefs, 8 );
+
+    if( !aValue.empty() )
+        text += " (" + aValue + ")";
+
+    if( !aPart.empty() )
+        text += ", que hoy usa " + aPart;
+
+    return text + ". Compara los datasheets y déjame la propuesta en Fabricación.";
+}
+
+
 } // namespace AI_DOCK
 
 #endif // AI_DOCK_LOGIC_H

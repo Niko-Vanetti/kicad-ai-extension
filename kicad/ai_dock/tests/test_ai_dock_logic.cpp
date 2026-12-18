@@ -414,6 +414,27 @@ static void TestStats()
 }
 
 
+static void TestFabrication()
+{
+    CHECK( StockStatusText( "ok" ) == "En stock" );
+    CHECK( StockStatusText( "" ) == "Stock sin revisar" );
+    CHECK( StockStatusText( "agotado" ) == "Agotado" );
+    CHECK( StockStatusColour( "ok" ) == ( COLOR_RGB{ 0x3f, 0xb9, 0x50 } ) );
+    CHECK( StockStatusColour( "agotado" ) == StockStatusColour( "sin_numero" ) );
+    CHECK( StockStatusColour( "poco" ) == StockStatusColour( "desconocido" ) );
+    CHECK( LibraryTypeText( "basic" ) == "básica" );
+    CHECK( LibraryTypeText( "x" ).empty() );
+    CHECK( FormatUsd( 0.0052, 4 ) == "0,0052 USD" );
+    CHECK( FormatUsd( 1234.5 ) == "1.234,50 USD" );
+    CHECK( FormatUsd( 0.999, 2 ) == "1,00 USD" );
+    CHECK( JoinDesignators( { "R1", "R2" } ) == "R1, R2" );
+    CHECK( JoinDesignators( { "C1", "C2", "C3", "C4", "C5", "C6" } ) == "C1, C2, C3, C4 y 2 más" );
+    CHECK( AskForSubstitute( { "Q1" }, "C20917", "AO3400A" )
+           == "Busca un sustituto para Q1 (AO3400A), que hoy usa C20917. Compara los datasheets "
+              "y déjame la propuesta en Fabricación." );
+}
+
+
 static void TestComponents()
 {
     CHECK( GroupThousands( 22937 ) == "22.937" );
@@ -471,6 +492,7 @@ int main()
     TestTicks();
     TestStats();
     TestComponents();
+    TestFabrication();
 
     if( g_failures )
     {

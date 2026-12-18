@@ -12,6 +12,7 @@ add_library( ai_dock STATIC
     ai_chat_panel.cpp
     ai_tools_panel.cpp
     ai_components_page.cpp
+    ai_fab_page.cpp
     ai_engine.cpp
     ai_problem_list.cpp
     ai_canvas_link.cpp
