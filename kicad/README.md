@@ -27,8 +27,11 @@ este repositorio, el mismo que usa el resto de la extensión:
    `requirements.txt`. El panel usa ese Python; si aún no existe, usa el
    intérprete configurado en KiCad o el del sistema.
 3. El panel arranca `python -m kicad_ai.panel_bridge` y le habla con una línea
-   JSON por mensaje (`hello`, `configure`, `models`, `send`, `reset`, `quit`).
-   Las respuestas llegan por partes: texto, herramienta usada, avisos y `done`.
+   JSON por mensaje (`hello`, `configure`, `models`, `send`, `reset`,
+   `problems`, `quit`). Las respuestas del chat llegan por partes: texto,
+   herramienta usada, avisos y `done`. `problems` devuelve de una vez la lista
+   de problemas de la placa (de KiCad por su API, o del archivo si la API no
+   contesta), con su tipo, medidas, zona en mm y redes.
 4. Las claves de API se guardan en el almacén seguro del sistema (llavero de
    Windows, Llavero de macOS, Secret Service en Linux). El proveedor y el
    modelo elegidos se guardan en `kicad_ai_asistente.txt`, sin claves.
@@ -42,6 +45,9 @@ raíz de este repositorio.
 | --- | --- |
 | `BASE_TAG` | Versión de KiCad sobre la que se compila (siempre la última estable). |
 | `ai_dock/` | Código C++ de los paneles. `ai_dock_logic.h` es lógica sin interfaz y tiene pruebas. |
+| `ai_dock/ai_problem_list.*` | La lista de problemas del asistente. |
+| `ai_dock/ai_canvas_link.*` | Zonas de color, círculos con «!», la ventanita de recomendación y Alt + clic sobre el lienzo. |
+| `ai_dock/sch/` | Se compila dentro del editor de esquemas: ubica cada problema en sus redes y abre la hoja donde está. |
 | `patches/` | Los cambios mínimos a KiCad: enlazar `ai_dock`, crear los paneles y añadirlos al menú Ver. |
 | `preparar.sh` / `preparar.ps1` | Descargan KiCad en `BASE_TAG`, copian `ai_dock` y aplican los parches. |
 | `dependencias-ubuntu.txt` | Paquetes para compilar en Ubuntu 24.04. |

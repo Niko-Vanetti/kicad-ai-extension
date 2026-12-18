@@ -5,13 +5,17 @@
  */
 
 #include "ai_chat_panel.h"
+#include "ai_canvas_link.h"
 #include "ai_engine.h"
+#include "ai_problem_list.h"
 
 #include <algorithm>
 #include <memory>
 
+#include <eda_draw_frame.h>
 #include <kiplatform/secrets.h>
 #include <paths.h>
+#include <project.h>
 
 #include <wx/dcbuffer.h>
 #include <wx/ffile.h>
@@ -510,6 +514,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     hv->Add( hs, 1, wxEXPAND | wxTOP | wxBOTTOM, FromDIP( 8 ) );
     header->SetSizer( hv );
 
+    m_problemList = new PROBLEM_LIST( this );
     m_view = new CHAT_VIEW( this );
 
     // Caja de texto con adjuntar y enviar.
@@ -534,6 +539,8 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     wxBoxSizer* top = new wxBoxSizer( wxVERTICAL );
     top->Add( header, 0, wxEXPAND );
     top->Add( MakeSeparator( this ), 0, wxEXPAND );
+    top->Add( m_problemList, 0, wxEXPAND );
+    top->Add( MakeSeparator( this ), 0, wxEXPAND );
     top->Add( m_view, 1, wxEXPAND );
     top->Add( m_input, 0, wxEXPAND | wxALL, FromDIP( 10 ) );
     SetSizer( top );
@@ -542,6 +549,40 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     m_modelButton->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onModelMenu, this );
     m_send->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { Send(); } );
     m_input->GetTextCtrl()->Bind( wxEVT_KEY_DOWN, &AI_CHAT_PANEL::onKeyDown, this );
+
+    m_problemList->SetStatus( T( "Abre o guarda la placa del proyecto para revisarla." ) );
+
+    m_problemList->OnRefresh = [this]() { RefreshProblems(); };
+    m_problemList->OnMenu = [this]( const wxPoint& aPos ) { onProblemsMenu( aPos ); };
+
+    m_problemList->OnSelect = [this]( int aIndex )
+    {
+        if( !m_canvas )
+            return;
+
+        if( m_canvas->Select( aIndex, true ) )
+            m_problemList->SetStatus( wxEmptyString );
+        else
+            m_problemList->SetStatus( T( "No encontré ese problema en el esquemático." ) );
+    };
+
+    m_problemList->OnSearch = [this]( int aIndex )
+    {
+        if( aIndex >= 0 && aIndex < static_cast<int>( m_visibleProblems.size() ) )
+            Ask( wxString::FromUTF8( m_visibleProblems[aIndex].search ) );
+    };
+
+    m_problemList->OnIgnore = [this]( int aIndex )
+    {
+        if( aIndex >= 0 && aIndex < static_cast<int>( m_visibleProblems.size() ) )
+        {
+            m_ignored.insert( m_visibleProblems[aIndex].id );
+            showProblems();
+        }
+    };
+
+    m_boardTimer.SetOwner( this );
+    Bind( wxEVT_TIMER, &AI_CHAT_PANEL::onBoardTimer, this, m_boardTimer.GetId() );
 
     m_view->Bind( wxEVT_BUTTON,
                   [this]( wxCommandEvent& aEvent )
@@ -557,7 +598,11 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
 }
 
 
-AI_CHAT_PANEL::~AI_CHAT_PANEL() = default;
+AI_CHAT_PANEL::~AI_CHAT_PANEL()
+{
+    m_boardTimer.Stop();
+    DetachCanvas();
+}
 
 
 wxString AI_CHAT_PANEL::ChipLabel( const wxString& aProviderName, const wxString& aModel )
@@ -672,6 +717,7 @@ void AI_CHAT_PANEL::loadSettings()
     KEY_VALUES values = ParseKeyValues( std::string( content.ToUTF8() ) );
     m_provider = values["proveedor"];
     m_model = values["modelo"];
+    m_clickKey = ParseClickKey( values["tecla_recomendacion"] );
 }
 
 
@@ -686,7 +732,9 @@ void AI_CHAT_PANEL::saveSettings() const
 
     if( file.IsOpened() )
     {
-        std::string text = SerializeKeyValues( { { "proveedor", m_provider }, { "modelo", m_model } },
+        std::string text = SerializeKeyValues( { { "proveedor", m_provider },
+                                                 { "modelo", m_model },
+                                                 { "tecla_recomendacion", ClickKeyId( m_clickKey ) } },
                                                "Asistente de KiCad AI: IA elegida. Las claves "
                                                "de API van en el almacén seguro del sistema." );
         file.Write( text.data(), text.size() );
@@ -1033,6 +1081,7 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
 {
     setBusy( true );
     m_hasAnswer = false;
+    m_turnUsedTools = false;
 
     m_engine->Request( { { "cmd", "send" }, { "text", std::string( aText.ToUTF8() ) } },
             [this]( const nlohmann::json& aEvent )
@@ -1061,6 +1110,7 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                 }
                 else if( type == "tool_call" )
                 {
+                    m_turnUsedTools = true;
                     m_view->Add( { CHAT_MESSAGE::ROLE::TOOL,
                                    wxString::Format( T( "Usando %s" ), WStr( aEvent, "name" ) ) } );
                     m_hasAnswer = false;   // lo que siga va en una burbuja nueva
@@ -1084,6 +1134,12 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                 {
                     setBusy( false );
                     m_hasAnswer = false;
+
+                    // Si la IA usó herramientas pudo cambiar la placa: se revisa otra vez.
+                    if( m_turnUsedTools )
+                        RefreshProblems();
+
+                    m_turnUsedTools = false;
                 }
             } );
 }
@@ -1162,6 +1218,310 @@ void AI_CHAT_PANEL::onKeyDown( wxKeyEvent& aEvent )
     }
 
     aEvent.Skip();
+}
+
+
+// ------------------------------------------------------------------- problemas
+
+namespace
+{
+
+PROBLEM ParseProblem( const nlohmann::json& aJson )
+{
+    PROBLEM p;
+    auto    str = [&aJson]( const char* aKey ) { return Str( aJson, aKey ); };
+    auto    num = [&aJson]( const char* aKey )
+    {
+        auto it = aJson.find( aKey );
+        return it != aJson.end() && it->is_number() ? it->get<double>() : 0.0;
+    };
+
+    p.id = str( "id" );
+    p.kind = IssueKindFromCategory( str( "category" ) );
+    p.title = str( "title" );
+    p.summary = str( "summary" );
+    p.detail = str( "detail" );
+    p.place = str( "place" );
+    p.layer = str( "layer" );
+    p.source = str( "source" );
+    p.search = str( "search" );
+    p.x = num( "x_mm" );
+    p.y = num( "y_mm" );
+
+    if( auto it = aJson.find( "area" ); it != aJson.end() && it->is_object() )
+    {
+        auto coord = [&it]( const char* aKey )
+        {
+            auto c = it->find( aKey );
+            return c != it->end() && c->is_number() ? c->get<double>() : 0.0;
+        };
+
+        p.area = { coord( "x0" ), coord( "y0" ), coord( "x1" ), coord( "y1" ) };
+    }
+
+    if( auto it = aJson.find( "near" ); it != aJson.end() && it->is_object() )
+    {
+        p.nearRef = Str( *it, "ref" );
+
+        if( auto pad = it->find( "pad" ); pad != it->end() )
+            p.nearPad = pad->is_string() ? pad->get<std::string>() : pad->dump();
+    }
+
+    if( auto it = aJson.find( "nets" ); it != aJson.end() && it->is_array() )
+    {
+        for( const nlohmann::json& net : *it )
+        {
+            if( net.is_string() )
+                p.nets.push_back( net.get<std::string>() );
+        }
+    }
+
+    if( auto it = aJson.find( "evidence" ); it != aJson.end() && it->is_array() )
+    {
+        for( const nlohmann::json& ev : *it )
+        {
+            if( ev.is_object() )
+                p.evidence.push_back( { Str( ev, "label" ), Str( ev, "text" ), Str( ev, "source" ) } );
+        }
+    }
+
+    return p;
+}
+
+
+long long FileStamp( const wxString& aPath )
+{
+    wxFileName fn( aPath );
+
+    if( !fn.FileExists() )
+        return 0;
+
+    wxLogNull noLog;
+    return fn.GetModificationTime().GetValue().GetValue();
+}
+
+} // namespace
+
+
+void AI_CHAT_PANEL::AttachCanvas( EDA_DRAW_FRAME* aFrame, const wxString& aEditor )
+{
+    DetachCanvas();
+
+    m_frame = aFrame;
+    m_editor = aEditor;
+
+    if( !aFrame )
+        return;
+
+    m_canvas = std::make_unique<CANVAS_LINK>( aFrame, aEditor );
+    m_canvas->SetClickKey( m_clickKey );
+
+    m_canvas->OnPick = [this]( int aIndex )
+    {
+        m_problemList->Select( aIndex );
+    };
+
+    m_canvas->OnSearch = [this]( int aIndex )
+    {
+        m_problemList->Select( aIndex );
+
+        if( aIndex >= 0 && aIndex < static_cast<int>( m_visibleProblems.size() ) )
+            Ask( wxString::FromUTF8( m_visibleProblems[aIndex].search ) );
+    };
+
+    // Primera revisión cuando el editor ya terminó de abrir, y después cada vez
+    // que se guarda la placa.
+    CallAfter( [this]() { RefreshProblems(); } );
+    m_boardTimer.Start( 3000 );
+}
+
+
+void AI_CHAT_PANEL::DetachCanvas()
+{
+    if( m_canvas )
+        m_canvas->Detach();
+
+    m_canvas.reset();
+    m_frame = nullptr;
+}
+
+
+wxString AI_CHAT_PANEL::boardPath() const
+{
+    if( !m_frame )
+        return wxEmptyString;
+
+    wxFileName current( m_frame->GetCurrentFileName() );
+
+    if( current.GetExt() == wxS( "kicad_pcb" ) )
+        return current.GetFullPath();
+
+    // En el esquemático, la placa del mismo proyecto.
+    wxFileName project( m_frame->Prj().GetProjectFullName() );
+
+    if( !project.IsOk() || project.GetName().IsEmpty() )
+        return wxEmptyString;
+
+    project.SetExt( wxS( "kicad_pcb" ) );
+    return project.GetFullPath();
+}
+
+
+void AI_CHAT_PANEL::RefreshProblems()
+{
+    if( m_checking )
+    {
+        m_checkAgain = true;
+        return;
+    }
+
+    m_watchedBoard = boardPath();
+    m_boardStamp = FileStamp( m_watchedBoard );
+    m_checking = true;
+    m_checkAgain = false;
+    m_problemList->SetStatus( T( "Revisando la placa…" ) );
+
+    m_engine->Request( { { "cmd", "problems" },
+                         { "board_path", std::string( m_watchedBoard.ToUTF8() ) } },
+            [this]( const nlohmann::json& aEvent )
+            {
+                m_checking = false;
+                m_boardFailed = false;
+
+                if( Str( aEvent, "type" ) == "problems" )
+                {
+                    m_allProblems.clear();
+
+                    if( auto it = aEvent.find( "problems" ); it != aEvent.end() && it->is_array() )
+                    {
+                        for( const nlohmann::json& item : *it )
+                        {
+                            if( item.is_object() )
+                                m_allProblems.push_back( ParseProblem( item ) );
+                        }
+                    }
+
+                    m_retriesLeft = 3;
+                    m_problemList->SetStatus( wxEmptyString );
+                    showProblems();
+                }
+                else
+                {
+                    // KiCad puede no estar listo justo al abrir: se reintenta solo.
+                    if( m_retriesLeft > 0 )
+                        m_retriesLeft--;
+
+                    m_problemList->SetStatus( WStr( aEvent, "text" ), true );
+                    m_boardFailed = true;
+                }
+
+                if( m_checkAgain )
+                    CallAfter( [this]() { RefreshProblems(); } );
+            } );
+}
+
+
+void AI_CHAT_PANEL::showProblems()
+{
+    m_visibleProblems.clear();
+
+    for( const PROBLEM& p : m_allProblems )
+    {
+        if( !m_ignored.count( p.id ) )
+            m_visibleProblems.push_back( p );
+    }
+
+    m_problemList->SetProblems( m_visibleProblems );
+
+    if( m_canvas )
+    {
+        m_canvas->SetProblems( m_visibleProblems );
+        m_canvas->Select( m_problemList->GetSelection(), false );
+    }
+}
+
+
+void AI_CHAT_PANEL::onBoardTimer( wxTimerEvent& )
+{
+    if( m_checking )
+        return;
+
+    // Al abrir, guardar o cambiar de placa se revisa sola.
+    wxString path = boardPath();
+
+    if( path.IsEmpty() )
+        return;
+
+    long long stamp = FileStamp( path );
+
+    if( path != m_watchedBoard || stamp != m_boardStamp
+            || ( m_boardFailed && m_retriesLeft > 0 ) )
+    {
+        RefreshProblems();
+    }
+}
+
+
+void AI_CHAT_PANEL::onProblemsMenu( const wxPoint& aPos )
+{
+    wxMenu menu;
+
+    menu.Append( 1, T( "Revisar la placa otra vez" ) );
+    menu.AppendSeparator();
+
+    wxMenu* keys = new wxMenu;
+
+    for( CLICK_KEY key : { CLICK_KEY::ALT, CLICK_KEY::CTRL, CLICK_KEY::SHIFT } )
+    {
+        int id = 10 + static_cast<int>( key );
+        keys->AppendRadioItem( id, wxString::Format( T( "%s + clic" ),
+                                                     wxString::FromUTF8( ClickKeyName( key ) ) ) );
+        keys->Check( id, key == m_clickKey );
+    }
+
+    menu.AppendSubMenu( keys, T( "Tecla para abrir la recomendación en el lienzo" ) );
+
+    wxMenuItem* restore = menu.Append( 2, wxString::Format( T( "Volver a mostrar los ignorados (%d)" ),
+                                                            static_cast<int>( m_ignored.size() ) ) );
+    restore->Enable( !m_ignored.empty() );
+
+    int choice = m_problemList->GetPopupMenuSelectionFromUser( menu, aPos );
+
+    if( choice == 1 )
+    {
+        RefreshProblems();
+    }
+    else if( choice == 2 )
+    {
+        m_ignored.clear();
+        showProblems();
+    }
+    else if( choice >= 10 && choice <= 12 )
+    {
+        m_clickKey = static_cast<CLICK_KEY>( choice - 10 );
+
+        if( m_canvas )
+            m_canvas->SetClickKey( m_clickKey );
+
+        saveSettings();
+    }
+}
+
+
+void AI_CHAT_PANEL::Ask( const wxString& aText )
+{
+    if( aText.IsEmpty() )
+        return;
+
+    // Si la IA está ocupada, el pedido espera en la caja hasta que la persona lo envíe.
+    m_input->GetTextCtrl()->ChangeValue( aText );
+    m_input->GetTextCtrl()->SetInsertionPointEnd();
+    wxCommandEvent changed( wxEVT_TEXT, m_input->GetTextCtrl()->GetId() );
+    changed.SetEventObject( m_input->GetTextCtrl() );
+    m_input->GetTextCtrl()->ProcessWindowEvent( changed );
+
+    if( !m_busy )
+        Send();
 }
 
 } // namespace AI_DOCK

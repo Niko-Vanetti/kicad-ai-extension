@@ -12,6 +12,8 @@ add_library( ai_dock STATIC
     ai_chat_panel.cpp
     ai_tools_panel.cpp
     ai_engine.cpp
+    ai_problem_list.cpp
+    ai_canvas_link.cpp
     )
 
 set_target_properties( ai_dock PROPERTIES POSITION_INDEPENDENT_CODE ON )

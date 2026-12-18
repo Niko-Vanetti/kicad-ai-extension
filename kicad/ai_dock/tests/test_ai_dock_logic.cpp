@@ -279,6 +279,64 @@ static void TestKeyValues()
 }
 
 
+static void TestProblems()
+{
+    CHECK( IssueKindFromCategory( "error" ) == ISSUE_KIND::FAULT );
+    CHECK( IssueKindFromCategory( "senal" ) == ISSUE_KIND::SIGNAL );
+    CHECK( IssueKindFromCategory( "pieza" ) == ISSUE_KIND::PART );
+    CHECK( IssueKindFromCategory( "mejora" ) == ISSUE_KIND::TIP );
+    CHECK( IssueKindFromCategory( "otra" ) == ISSUE_KIND::SIGNAL );
+    CHECK( std::string( IssueKindName( ISSUE_KIND::PART ) ) == "Falta una pieza" );
+
+    std::vector<PROBLEM> problems( 3 );
+    problems[0].kind = ISSUE_KIND::FAULT;
+    problems[1].kind = ISSUE_KIND::PART;
+    problems[2].kind = ISSUE_KIND::FAULT;
+    std::vector<int> counts = CountByKind( problems );
+    CHECK( counts[0] == 2 && counts[1] == 0 && counts[2] == 1 && counts[3] == 0 );
+
+    PROBLEM_AREA empty;
+    CHECK( empty.IsEmpty() );
+    PROBLEM_AREA box{ 10, 10, 20, 15 };
+    CHECK( !box.IsEmpty() );
+    CHECK( box.Contains( 15, 12 ) );
+    CHECK( !box.Contains( 21, 12 ) );
+    CHECK( box.Contains( 21, 12, 1.5 ) );
+}
+
+
+static void TestHitMark()
+{
+    std::vector<MARK_SHAPE> marks( 3 );
+    marks[0].box = { 0, 0, 100, 100 };    // zona grande
+    marks[1].box = { 40, 40, 50, 50 };    // zona pequeña dentro de la grande
+    marks[2].cx = 200;                    // círculo
+    marks[2].cy = 200;
+    marks[2].radius = 5;
+
+    CHECK( HitMark( marks, 10, 10, 0 ) == 0 );
+    CHECK( HitMark( marks, 45, 45, 0 ) == 1 );   // gana la más pequeña
+    CHECK( HitMark( marks, 203, 203, 0 ) == 2 );
+    CHECK( HitMark( marks, 207, 200, 0 ) == -1 );
+    CHECK( HitMark( marks, 207, 200, 3 ) == 2 );  // con margen
+    CHECK( HitMark( marks, 150, 150, 0 ) == -1 );
+    CHECK( HitMark( {}, 1, 1, 1 ) == -1 );
+}
+
+
+static void TestClickKey()
+{
+    CHECK( ParseClickKey( "" ) == CLICK_KEY::ALT );
+    CHECK( ParseClickKey( "ctrl" ) == CLICK_KEY::CTRL );
+    CHECK( ParseClickKey( "mayus" ) == CLICK_KEY::SHIFT );
+
+    for( CLICK_KEY k : { CLICK_KEY::ALT, CLICK_KEY::CTRL, CLICK_KEY::SHIFT } )
+        CHECK( ParseClickKey( ClickKeyId( k ) ) == k );
+
+    CHECK( std::string( ClickKeyName( CLICK_KEY::SHIFT ) ) == "Mayús" );
+}
+
+
 int main()
 {
     TestContrast();
@@ -293,6 +351,9 @@ int main()
     TestItemsToHide();
     TestLineBuffer();
     TestKeyValues();
+    TestProblems();
+    TestHitMark();
+    TestClickKey();
 
     if( g_failures )
     {

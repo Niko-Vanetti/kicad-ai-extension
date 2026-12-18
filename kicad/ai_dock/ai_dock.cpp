@@ -224,6 +224,10 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
                                    .FloatingSize( aFrame->FromDIP( wxSize( 380, 640 ) ) )
                                    .Show( true ) );
 
+    // Lista de problemas y marcas sobre el lienzo de este editor.
+    if( EDA_DRAW_FRAME* drawFrame = dynamic_cast<EDA_DRAW_FRAME*>( aFrame ) )
+        chat->AttachCanvas( drawFrame, aEditor );
+
     AI_TOOLS_PANEL* tools = new AI_TOOLS_PANEL( aFrame );
     aAuiMgr.AddPane( tools, MakePaneInfo( TOOLS_PANE_NAME, T( "Herramientas" ) )
                                     .Bottom()
@@ -312,6 +316,21 @@ void AfterLayoutRestore( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
         // conoce; manda lo que guardó KiCad AI.
         assistant.Show( state[assistantKey] );
         tools.Show( state.count( toolsKey ) ? state[toolsKey] : true );
+    }
+}
+
+
+void Uninstall( EDA_BASE_FRAME* aFrame )
+{
+    auto it = Frames().find( aFrame );
+
+    if( it == Frames().end() || !it->second.auiMgr )
+        return;
+
+    if( AI_CHAT_PANEL* chat = dynamic_cast<AI_CHAT_PANEL*>(
+                it->second.auiMgr->GetPane( ASSISTANT_PANE_NAME ).window ) )
+    {
+        chat->DetachCanvas();
     }
 }
 
