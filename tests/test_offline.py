@@ -150,19 +150,13 @@ class ServerTests(unittest.TestCase):
         controller = ChatController(bridge=FakeBridge())
         controller._session = AnthropicSession("s", controller._tools, controller._execute,
                                                client=FakeAnthropic())
-        ready = threading.Event()
-        info = {}
-
-        def on_ready(url):
-            info["url"] = url
-            ready.set()
-
-        thread = threading.Thread(target=server.serve,
-                                  kwargs={"on_ready": on_ready, "controller": controller},
-                                  daemon=True)
+        httpd, url = server.create_server(controller=controller)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
-        self.assertTrue(ready.wait(5))
-        base, token = info["url"].split("/?t=")
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(httpd.shutdown)
+        base, token = url.split("/?t=")
 
         with urllib.request.urlopen(base + "/health") as r:
             self.assertEqual(json.load(r), {"ok": True})

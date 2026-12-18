@@ -243,14 +243,13 @@ class Simulation(unittest.TestCase):
         self.assertLess(sweep[0.0], sweep[21.0] / 2)
 
     def test_window_routes(self):
-        urls: list[str] = []
-        thread = threading.Thread(target=server.serve, daemon=True,
-                                  kwargs={"on_ready": urls.append,
-                                          "controller": ChatController(NS())})
+        httpd, url = server.create_server(controller=ChatController(NS()))
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
-        while not urls:
-            pass
-        base, token = urls[0].split("/?t=")
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(httpd.shutdown)
+        base, token = url.split("/?t=")
         page = urllib.request.urlopen(f"{base}/sim?t={token}").read().decode()
         self.assertIn("Simulador", page)
 

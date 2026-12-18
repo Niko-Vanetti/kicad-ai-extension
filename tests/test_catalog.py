@@ -185,7 +185,7 @@ def test_nested_lib_table_of_kicad_10(tmp_path):
     table = tmp_path / "sym-lib-table"
     table.write_text(
         '(sym_lib_table (version 7)\n'
-        f'  (lib (name "KiCad")(type "Table")(uri "{tmp_path}/plantilla/sym-lib-table")(options "")(descr ""))\n'
+        f'  (lib (name "KiCad")(type "Table")(uri "{tmp_path.as_posix()}/plantilla/sym-lib-table")(options "")(descr ""))\n'
         '  (lib (name "Bucle")(type "Table")(uri "${KIPRJMOD}/sym-lib-table")(options "")(descr ""))\n'
         ')\n', encoding="utf-8")
     libs = parse_lib_table(table, {"KICAD10_SYMBOL_DIR": str(stock), "KIPRJMOD": str(tmp_path)})

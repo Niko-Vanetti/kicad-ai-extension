@@ -228,17 +228,13 @@ class ToolAndHttpTests(unittest.TestCase):
     def test_server_live_page_needs_token(self):
         s = LiveSession(demo_board())
         controller = ChatController(bridge=object(), live=s)
-        ready, info = threading.Event(), {}
-
-        def on_ready(url):
-            info["url"] = url
-            ready.set()
-
-        threading.Thread(target=server.serve, kwargs={"on_ready": on_ready,
-                                                      "controller": controller},
-                         daemon=True).start()
-        self.assertTrue(ready.wait(5))
-        base, token = info["url"].split("/?t=")
+        httpd, url = server.create_server(controller=controller)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(httpd.shutdown)
+        base, token = url.split("/?t=")
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(base + "/live?t=mal")
         self.assertEqual(ctx.exception.code, 403)

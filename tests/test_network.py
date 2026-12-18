@@ -190,7 +190,8 @@ class QemuArgsTest(unittest.TestCase):
             with socket.socket() as probe:
                 probe.bind(("127.0.0.1", 0))
                 front = probe.getsockname()[1]
-            worker.start_relay("127.0.0.1", front, "127.0.0.1", target)
+            stop = worker.start_relay("127.0.0.1", front, "127.0.0.1", target)
+            self.addCleanup(stop)
             with socket.create_connection(("127.0.0.1", front), timeout=5) as client:
                 conn, _ = echo.accept()
                 with conn:

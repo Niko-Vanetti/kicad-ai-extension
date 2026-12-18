@@ -310,7 +310,7 @@ def new_project(board_path: str, schematic_path: str, editor: str, gpio: int | N
     created = mgr.new_project(folder, folder.name if folder.name.isidentifier() else "firmware",
                               blink_gpio=int(gpio))
     out = overview(board_path, schematic_path, editor, kicad_cli)
-    out["created"] = [str(Path(p).relative_to(folder)) for p in created]
+    out["created"] = [Path(p).relative_to(folder).as_posix() for p in created]
     out["blink_gpio"] = gpio
     return out
 

@@ -151,12 +151,17 @@ def make_handler(controller: ChatController, token: str):
     return Handler
 
 
-def serve(port: int = 0, on_ready: Callable[[str], None] | None = None,
-          controller: ChatController | None = None) -> None:
+def create_server(port: int = 0, controller: ChatController | None = None) -> tuple[ThreadingHTTPServer, str]:
     token = secrets.token_urlsafe(24)
     controller = controller or ChatController()
     httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(controller, token))
     url = f"http://127.0.0.1:{httpd.server_port}/?t={token}"
+    return httpd, url
+
+
+def serve(port: int = 0, on_ready: Callable[[str], None] | None = None,
+          controller: ChatController | None = None) -> None:
+    httpd, url = create_server(port, controller)
     if on_ready:
         on_ready(url)
     try:

@@ -26,6 +26,7 @@ import socket
 import sys
 import threading
 import time
+from typing import Callable
 
 WRITE_PIN = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_int)
 DIR_PIN = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_int)
@@ -65,16 +66,21 @@ def _pump(src: socket.socket, dst: socket.socket) -> None:
                 pass
 
 
-def start_relay(host: str, port: int, target_host: str, target_port: int) -> None:
+def start_relay(host: str, port: int, target_host: str, target_port: int) -> Callable[[], None]:
     """Pasa cada conexión de host:port a target_host:target_port (el reenvío de QEMU)."""
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind((host, int(port)))
     server.listen(16)
+    server.settimeout(0.2)
+    stopped = threading.Event()
 
     def serve() -> None:
-        while True:
-            client, _addr = server.accept()
+        while not stopped.is_set():
+            try:
+                client, _addr = server.accept()
+            except socket.timeout:
+                continue
             try:
                 upstream = socket.create_connection((target_host, int(target_port)), timeout=10)
                 upstream.settimeout(None)
@@ -84,7 +90,15 @@ def start_relay(host: str, port: int, target_host: str, target_port: int) -> Non
             for a, b in ((client, upstream), (upstream, client)):
                 threading.Thread(target=_pump, args=(a, b), daemon=True).start()
 
-    threading.Thread(target=serve, daemon=True).start()
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+
+    def stop() -> None:
+        stopped.set()
+        thread.join()
+        server.close()
+
+    return stop
 
 
 def main(config_path: str) -> int:
