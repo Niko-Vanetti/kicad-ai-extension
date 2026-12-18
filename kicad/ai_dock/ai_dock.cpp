@@ -239,6 +239,9 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
                                     .FloatingSize( aFrame->FromDIP( wxSize( 1000, 320 ) ) )
                                     .Show( true ) );
 
+    // El simulador habla con el mismo motor que el asistente.
+    tools->AttachEngine( chat->Engine(), aFrame );
+
     // Al cerrar el editor se recuerda qué paneles estaban abiertos.
     aFrame->Bind( wxEVT_CLOSE_WINDOW,
                   [aFrame]( wxCloseEvent& aEvent )
