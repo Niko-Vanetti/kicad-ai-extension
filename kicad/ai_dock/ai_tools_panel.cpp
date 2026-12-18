@@ -18,7 +18,7 @@
 #include <eda_base_frame.h>
 #include <project.h>
 
-#include <nlohmann/json.hpp>
+#include <json_common.h>   // no <nlohmann/json.hpp>: en Windows kicommon.dll ya exporta esas plantillas
 
 #include <wx/dcbuffer.h>
 #include <wx/dcscreen.h>
