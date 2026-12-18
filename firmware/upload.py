@@ -347,9 +347,10 @@ class UploadChecker:
         out: dict[str, set[str]] = {"dp": set(), "dm": set(), "cc": set()}
         for pin in self.b.by_ref.get(conn, []):
             name = _norm(pin.get("pinfunction"))
-            if re.search(r"D\+|DP\b|D_P\b|USBDP", name):
+            # D+, DP, DP1 y DP2 (los dos lados de un USB-C), D_P, USB_DP...
+            if re.search(r"D\+|DP\d?\b|D_P\d?\b|USB_?DP", name):
                 out["dp"].add(pin["net"])
-            elif re.search(r"D-|DN\b|DM\b|D_N\b|USBDM", name):
+            elif re.search(r"D-|DN\d?\b|DM\d?\b|D_N\d?\b|USB_?DM", name):
                 out["dm"].add(pin["net"])
             elif name.startswith("CC"):
                 out["cc"].add(pin["net"])

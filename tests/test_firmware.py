@@ -464,6 +464,13 @@ class UploadCheckTests(unittest.TestCase):
         report = check_upload(c3_board(usb=False, jtag_header=True))
         self.assertEqual((report.ok, report.via), (True, "JTAG"))
 
+    def test_usb_c_with_numbered_pin_names(self):
+        # Huellas de EasyEDA nombran los pines DP1/DN1 y DP2/DN2 (One-Air-Max de KiCad).
+        text = c3_board().replace('"D+"', '"DP1"').replace('"D-"', '"DN1"')
+        report = check_upload(text)
+        self.assertTrue(report.ok, report.problems)
+        self.assertEqual(report.via, "USB-Serial/JTAG del chip")
+
     def test_usb_c_without_cc_resistors_warns(self):
         report = check_upload(c3_board(cc_pulldowns=False))
         self.assertTrue(report.ok)
