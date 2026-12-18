@@ -438,6 +438,26 @@ static void TestFabrication()
 }
 
 
+static void TestFirmware()
+{
+    CHECK( PinStateText( 1 ) == "1 (alto)" );
+    CHECK( PinStateText( 0 ) == "0 (bajo)" );
+    CHECK( PinStateText( -1 ) == "Sin usar" );
+    CHECK( PinStateText( 0, 1000.0, 0.5 ) == "PWM 1 kHz · 50 %" );
+    CHECK( PinChangesText( 0 ) == "Sin cambios" );
+    CHECK( PinChangesText( 1 ) == "1 cambio" );
+    CHECK( PinChangesText( 1300 ) == "1.300 cambios" );
+    CHECK( FormatDuration( 500 ) == "500 ms" );
+    CHECK( FormatDuration( 5000 ) == "5 s" );
+    CHECK( FormatDuration( 1500 ) == "1,5 s" );
+    CHECK( AskAboutFirmware( "U1", "ESP32-C3", "firmware", {} )
+           == "Ayúdame con el firmware de U1 (ESP32-C3) que está en la carpeta firmware." );
+    CHECK( AskAboutFirmware( "U1", "ESP32-C3", "firmware", { "Falta el cristal.", "EN flota." } )
+           == "La subida del firmware a U1 (ESP32-C3) falla: Falta el cristal. EN flota. "
+              "¿Qué tengo que cablear? Usa piezas de mis bibliotecas." );
+}
+
+
 static void TestComponents()
 {
     CHECK( GroupThousands( 22937 ) == "22.937" );
@@ -496,6 +516,7 @@ int main()
     TestStats();
     TestComponents();
     TestFabrication();
+    TestFirmware();
 
     if( g_failures )
     {

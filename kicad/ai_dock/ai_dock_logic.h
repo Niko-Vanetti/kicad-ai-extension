@@ -1344,6 +1344,72 @@ inline std::string AskToReviewSubstitute( const std::vector<std::string>& aRefs,
 }
 
 
+// ------------------------------------------------------------------ firmware
+
+/// Estado de un pin al terminar la corrida: «1 (alto)», «0 (bajo)», «PWM 1 kHz · 50 %».
+/// aLevel: 1, 0 o -1 si el firmware nunca lo movió.
+inline std::string PinStateText( int aLevel, double aPwmHz = 0.0, double aDuty = 0.0 )
+{
+    if( aPwmHz > 0.0 )
+    {
+        const long duty = std::lround( aDuty * 100.0 );
+        return "PWM " + FormatEng( aPwmHz, "Hz" ) + " · " + std::to_string( duty ) + " %";
+    }
+
+    if( aLevel == 1 )
+        return "1 (alto)";
+
+    if( aLevel == 0 )
+        return "0 (bajo)";
+
+    return "Sin usar";
+}
+
+
+inline std::string PinChangesText( long long aChanges )
+{
+    if( aChanges <= 0 )
+        return "Sin cambios";
+
+    return GroupThousands( aChanges ) + ( aChanges == 1 ? " cambio" : " cambios" );
+}
+
+
+/// Milisegundos como los muestra el panel: «500 ms», «5 s», «1,5 s».
+inline std::string FormatDuration( long long aMs )
+{
+    if( aMs < 1000 )
+        return std::to_string( aMs ) + " ms";
+
+    if( aMs % 1000 == 0 )
+        return std::to_string( aMs / 1000 ) + " s";
+
+    std::string text = std::to_string( aMs / 1000 ) + "," + std::to_string( ( aMs % 1000 ) / 100 );
+    return text + " s";
+}
+
+
+/// Lo que queda escrito en el chat al pedir ayuda con el firmware. Si la subida falla,
+/// la pregunta es qué cablear con las piezas de sus bibliotecas.
+inline std::string AskAboutFirmware( const std::string& aMcu, const std::string& aChip,
+                                     const std::string& aFolder,
+                                     const std::vector<std::string>& aProblems )
+{
+    if( !aProblems.empty() )
+    {
+        std::string text = "La subida del firmware a " + aMcu + " (" + aChip + ") falla: ";
+
+        for( size_t i = 0; i < aProblems.size(); ++i )
+            text += ( i ? " " : "" ) + aProblems[i];
+
+        return text + " ¿Qué tengo que cablear? Usa piezas de mis bibliotecas.";
+    }
+
+    return "Ayúdame con el firmware de " + aMcu + " (" + aChip + ") que está en la carpeta "
+           + aFolder + ".";
+}
+
+
 } // namespace AI_DOCK
 
 #endif // AI_DOCK_LOGIC_H

@@ -42,8 +42,13 @@ este repositorio, el mismo que usa el resto de la extensión:
    opciones, lista de materiales y propuestas de cambio), `option`, `stock`,
    `substitutes`, `use_substitute`, `decide`, `revert` y `prepare` (DRC,
    gerbers, BOM y CPL en la carpeta de la fábrica; no sube nada ni hace
-   pedidos). Cada orden de componentes y de fabricación corre en su propio
-   hilo para no frenar el chat, y solo se prepara un pedido a la vez.
+   pedidos). `firmware` lleva la pestaña Firmware con una `action`:
+   `overview` (chip, carpeta del código, herramientas, pasos para instalar lo
+   que falta y caminos de subida revisados en el cobre o en el esquema), `set`,
+   `new_project`, `run` (compila, sube a la placa simulada y la corre),
+   `live_start`, `live_status` y `live_stop`. Cada orden de componentes,
+   fabricación y firmware corre en su propio hilo para no frenar el chat; solo
+   se prepara un pedido y se sube un firmware a la vez.
 4. Las claves de API se guardan en el almacén seguro del sistema (llavero de
    Windows, Llavero de macOS, Secret Service en Linux). El proveedor y el
    modelo elegidos se guardan en `kicad_ai_asistente.txt`, sin claves.
@@ -62,6 +67,7 @@ raíz de este repositorio.
 | `ai_dock/ai_canvas_link.*` | Zonas de color, círculos con «!», la ventanita de recomendación y Alt + clic sobre el lienzo. |
 | `ai_dock/ai_components_page.*` | La pestaña Componentes: búsqueda, ficha y cola de subidas. |
 | `ai_dock/ai_fab_page.*` | La pestaña Fabricación: opciones del pedido, lista de materiales con stock, sustitutos y archivos para la fábrica. |
+| `ai_dock/ai_firmware_page.*` | La pestaña Firmware: chip y carpeta del código, herramientas, caminos de subida, pines y consola de la placa simulada. |
 | `ai_dock/sch/` | Se compila dentro del editor de esquemas: ubica cada problema en sus redes y abre la hoja donde está, y coloca en el cursor la pieza elegida en Componentes. |
 | `patches/` | Los cambios mínimos a KiCad: enlazar `ai_dock`, crear los paneles y añadirlos al menú Ver. |
 | `preparar.sh` / `preparar.ps1` | Descargan KiCad en `BASE_TAG`, copian `ai_dock` y aplican los parches. |

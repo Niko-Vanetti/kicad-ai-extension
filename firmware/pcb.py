@@ -179,6 +179,38 @@ def _point_in_polygon(p: Point, poly: list[Point]) -> bool:
     return inside
 
 
+class _PolyIndex:
+    """Un polígono de relleno con sus lados repartidos en franjas horizontales, para
+    saber si un punto cae dentro sin recorrer los miles de puntos de un plano de masa."""
+
+    __slots__ = ("y0", "y1", "step", "bins")
+
+    def __init__(self, poly: list[Point]) -> None:
+        ys = [p[1] for p in poly]
+        self.y0, self.y1 = min(ys), max(ys)
+        n = max(1, min(512, len(poly) // 4))
+        self.step = (self.y1 - self.y0) / n or 1.0
+        self.bins: list[list[tuple[Point, Point]]] = [[] for _ in range(n)]
+        for i in range(len(poly)):
+            a, b = poly[i - 1], poly[i]
+            lo, hi = sorted((a[1], b[1]))
+            for k in range(self._bin(lo), self._bin(hi) + 1):
+                self.bins[k].append((b, a))
+
+    def _bin(self, y: float) -> int:
+        return min(len(self.bins) - 1, max(0, int((y - self.y0) / self.step)))
+
+    def contains(self, p: Point) -> bool:
+        x, y = p
+        if y < self.y0 or y > self.y1:
+            return False
+        inside = False
+        for (xi, yi), (xj, yj) in self.bins[self._bin(y)]:
+            if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+                inside = not inside
+        return inside
+
+
 def _bbox_overlap(a, b, tol: float = _TOL) -> bool:
     return not (a[2] + tol < b[0] or b[2] + tol < a[0] or a[3] + tol < b[1] or b[3] + tol < a[1])
 
@@ -256,6 +288,7 @@ class Item:
     pad: tuple[str, str] | None = None      # (ref, número de pad)
     polygon: list[Point] | None = None
     box: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    index: _PolyIndex | None = None
 
     def __post_init__(self) -> None:
         boxes = [s.bbox() for s in self.shapes]
@@ -263,6 +296,7 @@ class Item:
             xs = [p[0] for p in self.polygon]
             ys = [p[1] for p in self.polygon]
             boxes.append((min(xs), min(ys), max(xs), max(ys)))
+            self.index = _PolyIndex(self.polygon)
         self.box = (min(b[0] for b in boxes), min(b[1] for b in boxes),
                     max(b[2] for b in boxes), max(b[3] for b in boxes))
 
@@ -301,13 +335,17 @@ def _touch(x: Item, y: Item) -> bool:
     if x.polygon is not None or y.polygon is not None:
         zone, other = (x, y) if x.polygon is not None else (y, x)
         if other.polygon is not None:
-            return (any(_point_in_polygon(p, zone.polygon) for p in other.polygon)
-                    or any(_point_in_polygon(p, other.polygon) for p in zone.polygon))
-        if any(_point_in_polygon(p, zone.polygon) for s in other.shapes for p in s.samples()):
+            return (any(zone.index.contains(p) for p in other.polygon)
+                    or any(other.index.contains(p) for p in zone.polygon))
+        if any(zone.index.contains(p) for s in other.shapes for p in s.samples()):
             return True
-        # radios térmicos: las puntas del relleno entran en el pad
+        # radios térmicos: las puntas del relleno entran en el pad; solo cuentan los
+        # puntos del relleno que caen en la caja del pad
+        x0, y0, x1, y1 = other.box
+        near = [p for p in zone.polygon
+                if x0 - _TOL <= p[0] <= x1 + _TOL and y0 - _TOL <= p[1] <= y1 + _TOL]
         return any(shape_distance(Shape("cap", p, p), s) <= _TOL
-                   for p in zone.polygon for s in other.shapes)
+                   for p in near for s in other.shapes)
     return any(shape_distance(a, b) <= _TOL for a in x.shapes for b in y.shapes)
 
 

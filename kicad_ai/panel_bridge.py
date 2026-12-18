@@ -19,6 +19,8 @@ Peticiones (entrada):
     {"id": 11, "cmd": "share_decide", "request_id": "...", "approve": true}
     {"id": 12, "cmd": "share_policy", "value": "ask"}
     {"id": 13, "cmd": "fab", "action": "overview", "board_path": "proyecto.kicad_pcb"}
+    {"id": 14, "cmd": "firmware", "action": "overview", "board_path": "proyecto.kicad_pcb",
+     "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew"}
     {"cmd": "quit"}
 
 Respuestas (salida): cada línea lleva el "id" de la petición a la que
@@ -72,6 +74,7 @@ class PanelBridge:
         self._simulator: threading.Thread | None = None
         self._lookups: list[threading.Thread] = []
         self._preparer: threading.Thread | None = None
+        self._flasher: threading.Thread | None = None
         self._board_loader = None
 
     # ---- utilidades -------------------------------------------------------
@@ -113,6 +116,8 @@ class PanelBridge:
                 self._simulate(rid, request)
             elif cmd == "fab":
                 self._fab(rid, request)
+            elif cmd == "firmware":
+                self._firmware(rid, request)
             elif cmd in ("components", "component", "shares", "share_decide", "share_policy"):
                 self._components(rid, cmd, request)
             elif cmd == "reset":
@@ -294,9 +299,56 @@ class PanelBridge:
             self._lookups.append(thread)
         thread.start()
 
+    def _firmware(self, rid, request: dict) -> None:
+        from . import firmware_panel as fw
+        action = str(request.get("action") or "overview")
+        where = (str(request.get("board_path") or ""), str(request.get("schematic_path") or ""),
+                 str(request.get("editor") or "pcbnew"))
+        cli = request.get("kicad_cli") or None
+        slow = action in ("run", "live_start")
+        if slow and self._flasher is not None and self._flasher.is_alive():
+            raise RuntimeError("Ya estoy subiendo el firmware; espera a que termine.")
+
+        def job() -> dict:
+            if action == "overview":
+                out = fw.overview(*where, kicad_cli=cli,
+                                  refresh_tools=request.get("refresh") is True)
+            elif action == "set":
+                out = fw.set_value(*where, str(request.get("key", "")), request.get("value"),
+                                   kicad_cli=cli)
+            elif action == "new_project":
+                gpio = request.get("gpio")
+                out = fw.new_project(*where, int(gpio) if gpio is not None else None,
+                                     kicad_cli=cli)
+            elif action == "run":
+                out = fw.run(*where, kicad_cli=cli)
+            elif action == "live_start":
+                out = fw.live_start(*where, kicad_cli=cli)
+            elif action == "live_status":
+                out = fw.live_status(str(request.get("session", "")))
+            elif action == "live_stop":
+                out = fw.live_stop(str(request.get("session") or "") or None)
+            else:
+                raise ValueError(f"Acción desconocida: {action}")
+            return {"type": "firmware", "action": action, **out}
+
+        def run() -> None:
+            try:
+                self._reply(rid, _plain(job()))
+            except Exception as exc:
+                self._reply(rid, {"type": "error", "action": action, "text": _message(exc)})
+
+        thread = threading.Thread(target=run, name=f"kicad-ai-firmware-{action}", daemon=True)
+        if slow:
+            self._flasher = thread
+        else:
+            self._lookups = [t for t in self._lookups if t.is_alive()]
+            self._lookups.append(thread)
+        thread.start()
+
     def wait(self, timeout: float | None = None) -> None:
         for thread in (self._worker, self._checker, self._simulator, self._preparer,
-                       *self._lookups):
+                       self._flasher, *self._lookups):
             if thread is not None:
                 thread.join(timeout)
 

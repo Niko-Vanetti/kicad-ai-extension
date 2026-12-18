@@ -152,6 +152,7 @@ abajo: osciloscopio, analizador lógico, multímetro y frecuencia.
 | 6 (listo) | Zonas y marcas por color, lista de problemas, búsqueda de piezas |
 | 7 (listo) | Pestaña Componentes: buscar en tus bibliotecas, ficha, colocar en el esquema y la cola de subidas |
 | 8 (listo) | Pestaña Fabricación: opciones del pedido con sus reglas de DRC, lista de materiales con stock, sustitutos, propuestas de la IA y archivos para la fábrica |
+| 9 (listo) | Pestaña Firmware: chip y carpeta del código, herramientas libres y cómo instalarlas, subida revisada en el cobre o el esquema, placa simulada con pines y consola |
 
 ## Así se ve hoy (fase 3)
 
@@ -243,3 +244,22 @@ el AO3400A por el AO3400ALT, con su comparación de datasheets, esperando
 Aprobar o Rechazar.
 
 ![Pestaña Fabricación](img/captura-fase8-fabricacion.png)
+
+## Así se ve la fase 9: Firmware
+
+La placa One-Air-Max de los ejemplos de KiCad, con un módulo ESP32-C6. La
+pestaña leyó el chip del símbolo y revisó en el cobre por dónde se sube el
+código: por el USB-Serial/JTAG del chip, porque D+ y D- llegan al USB-C a
+través de sus resistencias; UART0 y JTAG no están cableados. Con «Crear
+proyecto de parpadeo» quedó un proyecto ESP-IDF que parpadea GPIO10, la red
+/LED, y «Compilar y subir» lo corrió 5 s: GPIO10 cambió 13 veces y la consola
+muestra cada cambio.
+
+En esta computadora no hay ESP-IDF ni QEMU, así que corrió el simulador
+propio (el código compilado para la PC con los pines modelados). Con ESP-IDF
+y QEMU instalados, «Cómo se simula» ofrece el código máquina real, y con QEMU
+con pines aparece «Encender en tiempo real» para abrir desde el navegador la
+página que sirva el firmware. El panel solo muestra los pasos para instalar
+lo que falta; no instala nada.
+
+![Pestaña Firmware](img/captura-fase9-firmware.png)
