@@ -18,6 +18,7 @@ Peticiones (entrada):
     {"id": 10, "cmd": "shares"}
     {"id": 11, "cmd": "share_decide", "request_id": "...", "approve": true}
     {"id": 12, "cmd": "share_policy", "value": "ask"}
+    {"id": 13, "cmd": "fab", "action": "overview", "board_path": "proyecto.kicad_pcb"}
     {"cmd": "quit"}
 
 Respuestas (salida): cada línea lleva el "id" de la petición a la que
@@ -35,6 +36,11 @@ corren en otro hilo. "shares", "share_decide" y "share_policy" llevan la cola
 de subidas a la base comunitaria: solo el panel las manda, cuando la persona
 pulsa Subir, Descartar o elige qué hacer con sus piezas; el modelo de IA no
 puede aprobar una subida.
+"fab" lleva la pestaña Fabricación (ver kicad_ai/fab/panel.py) con "action":
+overview, option (key, value), stock (boards), substitutes (part, needed),
+use_substitute (part, candidate), decide (proposal, approve), revert (refs) y
+prepare (boards, kicad_cli). Todo corre en otro hilo; prepare, de uno en uno.
+Nada de esto sube archivos ni hace pedidos.
 
 Las claves de API llegan del panel, que las guarda en el almacén seguro del
 sistema; aquí solo viven en memoria. Nada de lo que imprima el motor se mezcla
@@ -65,6 +71,7 @@ class PanelBridge:
         self._checker: threading.Thread | None = None
         self._simulator: threading.Thread | None = None
         self._lookups: list[threading.Thread] = []
+        self._preparer: threading.Thread | None = None
         self._board_loader = None
 
     # ---- utilidades -------------------------------------------------------
@@ -104,6 +111,8 @@ class PanelBridge:
                 self._problems(rid, request)
             elif cmd == "simulate":
                 self._simulate(rid, request)
+            elif cmd == "fab":
+                self._fab(rid, request)
             elif cmd in ("components", "component", "shares", "share_decide", "share_policy"):
                 self._components(rid, cmd, request)
             elif cmd == "reset":
@@ -239,8 +248,55 @@ class PanelBridge:
         self._lookups.append(thread)
         thread.start()
 
+    def _fab(self, rid, request: dict) -> None:
+        from .fab import panel as fab
+        action = str(request.get("action") or "overview")
+        board = str(request.get("board_path") or "")
+        if action == "prepare" and self._preparer is not None and self._preparer.is_alive():
+            raise RuntimeError("Ya estoy preparando los archivos; espera a que termine.")
+
+        def job() -> dict:
+            if action == "overview":
+                out = fab.overview(board)
+            elif action == "option":
+                out = fab.set_option(board, str(request.get("key", "")), request.get("value"))
+            elif action == "stock":
+                out = fab.stock(board, int(request.get("boards") or 5))
+            elif action == "substitutes":
+                out = fab.substitutes(board, str(request.get("part", "")),
+                                      int(request.get("needed") or 0))
+            elif action == "use_substitute":
+                out = fab.use_substitute(board, str(request.get("part", "")),
+                                         str(request.get("candidate", "")))
+            elif action == "decide":
+                out = fab.decide(board, str(request.get("proposal", "")),
+                                 request.get("approve") is True)
+            elif action == "revert":
+                out = fab.revert(board, [str(r) for r in request.get("refs") or []])
+            elif action == "prepare":
+                out = fab.prepare(board, int(request.get("boards") or 5),
+                                  request.get("kicad_cli") or None)
+            else:
+                raise ValueError(f"Acción desconocida: {action}")
+            return {"type": "fab", "action": action, **out}
+
+        def run() -> None:
+            try:
+                self._reply(rid, _plain(job()))
+            except Exception as exc:
+                self._reply(rid, {"type": "error", "action": action, "text": _message(exc)})
+
+        thread = threading.Thread(target=run, name=f"kicad-ai-fab-{action}", daemon=True)
+        if action == "prepare":
+            self._preparer = thread
+        else:
+            self._lookups = [t for t in self._lookups if t.is_alive()]
+            self._lookups.append(thread)
+        thread.start()
+
     def wait(self, timeout: float | None = None) -> None:
-        for thread in (self._worker, self._checker, self._simulator, *self._lookups):
+        for thread in (self._worker, self._checker, self._simulator, self._preparer,
+                       *self._lookups):
             if thread is not None:
                 thread.join(timeout)
 
@@ -252,7 +308,7 @@ def _plain(event: dict) -> dict:
 
 def _message(exc: BaseException) -> str:
     from providers import ProviderError
-    if isinstance(exc, (ProviderError, ValueError, RuntimeError)):
+    if isinstance(exc, (ProviderError, ValueError, RuntimeError, FileNotFoundError)):
         return str(exc)
     return f"{type(exc).__name__}: {exc}"
 

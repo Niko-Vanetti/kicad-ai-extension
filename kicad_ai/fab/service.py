@@ -144,7 +144,7 @@ def propose(board_path: str, part: str, candidate: str, review_notes: str = "",
     pid = project.propose(refs, part, cand.to_dict(), cmp.checks, cmp.needs_datasheet_review,
                           review_notes, reason)
     return {"proposal": pid, "refs": refs, "status": "pending",
-            "message": "Propuesta guardada. La persona la aprueba o la rechaza en la ventana de "
+            "message": "Propuesta guardada. La persona la aprueba o la rechaza en la pestaña "
                        "Fabricación; hasta entonces la BOM sigue con la pieza original."}
 
 

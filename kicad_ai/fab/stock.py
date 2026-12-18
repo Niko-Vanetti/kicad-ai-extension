@@ -148,7 +148,7 @@ class LocalCatalogSource:
         if items is None:
             items = json.loads(Path(path).read_text(encoding="utf-8")).get("components", [])
         self.parts = [part_from_jlcsearch(i) for i in items]
-        self.name = f"catálogo local ({path})" if path else "catálogo local"
+        self.name = f"catálogo local ({Path(path).name})" if path else "catálogo local"
 
     def get(self, lcsc: str) -> PartInfo | None:
         lcsc = _lcsc_str(lcsc)

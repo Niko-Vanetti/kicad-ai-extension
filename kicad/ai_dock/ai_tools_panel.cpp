@@ -6,6 +6,7 @@
 
 #include "ai_tools_panel.h"
 #include "ai_components_page.h"
+#include "ai_fab_page.h"
 #include "ai_dock_logic.h"
 #include "ai_engine.h"
 
@@ -927,10 +928,9 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
     m_book->AddPage( buildSimulationPage( m_book ), T( "Simulación" ) );
     m_components = new COMPONENTS_PAGE( m_book );
     m_book->AddPage( m_components, T( "Componentes" ) );
-    m_book->AddPage( buildEmptyPage( m_book, T( "Fabricación" ),
-                                     T( "Aquí saldrán la lista de materiales y los archivos para "
-                                        "JLCPCB, con stock y sustitutos." ) ),
-                     T( "Fabricación" ) );
+    m_fab = new FAB_PAGE( m_book );
+    m_fab->KicadCli = [this]() { return kicadCliPath(); };
+    m_book->AddPage( m_fab, T( "Fabricación" ) );
     m_book->AddPage( buildEmptyPage( m_book, T( "Firmware" ),
                                      T( "Aquí compilarás el firmware y lo subirás por la conexión "
                                         "real de tu placa: USB, UART o JTAG." ) ),
@@ -1067,6 +1067,7 @@ void AI_TOOLS_PANEL::SetPage( int aPage )
     // Los controles del simulador solo tienen sentido en su pestaña.
     m_simToolbar->ShowItems( aPage == SIMULATION );
     m_components->SetActive( aPage == COMPONENTS );
+    m_fab->SetActive( aPage == FABRICATION );
     fitToolbar();
     Layout();
 }
@@ -1157,6 +1158,7 @@ void AI_TOOLS_PANEL::AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame,
     m_engine = aEngine;
     m_frame = aFrame;
     m_components->AttachEngine( aEngine, aFrame, aEditor );
+    m_fab->AttachEngine( aEngine, aFrame );
 }
 
 

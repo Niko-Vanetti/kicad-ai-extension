@@ -9,6 +9,7 @@
 #include "ai_chat_panel.h"
 #include "ai_tools_panel.h"
 #include "ai_components_page.h"
+#include "ai_fab_page.h"
 
 #include <map>
 
@@ -245,6 +246,12 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
 
     // «Preguntar a la IA» en la pestaña Componentes deja la pregunta empezada en el chat.
     tools->GetComponents()->OnAskAssistant = [chat]( const wxString& aText )
+    {
+        chat->Prefill( aText );
+    };
+
+    // «Pedir a la IA» en Fabricación deja escrito el pedido de un sustituto revisado.
+    tools->GetFabrication()->OnAskAssistant = [chat]( const wxString& aText )
     {
         chat->Prefill( aText );
     };
