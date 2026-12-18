@@ -140,6 +140,22 @@ class PanelBridgeTests(unittest.TestCase):
         self.assertIn("problems", event)
         self.assertEqual(set(event["categories"]), {"error", "senal", "pieza", "mejora"})
 
+    def test_firmware_overview_and_unknown_action(self):
+        import tempfile
+        from netlist_fixtures import c3_board
+        from pcb_fixtures import pcb_from_netlist
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "placa.kicad_pcb"
+            path.write_text(pcb_from_netlist(c3_board()), encoding="utf-8")
+            events = run([{"id": 3, "cmd": "firmware", "action": "overview",
+                           "board_path": str(path), "editor": "pcbnew"},
+                          {"id": 4, "cmd": "firmware", "action": "volar",
+                           "board_path": str(path)}])
+        first, second = events
+        self.assertEqual((first["id"], first["type"], first["action"]), (3, "firmware", "overview"))
+        self.assertTrue(first["upload"]["ok"])
+        self.assertEqual((second["type"], second["action"]), ("error", "volar"))
+
     def test_problems_without_a_board_is_an_error(self):
         old = os.environ.pop("KICAD_API_SOCKET", None)
         try:
