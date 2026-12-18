@@ -212,9 +212,20 @@ def run_streaming(cmd: list[str], cwd: str | Path | None = None,
                             text=True, encoding="utf-8", errors="replace", bufsize=1)
     timed_out = threading.Event()
 
+    def stop_process():
+        if proc.poll() is not None:
+            return
+        if os.name == "nt":
+            # idf.py y los archivos .bat pueden lanzar otros procesos.
+            # Detener solo el padre deja el simulador y sus archivos abiertos.
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if proc.poll() is None:
+            proc.kill()
+
     def kill():
         timed_out.set()
-        proc.kill()
+        stop_process()
 
     timer = threading.Timer(timeout_s, kill) if timeout_s else None
     if timer:
@@ -227,7 +238,7 @@ def run_streaming(cmd: list[str], cwd: str | Path | None = None,
             if on_line:
                 on_line(line)
             if stop_when and stop_when(line):
-                proc.kill()
+                stop_process()
                 proc.wait()
                 return 0, lines
         code = proc.wait()
