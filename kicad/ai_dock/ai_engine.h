@@ -21,7 +21,7 @@
 #include <map>
 #include <string>
 
-#include <nlohmann/json.hpp>
+#include <json_common.h>   // no <nlohmann/json.hpp>: en Windows kicommon.dll ya exporta esas plantillas
 
 #include <wx/event.h>
 #include <wx/string.h>
