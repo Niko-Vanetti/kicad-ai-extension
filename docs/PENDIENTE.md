@@ -29,8 +29,9 @@ Arreglos de Windows que ya están en la cadena: `json_common.h` en lugar de
 - Elegir el proveedor de IA por defecto (decisión de Niko).
 - La estructura jerárquica que Niko va a explicar.
 - macOS (después de Windows).
-- En la nube no hay ESP-IDF ni QEMU: compilar código máquina real y el Wi-Fi en
-  vivo del firmware quedan para probar en la PC de Niko.
+- En la nube no hay ESP-IDF ni QEMU. La compilación y ejecución de código
+  máquina real para ESP32-C3 se probaron en la PC de Niko (véase abajo).
+  Queda el Wi-Fi en vivo con la variante de QEMU que incluye GPIO.
 
 ## Revisión local posterior (18 de diciembre de 2026)
 
@@ -48,10 +49,7 @@ Arreglos de Windows que ya están en la cadena: `json_common.h` en lugar de
   conservan el estado anterior. Queda por comprobar si el fallo de `test_sim`
   en Linux tenía la misma causa. La interfaz de KiCad debe validarse con
   KiCad 10.0.9 o posterior; la versión instalada en esta PC es 10.0.8.
-- La emulación de código máquina con QEMU y el Wi-Fi en vivo esperan sus
-  pruebas específicas. En la PC existe ESP-IDF en `C:\esp\esp-idf`, pero
-  no se ha validado la preparación del entorno ni se ha encontrado QEMU
-  instalado. El simulador host se probó con Zig como compilador de la PC.
+- El simulador host se probó con Zig como compilador de la PC.
 - La prueba de la lógica C++ de los paneles se compiló y ejecutó con Zig:
   375 de 375 comprobaciones pasaron.
 - El conjunto `python -m pytest tests -v` acabó con 344 pruebas aprobadas,
@@ -59,6 +57,49 @@ Arreglos de Windows que ya están en la cadena: `json_common.h` en lugar de
   el ejecutable `ngspice` (la biblioteca compartida de KiCad sí se probó), una
   de libqemu de prueba exclusiva de Linux y tres de la placa/Wi-Fi real que
   requieren activar `KICAD_AI_REAL_TESTS=1` y disponer de los medios de prueba.
+
+### Pruebas con las herramientas reales (misma PC)
+
+- **6.1:** ESP-IDF 6.1.1 está en `C:\esp\esp-idf`. El entorno Python que
+  venía instalado apunta a `C:\Espressif\tools\python\python.exe`, que no
+  existe en esta PC, y `eim list` no encuentra versiones. Para la prueba se
+  creó un entorno Python 3.12 aislado, instalado con
+  `tools/requirements/requirements.core.txt` y las restricciones locales
+  `C:\esp\tools\espidf.constraints.v6.1.txt`. Se configuraron `IDF_PATH`,
+  `IDF_TOOLS_PATH`, `IDF_PYTHON_ENV_PATH` y `PATH` solo en los procesos de
+  prueba. Verificación: `python C:\esp\esp-idf\tools\idf.py --version`
+  informó `ESP-IDF v6.1.1`; `FirmwareManager.status('esp32c3')` detectó IDF,
+  compilador C/C++ y `kicad-cli` al activar ese entorno.
+- **6.2:** `FirmwareManager.new_project` y `FirmwareManager.build` compilaron
+  un blink real para ESP32-C3 con GCC cruzado 15.2.0, CMake y Ninja. Se
+  generaron ELF, aplicación, bootloader y tabla de particiones. Con
+  `FirmwareManager.flash` se armó la flash de 2 097 152 bytes.
+- **6.4:** se descargó a la carpeta temporal el QEMU portátil oficial
+  `esp_develop_9.2.2_20260417` para Windows, desde el manifiesto
+  `C:\esp\esp-idf\tools\tools.json`; se verificó su SHA-256. Con
+  `FirmwareManager.simulate(proyecto, 'esp32c3', backend='qemu',
+  expect_text='GPIO2=0')` arrancó la ROM de ESP32-C3, ejecutó `app_main` y
+  registró `GPIO2=1` y `GPIO2=0` por UART. Resultado 0. El proceso se cerró.
+  Este backend oficial no entrega las señales de los pines.
+- **3.2:** con `kicad-cli` 10.0.8 se exportaron las netlists KiCad y SPICE de
+  una copia del ejemplo oficial `v_i_sources`: 36 componentes, 19 redes y
+  36 elementos SPICE. Se comprobó la lectura de cobre del ejemplo oficial
+  `complex_hierarchy`: 68 huellas, 365 segmentos, 53 redes, 2 capas y unos
+  1264,73 mm de pista. La simulación transitoria completa del primer ejemplo
+  se interrumpió sin resultado, y sigue pendiente la validación de paneles
+  y mediciones desde la aplicación KiCad AI.
+- **6.9–6.15:** se generó y compiló el proyecto `webctl` real para ESP32-C3
+  con ESP-IDF 6.1.1, incluyendo Wi-Fi y HTTP. La aplicación ocupó 0xd7690
+  bytes de una partición de 0x100000; también se creó su flash de 2 097 152
+  bytes. El plan de red detectó el Wi-Fi y propuso acceso local y los comandos
+  del alias de Windows. `firmware_live_start`
+  mostró que falta `libqemu-riscv32`, la variante de lcgamboa con el parche
+  del router. No se ejecutó ninguna orden para instalar adaptadores o
+  modificar la red de Windows. Esperan la prueba de WPA2, la página servida
+  por el ESP32, los GPIO en vivo y el acceso por alias o por teléfono.
+- **6.3:** faltan `arduino-cli` y el núcleo Arduino-ESP32 para verificar la
+  compilación real. Ninguna de estas pruebas modificó placas del usuario,
+  instaló herramientas globalmente o flasheó hardware físico.
 
 ## Lo que hay que validar en la PC de Niko
 
