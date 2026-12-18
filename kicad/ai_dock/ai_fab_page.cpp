@@ -706,7 +706,7 @@ void FAB_PAGE::showPrepared( const nlohmann::json& aPrepared )
     wxString list;
 
     for( size_t i = 0; i < made.size(); ++i )
-        list << ( i == 0 ? wxString() : i + 1 == made.size() ? T( " y " ) : wxS( ", " ) )
+        list << ( i == 0 ? wxString() : i + 1 == made.size() ? T( " y " ) : wxString( wxS( ", " ) ) )
              << made[i];
 
     wxString text = wxString::Format( T( "Archivos listos en %s (%s)." ),
