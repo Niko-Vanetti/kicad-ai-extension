@@ -46,9 +46,13 @@ este repositorio, el mismo que usa el resto de la extensión:
    `overview` (chip, carpeta del código, herramientas, pasos para instalar lo
    que falta y caminos de subida revisados en el cobre o en el esquema), `set`,
    `new_project`, `run` (compila, sube a la placa simulada y la corre),
-   `live_start`, `live_status` y `live_stop`. Cada orden de componentes,
-   fabricación y firmware corre en su propio hilo para no frenar el chat; solo
-   se prepara un pedido y se sube un firmware a la vez.
+   `live_start`, `live_status` y `live_stop`. `modules` lleva la pestaña
+   Módulos con una `action`: `overview` (módulos del proyecto, su estado en la
+   placa guardada, el encaje de cada pieza y sus señales) y `place` (coloca un
+   módulo en el KiCad abierto con `x`, `y`, `rotation` y `side`, por la API de
+   KiCad). Cada orden de componentes, fabricación, firmware y colocación de
+   módulos corre en su propio hilo para no frenar el chat; solo se prepara un
+   pedido, se sube un firmware y se coloca un módulo a la vez.
 4. Las claves de API se guardan en el almacén seguro del sistema (llavero de
    Windows, Llavero de macOS, Secret Service en Linux). El proveedor y el
    modelo elegidos se guardan en `kicad_ai_asistente.txt`, sin claves.
@@ -68,6 +72,7 @@ raíz de este repositorio.
 | `ai_dock/ai_components_page.*` | La pestaña Componentes: búsqueda, ficha y cola de subidas. |
 | `ai_dock/ai_fab_page.*` | La pestaña Fabricación: opciones del pedido, lista de materiales con stock, sustitutos y archivos para la fábrica. |
 | `ai_dock/ai_firmware_page.*` | La pestaña Firmware: chip y carpeta del código, herramientas, caminos de subida, pines y consola de la placa simulada. |
+| `ai_dock/ai_modules_page.*` | La pestaña Módulos: estado de cada módulo, encaje de sus piezas, colocar en la placa y señales. |
 | `ai_dock/sch/` | Se compila dentro del editor de esquemas: ubica cada problema en sus redes y abre la hoja donde está, y coloca en el cursor la pieza elegida en Componentes. |
 | `patches/` | Los cambios mínimos a KiCad: enlazar `ai_dock`, crear los paneles y añadirlos al menú Ver. |
 | `preparar.sh` / `preparar.ps1` | Descargan KiCad en `BASE_TAG`, copian `ai_dock` y aplican los parches. |

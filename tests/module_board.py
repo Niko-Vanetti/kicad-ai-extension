@@ -15,7 +15,7 @@ from kicad_ai.modules.geometry import Pad, fit_footprint, placement_for_center
 from kicad_ai.modules.schematic import FIELD_MODULE, FIELD_PART
 from kicad_ai.modules.spec import parse_spec
 
-HEADER = """(kicad_pcb (version 20250926) (generator "pcbnew") (generator_version "10.0")
+HEADER = """(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0")
   (general (thickness 1.6) (legacy_teardrops no))
   (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user "F.Silkscreen")
     (7 "B.SilkS" user "B.Silkscreen") (1 "F.Mask" user) (3 "B.Mask" user)

@@ -78,6 +78,7 @@ def test_module_on_the_board_but_not_placed(project):
     pcb = module_board(proj / "demo.kicad_pcb", rec, ix)
     out = panel.overview(str(pcb), "", "pcbnew")
     assert out["modules"][0]["state"] == "unplaced"
+    assert out["board_center"] == {"x": 40.0, "y": 30.0}
     d = out["detail"]
     assert d["place"] == {"x": 40.0, "y": 30.0, "rotation": 0, "side": "top"}
     assert d["placed_before"] is False

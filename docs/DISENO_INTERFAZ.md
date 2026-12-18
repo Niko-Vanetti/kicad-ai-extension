@@ -153,6 +153,7 @@ abajo: osciloscopio, analizador lógico, multímetro y frecuencia.
 | 7 (listo) | Pestaña Componentes: buscar en tus bibliotecas, ficha, colocar en el esquema y la cola de subidas |
 | 8 (listo) | Pestaña Fabricación: opciones del pedido con sus reglas de DRC, lista de materiales con stock, sustitutos, propuestas de la IA y archivos para la fábrica |
 | 9 (listo) | Pestaña Firmware: chip y carpeta del código, herramientas libres y cómo instalarlas, subida revisada en el cobre o el esquema, placa simulada con pines y consola |
+| 10 (listo) | Pestaña Módulos: módulos del proyecto con su estado en la placa, encaje de cada pieza, colocar en la placa con posición, giro y cara, y señales sin unir |
 
 ## Así se ve hoy (fase 3)
 
@@ -263,3 +264,28 @@ página que sirva el firmware. El panel solo muestra los pasos para instalar
 lo que falta; no instala nada.
 
 ![Pestaña Firmware](img/captura-fase9-firmware.png)
+
+## Así se ve la fase 10: Módulos
+
+Un proyecto de prueba, «dron», con el ESC 4 en 1 de ejemplo ya añadido al
+esquema como hoja propia y pasado a la PCB. La pestaña lista los módulos del
+proyecto con su estado («Falta pasarlo a la PCB», «Falta colocarlo»,
+«Colocado; falta guardar la placa», «Encaja» o «Se movió algo»). En el centro
+está cada pieza del módulo con su huella y lo que se revisó: el agujero que se
+agranda para el tornillo con las tolerancias de JLCPCB, el conector que va por
+cable o el dato del datasheet que falta para comprobar el encaje.
+
+A la derecha se elige dónde va el centro del módulo, el giro y la cara, y
+«Colocar en la placa» lo hace en el KiCad abierto: mueve las piezas para que
+cada pad quede debajo de su pin, dibuja el contorno y lo agrupa todo. Se
+deshace con Ctrl+Z dos veces (primero el grupo, luego la colocación). Al
+guardar la placa y pulsar «Volver a revisar», la pestaña lee el archivo y
+comprueba pad por pad; en la captura, el módulo «Encaja». Debajo están las
+señales del módulo: cuáles van a tierra, cuáles están unidas a una red de la
+hoja padre y cuáles faltan por unir. «Pedir a la IA» deja escrita en el chat
+la pregunta sobre lo primero que falta.
+
+En el editor de esquemas la pestaña muestra lo mismo, sin la parte de
+colocar.
+
+![Pestaña Módulos](img/captura-fase10-modulos.png)

@@ -295,3 +295,10 @@ Usa un proyecto de prueba con una hoja raíz y una PCB con contorno.
   consumo en reposo y 5 V en BEC5V.
 - [ ] **8.9 BOM.** Exporta la BOM para JLCPCB.
   Esperado: salen el zócalo y el conector JST; los agujeros no.
+- [ ] **8.10 Pestaña Módulos.** En el editor de PCB de KiCad AI, con el servidor
+  de API activado (Preferencias > Plugins), abre la pestaña Módulos, elige el
+  ESC, pon el centro, el giro y la cara, y pulsa «Colocar en la placa».
+  Esperado: las piezas quedan agrupadas bajo el módulo; al guardar y pulsar
+  «Volver a revisar» el estado pasa a «Encaja». Mueve un agujero, guarda y
+  revisa: el estado pasa a «Se movió algo». Ctrl+Z dos veces deja la placa
+  como estaba.

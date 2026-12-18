@@ -338,8 +338,13 @@ def overview(board_path: str = "", schematic_path: str = "", editor: str = "pcbn
         rows.append(row)
         if row["instance"] == chosen:
             detail = _detail(rec, spec, row, on_board, place, verify, board)
+    center = None
+    if board["outline"]:
+        x1, y1, x2, y2 = board["outline"]
+        center = {"x": round((x1 + x2) / 2, 2), "y": round((y1 + y2) / 2, 2)}
     return {"project": proj.name, "project_dir": str(proj), "editor": editor,
-            "board_file": board["path"], "modules": rows, "selected": chosen,
+            "board_file": board["path"], "board_center": center, "modules": rows,
+            "selected": chosen,
             "detail": detail, "can_place": _can_place(editor),
             "sides": [{"id": k, "label": v} for k, v in SIDES], "rotations": ROTATIONS}
 
@@ -428,7 +433,8 @@ def place(board_path: str, schematic_path: str, editor: str, instance: str, x: f
     if bad:
         text = "Lo coloqué, pero no encajan: " + ", ".join(bad) + ". Usa Deshacer si no te sirve."
     else:
-        text = ("Lo coloqué y cada pad quedó debajo de su pin. Puedes deshacerlo con Ctrl+Z. "
+        text = ("Lo coloqué y cada pad quedó debajo de su pin. Se deshace con Ctrl+Z dos veces "
+                "(grupo y colocación). "
                 "Guarda la placa para que la revisión lo vea.")
     out = overview(board_path, schematic_path, editor, instance, project)
     detail = out.get("detail") or {}

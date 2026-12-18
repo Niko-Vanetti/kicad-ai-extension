@@ -8,6 +8,7 @@
 #include "ai_components_page.h"
 #include "ai_fab_page.h"
 #include "ai_firmware_page.h"
+#include "ai_modules_page.h"
 #include "ai_dock_logic.h"
 #include "ai_engine.h"
 
@@ -34,14 +35,6 @@ namespace AI_DOCK
 
 namespace
 {
-
-wxStaticText* MakeWrappedText( wxWindow* aParent, const wxString& aText, int aWidth )
-{
-    wxStaticText* text = MakeLabel( aParent, aText, THEME::Get().Muted(), THEME::Get().Font() );
-    text->Wrap( aWidth );
-    return text;
-}
-
 
 /// Columna con título de sección y una lista que muestra un texto mientras está vacía.
 wxPanel* MakeColumn( wxWindow* aParent, const wxString& aTitle, const wxString& aEmpty, int aWidth,
@@ -981,10 +974,8 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
     m_firmware = new FIRMWARE_PAGE( m_book );
     m_firmware->KicadCli = [this]() { return kicadCliPath(); };
     m_book->AddPage( m_firmware, T( "Firmware" ) );
-    m_book->AddPage( buildEmptyPage( m_book, T( "Módulos" ),
-                                     T( "Aquí acoplarás módulos, como un ESC, con los agujeros de "
-                                        "su datasheet." ) ),
-                     T( "Módulos" ) );
+    m_modules = new MODULES_PAGE( m_book );
+    m_book->AddPage( m_modules, T( "Módulos" ) );
 
     wxWindow* line = new wxWindow( this, wxID_ANY, wxDefaultPosition, wxSize( -1, 1 ) );
     line->SetBackgroundColour( theme.Line() );
@@ -1081,27 +1072,6 @@ wxWindow* AI_TOOLS_PANEL::buildSimulationPage( wxWindow* aParent )
 }
 
 
-wxWindow* AI_TOOLS_PANEL::buildEmptyPage( wxWindow* aParent, const wxString& aTitle,
-                                          const wxString& aText )
-{
-    const THEME& theme = THEME::Get();
-    wxPanel*     page = new wxPanel( aParent );
-    page->SetBackgroundColour( theme.Bg0() );
-
-    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->AddStretchSpacer();
-    vs->Add( MakeLabel( page, aTitle, theme.Text(), theme.BoldFont() ), 0, wxALIGN_CENTER_HORIZONTAL );
-    vs->Add( MakeWrappedText( page, aText, FromDIP( 420 ) ), 0,
-             wxALIGN_CENTER_HORIZONTAL | wxTOP, FromDIP( 6 ) );
-    vs->Add( MakeLabel( page, T( "Llega en una fase siguiente de KiCad AI." ), theme.Dim(),
-                        theme.SmallFont() ),
-             0, wxALIGN_CENTER_HORIZONTAL | wxTOP, FromDIP( 8 ) );
-    vs->AddStretchSpacer();
-    page->SetSizer( vs );
-    return page;
-}
-
-
 void AI_TOOLS_PANEL::SetPage( int aPage )
 {
     if( aPage < 0 || aPage >= PAGE_COUNT )
@@ -1115,6 +1085,7 @@ void AI_TOOLS_PANEL::SetPage( int aPage )
     m_components->SetActive( aPage == COMPONENTS );
     m_fab->SetActive( aPage == FABRICATION );
     m_firmware->SetActive( aPage == FIRMWARE );
+    m_modules->SetActive( aPage == MODULES );
     fitToolbar();
     Layout();
 }
@@ -1207,6 +1178,7 @@ void AI_TOOLS_PANEL::AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame,
     m_components->AttachEngine( aEngine, aFrame, aEditor );
     m_fab->AttachEngine( aEngine, aFrame );
     m_firmware->AttachEngine( aEngine, aFrame, aEditor );
+    m_modules->AttachEngine( aEngine, aFrame, aEditor );
 }
 
 
