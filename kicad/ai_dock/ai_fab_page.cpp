@@ -279,8 +279,7 @@ wxWindow* FAB_PAGE::buildLineColumn()
     m_candidates->OnRowClicked = [this]( int aRow )
     {
         m_candidate = aRow;
-        m_candidates->SetSelected( aRow );
-        m_useSub->Enable( aRow >= 0 );
+        showLine();
     };
     return col;
 }
@@ -691,47 +690,43 @@ void FAB_PAGE::prepare()
 
 void FAB_PAGE::showPrepared( const nlohmann::json& aPrepared )
 {
-    wxString text = wxString::Format( T( "Listo en %s: " ),
-                                      ShortFolder( W( Str( aPrepared, "out_dir" ) ) ) );
+    // Corto, porque comparte columna con las opciones; los avisos largos van en la
+    // ayuda emergente.
     wxArrayString made;
 
     if( !Str( aPrepared, "gerbers_zip" ).empty() )
-        made.Add( T( "gerbers y taladros en un zip" ) );
+        made.Add( T( "gerbers" ) );
 
     if( !Str( aPrepared, "bom" ).empty() )
         made.Add( T( "BOM" ) );
 
     if( !Str( aPrepared, "cpl" ).empty() )
-        made.Add( T( "posiciones (CPL)" ) );
+        made.Add( T( "CPL" ) );
+
+    wxString list;
 
     for( size_t i = 0; i < made.size(); ++i )
-        text << ( i == 0 ? wxString() : i + 1 == made.size() ? T( " y " ) : wxS( ", " ) )
+        list << ( i == 0 ? wxString() : i + 1 == made.size() ? T( " y " ) : wxS( ", " ) )
              << made[i];
 
-    text << wxS( "." );
+    wxString text = wxString::Format( T( "Archivos listos en %s (%s)." ),
+                                      ShortFolder( W( Str( aPrepared, "out_dir" ) ) ), list );
 
     const nlohmann::json drc = aPrepared.value( "drc", nlohmann::json::object() );
     bool                 problems = false;
 
     if( drc.contains( "violations" ) && drc["violations"].is_number() )
     {
-        const long long violations = Int( drc, "violations" );
-        const long long unconnected = Int( drc, "unconnected" );
-        problems = violations + unconnected > 0;
+        const long long found = Int( drc, "violations" ) + Int( drc, "unconnected" );
+        problems = found > 0;
         text << wxS( "\n" );
 
         if( !problems )
-            text << T( "El DRC con las reglas de la fábrica no encontró problemas." );
-        else if( !unconnected )
-            text << T( "El DRC con las reglas de la fábrica encontró " )
-                 << Plural( violations, T( "problema" ), T( "problemas" ) )
-                 << T( ": revísalos con el DRC de KiCad antes de pedir." );
+            text << T( "El DRC de la fábrica no encontró problemas." );
         else
-            text << T( "El DRC con las reglas de la fábrica encontró " )
-                 << Plural( violations, T( "problema" ), T( "problemas" ) ) << T( " y " )
-                 << Plural( unconnected, T( "conexión sin hacer" ),
-                            T( "conexiones sin hacer" ) )
-                 << T( ": revísalos con el DRC de KiCad antes de pedir." );
+            text << T( "DRC de la fábrica: " )
+                 << Plural( found, T( "problema" ), T( "problemas" ) )
+                 << T( "; revísalos con el DRC de KiCad antes de pedir." );
     }
     else
     {
@@ -739,20 +734,33 @@ void FAB_PAGE::showPrepared( const nlohmann::json& aPrepared )
         text << wxS( "\n" ) << T( "No pude correr el DRC con kicad-cli." );
     }
 
-    for( const std::string& w : Strings( aPrepared, "warnings" ) )
-        text << wxS( "\n" ) << W( w );
-
-    if( const std::string err = Str( aPrepared, "stock_error" ); !err.empty() )
-        text << wxS( "\n" ) << T( "Stock: " ) << W( err );
-
     if( const size_t pending = Array( aPrepared, "pending_proposals" ).size(); pending > 0 )
         text << wxS( "\n" )
-             << wxString::Format( T( "Hay %d cambios de pieza esperando tu aprobación." ),
-                                  (int) pending );
+             << Plural( (long long) pending, T( "cambio de pieza espera" ),
+                        T( "cambios de pieza esperan" ) )
+             << T( " tu aprobación." );
 
-    text << wxS( "\n" ) << W( Str( aPrepared, "not_done" ) );
+    wxString details;
+
+    for( const std::string& w : Strings( aPrepared, "warnings" ) )
+        details << ( details.IsEmpty() ? wxString() : wxString( wxS( "\n\n" ) ) ) << W( w );
+
+    if( const std::string err = Str( aPrepared, "stock_error" ); !err.empty() )
+        details << ( details.IsEmpty() ? wxString() : wxString( wxS( "\n\n" ) ) )
+                << T( "Stock: " ) << W( err );
+
+    const size_t notes = Strings( aPrepared, "warnings" ).size()
+                         + ( Str( aPrepared, "stock_error" ).empty() ? 0 : 1 );
+
+    if( notes )
+        text << wxS( "\n" )
+             << Plural( (long long) notes, T( "aviso más" ), T( "avisos más" ) )
+             << T( ": pasa el ratón por aquí." );
+
+    text << wxS( "\n" ) << T( "No subí nada ni hice pedidos." );
     setNote( m_result, text, false );
     m_result->SetForegroundColour( problems ? THEME::Get().Warn() : THEME::Get().Muted() );
+    m_result->SetToolTip( details );
 
     const wxString out = W( Str( aPrepared, "out_dir" ) );
     m_folder->Enable( !out.IsEmpty() && wxFileName::DirExists( out ) );
@@ -1079,7 +1087,7 @@ void FAB_PAGE::showLine()
                        << T( " en stock" );
 
             if( c.value( "needs_datasheet_review", false ) )
-                detail << T( " · hay que comparar datasheets" );
+                detail << wxS( "\n" ) << T( "Hay que comparar los datasheets antes de usarla" );
 
             rows.push_back( { c.value( "needs_datasheet_review", false ) ? theme.Warn()
                                                                          : theme.Ok(),
@@ -1102,8 +1110,19 @@ void FAB_PAGE::showLine()
     m_findSubs->Enable( !part.empty() );
     m_findSubs->SetToolTip( part.empty() ? T( "Esta línea no tiene número de LCSC" )
                                          : T( "Busca piezas equivalentes en el catálogo" ) );
-    m_useSub->Show( hasSubs && !Array( m_subs, "candidates" ).empty() );
-    m_useSub->Enable( m_candidate >= 0 );
+    // Un semiconductor o un circuito integrado no se cambia sin comparar datasheets:
+    // para esos el botón le pide a la IA que lo haga.
+    const nlohmann::json cands = Array( m_subs, "candidates" );
+    const bool           review = hasSubs && m_candidate >= 0
+                        && m_candidate < static_cast<int>( cands.size() )
+                        && cands[m_candidate].value( "needs_datasheet_review", false );
+
+    m_useSub->SetLabel( review ? T( "Pedir que la revise" ) : T( "Usar esta" ) );
+    m_useSub->SetToolTip( review ? T( "La IA compara los datasheets y, si sirve, deja la "
+                                      "propuesta aquí para que la apruebes" )
+                                 : T( "Cambia la pieza de esta línea" ) );
+    m_useSub->Show( hasSubs && !cands.empty() );
+    m_useSub->Enable( m_candidate >= 0 && ( !review || OnAskAssistant ) );
     m_askAi->Enable( static_cast<bool>( OnAskAssistant ) );
     m_revert->Show( line.value( "changed", false ) );
     m_revert->Enable( true );
@@ -1140,9 +1159,21 @@ void FAB_PAGE::useSubstitute()
         return;
     }
 
+    const nlohmann::json& line = bom[m_line];
+    const nlohmann::json& cand = cands[m_candidate]["part"];
+
+    if( cands[m_candidate].value( "needs_datasheet_review", false ) )
+    {
+        if( OnAskAssistant )
+            OnAskAssistant( W( AskToReviewSubstitute( Strings( line, "designators" ),
+                                                      Str( line, "part" ), Str( line, "comment" ),
+                                                      Str( cand, "lcsc" ), Str( cand, "mfr" ) ) ) );
+        return;
+    }
+
     setNote( m_lineNote, T( "Cambiando la pieza…" ), false );
-    send( "use_substitute", { { "part", Str( bom[m_line], "part" ) },
-                              { "candidate", Str( cands[m_candidate]["part"], "lcsc" ) } } );
+    send( "use_substitute", { { "part", Str( line, "part" ) },
+                              { "candidate", Str( cand, "lcsc" ) } } );
 }
 
 

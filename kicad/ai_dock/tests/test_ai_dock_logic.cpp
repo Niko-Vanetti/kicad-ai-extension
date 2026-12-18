@@ -432,6 +432,9 @@ static void TestFabrication()
     CHECK( AskForSubstitute( { "Q1" }, "C20917", "AO3400A" )
            == "Busca un sustituto para Q1 (AO3400A), que hoy usa C20917. Compara los datasheets "
               "y déjame la propuesta en Fabricación." );
+    CHECK( AskToReviewSubstitute( { "Q1", "Q2" }, "C20917", "AO3400A", "C344010", "AO3400ALT" )
+           == "Compara los datasheets de C20917 (AO3400A) y C344010 (AO3400ALT) para Q1, Q2. "
+              "Si son equivalentes, déjame la propuesta en Fabricación." );
 }
 
 

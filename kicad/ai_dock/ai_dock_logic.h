@@ -1323,6 +1323,27 @@ inline std::string AskForSubstitute( const std::vector<std::string>& aRefs,
 }
 
 
+/// Lo que queda escrito en el chat al elegir un candidato que necesita revisar datasheets.
+inline std::string AskToReviewSubstitute( const std::vector<std::string>& aRefs,
+                                          const std::string& aPart, const std::string& aValue,
+                                          const std::string& aCandidate,
+                                          const std::string& aCandidateMfr )
+{
+    std::string text = "Compara los datasheets de " + aPart;
+
+    if( !aValue.empty() )
+        text += " (" + aValue + ")";
+
+    text += " y " + aCandidate;
+
+    if( !aCandidateMfr.empty() )
+        text += " (" + aCandidateMfr + ")";
+
+    return text + " para " + JoinDesignators( aRefs, 8 )
+           + ". Si son equivalentes, déjame la propuesta en Fabricación.";
+}
+
+
 } // namespace AI_DOCK
 
 #endif // AI_DOCK_LOGIC_H

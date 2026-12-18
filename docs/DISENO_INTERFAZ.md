@@ -108,6 +108,34 @@ La pestaña Componentes del panel de abajo tiene tres columnas.
 
 Si falta ancho, la columna Por compartir se oculta primero.
 
+## Fabricación
+
+La pestaña Fabricación del panel de abajo prepara el pedido a la fábrica
+(JLCPCB por ahora) en tres columnas.
+
+- **Pedido:** la fábrica, la placa (capas y huellas) y las opciones: capas,
+  grosor, cobre, acabado, máscara, control de impedancia y cuántas placas.
+  Cada fila abre un menú con sus valores. Cambiar una opción guarda el pedido
+  y reescribe las reglas de DRC de la fábrica para esa placa.
+  **Preparar archivos** corre el DRC con esas reglas y deja gerbers,
+  taladros, BOM y CPL en `fabricacion/<fábrica>` junto al proyecto. No sube
+  nada ni hace pedidos: el pedido se hace en la web de la fábrica.
+- **Lista de materiales:** una fila por línea, con sus referencias, valor,
+  número de LCSC y cuántas lleva cada placa. **Revisar stock** consulta stock
+  y precio (solo se envían los números de LCSC) y pinta el punto de cada
+  línea: verde si alcanza, ámbar si falta stock o el dato, rojo si así no se
+  puede pedir, gris si no se ha revisado. Arriba sale el costo de las piezas
+  para las placas elegidas, con un margen por merma.
+- **Pieza de la lista:** pieza, fabricante, stock, precio y tipo de montaje
+  (básica, preferida o extendida). **Buscar sustituto** lista piezas
+  equivalentes con stock. Los pasivos se cambian con **Usar esta**; un
+  semiconductor o un circuito integrado no se cambia sin comparar datasheets,
+  así que el botón pasa a **Pedir que la revise** y deja la petición escrita
+  en el chat. Cuando la IA propone un cambio, la línea lo dice y aquí se
+  **Aprueba** o se **Rechaza**. **Volver a la original** deshace un cambio.
+
+Sin selección, la pestaña abre la primera línea que espera una decisión.
+
 ## Instrumentos
 
 Las sondas son círculos con su signo o su canal (+, −, 1, 2) clavados en una
@@ -123,6 +151,7 @@ abajo: osciloscopio, analizador lógico, multímetro y frecuencia.
 | 5 (listo en parte) | El simulador en el panel de abajo: osciloscopio, multímetro y respuesta en frecuencia. Falta clavar sondas sobre el lienzo |
 | 6 (listo) | Zonas y marcas por color, lista de problemas, búsqueda de piezas |
 | 7 (listo) | Pestaña Componentes: buscar en tus bibliotecas, ficha, colocar en el esquema y la cola de subidas |
+| 8 (listo) | Pestaña Fabricación: opciones del pedido con sus reglas de DRC, lista de materiales con stock, sustitutos, propuestas de la IA y archivos para la fábrica |
 
 ## Así se ve hoy (fase 3)
 
@@ -203,3 +232,14 @@ cuenta de GitHub conectada. La base comunitaria todavía no publicó su índice,
 y la ficha lo dice sin tratarlo como error.
 
 ![Pestaña Componentes](img/captura-fase7-componentes.png)
+
+## Así se ve la fase 8: Fabricación
+
+Una placa de prueba con cuatro líneas y un catálogo local, porque esta prueba
+no consulta JLCPCB en internet. Ya se revisó el stock y se prepararon los
+archivos: el DRC con las reglas de la fábrica encontró 26 problemas en esa
+placa de prueba. La línea Q1 está abierta con la propuesta de la IA de cambiar
+el AO3400A por el AO3400ALT, con su comparación de datasheets, esperando
+Aprobar o Rechazar.
+
+![Pestaña Fabricación](img/captura-fase8-fabricacion.png)
