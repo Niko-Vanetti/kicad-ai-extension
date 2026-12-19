@@ -22,16 +22,21 @@ Arreglos de Windows que ya están en la cadena: `json_common.h` en lugar de
 `nlohmann/json.hpp` (el enlace duplicaba nlohmann::json) y un ternario ambiguo en
 `ai_fab_page.cpp`. Las pruebas del motor en la nube ahora corren con pytest.
 
-## Lo que falta hacer
+## Estado de la arquitectura
 
-- Sondas del simulador sobre el lienzo (hoy las sondas se eligen en el panel).
-- Modos de vista del simulador (estilo Circuit Wizard).
-- Elegir el proveedor de IA por defecto (decisión de Niko).
-- La estructura jerárquica que Niko va a explicar.
-- macOS (después de Windows).
-- En la nube no hay ESP-IDF ni QEMU. La compilación y ejecución de código
-  máquina real para ESP32-C3 se probaron en la PC de Niko (véase abajo).
-  Queda el Wi-Fi en vivo con la variante de QEMU que incluye GPIO.
+La arquitectura vigente es el fork C++ integrado en los editores de esquemas
+y PCB, con el asistente a la izquierda y las herramientas e instrumentos abajo.
+Las sondas de tensión y las puntas del multímetro ya se vinculan al lienzo.
+El circuito de CI prepara distribuciones de Windows y Linux y publica una
+versión cuando ambas compilaciones del mismo commit terminan correctamente.
+El panel comprueba y descarga la distribución verificada según la preferencia
+de actualizaciones de KiCad. La instalación del archivo descargado es manual.
+
+La selección del proveedor predeterminado y la estructura jerárquica siguen
+siendo decisiones de Niko. Los modos de vista sobre el esquema y macOS carecen
+de una especificación ejecutable en las notas disponibles. La validación
+visual del editor y la publicación del circuito de CI requieren ejecutar
+las compilaciones completas. No se han marcado como verificadas.
 
 ## Revisión local posterior (18 de diciembre de 2026)
 
@@ -116,3 +121,13 @@ activar antes el servidor de la API en Preferencias > Plugins.
   hasta 7289 muestras. Se ejecutó en un proceso aislado con límite de 35 s.
 - Quedan las comprobaciones de los paneles en KiCad AI compilado y las
   pruebas de Wi-Fi con libqemu parcheada. No se modificaron placas reales.
+
+### Arquitectura y pruebas posteriores
+
+- Actualizador: 5 pruebas unitarias aprobadas y 13 del puente aprobadas.
+- Lógica C++: 383 comprobaciones aprobadas.
+- La suite completa de Python, antes de incorporar las sondas C++, terminó
+  con 349 aprobadas y 9 omitidas.
+- Se validaron la sintaxis YAML y Bash de los workflows y la aplicación
+  del parche sobre KiCad 10.0.9. El CI remoto y la compilación completa
+  del editor no se ejecutaron en esta PC.
