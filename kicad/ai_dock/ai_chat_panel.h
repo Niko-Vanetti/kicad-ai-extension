@@ -143,6 +143,7 @@ public:
 
     /// Suelta el lienzo. Va antes de que KiCad lo borre.
     void DetachCanvas();
+    CANVAS_LINK* CanvasLink() const { return m_canvas.get(); }
 
     /// Pide al motor la lista de problemas de la placa.
     void RefreshProblems();

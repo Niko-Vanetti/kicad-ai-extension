@@ -1286,6 +1286,34 @@ void AI_TOOLS_PANEL::Simulate()
 
 void AI_TOOLS_PANEL::showResult()
 {
+    auto probes = m_result.ScopeProbes();
+    double voltage;
+
+    if( m_result.kind == "op" && !m_result.Empty() )
+    {
+        if( !m_result.Voltage( m_positive, voltage ) )
+        {
+            m_positive.clear();
+            for( const auto& v : m_result.values )
+            {
+                if( v.unit == "V" )
+                {
+                    m_positive = v.name;
+                    break;
+                }
+            }
+        }
+
+        if( !m_result.Voltage( m_negative, voltage ) )
+            m_negative = "GND";
+
+        if( m_result.Voltage( m_positive, voltage ) )
+            probes = { { m_positive, 0, '+' }, { m_negative, 1, '-' } };
+    }
+
+    if( OnProbes )
+        OnProbes( probes );
+
     if( m_result.Empty() )
     {
         m_scope->SetResult( nullptr );
@@ -1331,7 +1359,12 @@ void AI_TOOLS_PANEL::showResult()
     }
 
     if( m_result.kind == "op" )
-        m_probeList->SetEmptyText( T( "El punto de operación mide todas las redes a la vez." ) );
+    {
+        for( const auto& probe : probes )
+            rows.push_back( { TraceColour( probe.channel ), W( probe.net ), wxEmptyString,
+                              probe.tip == '+' ? T( "+ " ) : T( "− " ), false } );
+        m_probeList->SetEmptyText( T( "Sin voltajes disponibles." ) );
+    }
 
     m_probeList->SetRows( std::move( rows ) );
     updateReadings();
@@ -1347,6 +1380,14 @@ void AI_TOOLS_PANEL::updateReadings()
 
         // Punto de operación: la lista completa, por si el multímetro no muestra todas.
         std::vector<ROW_LIST::ROW> rows;
+
+        double positive, negative;
+        if( m_result.Voltage( m_positive, positive ) && m_result.Voltage( m_negative, negative ) )
+        {
+            rows.push_back( { TraceColour( 0 ), T( "Multímetro" ),
+                              W( m_positive ) + T( " − " ) + W( m_negative ),
+                              W( FormatEng( positive - negative, "V", 4 ) ), false } );
+        }
 
         for( const SIM_VALUE& v : m_result.values )
         {
@@ -1402,6 +1443,42 @@ void AI_TOOLS_PANEL::updateReadings()
 
 void AI_TOOLS_PANEL::onProbeMenu()
 {
+    if( m_result.kind == "op" )
+    {
+        std::vector<std::string> nets{ "GND" };
+        for( const auto& v : m_result.values )
+            if( v.unit == "V" )
+                nets.push_back( v.name );
+
+        const MENU_IDS ids( static_cast<int>( 2 * nets.size() ) );
+        wxMenu menu;
+        int next = 0;
+        for( bool positive : { true, false } )
+        {
+            auto* choices = new wxMenu();
+            menu.AppendSubMenu( choices, positive ? T( "Punta +" ) : T( "Punta −" ) );
+            for( const auto& net : nets )
+            {
+                wxString label = W( net );
+                label.Replace( "&", "&&" );
+                choices->AppendCheckItem( ids[next++], label )
+                        ->Check( net == ( positive ? m_positive : m_negative ) );
+            }
+        }
+
+        menu.Bind( wxEVT_MENU, [this, &ids, &nets]( wxCommandEvent& event )
+        {
+            if( ids.Contains( event.GetId() ) )
+            {
+                size_t idx = ids.Index( event.GetId() );
+                ( idx < nets.size() ? m_positive : m_negative ) = nets[idx % nets.size()];
+                showResult();
+            }
+        } );
+        m_addProbe->PopupMenu( &menu );
+        return;
+    }
+
     if( m_result.nets.empty() )
     {
         // Sin simulación todavía: se simula y las redes salen en la lista.

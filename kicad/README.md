@@ -137,3 +137,20 @@ de GitHub y no constituye una firma independiente. Cierra KiCad, extrae el
 paquete en una carpeta nueva y conserva la anterior hasta comprobar el
 funcionamiento. El motor nunca ejecuta el archivo ni sustituye la instalación.
 Si se interrumpe la descarga, se vuelve a intentar al abrir el panel otro día.
+
+## Sondas en el lienzo
+
+En **Herramientas → Simulación**, ejecuta el análisis del proyecto guardado.
+En transitorio y AC, cada canal de tensión visible tiene un círculo del color
+de la curva. Ocultar la curva retira su marca. Las corrientes de componentes
+no se asignan a un nodo de tensión.
+
+En punto de operación, abre **Sondas → + Añadir** para elegir las redes de
+**Punta +** y **Punta −**. La primera fila de Lecturas muestra V(+) − V(−).
+La referencia predeterminada es GND a 0 V. Si la referencia del proyecto
+tiene otro nombre, la marca GND puede quedar sin ubicación.
+
+El esquemático usa la red de la hoja visible y la placa da prioridad al pad
+seleccionado en esa red, o al primero que encuentre. Vuelve a simular tras
+mover o seleccionar pads. Las marcas se calculan en el editor donde simulas,
+sin modificar el diseño. Las redes sin coincidencia no llevan marca.

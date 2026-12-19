@@ -163,6 +163,8 @@ public:
     /// Corre la simulación del esquemático del proyecto.
     void Simulate();
 
+    std::function<void( const std::vector<SIM_PROBE>& )> OnProbes;
+
     const SIM_RESULT& Result() const { return m_result; }
 
     /// Análisis que ofrece el desplegable del simulador.
@@ -203,6 +205,8 @@ private:
     AI_ENGINE*               m_engine = nullptr;
     EDA_BASE_FRAME*          m_frame = nullptr;
     std::shared_ptr<bool>    m_alive;
+    std::string              m_positive;
+    std::string              m_negative = "GND";
     SIM_RESULT               m_result;
     std::vector<std::string> m_probes;
     size_t                   m_analysisIndex = 0;

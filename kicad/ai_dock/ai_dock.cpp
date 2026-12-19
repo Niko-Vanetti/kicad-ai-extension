@@ -7,6 +7,7 @@
 #include "ai_dock.h"
 
 #include "ai_chat_panel.h"
+#include "ai_canvas_link.h"
 #include "ai_tools_panel.h"
 #include "ai_components_page.h"
 #include "ai_fab_page.h"
@@ -244,6 +245,12 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
                                     .Show( true ) );
 
     // El simulador y los componentes hablan con el mismo motor que el asistente.
+    tools->OnProbes = [chat]( const std::vector<SIM_PROBE>& probes )
+    {
+        if( chat->CanvasLink() )
+            chat->CanvasLink()->SetProbes( probes );
+    };
+
     tools->AttachEngine( chat->Engine(), aFrame, aEditor );
 
     // «Preguntar a la IA» en la pestaña Componentes deja la pregunta empezada en el chat.

@@ -817,6 +817,15 @@ struct SIM_VALUE
 };
 
 
+/// Marca de tensión sobre una red.
+struct SIM_PROBE
+{
+    std::string net;
+    size_t channel;
+    char tip = 'o';
+};
+
+
 /// Lo que devuelve la orden «simulate» del motor.
 struct SIM_RESULT
 {
@@ -832,6 +841,41 @@ struct SIM_RESULT
     std::vector<std::string> nets;       ///< redes que se pueden sondear
     std::vector<std::string> currents;   ///< de esas, las que son corriente de una pieza
     std::vector<std::string> missing;    ///< sondas pedidas que no existen
+
+    std::vector<SIM_PROBE> ScopeProbes() const
+    {
+        std::vector<SIM_PROBE> probes;
+        for( size_t i = 0; i < traces.size(); ++i )
+        {
+            const auto& t = traces[i];
+            if( t.visible && t.unit != "A" && !t.name.empty()
+                && std::find( currents.begin(), currents.end(), t.name ) == currents.end() )
+                probes.push_back( { t.name, i } );
+        }
+        return probes;
+    }
+
+    bool Voltage( const std::string& aName, double& aValue ) const
+    {
+        if( kind != "op" )
+            return false;
+
+        if( aName == "GND" )
+        {
+            aValue = 0;
+            return true;
+        }
+
+        for( const SIM_VALUE& v : values )
+        {
+            if( v.name == aName && v.unit == "V" && std::isfinite( v.value ) )
+            {
+                aValue = v.value;
+                return true;
+            }
+        }
+        return false;
+    }
 
     bool Empty() const { return traces.empty() && values.empty(); }
 };

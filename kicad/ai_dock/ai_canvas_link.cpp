@@ -5,6 +5,7 @@
  */
 
 #include "ai_canvas_link.h"
+#include "ai_tools_panel.h"
 
 #include "ai_dock_theme.h"
 #include "ai_dock_widgets.h"
@@ -111,6 +112,8 @@ struct DRAW_MARK
     MARK_SPOT  spot;
     bool       selected = false;
     bool       hover = false;
+    char       probe = 0;
+    size_t     channel = 0;
 };
 
 
@@ -156,7 +159,12 @@ public:
                 if( m.selected != ( pass == 1 ) )
                     continue;
 
-                const KIGFX::COLOR4D colour = ToColor4D( IssueColour( m.kind ) );
+                KIGFX::COLOR4D colour = ToColor4D( IssueColour( m.kind ) );
+                if( m.probe )
+                {
+                    wxColour c = TraceColour( m.channel );
+                    colour = KIGFX::COLOR4D( c.Red() / 255., c.Green() / 255., c.Blue() / 255., 1. );
+                }
 
                 if( m.spot.hasBox )
                     drawZone( gal, m, colour, outline, px );
@@ -213,12 +221,12 @@ private:
                    const KIGFX::COLOR4D& aOutline, double aPx ) const
     {
         const VECTOR2D c = aMark.spot.center + VECTOR2D( aMark.spot.stack * BANG_STEP_PX * aPx, 0 );
-        const double   r = ( aMark.hover || aMark.selected ? 11 : 9.5 ) * aPx;
+        const double   r = ( aMark.probe ? 8 : ( aMark.hover || aMark.selected ? 11 : 9.5 ) ) * aPx;
 
         aGal.SetIsStroke( false );
         aGal.SetIsFill( true );
 
-        if( aMark.selected )
+        if( aMark.selected && !aMark.probe )
         {
             // Aro del color alrededor, como una sonda elegida.
             aGal.SetFillColor( aColour.WithAlpha( 0.45 ) );
@@ -232,6 +240,22 @@ private:
         aGal.SetFillColor( aColour );
         above( aGal );
         aGal.DrawCircle( c, r );
+
+        if( aMark.probe )
+        {
+            aGal.SetFillColor( aOutline );
+            above( aGal );
+            if( aMark.probe == 'o' )
+                aGal.DrawCircle( c, r * 0.46 );
+            else
+            {
+                VECTOR2D x( r * 0.55, 0 ), y( 0, r * 0.55 );
+                aGal.DrawSegment( c - x, c + x, r * 0.24 );
+                if( aMark.probe == '+' )
+                    aGal.DrawSegment( c - y, c + y, r * 0.24 );
+            }
+            return;
+        }
 
         // El «!» en negro: trazo y punto.
         aGal.SetFillColor( aOutline );
@@ -349,6 +373,10 @@ CANVAS_LINK::CANVAS_LINK( EDA_DRAW_FRAME* aFrame, const wxString& aEditor ) :
         m_hoverTimer( this ),
         m_pollTimer( this )
 {
+    auto probe = Locators().find( aEditor + wxS( "-probe" ) );
+    if( probe != Locators().end() )
+        m_probeLocator = probe->second( aFrame );
+
     double iuPerMm = aFrame->GetIuScale().IU_PER_MM;
 
     if( auto it = Locators().find( aEditor ); it != Locators().end() )
@@ -464,8 +492,35 @@ void CANVAS_LINK::SetProblems( const std::vector<PROBLEM>& aProblems )
 }
 
 
+void CANVAS_LINK::SetProbes( const std::vector<SIM_PROBE>& aProbes )
+{
+    m_probes = aProbes;
+    relocate();
+}
+
+
 void CANVAS_LINK::relocate()
 {
+    m_probeSpots.clear();
+    if( m_probeLocator )
+    {
+        for( const auto& probe : m_probes )
+        {
+            PROBLEM query;
+            query.nets = { probe.net };
+            auto spots = m_probeLocator( query );
+            if( spots.empty() )
+                continue;
+
+            MARK_SPOT spot = spots.front();
+            for( const auto& existing : m_probeSpots )
+                if( ( existing.first.center - spot.center ).EuclideanNorm() < 1 )
+                    ++spot.stack;
+
+            m_probeSpots.emplace_back( spot, probe );
+        }
+    }
+
     m_spots.assign( m_problems.size(), {} );
 
     for( size_t i = 0; i < m_problems.size() && m_locator; ++i )
@@ -510,6 +565,9 @@ void CANVAS_LINK::redraw()
         return;
 
     m_item->marks.clear();
+    for( const auto& [spot, probe] : m_probeSpots )
+        m_item->marks.push_back( { ISSUE_KIND::SIGNAL, spot, true, false, probe.tip, probe.channel } );
+
 
     for( size_t i = 0; i < m_spots.size(); ++i )
     {

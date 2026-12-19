@@ -26,6 +26,7 @@
 #include <functional>
 #include <memory>
 #include <vector>
+#include <utility>
 
 #include <math/box2.h>
 #include <math/vector2d.h>
@@ -85,6 +86,7 @@ public:
     /// Quita las marcas de la vista. Va antes de que KiCad borre el lienzo.
     void Detach();
 
+    void SetProbes( const std::vector<SIM_PROBE>& aProbes );
     void SetProblems( const std::vector<PROBLEM>& aProblems );
 
     /// Resalta un problema (-1 ninguno) y, si aCenter, lleva la vista a su marca.
@@ -116,6 +118,9 @@ private:
     EDA_DRAW_FRAME*             m_frame;
     wxString                    m_editor;
     LOCATOR                     m_locator;
+    LOCATOR                     m_probeLocator;
+    std::vector<SIM_PROBE>      m_probes;
+    std::vector<std::pair<MARK_SPOT, SIM_PROBE>> m_probeSpots;
     REVEALER                    m_revealer;
     std::unique_ptr<MARKS_ITEM> m_item;
     bool                        m_attached = false;
