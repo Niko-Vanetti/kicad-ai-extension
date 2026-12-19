@@ -7,12 +7,14 @@ on:
     - cron: "0 12 * * 1"
   workflow_dispatch:
 permissions:
+  actions: write
   contents: write
   pull-requests: write
   issues: write
 jobs:
   revisar:
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - name: Última versión estable
@@ -51,7 +53,36 @@ jobs:
           git push -u origin "$rama"
           gh api repos/${{ github.repository }}/pulls -f title="Base de KiCad AI: KiCad $NUEVA" \
             -f head="$rama" -f base=main \
-            -f body="Salió KiCad $NUEVA (la base era $ACTUAL) y los parches de los paneles se aplican sin cambios. Antes de fusionar, lanza a mano los flujos «KiCad AI · Linux» y «KiCad AI · Windows» sobre esta rama."
+            -f body="Salió KiCad $NUEVA (la base era $ACTUAL) y los parches de los paneles se aplican sin cambios. Se lanzaran los flujos «KiCad AI · Linux» y «KiCad AI · Windows» sobre esta rama."
+      - name: Compilar la version propuesta y sincronizar
+        if: steps.version.outputs.hay == 'si' && steps.parches.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUEVA: ${{ steps.version.outputs.nueva }}
+        run: |
+          set -euo pipefail
+          rama="kicad-base-$NUEVA"
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$rama" --jq .object.sha)
+          for workflow in kicad-ai-linux.yml kicad-ai-windows.yml; do
+            gh workflow run "$workflow" --ref "$rama"
+          done
+          success=0
+          for attempt in $(seq 1 230); do
+            success=1
+            for workflow in kicad-ai-linux.yml kicad-ai-windows.yml; do
+              state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=workflow_dispatch&head_sha=$sha&per_page=10" --jq '.workflow_runs[0] | if . == null then "waiting" elif .status == "completed" then .conclusion else "waiting" end')
+              if [ "$state" = waiting ]; then success=0
+              elif [ "$state" != success ]; then echo "$workflow: $state"; exit 1
+              fi
+            done
+            if [ "$success" = 1 ]; then break; fi
+            sleep 90
+          done
+          [ "$success" = 1 ] || { echo "Tiempo agotado"; exit 1; }
+          gh pr merge "$rama" --merge --match-head-commit "$sha"
+          for workflow in kicad-ai-linux.yml kicad-ai-windows.yml; do
+            gh workflow run "$workflow" --ref main
+          done
       - name: Aviso si los parches ya no encajan
         if: steps.version.outputs.hay == 'si' && steps.parches.outcome != 'success'
         env:

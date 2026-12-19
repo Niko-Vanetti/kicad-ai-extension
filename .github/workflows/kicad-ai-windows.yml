@@ -8,9 +8,9 @@ name: KiCad AI · Windows
 on:
   push:
     branches: [main]
-    paths: ["kicad/**", ".github/workflows/kicad-ai-windows.yml"]
+    paths: ["kicad/**", "kicad_ai/**", "firmware/**", "providers/**", "requirements.txt", "plugin.json", ".github/workflows/kicad-ai-windows.yml"]
   pull_request:
-    paths: ["kicad/**", ".github/workflows/kicad-ai-windows.yml"]
+    paths: ["kicad/**", "kicad_ai/**", "firmware/**", "providers/**", "requirements.txt", "plugin.json", ".github/workflows/kicad-ai-windows.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,6 +27,11 @@ jobs:
       VCPKG_DEFAULT_TRIPLET: x64-windows
     steps:
       - uses: actions/checkout@v4
+      - name: Identificar compilacion
+        shell: bash
+        run: |
+          base=$(tr -d ' \r\n' < kicad/BASE_TAG)
+          printf 'kicad-ai-%s-%s\n' "$base" "${GITHUB_SHA:0:12}" > kicad_ai/release.txt
       - name: Código de KiCad con los paneles
         shell: pwsh
         run: kicad\preparar.ps1 -Destino C:\k\src
@@ -70,5 +75,18 @@ jobs:
         run: cmake --install C:\k\build
       - uses: actions/upload-artifact@v4
         with:
-          name: KiCad-AI-Windows-x64
+          name: KiCad-AI-Windows-Install-Tree
           path: C:\k\KiCad AI
+
+      - name: Empaquetar Windows
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          tar.exe -a -cf KiCad-AI-Windows-x64.zip -C C:\k 'KiCad AI'
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo crear el archivo ZIP" }
+      - uses: actions/upload-artifact@v4
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        with:
+          name: KiCad-AI-Windows-x64
+          path: KiCad-AI-Windows-x64.zip
+          if-no-files-found: error
