@@ -105,3 +105,14 @@ Arreglos de Windows que ya están en la cadena: `json_common.h` en lugar de
 
 Todo lo de [VALIDAR_EN_KICAD.md](VALIDAR_EN_KICAD.md). Para la pestaña Módulos,
 activar antes el servidor de la API en Preferencias > Plugins.
+
+### Revalidación local
+
+- Se repitió pytest con el compilador host de Zig disponible en PATH.
+  Resultado: 344 aprobadas y 9 omitidas. La lógica C++ pasó 375/375.
+- Se exportó nuevamente el ejemplo oficial v_i_sources mediante KiCad CLI
+  10.0.8. Con una directiva transitoria de prueba y ngspice compartido,
+  la simulación terminó correctamente y devolvió 28 vectores, con
+  hasta 7289 muestras. Se ejecutó en un proceso aislado con límite de 35 s.
+- Quedan las comprobaciones de los paneles en KiCad AI compilado y las
+  pruebas de Wi-Fi con libqemu parcheada. No se modificaron placas reales.
