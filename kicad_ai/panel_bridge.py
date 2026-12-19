@@ -111,6 +111,17 @@ class PanelBridge:
         try:
             if cmd == "hello":
                 self._hello(rid)
+            elif cmd == "update":
+                def check_update():
+                    from pathlib import Path
+                    from .updater import check
+                    try:
+                        path = check(Path(request["settings"]))
+                    except Exception as exc:
+                        print(f"KiCad AI update: {exc}", file=sys.stderr)
+                        path = None
+                    self._reply(rid, {"type": "update", "path": str(path or "")})
+                threading.Thread(target=check_update, daemon=True).start()
             elif cmd == "configure":
                 self._configure(rid, request)
             elif cmd == "models":

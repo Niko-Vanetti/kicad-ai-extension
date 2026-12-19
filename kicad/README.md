@@ -121,3 +121,19 @@ Edita la copia preparada en `build/kicad-src` y vuelve a generar el parche:
 ```bash
 git -C build/kicad-src diff -- . ':!ai_dock' > kicad/patches/0001-paneles-kicad-ai.patch
 ```
+
+## Actualizaciones de KiCad AI
+
+Las distribuciones de CI incluyen la etiqueta en `kicad_ai/release.txt`.
+Al crear el panel, si la comprobación de actualizaciones de KiCad está
+activada en la configuración guardada, el motor consulta la última versión
+estable de GitHub una vez por día UTC y versión instalada. Para desactivar
+solo esta consulta, inicia KiCad con `KICAD_AI_NO_UPDATES=1`.
+
+En Windows y Linux x64 se descarga el paquete en `ai-updates` dentro de la
+carpeta de configuración de KiCad. El chat avisa cuando coinciden el tamaño
+y el SHA-256 publicados por GitHub. Esta comprobación de integridad depende
+de GitHub y no constituye una firma independiente. Cierra KiCad, extrae el
+paquete en una carpeta nueva y conserva la anterior hasta comprobar el
+funcionamiento. El motor nunca ejecuta el archivo ni sustituye la instalación.
+Si se interrumpe la descarga, se vuelve a intentar al abrir el panel otro día.
