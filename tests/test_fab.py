@@ -508,14 +508,11 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(cmds[1][cmds[1].index("--drill-origin") + 1], "plot")
 
     def test_no_cli(self):
-        import os
-        old = os.environ.get("PATH")
-        os.environ["PATH"] = ""
-        try:
+        from unittest import mock
+        # sin depender de si esta computadora tiene KiCad instalado
+        with mock.patch("kicad_ai.fab.gerbers.find_kicad_cli", return_value=None):
             with self.assertRaises(FileNotFoundError):
                 export_gerbers(str(self.pcb), self.dir, 2, load_fab())
-        finally:
-            os.environ["PATH"] = old or ""
 
 
 class SimulatorLinkTests(unittest.TestCase):

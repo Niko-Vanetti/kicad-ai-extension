@@ -118,6 +118,19 @@ def find_libqemu(env: dict[str, str]) -> dict[str, str]:
     return found
 
 
+def find_installed_kicad_cli(env: dict[str, str]) -> str | None:
+    """kicad-cli de una instalación de Windows que no está en el PATH: para todos
+    los usuarios (ProgramFiles) o solo para este (LOCALAPPDATA\\Programs)."""
+    roots = [Path(env["ProgramFiles"]) / "KiCad"] if env.get("ProgramFiles") else []
+    if env.get("LOCALAPPDATA"):
+        roots.append(Path(env["LOCALAPPDATA"]) / "Programs" / "KiCad")
+    found = [p for root in roots for p in root.glob("*/bin/kicad-cli.exe")]
+    if not found:
+        return None
+    return str(max(found, key=lambda p: tuple(int(n) for n in p.parts[-3].split(".")
+                                              if n.isdigit())))
+
+
 def detect_tools(which: Callable[[str], str | None] = shutil.which,
                  env: dict[str, str] | None = None,
                  runner: Runner = _default_runner) -> ToolStatus:
@@ -125,7 +138,7 @@ def detect_tools(which: Callable[[str], str | None] = shutil.which,
     status = ToolStatus()
     status.eim = which("eim")
     status.arduino_cli = which("arduino-cli")
-    status.kicad_cli = which("kicad-cli")
+    status.kicad_cli = which("kicad-cli") or find_installed_kicad_cli(env)
     status.cc = env.get("CC") or which("gcc") or which("clang") or which("cc")
     status.cxx = env.get("CXX") or which("g++") or which("clang++") or which("c++")
     status.libqemu = find_libqemu(env)

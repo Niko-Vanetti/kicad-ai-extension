@@ -17,11 +17,13 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+      # KiCad usa el .99 (9.99, 10.99) para desarrollo: esas etiquetas no son estables.
       - name: Última versión estable
         id: version
         run: |
           nueva=$(git ls-remote --tags --refs https://gitlab.com/kicad/code/kicad.git \
-                  | sed 's#.*refs/tags/##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+                  | sed 's#.*refs/tags/##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
+                  | grep -vE '^[0-9]+\.99\.' | sort -V | tail -1)
           actual=$(tr -d ' \r\n' < kicad/BASE_TAG)
           echo "nueva=$nueva" >> "$GITHUB_OUTPUT"
           echo "actual=$actual" >> "$GITHUB_OUTPUT"

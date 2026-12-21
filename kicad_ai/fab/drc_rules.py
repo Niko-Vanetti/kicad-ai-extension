@@ -42,7 +42,7 @@ def render_rules(fab: FabProfile, opts: FabOptions) -> str:
         rule("agujero a agujero", f"hole_to_hole (min {_mm(r['hole_to_hole'])})"),
         rule("agujero de vía", f"hole_size (min {_mm(r['via_hole'])})", "A.Type == 'Via'"),
         rule("diámetro de vía", f"via_diameter (min {_mm(r['via_diameter'])})", "A.Type == 'Via'"),
-        rule("anillo de vía", f"annular_width (min {_mm(r['annular_ring'])})", "A.Type == 'Via'"),
+        rule("anillo de vía", f"annular_width (min {_mm(r['via_annular'])})", "A.Type == 'Via'"),
         rule("agujero de pad", f"hole_size (min {_mm(r['pth_min_drill'])})", "A.Type == 'Pad'"),
         rule("anillo de pad", f"annular_width (min {_mm(r['annular_ring'])})",
              "A.Type == 'Pad' && A.Pad_Type == 'Through-hole'"),

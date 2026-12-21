@@ -23,8 +23,10 @@ KICAD_MAJOR = "10.0"
 
 def _platform_share() -> list[Path]:
     if sys.platform.startswith("win"):
-        base = os.environ.get("ProgramFiles", r"C:\Program Files")
-        return [Path(base) / "KiCad" / KICAD_MAJOR / "share" / "kicad"]
+        bases = [Path(os.environ.get("ProgramFiles", r"C:\Program Files"))]
+        if local := os.environ.get("LOCALAPPDATA"):      # instalado solo para el usuario
+            bases.append(Path(local) / "Programs")
+        return [base / "KiCad" / KICAD_MAJOR / "share" / "kicad" for base in bases]
     if sys.platform == "darwin":
         return [Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport")]
     return [Path("/usr/share/kicad"), Path("/usr/local/share/kicad")]
