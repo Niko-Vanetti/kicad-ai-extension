@@ -248,6 +248,12 @@ Prepara gerbers, BOM, CPL y reglas de DRC con las tolerancias de la fábrica
 (JLCPCB primero), revisa stock y propone sustitutos que apruebas tú. No sube
 nada ni hace pedidos. Detalles en [docs/fabricacion.md](docs/fabricacion.md).
 
+## Auditoría de placas
+
+`python -m kicad_ai.audit placa.kicad_pcb --cli --md informe.md` revisa la placa contra
+normas, límites de la fábrica y buenas prácticas, con fuente y coordenadas. Solo lee.
+Ver [docs/auditoria.md](docs/auditoria.md).
+
 ## Pruebas
 
 ```

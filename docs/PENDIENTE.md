@@ -131,3 +131,17 @@ activar antes el servidor de la API en Preferencias > Plugins.
 - Se validaron la sintaxis YAML y Bash de los workflows y la aplicación
   del parche sobre KiCad 10.0.9. El CI remoto y la compilación completa
   del editor no se ejecutaron en esta PC.
+
+## Auditoría y skills (21 de diciembre de 2026)
+
+- Nuevo `kicad_ai/audit.py`: la matriz de 27 filas del manual `niko-pcb`, con límite,
+  fuente y clase por hallazgo. Ver [auditoria.md](auditoria.md).
+- La regla de DRC del anillo de vía usaba el mínimo de los pads PTH y daba errores
+  falsos. Ahora son dos reglas distintas.
+- `kicad-cli` y las bibliotecas se encuentran aunque KiCad esté instalado solo para
+  el usuario (`%LOCALAPPDATA%\Programs`).
+- El aviso de versión nueva ya ignora las etiquetas `.99` de desarrollo. Era la causa
+  del issue #24, que se puede cerrar cuando este cambio esté en `main`.
+- Pruebas en Windows con Zig: 365 aprobadas y 15 omitidas; lógica C++, 383 correctas.
+- **Sin comprobar:** compilación completa del editor, CI remoto y los pasos 9.x de
+  [VALIDAR_EN_KICAD.md](VALIDAR_EN_KICAD.md) dentro de KiCad.

@@ -9,6 +9,9 @@ Dónde busca, en este orden:
    ":" en Linux y macOS).
 2. ~/.claude/skills/niko-pcb, si existe.
 
+De ~/.claude/skills/niko-cad solo se ofrecen los manuales (carcasa, tolerancias), sin
+meter sus reglas de SOLIDWORKS en las instrucciones del asistente.
+
 En cada carpeta:
 - SKILL.md (o REGLAS.md): reglas cortas que van siempre en las instrucciones
   del agente, sin el encabezado YAML.
@@ -24,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_DIRS = [Path.home() / ".claude" / "skills" / "niko-pcb"]
+# Solo manuales de consulta: sus reglas cortas no van en las instrucciones.
+MANUAL_DIRS = [Path.home() / ".claude" / "skills" / "niko-cad"]
 SUMMARY_NAMES = ("SKILL.md", "REGLAS.md")
 MAX_SUMMARY_CHARS = 8000
 MAX_SECTION_CHARS = 12000
@@ -73,7 +78,7 @@ def _summaries() -> list[tuple[str, str]]:
 
 def _manuals() -> list[Path]:
     found = []
-    for path in rule_dirs():
+    for path in rule_dirs() + [d for d in MANUAL_DIRS if d.exists()]:
         if path.is_dir():
             found += sorted((path / "references").glob("*.md"))
     return found
@@ -93,10 +98,11 @@ def sections() -> list[Section]:
     return out
 
 
-def read_section(query: str) -> dict:
-    """Por número ("9.2", "10") o por palabras del título ("ESD")."""
+def read_section(query: str, manual: str = "") -> dict:
+    """Por número ("9.2", "10") o por palabras del título ("ESD"). `manual` elige entre
+    varios que numeran igual (basta parte del nombre, p. ej. "CAD")."""
     query = query.strip()
-    all_sections = sections()
+    all_sections = [s for s in sections() if manual.lower() in s.manual.lower()]
     if not all_sections:
         return {"error": "No hay manuales de reglas en esta computadora."}
     exact = [s for s in all_sections if s.key == query]
@@ -151,7 +157,9 @@ def register_rule_tools(tool) -> None:
     @tool("rules_section",
           "Lee una sección del manual de reglas de diseño de la persona, por número "
           "(\"9.2\", \"10\") o por palabras del título (\"ESD\").",
-          {"query": {"type": "string", "description": "Número o palabras del título"}},
+          {"query": {"type": "string", "description": "Número o palabras del título"},
+           "manual": {"type": "string", "description": "Parte del nombre del manual si hay "
+                      "varios: PCB (primero por defecto) o CAD (carcasas y tolerancias)"}},
           ["query"])
     def _(args):
-        return read_section(args["query"])
+        return read_section(args["query"], args.get("manual") or "")

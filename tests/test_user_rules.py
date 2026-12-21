@@ -23,9 +23,10 @@ class UserRulesTest(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"KICAD_AI_RULES": str(root)})
         env.start()
         self.addCleanup(env.stop)
-        home = mock.patch.object(user_rules, "DEFAULT_DIRS", [])
-        home.start()
-        self.addCleanup(home.stop)
+        for name in ("DEFAULT_DIRS", "MANUAL_DIRS"):
+            home = mock.patch.object(user_rules, name, [])
+            home.start()
+            self.addCleanup(home.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -46,6 +47,17 @@ class UserRulesTest(unittest.TestCase):
     def test_section_by_words(self):
         self.assertIn("Ancho mínimo", user_rules.read_section("pistas")["text"])
         self.assertIn("error", user_rules.read_section("motores"))
+
+    def test_second_manual_only_for_reading(self):
+        cad = Path(self.tmp.name) / "cad"
+        (cad / "references").mkdir(parents=True)
+        (cad / "SKILL.md").write_text("Regla de SOLIDWORKS", encoding="utf-8")
+        (cad / "references" / "Manual_CAD.md").write_text("## 1. Tapas\nFaldón de 8 mm.\n",
+                                                          encoding="utf-8")
+        with mock.patch.object(user_rules, "MANUAL_DIRS", [cad]):
+            self.assertNotIn("SOLIDWORKS", user_rules.system_rules())
+            self.assertIn("Ancho mínimo", user_rules.read_section("1")["text"])
+            self.assertIn("Faldón", user_rules.read_section("1", "cad")["text"])
 
     def test_no_rules(self):
         with mock.patch.dict(os.environ, {"KICAD_AI_RULES": ""}):

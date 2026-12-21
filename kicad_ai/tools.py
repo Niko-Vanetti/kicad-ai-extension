@@ -103,6 +103,46 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
     def _(args):
         return calculators.microstrip_impedance(**args)
 
+    @tool("calc_spacing",
+          "Separación mínima entre conductores por tensión (IPC-2221, tabla 6-1). No vale como "
+          "aislamiento de seguridad frente a la red eléctrica.",
+          {"voltage_v": _num("Tensión de pico entre los dos conductores en V"),
+           "case": {"type": "string", "enum": ["B1", "B2", "B4", "A6"],
+                    "description": "B1 interna, B2 externa sin recubrir, B4 externa bajo "
+                                   "máscara (por defecto), A6 terminal sin recubrir"}},
+          ["voltage_v"])
+    def _(args):
+        return calculators.ipc2221_spacing(**args)
+
+    @tool("calc_critical_length",
+          "Longitud a partir de la cual una pista se comporta como línea de transmisión, "
+          "según el tiempo de subida del driver.",
+          {"rise_ns": _num("Tiempo de subida del driver en ns, del datasheet o modelo IBIS"),
+           "delay_ps_per_mm": _num("Retardo por mm (6 en FR-4, o el de calc_microstrip)")},
+          ["rise_ns"])
+    def _(args):
+        return calculators.critical_length(**args)
+
+    @tool("calc_i2c_pullup", "Intervalo de resistencia de pull-up para un bus I2C.",
+          {"vdd": _num("Tensión del bus en V"), "bus_pf": _num("Capacidad total del bus en pF"),
+           "rise_ns": _num("Subida máxima en ns (1000 a 100 kHz, 300 a 400 kHz, 120 a 1 MHz)"),
+           "iol_ma": _num("Corriente IOL garantizada en mA (3 por defecto)")},
+          ["vdd", "bus_pf"])
+    def _(args):
+        return calculators.i2c_pullup(**args)
+
+    @tool("calc_snap_fit",
+          "Deformación de un gancho a presión (voladizo) de una carcasa frente a la admisible.",
+          {"length_mm": _num("Largo del brazo en mm"),
+           "root_thickness_mm": _num("Espesor en la raíz en mm"),
+           "deflection_mm": _num("Flexión al encajar en mm"),
+           "allowable_strain_pct": _num("Deformación admisible del material impreso en %"),
+           "tapered": {"type": "boolean", "description": "La punta mide la mitad que la raíz"},
+           "repeated": {"type": "boolean", "description": "Se abre y cierra muchas veces"}},
+          ["length_mm", "root_thickness_mm", "deflection_mm", "allowable_strain_pct"])
+    def _(args):
+        return calculators.snap_fit(**args)
+
     _target = {"type": "string", "description": "Variante: esp32, esp32s2, esp32s3, esp32c2, "
                "esp32c3, esp32c5, esp32c6, esp32c61, esp32h2, esp32p4..."}
 
@@ -266,6 +306,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
     # Fabricación (kicad_ai/fab): reglas y tolerancias de la fábrica, BOM, CPL, stock.
     from .fab.agent_tools import register_fab_tools
     register_fab_tools(tool, bridge)
+    # Auditoría contra la matriz del manual y datos para la carcasa (kicad_ai/audit).
+    from .audit import register_audit_tools
+    register_audit_tools(tool, bridge)
     # Módulos ya hechos (ESC, BEC...) acoplados a la placa (kicad_ai/modules).
     from .modules.tools import register_module_tools
     register_module_tools(tool, bridge)
