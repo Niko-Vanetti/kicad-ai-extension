@@ -38,6 +38,9 @@ jobs:
         shell: pwsh
         run: |
           git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+          # Fijo: el CMake 4.5 de vcpkg más nuevo no configura el Boost de KiCad 10.0.9.
+          git -C $env:VCPKG_ROOT checkout --quiet 2f5a750a236d056eac8007ccf8a4bf30b016e80c
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo fijar vcpkg" }
           & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
           New-Item -ItemType Directory -Force C:\vcpkg-binarios | Out-Null
       - uses: actions/cache/restore@v4
