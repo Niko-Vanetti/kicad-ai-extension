@@ -16,10 +16,9 @@ class UpdateTests(unittest.TestCase):
         self.enterContext(patch.object(u, "BUILD", self.root / "release.txt"))
         self.enterContext(patch.object(u.platform, "machine", return_value="AMD64"))
         self.enterContext(patch.object(u, "ASSETS", {u.sys.platform: "package.zip"}))
-        u.BUILD.write_text("kicad-ai-10.0.9-aaaaaaaaaaaa")
+        u.BUILD.write_text("v1.0.9")
         (self.root / "kicad.json").write_text('{"system":{"check_for_kicad_updates":true}}')
-        self.latest = dict(tag_name="kicad-ai-10.0.10-bbbbbbbbbbbb", draft=False, prerelease=False,
-                           published_at="2026-10-15T00:00:00Z",
+        self.latest = dict(tag_name="v1.0.10", draft=False, prerelease=False,
                            assets=[dict(name="package.zip", size=3,
                                         digest="sha256:" + hashlib.sha256(b"abc").hexdigest())])
         self.network = self.enterContext(patch.object(u, "fetch", side_effect=self.fetch))
@@ -42,11 +41,11 @@ class UpdateTests(unittest.TestCase):
         self.network.assert_not_called()
 
     def test_older(self):
-        self.latest["tag_name"] = "kicad-ai-10.0.8-bbbbbbbbbbbb"
+        self.latest["tag_name"] = "v1.0.8"
         self.assertIsNone(u.check(self.root))
 
-    def test_same_date(self):
-        self.latest["tag_name"] = "kicad-ai-10.0.9-bbbbbbbbbbbb"
+    def test_same_version(self):
+        self.latest["tag_name"] = "v1.0.9"
         self.assertIsNone(u.check(self.root))
 
     def test_corrupt(self):

@@ -31,8 +31,7 @@ jobs:
       - name: Identificar compilacion
         shell: bash
         run: |
-          base=$(tr -d ' \r\n' < kicad/BASE_TAG)
-          printf 'kicad-ai-%s-%s\n' "$base" "${GITHUB_SHA:0:12}" > kicad_ai/release.txt
+          printf 'v%s\n' "$(tr -d ' \r\n' < kicad/VERSION)" > kicad_ai/release.txt
       - name: Código de KiCad con los paneles
         run: kicad/preparar.sh "$RUNNER_TEMP/kicad-src"
       - uses: actions/cache/restore@v4

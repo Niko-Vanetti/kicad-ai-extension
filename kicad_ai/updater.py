@@ -17,7 +17,7 @@ ASSETS = {"win32": "KiCad-AI-Windows-x64.zip", "linux": "KiCad-AI-Linux-x64.tar.
 
 
 def version(tag):
-    match = re.fullmatch(r"kicad-ai-(\d+)\.(\d+)\.(\d+)-[0-9a-f]{12}", tag, re.ASCII)
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag, re.ASCII)
     if not match:
         raise ValueError("Etiqueta no válida")
     return tuple(map(int, match.groups()))
@@ -78,9 +78,7 @@ def check(settings):
         return
     latest = release("latest")
     tag = latest["tag_name"]
-    if latest["draft"] or latest["prerelease"] or tag == current or version(tag) < installed:
-        return
-    if version(tag) == installed and latest["published_at"] <= release("tags/" + current)["published_at"]:
+    if latest["draft"] or latest["prerelease"] or version(tag) <= installed:
         return
     target = folder / (tag + "-" + name)
     if target.exists():

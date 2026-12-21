@@ -65,6 +65,7 @@ raíz de este repositorio.
 | Ruta | Qué es |
 | --- | --- |
 | `BASE_TAG` | Versión de KiCad sobre la que se compila (siempre la última estable). |
+| `VERSION` | Versión de KiCad AI. Se sube antes de publicar otra. |
 | `ai_dock/` | Código C++ de los paneles. `ai_dock_logic.h` es lógica sin interfaz y tiene pruebas. |
 | `ai_dock/ai_problem_list.*` | La lista de problemas del asistente. |
 | `ai_dock/ai_tools_panel.*` | El panel de abajo: osciloscopio, multímetro, sondas y lecturas. |
@@ -122,9 +123,21 @@ Edita la copia preparada en `build/kicad-src` y vuelve a generar el parche:
 git -C build/kicad-src diff -- . ':!ai_dock' > kicad/patches/0001-paneles-kicad-ai.patch
 ```
 
+## Publicar una versión
+
+Nada se publica solo. Cada cambio en `main` deja los paquetes de Windows y Linux
+como artefactos de CI. Cuando alguien haya probado esa compilación:
+
+```bash
+gh workflow run kicad-ai-release.yml -f sha=<commit de main probado>
+```
+
+El flujo crea `v` + `VERSION` con esos mismos paquetes, sin recompilar, y se niega si la
+versión ya existe. Después sube `VERSION` para la siguiente.
+
 ## Actualizaciones de KiCad AI
 
-Las distribuciones de CI incluyen la etiqueta en `kicad_ai/release.txt`.
+Las distribuciones de CI incluyen su versión (`v1.0.0`) en `kicad_ai/release.txt`.
 Al crear el panel, si la comprobación de actualizaciones de KiCad está
 activada en la configuración guardada, el motor consulta la última versión
 estable de GitHub una vez por día UTC y versión instalada. Para desactivar
