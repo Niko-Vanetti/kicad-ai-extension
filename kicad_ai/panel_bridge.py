@@ -429,7 +429,16 @@ def _load_board(path: str):
     if os.environ.get("KICAD_API_SOCKET"):
         try:
             from .kicad_bridge import KiCadBridge
-            return Board.from_pcb_text(KiCadBridge().board_text(), source="KiCad (placa abierta)")
+            kicad = KiCadBridge()
+            name = kicad.board_name()
+            live = Board.from_pcb_text(kicad.board_text(), source="KiCad (placa abierta)")
+            # Mientras carga el proyecto, KiCad ya contesta pero con una placa en blanco:
+            # revisarla daría «sin problemas» sin haber mirado nada. Lo mismo si la placa
+            # abierta es otra. En esos casos vale el archivo.
+            saved = bool(path) and os.path.isfile(path)
+            other = bool(name and path) and name.lower() != os.path.basename(path).lower()
+            if not saved or (not other and (live.parts or live.segs)):
+                return live
         except Exception as exc:
             # Sin ruta, el editor aún está abriendo el proyecto. Con una ruta
             # que no existe, el proyecto no tiene placa (p. ej. solo esquema).

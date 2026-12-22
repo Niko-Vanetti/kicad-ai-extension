@@ -221,6 +221,42 @@ class PanelBridgeTests(unittest.TestCase):
         self.assertEqual(event["type"], "error")
         self.assertIn("No hay placa", event["text"])
 
+    def _live(self, text, name, path):
+        """_load_board con un KiCad de mentira que entrega esa placa."""
+        from unittest import mock
+        from kicad_ai import kicad_bridge, panel_bridge
+
+        class Fake:
+            def board_name(self):
+                return name
+
+            def board_text(self):
+                return text
+
+        with mock.patch.dict(os.environ, {"KICAD_API_SOCKET": "ipc:///kicad.sock"}), \
+                mock.patch.object(kicad_bridge, "KiCadBridge", Fake):
+            return panel_bridge._load_board(path)
+
+    def test_a_blank_board_while_kicad_loads_is_not_taken_as_clean(self):
+        """KiCad contesta con una placa vacía mientras abre el proyecto: el panel
+        decía «sin problemas» de una placa que nadie había revisado."""
+        import tempfile
+        from test_board import CLOCK_BOARD
+        blank = "(kicad_pcb (version 20241229) (generator \"pcbnew\"))"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "reloj.kicad_pcb")
+            Path(path).write_text(CLOCK_BOARD, encoding="utf-8")
+            for name in ("", "reloj.kicad_pcb"):
+                board = self._live(blank, name, path)
+                self.assertEqual(board.source, path)
+                self.assertTrue(board.parts)
+            # Otra placa abierta: manda la del proyecto.
+            self.assertEqual(self._live(CLOCK_BOARD, "otra.kicad_pcb", path).source, path)
+            # Lo normal: la placa abierta, con lo no guardado.
+            self.assertIn("KiCad", self._live(CLOCK_BOARD, "reloj.kicad_pcb", path).source)
+        # Placa nueva sin guardar: no hay archivo al que recurrir.
+        self.assertFalse(self._live(blank, "", "").parts)
+
     def test_the_real_process_speaks_one_json_object_per_line(self):
         """Arranca el módulo como lo hace KiCad AI y comprueba que nada más que
         JSON sale por la salida estándar."""

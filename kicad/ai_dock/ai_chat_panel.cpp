@@ -18,6 +18,7 @@
 #include <project.h>
 
 #include <wx/dcbuffer.h>
+#include <wx/dcclient.h>
 #include <wx/ffile.h>
 #include <wx/log.h>
 #include <wx/filename.h>
@@ -490,8 +491,8 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     wxBoxSizer* hs = new wxBoxSizer( wxHORIZONTAL );
     hs->Add( new ICON_VIEW( header, ICON::SPARKLE, theme.Accent(), FromDIP( 16 ) ), 0,
              wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 12 ) );
-    hs->Add( MakeLabel( header, T( "Asistente de diseño" ), theme.Text(), theme.BoldFont() ), 0,
-             wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 8 ) );
+    m_title = MakeLabel( header, T( "Asistente de diseño" ), theme.Text(), theme.BoldFont() );
+    hs->Add( m_title, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 8 ) );
     hs->AddStretchSpacer();
 
     m_engine = std::make_unique<AI_ENGINE>();
@@ -513,18 +514,18 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     wxBoxSizer* hv = new wxBoxSizer( wxVERTICAL );
     hv->Add( hs, 1, wxEXPAND | wxTOP | wxBOTTOM, FromDIP( 8 ) );
     header->SetSizer( hv );
+    header->Bind( wxEVT_SIZE,
+                  [this]( wxSizeEvent& aEvent )
+                  {
+                      aEvent.Skip();
+                      layoutHeader();
+                  } );
 
     m_problemList = new PROBLEM_LIST( this );
     m_view = new CHAT_VIEW( this );
 
-    // Caja de texto con adjuntar y enviar.
-    m_input = new TEXT_BOX( this, T( "Escribe a la IA… usa @ para nombrar una pieza o red" ), true );
-
-    FLAT_BUTTON* attach = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString,
-                                           FLAT_BUTTON::KIND::GHOST, ICON::ATTACH );
-    attach->SetSquare( FromDIP( 28 ) );
-    attach->SetToolTip( T( "Adjuntar datasheets llega con el motor de IA" ) );
-    attach->Enable( false );
+    // Caja de texto con el botón de enviar.
+    m_input = new TEXT_BOX( this, T( "Escribe a la IA…" ), true );
 
     m_send = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::PRIMARY,
                               ICON::SEND );
@@ -532,7 +533,6 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     m_send->SetToolTip( T( "Enviar (Intro). Mayús + Intro para otra línea." ) );
 
     wxSizer* footer = m_input->GetFooterSizer();
-    footer->Add( attach, 0, wxALIGN_CENTER_VERTICAL );
     footer->AddStretchSpacer();
     footer->Add( m_send, 0, wxALIGN_CENTER_VERTICAL );
 
@@ -561,7 +561,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
             return;
 
         if( m_canvas->Select( aIndex, true ) )
-            m_problemList->SetStatus( wxEmptyString );
+            showReviewNote();
         else
             m_problemList->SetStatus( T( "No encontré ese problema en el esquemático." ) );
     };
@@ -578,6 +578,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
         {
             m_ignored.insert( m_visibleProblems[aIndex].id );
             showProblems();
+            showReviewNote();
         }
     };
 
@@ -606,13 +607,8 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     m_view->Bind( wxEVT_BUTTON,
                   [this]( wxCommandEvent& aEvent )
                   {
-                      m_input->GetTextCtrl()->ChangeValue( aEvent.GetString() );
-                      m_input->GetTextCtrl()->SetInsertionPointEnd();
+                      m_input->SetValue( aEvent.GetString() );
                       m_input->GetTextCtrl()->SetFocus();
-                      // ChangeValue no envía wxEVT_TEXT; se avisa a mano para ocultar la ayuda.
-                      wxCommandEvent changed( wxEVT_TEXT, m_input->GetTextCtrl()->GetId() );
-                      changed.SetEventObject( m_input->GetTextCtrl() );
-                      m_input->GetTextCtrl()->ProcessWindowEvent( changed );
                   } );
 }
 
@@ -678,7 +674,36 @@ void AI_CHAT_PANEL::updateChip()
     }
 
     m_modelButton->SetToolTip( tip );
-    m_modelButton->GetParent()->Layout();
+    layoutHeader();
+}
+
+
+void AI_CHAT_PANEL::layoutHeader()
+{
+    // Con el panel estrecho el título se acorta, y si aún no cabe se quita, antes de
+    // montarse sobre el botón de la IA.
+    if( !m_title || !m_modelButton )
+        return;
+
+    wxWindow* header = m_title->GetParent();
+    const int room = header->GetClientSize().x - m_modelButton->GetBestSize().x
+                     - FromDIP( 12 + 16 + 8 + 8 + 4 + 28 + 8 );
+
+    wxClientDC dc( m_title );
+    dc.SetFont( m_title->GetFont() );
+
+    wxString title;
+
+    for( const wxString& option : { T( "Asistente de diseño" ), T( "Asistente" ) } )
+    {
+        if( title.IsEmpty() && dc.GetTextExtent( option ).x <= room )
+            title = option;
+    }
+
+    if( m_title->GetLabel() != title )
+        m_title->SetLabel( title );
+
+    header->Layout();
 }
 
 
@@ -1059,19 +1084,11 @@ void AI_CHAT_PANEL::Send()
     if( text.IsEmpty() )
         return;
 
-    m_view->Add( { CHAT_MESSAGE::ROLE::USER, text } );
-    m_input->Clear();
     m_input->GetTextCtrl()->SetFocus();
     setBusy( true );
 
-    // Si algo falla antes de enviar, el texto vuelve a la caja para no perderlo.
-    auto giveBack = [this, text]()
-    {
-        setBusy( false );
-
-        if( m_input->GetValue().IsEmpty() )
-            m_input->GetTextCtrl()->ChangeValue( text );
-    };
+    // El texto sigue en la caja hasta que de verdad se envía: si algo falla, no se pierde.
+    auto giveBack = [this]() { setBusy( false ); };
 
     withProviders(
             [this, text, giveBack]()
@@ -1084,10 +1101,14 @@ void AI_CHAT_PANEL::Send()
 
                 if( !findProvider( m_provider ) )
                 {
-                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
-                                   T( "Elige con qué IA hablar en el botón de arriba y vuelve a "
-                                      "enviar el mensaje." ) } );
+                    // Sin IA elegida: se abre el menú para elegirla, sin publicar nada.
                     giveBack();
+                    CallAfter(
+                            [this]()
+                            {
+                                wxCommandEvent evt;
+                                onModelMenu( evt );
+                            } );
                     return;
                 }
 
@@ -1099,6 +1120,8 @@ void AI_CHAT_PANEL::Send()
 
 void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
 {
+    m_view->Add( { CHAT_MESSAGE::ROLE::USER, aText } );
+    m_input->Clear();
     setBusy( true );
     m_hasAnswer = false;
     m_turnUsedTools = false;
@@ -1422,9 +1445,26 @@ void AI_CHAT_PANEL::RefreshProblems()
                         }
                     }
 
+                    // Lo que no se pudo revisar se dice; sin esto parecería que todo está bien.
+                    m_reviewNote.clear();
+
+                    if( auto it = aEvent.find( "board_state" ); it != aEvent.end() && it->is_array() )
+                    {
+                        for( const nlohmann::json& line : *it )
+                        {
+                            if( !line.is_string() )
+                                continue;
+
+                            if( !m_reviewNote.IsEmpty() )
+                                m_reviewNote << wxS( "\n" );
+
+                            m_reviewNote << wxString::FromUTF8( line.get<std::string>() );
+                        }
+                    }
+
                     m_retriesLeft = 3;
-                    m_problemList->SetStatus( wxEmptyString );
                     showProblems();
+                    showReviewNote();
                 }
                 else
                 {
@@ -1439,6 +1479,18 @@ void AI_CHAT_PANEL::RefreshProblems()
                 if( m_checkAgain )
                     CallAfter( [this]() { RefreshProblems(); } );
             } );
+}
+
+
+void AI_CHAT_PANEL::showReviewNote()
+{
+    // Sin nota y sin problemas la lista muestra «no encontró problemas»; con todos los
+    // avisos ignorados no se puede decir eso.
+    if( m_reviewNote.IsEmpty() && m_visibleProblems.empty() && !m_allProblems.empty() )
+        m_problemList->SetStatus( wxString::Format( T( "Avisos ignorados: %d. Se recuperan en el menú de arriba." ),
+                                                    static_cast<int>( m_allProblems.size() ) ) );
+    else
+        m_problemList->SetStatus( m_reviewNote );
 }
 
 
@@ -1516,6 +1568,7 @@ void AI_CHAT_PANEL::onProblemsMenu( const wxPoint& aPos )
     {
         m_ignored.clear();
         showProblems();
+        showReviewNote();
     }
     else if( choice >= 10 && choice <= 12 )
     {
@@ -1535,11 +1588,7 @@ void AI_CHAT_PANEL::Ask( const wxString& aText )
         return;
 
     // Si la IA está ocupada, el pedido espera en la caja hasta que la persona lo envíe.
-    m_input->GetTextCtrl()->ChangeValue( aText );
-    m_input->GetTextCtrl()->SetInsertionPointEnd();
-    wxCommandEvent changed( wxEVT_TEXT, m_input->GetTextCtrl()->GetId() );
-    changed.SetEventObject( m_input->GetTextCtrl() );
-    m_input->GetTextCtrl()->ProcessWindowEvent( changed );
+    m_input->SetValue( aText );
 
     if( !m_busy )
         Send();
@@ -1548,13 +1597,8 @@ void AI_CHAT_PANEL::Ask( const wxString& aText )
 
 void AI_CHAT_PANEL::Prefill( const wxString& aText )
 {
-    wxTextCtrl* text = m_input->GetTextCtrl();
-    text->ChangeValue( aText );
-    text->SetInsertionPointEnd();
-    wxCommandEvent changed( wxEVT_TEXT, text->GetId() );
-    changed.SetEventObject( text );
-    text->ProcessWindowEvent( changed );
-    text->SetFocus();
+    m_input->SetValue( aText );
+    m_input->GetTextCtrl()->SetFocus();
 }
 
 } // namespace AI_DOCK

@@ -8,11 +8,13 @@
  * @file ai_canvas_link.h
  * Las marcas de los problemas sobre el lienzo de KiCad.
  *
- * En la placa, cada problema es una zona iluminada del color de su tipo con un
- * contorno oscuro. En el esquemático, un círculo con «!» sobre la red o el pin,
- * como las sondas del simulador. Al dejar el ratón quieto sobre una marca, o con
- * clic y la tecla elegida (Alt por defecto), sale una ventanita con la
- * recomendación y el botón para que la IA busque la pieza o la solución.
+ * Cada problema es un círculo con «!» del color de su tipo, sobre la placa o
+ * sobre la red o el pin del esquemático, como las sondas del simulador. Los que
+ * quedarían encimados salen como un solo círculo con su número y el color del
+ * más importante. En la placa, el aviso elegido o bajo el ratón ilumina además
+ * su zona. Al dejar el ratón quieto sobre una marca, o con clic y la tecla
+ * elegida (Alt por defecto), sale una ventanita con la recomendación y el botón
+ * para que la IA busque la pieza o la solución.
  *
  * Las marcas se dibujan en la capa de superposición de la vista: no son
  * objetos de la placa ni del esquemático, no se guardan ni se pueden mover.
@@ -46,13 +48,16 @@ namespace AI_DOCK
 struct MARK_SPOT
 {
     VECTOR2D center;
-    BOX2D    box;            ///< zona a iluminar (solo en la placa)
-    bool     hasBox = false; ///< sin zona se dibuja un círculo con «!»
-    int      stack = 0;      ///< círculos en el mismo sitio: se ponen uno al lado del otro
+    BOX2D    box;            ///< zona a iluminar al elegirlo (solo en la placa)
+    bool     hasBox = false; ///< si tiene zona que iluminar
+    int      stack = 0;      ///< sondas en el mismo sitio: una al lado de la otra
 };
 
-/// Separación en píxeles entre círculos apilados.
+/// Separación en píxeles entre sondas apiladas.
 constexpr double BANG_STEP_PX = 25.0;
+
+/// Avisos más cerca que esto (en píxeles) se dibujan como uno solo.
+constexpr double CLUSTER_PX = 30.0;
 
 
 /// Busca dónde poner las marcas de un problema en el editor (ninguna si no está a la vista).
@@ -102,9 +107,9 @@ private:
     void attach();
     void relocate();
     void redraw();
-    int  hitAt( const wxPoint& aScreenPos ) const;
+    std::vector<int> hitAt( const wxPoint& aScreenPos ) const;
     bool keyDown( const wxMouseEvent& aEvent ) const;
-    void showPopup( int aProblem, bool aPinned );
+    void showPopup( std::vector<int> aGroup, size_t aIndex, bool aPinned );
     void hidePopup();
 
     void onMotion( wxMouseEvent& aEvent );
@@ -127,14 +132,15 @@ private:
     std::vector<PROBLEM>        m_problems;
     std::vector<std::vector<MARK_SPOT>> m_spots; ///< por problema
     int                         m_selected = -1;
-    int                         m_hover = -1;
+    std::vector<int>            m_hover;      ///< avisos bajo el ratón, el principal primero
     CLICK_KEY                   m_clickKey = CLICK_KEY::ALT;
     bool                        m_eatLeftUp = false;
     BASE_SCREEN*                m_screen = nullptr;
     wxTimer                     m_hoverTimer;
     wxTimer                     m_pollTimer;
     MARK_POPUP*                 m_popup = nullptr;
-    int                         m_popupProblem = -1;
+    std::vector<int>            m_popupGroup; ///< avisos por los que pasa la ventanita
+    int                         m_popupProblem = -1; ///< el que muestra ahora
     bool                        m_popupPinned = false;
     int                         m_awayTicks = 0;
 };

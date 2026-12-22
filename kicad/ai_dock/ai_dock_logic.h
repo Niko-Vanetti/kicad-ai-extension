@@ -450,6 +450,106 @@ struct MARK_SHAPE
 };
 
 
+/// Un círculo con «!» del esquemático, en unidades del lienzo.
+struct MARK_POINT
+{
+    double     x = 0;
+    double     y = 0;
+    int        problem = -1;
+    ISSUE_KIND kind = ISSUE_KIND::SIGNAL;
+};
+
+
+/// Varios avisos que en pantalla quedarían encimados: se dibujan como uno solo.
+struct MARK_CLUSTER
+{
+    double           x = 0;
+    double           y = 0;
+    ISSUE_KIND       kind = ISSUE_KIND::SIGNAL; ///< el más importante del grupo
+    std::vector<int> problems;                  ///< sin repetir, del más importante al menos
+
+    bool Has( int aProblem ) const
+    {
+        return std::find( problems.begin(), problems.end(), aProblem ) != problems.end();
+    }
+};
+
+
+/**
+ * Junta los avisos que están a menos de aRadius. Dos grupos quedan siempre separados al
+ * menos esa distancia. Con el radio en píxeles pasados al lienzo, al acercar el zoom los
+ * grupos se separan solos.
+ */
+inline std::vector<MARK_CLUSTER> ClusterMarks( const std::vector<MARK_POINT>& aPoints,
+                                               double aRadius )
+{
+    struct GROUP
+    {
+        double                                  x, y;
+        std::vector<std::pair<ISSUE_KIND, int>> members;
+    };
+
+    std::vector<GROUP> groups;
+
+    for( const MARK_POINT& p : aPoints )
+    {
+        GROUP* best = nullptr;
+        double bestDist = aRadius * aRadius;
+
+        for( GROUP& g : groups )
+        {
+            const double dx = p.x - g.x;
+            const double dy = p.y - g.y;
+            const double dist = dx * dx + dy * dy;
+
+            if( dist < bestDist || ( !best && dist == 0 ) )
+            {
+                best = &g;
+                bestDist = dist;
+            }
+        }
+
+        if( !best )
+        {
+            groups.push_back( { p.x, p.y, {} } );
+            best = &groups.back();
+        }
+
+        best->members.emplace_back( p.kind, p.problem );
+    }
+
+    std::vector<MARK_CLUSTER> out;
+
+    for( GROUP& g : groups )
+    {
+        // ISSUE_KIND va del más importante (error) al menos (mejora).
+        std::sort( g.members.begin(), g.members.end() );
+
+        MARK_CLUSTER cluster;
+        cluster.x = g.x;
+        cluster.y = g.y;
+        cluster.kind = g.members.front().first;
+
+        for( const auto& [kind, problem] : g.members )
+        {
+            if( !cluster.Has( problem ) )
+                cluster.problems.push_back( problem );
+        }
+
+        out.push_back( std::move( cluster ) );
+    }
+
+    return out;
+}
+
+
+/// Número del grupo tal como cabe en la insignia.
+inline std::string ClusterBadge( size_t aCount )
+{
+    return aCount < 2 ? std::string() : aCount > 99 ? std::string( "99+" ) : std::to_string( aCount );
+}
+
+
 inline int HitMark( const std::vector<MARK_SHAPE>& aMarks, double aX, double aY, double aMargin )
 {
     int    best = -1;

@@ -131,14 +131,19 @@ public:
     wxString GetValue() const;
     void     Clear();
 
+    /// Cambia el texto y ajusta la ayuda y la altura.
+    void SetValue( const wxString& aText );
+
 private:
     void onPaint( wxPaintEvent& aEvent );
     void updateHint();
+    void updateHeight();
 
     wxTextCtrl*   m_text;
     wxStaticText* m_hint;
     wxSizer*      m_footer;
     bool          m_focused = false;
+    bool          m_multiline = false;
 };
 
 
