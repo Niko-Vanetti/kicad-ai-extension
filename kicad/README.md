@@ -78,6 +78,8 @@ raíz de este repositorio.
 | `patches/` | Los cambios mínimos a KiCad: enlazar `ai_dock`, crear los paneles y añadirlos al menú Ver. |
 | `preparar.sh` / `preparar.ps1` | Descargan KiCad en `BASE_TAG`, copian `ai_dock` y aplican los parches. |
 | `dependencias-ubuntu.txt` | Paquetes para compilar en Ubuntu 24.04. |
+| `empaquetar.ps1` | Completa la carpeta de Windows con DLL, Python, ngspice, símbolos, huellas, plantillas y modelos 3D. |
+| `prueba_humo.ps1` | Abre KiCad y los dos editores en Windows sin nada del entorno de compilación. |
 | `prueba_humo.sh` | Abre los dos editores en una pantalla virtual y saca capturas. |
 
 ## Compilar en Linux
@@ -104,6 +106,7 @@ cmake -G Ninja -S C:/k/src -B C:/k/build -DCMAKE_BUILD_TYPE=Release `
       -DCMAKE_INSTALL_PREFIX="C:/k/KiCad AI"
 cmake --build C:/k/build
 cmake --install C:/k/build
+kicad\empaquetar.ps1 -Arbol "C:\k\KiCad AI" -Vcpkg C:\k\build\vcpkg_installed\x64-windows
 ```
 
 KiCad AI se instala aparte del KiCad oficial y usa su misma configuración y

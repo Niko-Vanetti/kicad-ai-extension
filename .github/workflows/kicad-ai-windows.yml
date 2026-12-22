@@ -61,6 +61,7 @@ jobs:
           -DCMAKE_INSTALL_PREFIX="C:/k/KiCad AI"
           -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_SPICE_QA=OFF
           -DKICAD_USE_SENTRY=OFF
+          -DKICAD_BUILD_I18N=ON -DKICAD_WIN32_DPI_AWARE=ON
       - uses: actions/cache/save@v4
         if: always()
         with:
@@ -75,20 +76,26 @@ jobs:
       - name: Instalar
         shell: pwsh
         run: cmake --install C:\k\build
+      - name: Completar el paquete (DLL, Python y bibliotecas)
+        shell: pwsh
+        run: kicad\empaquetar.ps1 -Arbol "C:\k\KiCad AI" -Vcpkg C:\k\build\vcpkg_installed\x64-windows
+      - name: Prueba de humo (abrir los programas)
+        shell: pwsh
+        run: kicad\prueba_humo.ps1 -Arbol "C:\k\KiCad AI" -Capturas capturas
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: KiCad-AI-Windows-Install-Tree
-          path: C:\k\KiCad AI
-
+          name: capturas-windows
+          path: capturas
       - name: Empaquetar Windows
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           tar.exe -a -cf KiCad-AI-Windows-x64.zip -C C:\k 'KiCad AI'
           if ($LASTEXITCODE -ne 0) { throw "No se pudo crear el archivo ZIP" }
+          if ((Get-Item KiCad-AI-Windows-x64.zip).Length -ge 2GB) { throw "GitHub no admite archivos de 2 GB" }
       - uses: actions/upload-artifact@v4
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         with:
           name: KiCad-AI-Windows-x64
           path: KiCad-AI-Windows-x64.zip
+          compression-level: 0
           if-no-files-found: error

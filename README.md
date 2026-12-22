@@ -49,7 +49,17 @@ la ventana **Componentes** te explica qué se envía (solo el modelo) y qué no
 Las piezas propias, como un semiconductor que inventes, nunca salen de tu
 equipo. Detalles en `docs/componentes.md`.
 
-## Instalación (KiCad 10.0.9 o posterior)
+## Instalar KiCad AI (programa completo)
+
+1. Descarga el paquete de la [última versión](https://github.com/Niko-Vanetti/kicad-ai-extension/releases/latest)
+   y extráelo en una carpeta nueva.
+2. En Windows abre `bin\kicad.exe`. Trae Python, símbolos, huellas y modelos 3D. En Linux
+   (Ubuntu 24.04) hacen falta los paquetes de `kicad/dependencias-ubuntu.txt` y las bibliotecas de KiCad.
+3. En Preferencias > Plugins activa el servidor de API y elige tu IA en el asistente.
+
+Convive con el KiCad oficial y usa la misma configuración.
+
+## Instalar solo el plugin (KiCad 10.0.9 o posterior)
 
 1. En KiCad: Preferencias > Plugins, activa **Habilitar servidor de API**.
 2. Copia esta carpeta a la carpeta de plugins de KiCad:
