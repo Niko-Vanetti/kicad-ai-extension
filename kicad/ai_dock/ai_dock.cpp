@@ -133,6 +133,53 @@ void RememberFrame( EDA_BASE_FRAME* aFrame )
 }
 
 
+/**
+ * KiCad vuelve a armar sus barras (al cargar plugins, cambiar ajustes o el DPI) y wxWidgets
+ * les devuelve entonces su tamaño completo, sin recolocar los paneles: las verticales
+ * quedaban encima de «Herramientas». Si una barra ocupa más que su sitio, se recoloca todo.
+ */
+void KeepToolbarsInPlace( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
+{
+    for( size_t i = 0; i < aAuiMgr.GetAllPanes().GetCount(); ++i )
+    {
+        wxAuiPaneInfo& pane = aAuiMgr.GetAllPanes().Item( i );
+
+        if( !pane.IsToolbar() || !pane.window )
+            continue;
+
+        wxWindow* bar = pane.window;
+
+        bar->Bind( wxEVT_SIZE,
+                   [aFrame, &aAuiMgr, bar]( wxSizeEvent& aEvent )
+                   {
+                       aEvent.Skip();
+
+                       // Después de este evento: si el tamaño lo puso el propio gestor, para
+                       // entonces ya coincide y no hay nada que hacer.
+                       aFrame->CallAfter(
+                               [aFrame, &aAuiMgr, bar]()
+                               {
+                                   if( !Frames().count( aFrame ) || aFrame->IsBeingDeleted() )
+                                       return;
+
+                                   const wxAuiPaneInfo& now = aAuiMgr.GetPane( bar );
+
+                                   if( !now.IsOk() || !now.IsShown() || now.IsFloating()
+                                           || now.rect.IsEmpty() )
+                                   {
+                                       return;
+                                   }
+
+                                   const wxSize size = bar->GetSize();
+
+                                   if( size.x > now.rect.width || size.y > now.rect.height )
+                                       aAuiMgr.Update();
+                               } );
+                   } );
+    }
+}
+
+
 EDA_PANE MakePaneInfo( const wxString& aName, const wxString& aCaption )
 {
     EDA_PANE pane;
@@ -276,6 +323,8 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
     {
         chat->Prefill( aText );
     };
+
+    KeepToolbarsInPlace( aFrame, aAuiMgr );
 
     // Al cerrar el editor se recuerda qué paneles estaban abiertos.
     aFrame->Bind( wxEVT_CLOSE_WINDOW,

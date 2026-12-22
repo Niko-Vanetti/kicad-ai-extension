@@ -659,7 +659,7 @@ void PROBLEM_LIST::onPaint( wxPaintEvent& )
             check.AddLineToPoint( FromDIP( 23 ), cy - FromDIP( 4 ) );
             gc->StrokePath( check );
             gc->SetFont( theme.Font(), theme.Muted() );
-            gc->DrawText( T( "La IA no ve problemas en la placa." ), FromDIP( 30 ),
+            gc->DrawText( T( "La revisión automática no encontró problemas." ), FromDIP( 30 ),
                           cy - mdc.GetCharHeight() / 2.0 );
         }
     }

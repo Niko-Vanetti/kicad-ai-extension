@@ -41,12 +41,14 @@ de su tipo:
 | Verde | Falta una pieza recomendada | Diodo TVS en un conector, condensador de desacople, resistencia de pull-up |
 | Azul | Mejora opcional | Vía sin tapar en un pad, pin libre que podría usarse |
 
-- **Editor de placas:** la zona se ilumina con un halo del color de su tipo y
-  un borde fino con contorno oscuro, para que se vea sobre cualquier capa de
-  cobre.
-- **Editor de esquemas:** en vez de iluminar una zona, la red lleva una marca
-  como las sondas, un círculo de color con un **!**.
-- **Pasar el ratón** sobre la zona o la marca muestra la recomendación en una
+- En la placa y en el esquema, cada aviso es un círculo de su color con un
+  **!**, como las sondas.
+- Los avisos que quedarían encimados salen como **un solo círculo con su
+  número**, del color del más importante. Al acercar el zoom se separan. En la
+  ventanita, **‹ 1 de 7 ›** pasa de uno a otro.
+- **En la placa**, el aviso elegido o bajo el ratón ilumina además su zona, con
+  un borde fino de contorno oscuro que se ve sobre cualquier capa de cobre.
+- **Pasar el ratón** sobre la marca muestra la recomendación en una
   ventanita: el tipo, qué pasa con la medida («3.1 mm en paralelo, 0.09 pF
   entre ellas») y el sitio.
 - **Alt + clic** deja esa ventanita fija y abre el problema en la lista. La
@@ -56,8 +58,6 @@ de su tipo:
   pide a la IA que busque la pieza adecuada para ese sitio en tus bibliotecas
   de KiCad, de extensiones o propias. La IA no crea bibliotecas ni componentes
   nuevos por su cuenta.
-- Si varios problemas caen sobre el mismo cable del esquema, sus círculos se
-  ponen en fila en vez de taparse.
 - Las marcas se dibujan encima del lienzo y no se guardan en el archivo.
 
 ## Lista de problemas
@@ -76,6 +76,8 @@ lo que está mal, ordenada por tipo y con un punto del mismo color que su zona.
   abre la hoja de esa instancia.
 - La lista se revisa sola al abrir la placa, al guardarla y después de cada
   respuesta de la IA que usó herramientas. El botón ↻ la revisa a mano.
+- Si algo no se pudo revisar, lo dice. «La revisión automática no encontró
+  problemas» solo sale cuando de verdad miró una placa con piezas.
 - Hoy revisa en la placa la separación entre pistas en paralelo (capacidad
   parásita y diafonía), la distancia del cobre al borde frente al mínimo de
   JLCPCB, y lo que encuentra la revisión del simulador: desacople lejos del
@@ -181,6 +183,9 @@ la placa, el motor lo leyó de KiCad por su API y la respuesta llegó al chat.
 ![El chat leyendo la placa abierta](img/captura-fase4-chat-placa.png)
 
 ## Así se ve la fase 6: problemas en la placa y en el esquema
+
+Capturas de una versión anterior: hoy los avisos cercanos se juntan en un
+círculo con número y la zona solo se ilumina en el elegido.
 
 Capturas con el ejemplo `complex_hierarchy` que trae KiCad. A la izquierda,
 la lista de problemas con uno abierto; en el lienzo, las zonas amarillas

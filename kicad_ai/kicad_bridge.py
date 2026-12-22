@@ -161,6 +161,10 @@ class KiCadBridge:
 
     MARK_GROUP = "Simulador: recomendaciones"
 
+    def board_name(self) -> str:
+        """Nombre del archivo de la placa abierta; vacío si aún no hay ninguna."""
+        return str(self._board().name or "")
+
     def board_text(self) -> str:
         """La placa abierta, tal como está ahora (también lo no guardado),
         en el formato de archivo de KiCad. El simulador la lee con

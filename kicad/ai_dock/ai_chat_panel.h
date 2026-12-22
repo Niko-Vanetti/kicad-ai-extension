@@ -188,6 +188,8 @@ private:
 
     wxString boardPath() const;
     void     showProblems();
+    void     showReviewNote();
+    void     layoutHeader();
     void     onProblemsMenu( const wxPoint& aPos );
     void     onBoardTimer( wxTimerEvent& aEvent );
 
@@ -195,6 +197,7 @@ private:
     TEXT_BOX*    m_input;
     FLAT_BUTTON* m_send;
     FLAT_BUTTON* m_modelButton;
+    wxStaticText* m_title = nullptr;
 
     std::unique_ptr<AI_ENGINE> m_engine;
     std::vector<PROVIDER_INFO> m_providers;
@@ -214,6 +217,7 @@ private:
     wxString                     m_editor;
     std::vector<PROBLEM>         m_allProblems;
     std::vector<PROBLEM>         m_visibleProblems;
+    wxString                     m_reviewNote; ///< lo que la revisión no pudo mirar
     std::set<std::string>        m_ignored;   ///< ignorados en esta sesión
     bool                         m_checking = false;
     bool                         m_checkAgain = false;

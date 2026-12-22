@@ -20,7 +20,9 @@
 #include <eda_draw_frame.h>
 #include <gal/color4d.h>
 #include <gal/graphics_abstraction_layer.h>
+#include <geometry/eda_angle.h>
 #include <layer_ids.h>
+#include <math/util.h>
 #include <view/view.h>
 #include <view/view_item.h>
 
@@ -124,7 +126,10 @@ struct DRAW_MARK
 class MARKS_ITEM : public KIGFX::VIEW_ITEM
 {
 public:
-    std::vector<DRAW_MARK> marks;
+    std::vector<DRAW_MARK>  marks;
+    std::vector<MARK_POINT> points;       ///< círculos de los avisos; se juntan al dibujar
+    int                     selected = -1;
+    int                     hover = -1;
 
     wxString GetClass() const override { return wxS( "KICAD_AI_MARKS" ); }
 
@@ -149,7 +154,9 @@ public:
         // Con OpenGL dos dibujos a la misma profundidad no se tapan: el primero gana.
         // Cada trazo va un poco más arriba que el anterior, así el último queda encima
         // (en KiCad, menos profundidad es más arriba).
-        m_depth = gal.GetMinDepth() + 0.01 * ( 8.0 * marks.size() + 2.0 );
+        const std::vector<MARK_CLUSTER> clusters = ClusterMarks( points, CLUSTER_PX * px );
+
+        m_depth = gal.GetMinDepth() + 0.01 * ( 8.0 * marks.size() + 10.0 * clusters.size() + 2.0 );
 
         // Primero las no elegidas, para que la elegida quede encima.
         for( int pass = 0; pass < 2; ++pass )
@@ -170,6 +177,20 @@ public:
                     drawZone( gal, m, colour, outline, px );
                 else
                     drawBang( gal, m, colour, outline, px );
+            }
+
+            for( const MARK_CLUSTER& cluster : clusters )
+            {
+                if( cluster.Has( selected ) != ( pass == 1 ) )
+                    continue;
+
+                DRAW_MARK m{ cluster.kind, {} };
+                m.spot.center = VECTOR2D( cluster.x, cluster.y );
+                m.selected = pass == 1;
+                m.hover = cluster.Has( hover );
+                drawBang( gal, m, ToColor4D( IssueColour( cluster.kind ) ), outline, px );
+                drawBadge( gal, m, ClusterBadge( cluster.problems.size() ),
+                           ToColor4D( IssueColour( cluster.kind ) ), outline, px );
             }
         }
     }
@@ -263,6 +284,46 @@ private:
         aGal.DrawSegment( c + VECTOR2D( 0, -r * 0.55 ), c + VECTOR2D( 0, r * 0.12 ), r * 0.24 );
         aGal.DrawCircle( c + VECTOR2D( 0, r * 0.48 ), r * 0.14 );
     }
+
+    /// Cuántos avisos hay en el círculo: insignia oscura abajo a la derecha.
+    void drawBadge( KIGFX::GAL& aGal, const DRAW_MARK& aMark, const std::string& aText,
+                    const KIGFX::COLOR4D& aColour, const KIGFX::COLOR4D& aOutline, double aPx ) const
+    {
+        if( aText.empty() )
+            return;
+
+        const VECTOR2D c = aMark.spot.center + VECTOR2D( 10.5 * aPx, 9.5 * aPx );
+        const VECTOR2D half( 3.2 * ( aText.size() - 1 ) * aPx, 0 );
+
+        auto pill = [&]( double aRadius, const KIGFX::COLOR4D& aFill )
+        {
+            aGal.SetIsStroke( false );
+            aGal.SetIsFill( true );
+            aGal.SetFillColor( aFill );
+            above( aGal );
+
+            if( aText.size() > 1 )
+                aGal.DrawSegment( c - half, c + half, 2 * aRadius );
+            else
+                aGal.DrawCircle( c, aRadius );
+        };
+
+        pill( 8.4 * aPx, aColour );
+        pill( 7.2 * aPx, aOutline );
+
+        above( aGal );
+        aGal.SetIsFill( false );
+        aGal.SetIsStroke( true );
+        aGal.SetStrokeColor( KIGFX::COLOR4D( 1.0, 1.0, 1.0, 1.0 ) );
+        aGal.SetLineWidth( 1.3 * aPx );
+        aGal.SetFontBold( false );
+        aGal.SetTextMirrored( false );
+        aGal.SetGlyphSize( VECTOR2I( KiROUND( 7.5 * aPx ), KiROUND( 7.5 * aPx ) ) );
+        aGal.SetHorizontalJustify( GR_TEXT_H_ALIGN_CENTER );
+        aGal.SetVerticalJustify( GR_TEXT_V_ALIGN_CENTER );
+        aGal.BitmapText( wxString::FromUTF8( aText ), VECTOR2I( KiROUND( c.x ), KiROUND( c.y ) ),
+                         ANGLE_HORIZONTAL );
+    }
 };
 
 
@@ -275,8 +336,9 @@ private:
 class MARK_POPUP : public wxPopupWindow
 {
 public:
-    MARK_POPUP( wxWindow* aParent, const PROBLEM& aProblem, std::function<void()> aSearch,
-                std::function<void()> aDetail ) :
+    MARK_POPUP( wxWindow* aParent, const PROBLEM& aProblem, size_t aIndex, size_t aCount,
+                std::function<void()> aSearch, std::function<void()> aDetail,
+                std::function<void( int )> aStep ) :
             wxPopupWindow( aParent, wxBORDER_NONE )
     {
         const THEME& theme = THEME::Get();
@@ -297,7 +359,41 @@ public:
         kindRow->Add( MakeLabel( body, U( IssueKindName( aProblem.kind ) ), theme.Muted(),
                                  theme.SmallFont() ),
                       0, wxALIGN_CENTER_VERTICAL );
-        col->Add( kindRow, 0, wxBOTTOM, FromDIP( 4 ) );
+
+        // Varios avisos en el mismo círculo: «‹ 1 de 7 ›» para pasar de uno a otro.
+        if( aCount > 1 )
+        {
+            kindRow->AddStretchSpacer();
+
+            for( int step : { -1, 1 } )
+            {
+                FLAT_BUTTON* arrow = new FLAT_BUTTON( body, wxID_ANY,
+                                                      step < 0 ? wxString::FromUTF8( "‹" )
+                                                               : wxString::FromUTF8( "›" ),
+                                                      FLAT_BUTTON::KIND::GHOST );
+                arrow->SetSquare( FromDIP( 24 ) );
+                arrow->SetToolTip( step < 0 ? T( "Aviso anterior" ) : T( "Aviso siguiente" ) );
+                arrow->Bind( wxEVT_BUTTON, [aStep, step]( wxCommandEvent& ) { aStep( step ); } );
+
+                if( step > 0 )
+                {
+                    kindRow->Add( MakeLabel( body,
+                                             wxString::Format( T( "%d de %d" ),
+                                                               static_cast<int>( aIndex ) + 1,
+                                                               static_cast<int>( aCount ) ),
+                                             theme.Muted(), theme.SmallFont() ),
+                                  0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP( 4 ) );
+                }
+
+                kindRow->Add( arrow, 0, wxALIGN_CENTER_VERTICAL );
+            }
+
+            // Mismo ancho en todos, para que las flechas no se muevan bajo el ratón.
+            col->AddSpacer( 0 );
+            col->SetMinSize( wxSize( width, -1 ) );
+        }
+
+        col->Add( kindRow, 0, wxEXPAND | wxBOTTOM, FromDIP( 4 ) );
 
         wxStaticText* title = MakeLabel( body, U( aProblem.title ), theme.Text(), theme.BoldFont() );
         title->Wrap( width );
@@ -341,6 +437,17 @@ public:
 
         search->Bind( wxEVT_BUTTON, [aSearch]( wxCommandEvent& ) { aSearch(); } );
         detail->Bind( wxEVT_BUTTON, [aDetail]( wxCommandEvent& ) { aDetail(); } );
+    }
+
+    /// En aCorner si se pasa de un aviso a otro; así no salta de sitio.
+    void PlaceAt( const wxPoint& aCorner )
+    {
+        wxSize  size = GetSize();
+        wxPoint pos = aCorner;
+        int     display = wxDisplay::GetFromPoint( aCorner );
+        wxRect  area = wxDisplay( display == wxNOT_FOUND ? 0 : display ).GetClientArea();
+        pos.y = std::max( area.y, std::min( pos.y, area.GetBottom() - size.y ) );
+        Move( pos );
     }
 
     /// Junto al ratón, sin salirse de la pantalla.
@@ -480,7 +587,7 @@ void CANVAS_LINK::SetProblems( const std::vector<PROBLEM>& aProblems )
     hidePopup();
     m_problems = aProblems;
     m_selected = -1;
-    m_hover = -1;
+    m_hover.clear();
 
     for( size_t i = 0; i < m_problems.size() && !selectedId.empty(); ++i )
     {
@@ -526,32 +633,6 @@ void CANVAS_LINK::relocate()
     for( size_t i = 0; i < m_problems.size() && m_locator; ++i )
         m_spots[i] = m_locator( m_problems[i] );
 
-    // Varios problemas sobre el mismo cable darían círculos encimados: se ponen en fila.
-    if( m_frame )
-    {
-        const double             closeBy = 0.5 * m_frame->GetIuScale().IU_PER_MM;
-        std::vector<VECTOR2D>    taken;
-
-        for( std::vector<MARK_SPOT>& spots : m_spots )
-        {
-            for( MARK_SPOT& spot : spots )
-            {
-                if( spot.hasBox )
-                    continue;
-
-                spot.stack = 0;
-
-                for( const VECTOR2D& other : taken )
-                {
-                    if( ( other - spot.center ).EuclideanNorm() < closeBy )
-                        spot.stack++;
-                }
-
-                taken.push_back( spot.center );
-            }
-        }
-    }
-
     if( m_frame )
         m_screen = m_frame->GetScreen();
 
@@ -565,6 +646,12 @@ void CANVAS_LINK::redraw()
         return;
 
     m_item->marks.clear();
+    m_item->points.clear();
+    m_item->selected = m_selected;
+
+    // Con la ventanita abierta se ilumina el aviso que muestra, también al pasar de uno a otro.
+    m_item->hover = m_popup ? m_popupProblem : m_hover.empty() ? -1 : m_hover.front();
+
     for( const auto& [spot, probe] : m_probeSpots )
         m_item->marks.push_back( { ISSUE_KIND::SIGNAL, spot, true, false, probe.tip, probe.channel } );
 
@@ -573,10 +660,18 @@ void CANVAS_LINK::redraw()
     {
         for( const MARK_SPOT& spot : m_spots[i] )
         {
-            DRAW_MARK mark{ m_problems[i].kind, spot };
-            mark.selected = static_cast<int>( i ) == m_selected;
-            mark.hover = static_cast<int>( i ) == m_hover;
-            m_item->marks.push_back( mark );
+            const int index = static_cast<int>( i );
+            m_item->points.push_back( { spot.center.x, spot.center.y, index, m_problems[i].kind } );
+
+            // La zona solo se ilumina en el aviso elegido o bajo el ratón: todas a la vez
+            // se encimaban y tapaban la placa.
+            if( spot.hasBox && ( index == m_selected || index == m_item->hover ) )
+            {
+                DRAW_MARK mark{ m_problems[i].kind, spot };
+                mark.selected = index == m_selected;
+                mark.hover = index == m_item->hover;
+                m_item->marks.push_back( mark );
+            }
         }
     }
 
@@ -640,55 +735,45 @@ bool CANVAS_LINK::Select( int aIndex, bool aCenter )
 }
 
 
-int CANVAS_LINK::hitAt( const wxPoint& aScreenPos ) const
+std::vector<int> CANVAS_LINK::hitAt( const wxPoint& aScreenPos ) const
 {
     if( !m_frame || !m_frame->GetCanvas() )
-        return -1;
+        return {};
 
     KIGFX::VIEW* view = m_frame->GetCanvas()->GetView();
     VECTOR2D     world = view->ToWorld( VECTOR2D( aScreenPos.x, aScreenPos.y ) );
     const double px = view->ToWorld( 1.0 );
 
-    std::vector<MARK_SHAPE> shapes;
-    std::vector<int>        owners;
+    // Los círculos se juntan igual que al dibujarlos.
+    std::vector<MARK_SHAPE>         shapes;
+    const std::vector<MARK_CLUSTER> clusters = ClusterMarks( m_item->points, CLUSTER_PX * px );
 
-    // La marca elegida va primero: si otra está en el mismo sitio, gana la elegida.
-    std::vector<size_t> order;
-
-    if( m_selected >= 0 && m_selected < static_cast<int>( m_spots.size() ) )
-        order.push_back( static_cast<size_t>( m_selected ) );
-
-    for( size_t i = 0; i < m_spots.size(); ++i )
+    for( const MARK_CLUSTER& cluster : clusters )
     {
-        if( static_cast<int>( i ) != m_selected )
-            order.push_back( i );
+        MARK_SHAPE shape;
+        shape.cx = cluster.x;
+        shape.cy = cluster.y;
+        shape.radius = 11 * px;
+        shapes.push_back( shape );
     }
 
-    for( size_t i : order )
+    if( int hit = HitMark( shapes, world.x, world.y, 4 * px ); hit >= 0 )
+        return clusters[hit].problems;
+
+    // La única zona que se queda a la vista es la del aviso elegido.
+    if( m_selected >= 0 && m_selected < static_cast<int>( m_spots.size() ) )
     {
-        for( const MARK_SPOT& spot : m_spots[i] )
+        for( const MARK_SPOT& spot : m_spots[m_selected] )
         {
-            MARK_SHAPE shape;
+            PROBLEM_AREA area{ spot.box.GetLeft(), spot.box.GetTop(), spot.box.GetRight(),
+                               spot.box.GetBottom() };
 
-            if( spot.hasBox )
-            {
-                shape.box = { spot.box.GetLeft(), spot.box.GetTop(), spot.box.GetRight(),
-                              spot.box.GetBottom() };
-            }
-            else
-            {
-                shape.cx = spot.center.x + spot.stack * BANG_STEP_PX * px;
-                shape.cy = spot.center.y;
-                shape.radius = 11 * px;
-            }
-
-            shapes.push_back( shape );
-            owners.push_back( static_cast<int>( i ) );
+            if( spot.hasBox && area.Contains( world.x, world.y, 4 * px ) )
+                return { m_selected };
         }
     }
 
-    int hit = HitMark( shapes, world.x, world.y, 4 * px );
-    return hit < 0 ? -1 : owners[hit];
+    return {};
 }
 
 
@@ -709,7 +794,10 @@ void CANVAS_LINK::onMotion( wxMouseEvent& aEvent )
 {
     aEvent.Skip();
 
-    int hit = aEvent.Dragging() ? -1 : hitAt( aEvent.GetPosition() );
+    std::vector<int> hit;
+
+    if( !aEvent.Dragging() )
+        hit = hitAt( aEvent.GetPosition() );
 
     if( hit != m_hover )
     {
@@ -718,7 +806,7 @@ void CANVAS_LINK::onMotion( wxMouseEvent& aEvent )
     }
 
     // La ventanita sale cuando el ratón se queda quieto sobre una marca.
-    if( hit >= 0 && !( m_popup && m_popupProblem == hit ) )
+    if( !hit.empty() && !( m_popup && m_popupGroup == hit ) )
         m_hoverTimer.StartOnce( 450 );
     else
         m_hoverTimer.Stop();
@@ -727,9 +815,12 @@ void CANVAS_LINK::onMotion( wxMouseEvent& aEvent )
 
 void CANVAS_LINK::onLeftDown( wxMouseEvent& aEvent )
 {
-    int hit = keyDown( aEvent ) ? hitAt( aEvent.GetPosition() ) : -1;
+    std::vector<int> hit;
 
-    if( hit < 0 )
+    if( keyDown( aEvent ) )
+        hit = hitAt( aEvent.GetPosition() );
+
+    if( hit.empty() )
     {
         if( m_popup && m_popupPinned )
             hidePopup();
@@ -740,12 +831,12 @@ void CANVAS_LINK::onLeftDown( wxMouseEvent& aEvent )
 
     // Clic con la tecla sobre una marca: es para la IA, no para KiCad.
     m_eatLeftUp = true;
-    m_selected = hit;
+    m_selected = hit.front();
     redraw();
-    showPopup( hit, true );
+    showPopup( hit, 0, true );
 
     if( OnPick )
-        OnPick( hit );
+        OnPick( hit.front() );
 }
 
 
@@ -773,9 +864,9 @@ void CANVAS_LINK::onLeave( wxMouseEvent& aEvent )
 {
     m_hoverTimer.Stop();
 
-    if( m_hover >= 0 )
+    if( !m_hover.empty() )
     {
-        m_hover = -1;
+        m_hover.clear();
         redraw();
     }
 
@@ -785,22 +876,31 @@ void CANVAS_LINK::onLeave( wxMouseEvent& aEvent )
 
 void CANVAS_LINK::onHoverTimer( wxTimerEvent& )
 {
-    if( m_hover < 0 || !m_frame || wxGetMouseState().LeftIsDown() )
+    if( m_hover.empty() || !m_frame || wxGetMouseState().LeftIsDown() )
         return;
 
-    showPopup( m_hover, false );
+    showPopup( m_hover, 0, false );
 }
 
 
-void CANVAS_LINK::showPopup( int aProblem, bool aPinned )
+void CANVAS_LINK::showPopup( std::vector<int> aGroup, size_t aIndex, bool aPinned )
 {
+    // Al pasar de un aviso a otro del grupo, la ventanita nueva sale donde estaba la vieja.
+    const bool    stepping = m_popup && m_popupGroup == aGroup;
+    const wxPoint corner = stepping ? m_popup->GetPosition() : wxPoint();
+
     hidePopup();
+
+    if( aIndex >= aGroup.size() )
+        return;
+
+    const int aProblem = aGroup[aIndex];
 
     if( aProblem < 0 || aProblem >= static_cast<int>( m_problems.size() ) || !m_frame )
         return;
 
     m_popup = new MARK_POPUP(
-            m_frame, m_problems[aProblem],
+            m_frame, m_problems[aProblem], aIndex, aGroup.size(),
             [this, aProblem]()
             {
                 CallAfter( [this, aProblem]()
@@ -822,13 +922,24 @@ void CANVAS_LINK::showPopup( int aProblem, bool aPinned )
                                if( OnPick )
                                    OnPick( aProblem );
                            } );
+            },
+            [this, aGroup, aIndex, aPinned]( int aStep )
+            {
+                const size_t next = ( aIndex + aGroup.size() + aStep ) % aGroup.size();
+                CallAfter( [this, aGroup, next, aPinned]() { showPopup( aGroup, next, aPinned ); } );
             } );
 
-    m_popup->PlaceNear( wxGetMousePosition() );
+    if( stepping )
+        m_popup->PlaceAt( corner );
+    else
+        m_popup->PlaceNear( wxGetMousePosition() );
+
     m_popup->Show();
+    m_popupGroup = std::move( aGroup );
     m_popupProblem = aProblem;
     m_popupPinned = aPinned;
     m_awayTicks = 0;
+    redraw();
 }
 
 
@@ -839,9 +950,10 @@ void CANVAS_LINK::hidePopup()
         m_popup->Hide();
         m_popup->Destroy();
         m_popup = nullptr;
+        redraw();
     }
 
-    m_popupProblem = -1;
+    m_popupGroup.clear();
     m_popupPinned = false;
 }
 
@@ -868,7 +980,7 @@ void CANVAS_LINK::onPollTimer( wxTimerEvent& )
     // la del clic con tecla se queda hasta otro clic o hasta alejarse mucho.
     wxPoint mouse = wxGetMousePosition();
     wxRect  keep = m_popup->GetScreenRect().Inflate( m_popup->FromDIP( m_popupPinned ? 120 : 14 ) );
-    bool    over = keep.Contains( mouse ) || m_hover == m_popupProblem;
+    bool    over = keep.Contains( mouse ) || ( !m_hover.empty() && m_hover == m_popupGroup );
 
     m_awayTicks = over ? 0 : m_awayTicks + 1;
 

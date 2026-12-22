@@ -324,6 +324,40 @@ static void TestHitMark()
 }
 
 
+static void TestClusterMarks()
+{
+    // Siete avisos en el mismo pin: un solo círculo, con el color del más importante.
+    std::vector<MARK_POINT> pts;
+
+    for( int i = 0; i < 7; ++i )
+        pts.push_back( { 10, 10, i, i == 4 ? ISSUE_KIND::SIGNAL : ISSUE_KIND::PART } );
+
+    auto one = ClusterMarks( pts, 5 );
+    CHECK( one.size() == 1 );
+    CHECK( one[0].problems.size() == 7 );
+    CHECK( one[0].problems[0] == 4 );      // el amarillo va primero
+    CHECK( one[0].kind == ISSUE_KIND::SIGNAL );
+    CHECK( ClusterMarks( pts, 0 ).size() == 1 );   // mismo sitio aunque el zoom sea enorme
+
+    // Un aviso en dos pines cercanos cuenta una vez.
+    auto same = ClusterMarks( { { 0, 0, 3, ISSUE_KIND::TIP }, { 1, 0, 3, ISSUE_KIND::TIP } }, 5 );
+    CHECK( same.size() == 1 && same[0].problems.size() == 1 );
+
+    // Al acercar el zoom (radio menor) los grupos se separan.
+    std::vector<MARK_POINT> row = { { 0, 0, 0, ISSUE_KIND::TIP },
+                                    { 10, 0, 1, ISSUE_KIND::FAULT },
+                                    { 20, 0, 2, ISSUE_KIND::PART } };
+    CHECK( ClusterMarks( row, 25 ).size() == 1 );
+    CHECK( ClusterMarks( row, 25 )[0].kind == ISSUE_KIND::FAULT );
+    CHECK( ClusterMarks( row, 5 ).size() == 3 );
+    CHECK( ClusterMarks( {}, 5 ).empty() );
+
+    CHECK( ClusterBadge( 1 ).empty() );
+    CHECK( ClusterBadge( 7 ) == "7" );
+    CHECK( ClusterBadge( 100 ) == "99+" );
+}
+
+
 static void TestClickKey()
 {
     CHECK( ParseClickKey( "" ) == CLICK_KEY::ALT );
@@ -541,6 +575,7 @@ int main()
     TestKeyValues();
     TestProblems();
     TestHitMark();
+    TestClusterMarks();
     TestClickKey();
     TestFormatEng();
     TestTicks();

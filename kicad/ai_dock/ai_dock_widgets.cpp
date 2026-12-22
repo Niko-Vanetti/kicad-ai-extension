@@ -6,6 +6,7 @@
 
 #include "ai_dock_widgets.h"
 
+#include <algorithm>
 #include <memory>
 
 #include <wx/dcbuffer.h>
@@ -189,7 +190,19 @@ void FLAT_BUTTON::onPaint( wxPaintEvent& )
 
     const int    iconSide = FromDIP( m_kind == KIND::CHIP ? 12 : 14 );
     const int    gap = FromDIP( 6 );
-    const wxSize text = m_label.IsEmpty() ? wxSize( 0, 0 ) : dc.GetTextExtent( m_label );
+
+    // Si no cabe (panel estrecho), el texto termina en «…» en vez de salirse.
+    wxString label = m_label;
+
+    if( !label.IsEmpty() && size.x < DoGetBestClientSize().x )
+    {
+        int room = size.x - 2 * FromDIP( m_kind == KIND::CHIP ? 9 : 12 );
+        room -= m_icon != ICON::NONE ? iconSide + gap : 0;
+        room -= m_trailingIcon != ICON::NONE ? iconSide + gap : 0;
+        label = wxControl::Ellipsize( label, dc, wxELLIPSIZE_END, std::max( room, 1 ) );
+    }
+
+    const wxSize text = label.IsEmpty() ? wxSize( 0, 0 ) : dc.GetTextExtent( label );
 
     int contentW = text.x;
 
@@ -217,7 +230,7 @@ void FLAT_BUTTON::onPaint( wxPaintEvent& )
             font.SetWeight( wxFONTWEIGHT_SEMIBOLD );
 
         gc->SetFont( font, fg );
-        gc->DrawText( m_label, x, ( size.y - text.y ) / 2.0 );
+        gc->DrawText( label, x, ( size.y - text.y ) / 2.0 );
         x += text.x + gap;
     }
 
@@ -543,6 +556,9 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
 
     SetBackgroundStyle( wxBG_STYLE_PAINT );
 
+    // Los botones de la fila de abajo limpian sus esquinas con este color.
+    SetBackgroundColour( theme.Bg3() );
+
     // También la caja de una línea es multilínea por dentro: la entrada de una
     // línea de GTK dibuja su propio marco aunque no lleve borde.
     long style = wxBORDER_NONE | wxTE_MULTILINE | wxTE_NO_VSCROLL | wxTE_PROCESS_ENTER;
@@ -555,7 +571,8 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
 
     if( aMultiline )
     {
-        m_text->SetMinSize( wxSize( -1, FromDIP( 44 ) ) );
+        m_multiline = true;
+        m_text->SetMinSize( wxSize( -1, 2 * m_text->GetCharHeight() + FromDIP( 4 ) ) );
     }
     else
     {
@@ -594,7 +611,7 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
     top->Add( m_footer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 6 ) );
     SetSizer( top );
 
-    m_text->Bind( wxEVT_TEXT, [this]( wxCommandEvent& e ) { updateHint(); e.Skip(); } );
+    m_text->Bind( wxEVT_TEXT, [this]( wxCommandEvent& e ) { updateHint(); updateHeight(); e.Skip(); } );
     m_text->Bind( wxEVT_SET_FOCUS,
                   [this]( wxFocusEvent& e )
                   {
@@ -615,7 +632,7 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
           [this]( wxSizeEvent& e )
           {
               e.Skip();
-              CallAfter( [this]() { updateHint(); } );
+              CallAfter( [this]() { updateHint(); updateHeight(); } );
           } );
 
     Bind( wxEVT_PAINT, &TEXT_BOX::onPaint, this );
@@ -632,6 +649,48 @@ void TEXT_BOX::Clear()
 {
     m_text->Clear();
     updateHint();
+    updateHeight();
+}
+
+
+void TEXT_BOX::SetValue( const wxString& aText )
+{
+    m_text->ChangeValue( aText );
+    m_text->SetInsertionPointEnd();
+    updateHint();
+    updateHeight();
+}
+
+
+void TEXT_BOX::updateHeight()
+{
+    if( !m_multiline || !GetParent() )
+        return;
+
+    // Crece con el texto, siempre líneas enteras, de 2 a 8; después se desplaza.
+    wxClientDC dc( m_text );
+    dc.SetFont( m_text->GetFont() );
+
+#ifdef __WXMSW__
+    int lines = m_text->GetNumberOfLines(); // aquí cuenta también las partidas por el ancho
+#else
+    int lines = static_cast<int>(
+            WrapText( std::string( m_text->GetValue().ToUTF8() ),
+                      std::max( 1, m_text->GetClientSize().x - FromDIP( 8 ) ),
+                      [&dc]( const std::string& aLine )
+                      { return dc.GetTextExtent( wxString::FromUTF8( aLine ) ).x; } )
+                    .size() );
+#endif
+
+    const int height = std::clamp( lines, 2, 8 ) * dc.GetCharHeight() + FromDIP( 4 );
+
+    if( m_text->GetMinSize().y == height )
+        return;
+
+    m_text->SetMinSize( wxSize( -1, height ) );
+    InvalidateBestSize();
+    GetParent()->Layout();
+    m_text->ShowPosition( lines <= 8 ? 0 : m_text->GetInsertionPoint() );
 }
 
 
