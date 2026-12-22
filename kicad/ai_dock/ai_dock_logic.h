@@ -1410,6 +1410,47 @@ inline std::string AskAboutFirmware( const std::string& aMcu, const std::string&
 }
 
 
+/// Lo que queda escrito en el chat con «Añadir módulo»: la descripción sale del datasheet.
+inline std::string AddModulePrompt()
+{
+    return "Quiero acoplar un módulo a la placa. Te paso su datasheet: léelo, descríbelo y "
+           "añádelo al esquema como hoja propia, con piezas de mis bibliotecas.";
+}
+
+
+/// Lo que queda escrito en el chat al pedir ayuda con un módulo: primero lo que impide
+/// que encaje, luego los datos que faltan del datasheet y luego las señales sin unir.
+inline std::string AskAboutModule( const std::string& aName,
+                                   const std::vector<std::string>& aProblems,
+                                   const std::vector<std::string>& aMissing,
+                                   const std::vector<std::string>& aUnconnected )
+{
+    auto join = []( const std::vector<std::string>& aItems, const char* aSep )
+    {
+        std::string out;
+
+        for( size_t i = 0; i < aItems.size(); ++i )
+            out += ( i ? aSep : "" ) + aItems[i];
+
+        return out;
+    };
+
+    if( !aProblems.empty() )
+        return "El módulo " + aName + " no encaja: " + join( aProblems, " " )
+               + " ¿Cómo lo resuelvo con piezas de mis bibliotecas?";
+
+    if( !aMissing.empty() )
+        return "Al módulo " + aName + " le faltan datos del datasheet: " + join( aMissing, "; " )
+               + ". ¿Me ayudas a completarlos?";
+
+    if( !aUnconnected.empty() )
+        return "Las señales " + join( aUnconnected, ", " ) + " del módulo " + aName
+               + " están sin unir en el esquema. ¿A qué redes las conecto?";
+
+    return "Revisa cómo quedó el módulo " + aName + " en la placa.";
+}
+
+
 } // namespace AI_DOCK
 
 #endif // AI_DOCK_LOGIC_H

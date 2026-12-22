@@ -35,6 +35,7 @@ class AI_ENGINE;
 class COMPONENTS_PAGE;
 class FAB_PAGE;
 class FIRMWARE_PAGE;
+class MODULES_PAGE;
 
 /// Color fijo de cada canal del osciloscopio (la pantalla siempre es oscura).
 wxColour TraceColour( size_t aIndex );
@@ -157,6 +158,7 @@ public:
     COMPONENTS_PAGE* GetComponents() const { return m_components; }
     FAB_PAGE*        GetFabrication() const { return m_fab; }
     FIRMWARE_PAGE*   GetFirmware() const { return m_firmware; }
+    MODULES_PAGE*    GetModules() const { return m_modules; }
 
     /// Corre la simulación del esquemático del proyecto.
     void Simulate();
@@ -168,7 +170,6 @@ public:
 
 private:
     wxWindow* buildSimulationPage( wxWindow* aParent );
-    wxWindow* buildEmptyPage( wxWindow* aParent, const wxString& aTitle, const wxString& aText );
 
     void onAnalysisMenu( wxCommandEvent& aEvent );
     void onProbeMenu();
@@ -191,6 +192,7 @@ private:
     COMPONENTS_PAGE* m_components = nullptr;
     FAB_PAGE*        m_fab = nullptr;
     FIRMWARE_PAGE*   m_firmware = nullptr;
+    MODULES_PAGE*    m_modules = nullptr;
     ROW_LIST*     m_probeList = nullptr;
     ROW_LIST*     m_readings = nullptr;
     wxWindow*     m_bar = nullptr;

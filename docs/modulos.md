@@ -69,11 +69,25 @@ Los conectores con cable se colocan junto al módulo, fuera de su contorno, para
 que los muevas a donde quieras. Si KiCad no tiene la huella que hace falta, la
 herramienta lo dice y da las parecidas; no inventa una.
 
+## Desde la pestaña Módulos
+
+En KiCad AI, la pestaña **Módulos** del panel de abajo hace los pasos 3 y 4
+sin escribir en el chat: muestra en qué paso está cada módulo, el encaje de
+cada pieza y sus señales, y coloca el módulo con la posición, el giro y la
+cara que elijas. «Añadir módulo» deja escrita en el chat la petición para el
+paso 1 y 2. La última colocación de cada módulo se guarda en
+`kicad-ai/modulos/colocacion/`, para proponerla la próxima vez.
+
+El grupo se crea en un paso aparte de la colocación porque KiCad 10.0.9, si
+se crea en el mismo paso, lo deja vacío. Por eso se deshace con Ctrl+Z dos
+veces.
+
 ## Lo que todavía no hace
 
 - Módulos que se sueldan por el borde (castellated) o por pads. Se avisa.
 - El modelo 3D es una caja con la forma del contorno, no el módulo real.
 - Si un módulo tiene varios conectores, el consumo de una salida de un conector
   se cuenta en ese mismo conector.
-- Nada de esto se ha probado todavía en KiCad 10 real; los pasos para probarlo
-  van en [VALIDAR_EN_KICAD.md](VALIDAR_EN_KICAD.md).
+- La colocación se probó en KiCad AI (KiCad 10.0.9 en Linux) desde la pestaña
+  Módulos; el resto todavía falta probarlo en tu KiCad. Los pasos van en
+  [VALIDAR_EN_KICAD.md](VALIDAR_EN_KICAD.md).

@@ -51,6 +51,9 @@ class FakeBoard:
         self.groups = []
         self.commits = []
         self.dropped = 0
+        self._open = False
+        self._touched: set[str] = set()
+        self._new_groups: list = []
 
     def get_footprints(self):
         return [FootprintInstance(p) for p in self.fps.values()]
@@ -63,6 +66,8 @@ class FakeBoard:
 
     def update_items(self, items):
         for it in items:
+            if self._open:
+                self._touched.add(it.id.value)
             self.fps[it.id.value] = FootprintInstance(it.proto).proto
         return items
 
@@ -72,8 +77,12 @@ class FakeBoard:
             it._proto.id.value = str(uuid.uuid4())
             if isinstance(it, Group):
                 self.groups.append(it)
+                if self._open:
+                    self._new_groups.append(it)
             else:
                 self.shapes.append(it)
+            if self._open and not isinstance(it, Group):
+                self._touched.add(it.id.value)
             out.append(it)
         return out
 
@@ -97,10 +106,24 @@ class FakeBoard:
             self.fps[it.id.value] = fp.proto
 
     def begin_commit(self):
+        self._open = True
+        self._touched = set()
+        self._new_groups = []
         return object()
 
+    def _close(self):
+        self._open = False
+        self._touched = set()
+        self._new_groups = []
+
     def push_commit(self, commit, message=""):
+        # Como KiCad 10.0.9: un grupo creado en el mismo paso pierde los miembros que
+        # se movieron o se crearon en ese paso.
+        for g in self._new_groups:
+            g.items = [i for i in g.items if i.id.value not in self._touched]
         self.commits.append(message)
+        self._close()
 
     def drop_commit(self, commit):
         self.dropped += 1
+        self._close()
