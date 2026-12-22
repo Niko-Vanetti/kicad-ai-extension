@@ -142,6 +142,13 @@ activar antes el servidor de la API en Preferencias > Plugins.
   el usuario (`%LOCALAPPDATA%\Programs`).
 - El aviso de versión nueva ya ignora las etiquetas `.99` de desarrollo. Era la causa
   del issue #24, que se puede cerrar cuando este cambio esté en `main`.
-- Pruebas en Windows con Zig: 365 aprobadas y 15 omitidas; lógica C++, 383 correctas.
-- **Sin comprobar:** compilación completa del editor, CI remoto y los pasos 9.x de
-  [VALIDAR_EN_KICAD.md](VALIDAR_EN_KICAD.md) dentro de KiCad.
+- El motor usa el `kicad-cli`, el ngspice y las bibliotecas del KiCad AI que lo trae;
+  ya no hace falta tener otro KiCad instalado.
+- Simulación: usa el modo de modelos y el análisis guardados en el proyecto, como KiCad.
+  Se detiene a los 60 s de cálculo y muestra lo que lleve. Funcionan 19 de las 20 hojas
+  de ejemplo de KiCad 10; `Q17ng` no, porque a su biblioteca le falta el modelo FQP3N30.
+- La revisión de ESD de una placa grande bajó de 46 s a 10 s con los mismos resultados.
+- Pruebas en Windows con Zig: 375 aprobadas y 15 omitidas; lógica C++, 383 correctas.
+- El paquete de Windows se comprueba en GitHub Actions: `kicad/prueba_humo.ps1` abre
+  KiCad AI y los editores desde la carpeta que se publica.
+- **Sin comprobar:** los pasos de [VALIDAR_EN_KICAD.md](VALIDAR_EN_KICAD.md) sin marcar.

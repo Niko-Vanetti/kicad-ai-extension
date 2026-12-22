@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 from typing import Callable
 
+from ..install import own_cli
 from .profile import FabProfile
 
 Runner = Callable[[list[str]], subprocess.CompletedProcess]
@@ -30,6 +31,8 @@ def find_kicad_cli() -> str | None:
     env = os.environ.get("KICAD_CLI")
     if env and Path(env).is_file():
         return env
+    if own := own_cli():
+        return own
     found = shutil.which("kicad-cli")
     if found:
         return found

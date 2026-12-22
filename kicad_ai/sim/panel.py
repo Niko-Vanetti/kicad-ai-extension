@@ -23,14 +23,17 @@ import sys
 import tempfile
 from pathlib import Path
 
+from ..install import own_cli
 from .circuit import Circuit
 from .engine import SimResult, SimulationError
+from .instruments import fmt_si
 from .session import SimSession
 
 # Análisis que ofrece el panel. "auto" usa el del esquemático (o el del banco).
 KINDS = ("auto", "tran", "op", "ac")
 
 MAX_POINTS = 600      # puntos por curva que se mandan al panel
+LIMIT_S = 60          # cálculo máximo: luego se muestra lo que haya
 MAX_TRACES = 6        # curvas que se muestran si no se piden sondas
 
 _ANALYSIS_RE = re.compile(r"^\s*\.(tran|op|ac|dc)\b", re.IGNORECASE)
@@ -48,6 +51,8 @@ def find_kicad_cli(hint: str | None = None) -> str | None:
     candidates = []
     if hint:
         candidates.append(hint)
+    if own := own_cli():
+        candidates.append(own)
     exe_dir = Path(sys.executable).resolve().parent
     for folder in (exe_dir, exe_dir.parent, exe_dir.parent / "bin"):
         candidates += [str(folder / "kicad-cli"), str(folder / "kicad-cli.exe")]
@@ -72,6 +77,46 @@ def export_netlist(schematic: Path, kicad_cli: str | None) -> str:
             detail = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or [""]
             raise PanelSimError(f"No pude leer el esquemático para simularlo. {detail[0]}")
         return out.read_text(errors="replace")
+
+
+# Cómo lee ngspice los modelos según el proyecto («model_mode» de KiCad, en el
+# mismo orden que NGSPICE_COMPATIBILITY_MODE). KiCad usa LTspice + PSpice si
+# el proyecto no dice otra cosa.
+_MODEL_MODES = ("", "", "psa", "lta", "ltpsa", "hsa")
+_DEFAULT_MODE = 4
+
+
+def _sim_settings(schematic: Path) -> dict:
+    try:
+        data = json.loads(schematic.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+        found = data["schematic"]["ngspice"]
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def workbook_analysis(schematic: Path) -> str | None:
+    """El análisis de la primera pestaña del simulador de KiCad, con sus
+    opciones, si el proyecto tiene un libro de simulación guardado."""
+    name = _sim_settings(schematic).get("workbook_filename")
+    try:
+        if not name:
+            return None
+        book = json.loads((schematic.parent / str(name)).read_text(encoding="utf-8"))
+        lines = str(book["tabs"][0]["commands"][0]).strip().splitlines()
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+    options = [ln.strip() for ln in lines[1:] if re.match(r"\s*\.opt", ln, re.IGNORECASE)]
+    return "\n".join([lines[0].strip(), *options]) if analysis_in(lines[0]) else None
+
+
+def model_mode(schematic: Path) -> str:
+    """El valor de `ngbehavior` que usaría KiCad con este proyecto."""
+    try:
+        mode = int(_sim_settings(schematic).get("model_mode", _DEFAULT_MODE))
+    except (TypeError, ValueError):
+        mode = _DEFAULT_MODE
+    return _MODEL_MODES[mode if 0 <= mode < len(_MODEL_MODES) else _DEFAULT_MODE]
 
 
 def analysis_in(netlist: str) -> str | None:
@@ -294,18 +339,28 @@ def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | N
                       for p in bench.probes]
     else:
         session = SimSession(circuit=circuit)
+    session.limit_s = LIMIT_S
+    session.compat = model_mode(path)
+    session.folder = str(path.parent)
     if prefer != "auto":
         session.prefer = prefer
 
-    session.analysis = choose_analysis(kind, analysis_in(netlist), from_bench, circuit)
+    from_schematic = workbook_analysis(path) or analysis_in(netlist)
+    session.analysis = choose_analysis(kind, from_schematic, from_bench, circuit)
     try:
         result = session.run()
     except SimulationError as err:
         lines = [line for line in str(err).splitlines() if line.strip()]
         raise PanelSimError("ngspice no pudo simular el circuito. " +
                             (lines[-1] if lines else "")) from err
-    out = panel_result(result, session.analysis, [p for p in (probes or []) if p],
+    shown = session.analysis.splitlines()[0]
+    out = panel_result(result, shown, [p for p in (probes or []) if p],
                        node_names(circuit))
     out["title"] = path.stem
+    if result.partial:
+        out["partial"] = True
+        reached = result.time[-1] if result.time else 0.0
+        out["analysis"] = (f"{shown} · detenido a los {LIMIT_S} s de cálculo; "
+                           f"llegó a {fmt_si(reached, 's')}")
     out["bench"] = bench_path.name if bench_path.is_file() else ""
     return out

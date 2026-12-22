@@ -16,12 +16,18 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..install import own_share
 from . import sexpr
 
 KICAD_MAJOR = "10.0"
 
 
 def _platform_share() -> list[Path]:
+    own = own_share()      # las del propio KiCad AI van primero
+    return ([own] if own else []) + _installed_share()
+
+
+def _installed_share() -> list[Path]:
     if sys.platform.startswith("win"):
         bases = [Path(os.environ.get("ProgramFiles", r"C:\Program Files"))]
         if local := os.environ.get("LOCALAPPDATA"):      # instalado solo para el usuario

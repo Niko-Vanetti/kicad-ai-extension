@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import functools
 import math
 import os
 import shutil
@@ -21,9 +22,12 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+
+from ..install import own_bin
 
 
 class SimulationError(RuntimeError):
@@ -41,6 +45,7 @@ class SimResult:
     # Solo en análisis de CA: fase en grados de cada vector complejo. En
     # `vectors` queda su módulo (la frecuencia queda tal cual).
     phase: dict[str, list[float]] = field(default_factory=dict)
+    partial: bool = False       # se detuvo al llegar al límite de tiempo
 
     @property
     def time(self) -> list[float]:
@@ -105,6 +110,10 @@ def _canonical(vectors: dict[str, list[float]]) -> dict[str, list[float]]:
 def _candidate_libraries() -> list[str]:
     env = os.environ.get("KICAD_AI_NGSPICE")
     found: list[str] = [env] if env else []
+    if own := own_bin():        # el ngspice que viene con este KiCad AI
+        for folder in (own, own.parent / "lib"):
+            for pattern in ("ngspice.dll", "libngspice*.dll", "libngspice.so*"):
+                found += [str(p) for p in sorted(folder.glob(pattern))]
     if sys.platform.startswith("win"):
         roots = [Path(os.environ.get("ProgramFiles", r"C:\Program Files"))]
         if local := os.environ.get("LOCALAPPDATA"):
@@ -124,6 +133,7 @@ def _candidate_libraries() -> list[str]:
     return found
 
 
+@functools.lru_cache(maxsize=1)
 def find_library() -> str | None:
     for candidate in _candidate_libraries():
         try:
@@ -187,11 +197,13 @@ class NgspiceShared:
         self.path = path
         self._lib = ctypes.CDLL(path)
         self._log: list[str] = []
+        self._dead = False
+        self._finished = threading.Event()
         self.external: ExternalSource | None = None
         self.on_step: StepObserver | None = None
         self._keep = [
             _SendChar(self._on_char), _SendStat(lambda *_: 0), _Exit(self._on_exit),
-            _SendData(self._on_data), _SendInit(0), _BGRun(lambda *_: 0),
+            _SendData(self._on_data), _SendInit(0), _BGRun(self._on_thread),
             _GetSrc(self._on_vsrc), _GetSrc(self._on_isrc), _GetSync(0),
         ]
         lib = self._lib
@@ -201,6 +213,9 @@ class NgspiceShared:
         lib.ngGet_Vec_Info.argtypes = [ctypes.c_char_p]
         lib.ngGet_Vec_Info.restype = ctypes.POINTER(_VecInfo)
         lib.ngSpice_CurPlot.restype = ctypes.c_char_p
+        if hasattr(lib, "ngCM_Input_Path"):
+            lib.ngCM_Input_Path.argtypes = [ctypes.c_char_p]
+            lib.ngCM_Input_Path.restype = ctypes.c_char_p
         lib.ngSpice_AllVecs.argtypes = [ctypes.c_char_p]
         lib.ngSpice_AllVecs.restype = ctypes.POINTER(ctypes.c_char_p)
         lib.ngSpice_Init(*self._keep[:6], None)
@@ -216,6 +231,9 @@ class NgspiceShared:
 
     @classmethod
     def get(cls, path: str) -> "NgspiceShared":
+        if cls._instance is not None and cls._instance._dead:
+            cls._instance._unload()
+            cls._instance = None
         if cls._instance is None:
             cls._instance = cls(path)
         return cls._instance
@@ -230,6 +248,8 @@ class NgspiceShared:
         return 0
 
     def _on_exit(self, status, _unload, _quit, _ident, _user):
+        # ngspice pide que se le vuelva a cargar tras un error grave
+        self._dead = True
         self._log.append(f"ngspice terminó con estado {status}")
         return 0
 
@@ -257,28 +277,63 @@ class NgspiceShared:
     def _on_isrc(self, value_ptr, time, name, _ident, _user):
         return self._on_vsrc(value_ptr, time, name, _ident, _user)
 
+    def _unload(self) -> None:
+        free = getattr(ctypes, "windll", None)
+        if free is not None:
+            free.kernel32.FreeLibrary(ctypes.c_void_p(self._lib._handle))
+        else:
+            import _ctypes
+            _ctypes.dlclose(self._lib._handle)
+
     # ---- uso ----
     def _cmd(self, command: str) -> None:
         self._lib.ngSpice_Command(command.encode())
 
+    def _run_limited(self, limit_s: float) -> bool:
+        """Corre en el hilo de ngspice y lo detiene al pasar el límite. Devuelve
+        True si lo detuvo: queda lo simulado hasta ese momento."""
+        # ngSpice_running() todavía dice que no justo después de arrancar, así
+        # que el final lo avisa la retrollamada del hilo.
+        end = time.monotonic() + limit_s
+        self._finished.clear()
+        self._cmd("bg_run")
+        while not self._finished.wait(0.05) and not self._dead:
+            if time.monotonic() > end:
+                self._cmd("bg_halt")
+                return True
+        return False
+
+    def _on_thread(self, finished, _ident, _user):
+        if finished:
+            self._finished.set()
+        return 0
+
     def run(self, deck: str, external: ExternalSource | None = None,
-            on_step: StepObserver | None = None) -> SimResult:
+            on_step: StepObserver | None = None, compat: str = "",
+            folder: str | None = None, limit_s: float | None = None) -> SimResult:
         with self._lock:
             self._log = []
+            self._cmd(f"set ngbehavior={compat}" if compat else "unset ngbehavior")
+            # los modelos digitales leen sus archivos (d_state, d_source) de aquí
+            if hasattr(self._lib, "ngCM_Input_Path"):
+                self._lib.ngCM_Input_Path(str(folder or ".").encode())
             self.external = external
             self.on_step = on_step
             self._cmd("destroy all")
             self._cmd("reset")
             lines = [line.encode() for line in deck.splitlines()] + [None]
             array = (ctypes.c_char_p * len(lines))(*lines)
-            self._lib.ngSpice_Circ(array)
+            if self._lib.ngSpice_Circ(array) or self._dead:
+                raise SimulationError("\n".join(self._log[-15:]))
             if any("error" in line.lower() and "warning" not in line.lower()
                    for line in self._log):
                 raise SimulationError("\n".join(self._log[-15:]))
-            self._cmd("run")
+            partial = self._run_limited(limit_s) if limit_s else self._cmd("run")
+            if self._dead:
+                raise SimulationError("\n".join(self._log[-15:]))
             plot = self._lib.ngSpice_CurPlot().decode()
             names_ptr = self._lib.ngSpice_AllVecs(plot.encode())
-            result = SimResult(analysis=plot, log=list(self._log))
+            result = SimResult(analysis=plot, log=list(self._log), partial=bool(partial))
             i = 0
             while names_ptr[i]:
                 name = names_ptr[i].decode()
@@ -370,7 +425,9 @@ def run_cli(deck: str, program: str | None = None) -> SimResult:
 # ---------------------------------------------------------------------------
 
 def simulate(deck: str, external: ExternalSource | None = None,
-             prefer: str = "auto", on_step: StepObserver | None = None) -> SimResult:
+             prefer: str = "auto", on_step: StepObserver | None = None,
+             compat: str = "", folder: str | None = None,
+             limit_s: float | None = None) -> SimResult:
     """Corre un netlist de SPICE completo (con su línea .tran/.op y .end).
 
     prefer: "auto" (biblioteca y, si falta, programa), "shared" o "cli".
@@ -378,7 +435,7 @@ def simulate(deck: str, external: ExternalSource | None = None,
     if prefer in ("auto", "shared"):
         lib = find_library()
         if lib:
-            return NgspiceShared.get(lib).run(deck, external, on_step)
+            return NgspiceShared.get(lib).run(deck, external, on_step, compat, folder, limit_s)
         if prefer == "shared" or external is not None or on_step is not None:
             raise SimulationError(
                 "No encontré libngspice. Viene con KiCad 10; si la tienes en otra "

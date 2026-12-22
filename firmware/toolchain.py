@@ -118,6 +118,15 @@ def find_libqemu(env: dict[str, str]) -> dict[str, str]:
     return found
 
 
+def _own_kicad_cli() -> str | None:
+    """El kicad-cli del KiCad AI que trae este motor, si va dentro de uno."""
+    try:
+        from kicad_ai.install import own_cli
+    except ImportError:
+        return None
+    return own_cli()
+
+
 def find_installed_kicad_cli(env: dict[str, str]) -> str | None:
     """kicad-cli de una instalación de Windows que no está en el PATH: para todos
     los usuarios (ProgramFiles) o solo para este (LOCALAPPDATA\\Programs)."""
@@ -138,7 +147,7 @@ def detect_tools(which: Callable[[str], str | None] = shutil.which,
     status = ToolStatus()
     status.eim = which("eim")
     status.arduino_cli = which("arduino-cli")
-    status.kicad_cli = which("kicad-cli") or find_installed_kicad_cli(env)
+    status.kicad_cli = _own_kicad_cli() or which("kicad-cli") or find_installed_kicad_cli(env)
     status.cc = env.get("CC") or which("gcc") or which("clang") or which("cc")
     status.cxx = env.get("CXX") or which("g++") or which("clang++") or which("c++")
     status.libqemu = find_libqemu(env)

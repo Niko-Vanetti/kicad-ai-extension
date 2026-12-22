@@ -22,6 +22,7 @@ queda anotado en el plan.
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import dataclass, field
 
@@ -128,7 +129,7 @@ def _deck(path: EsdPath, kv: float, tvs: Tvs | None, tvs_at_segment: int | None,
         node = f"n{tvs_at_segment}"
         lines.append(f"LGND tvsg 0 {path.gnd_via_nh:g}n")
         lines += tvs.spice("tvs", node, "tvsg")
-    lines += [f".tran 20p {stop_s:g} UIC", ".end"]
+    lines += [".save i(vsense) v(pin)", f".tran 20p {stop_s:g} UIC", ".end"]
     return "\n".join(lines) + "\n"
 
 
@@ -139,6 +140,27 @@ def _peaks(result: SimResult) -> dict:
     k = max(range(len(i)), key=lambda n: abs(i[n]))
     return {"pin_peak_a": abs(i[k]), "pin_peak_v": max(v, key=abs),
             "pin_peak_t_s": t[k]}
+
+
+# La descarga cae con 150 pF por 330 ohm = 50 ns, así que sin un condensador
+# junto al pin el pico llega al principio y no hace falta simular los 200 ns.
+FAST_STOP_S = 60e-9
+
+
+@functools.lru_cache(maxsize=4096)
+def _deck_peaks(deck: str, prefer: str) -> tuple:
+    # al volver a revisar la placa, los caminos que no cambiaron no se repiten
+    return tuple(_peaks(simulate(deck, prefer=prefer)).items())
+
+
+def _run(path: EsdPath, kv: float, tvs: Tvs | None, k: int | None, segments: int,
+         stop_s: float, prefer: str, series_ohm: float = 0.0) -> dict:
+    if not path.pin_cap_nf and stop_s > FAST_STOP_S:
+        peaks = dict(_deck_peaks(_deck(path, kv, tvs, k, segments, FAST_STOP_S, series_ohm),
+                                 prefer))
+        if peaks["pin_peak_t_s"] < FAST_STOP_S * 0.7:
+            return peaks
+    return dict(_deck_peaks(_deck(path, kv, tvs, k, segments, stop_s, series_ohm), prefer))
 
 
 def point_along(polyline: list[tuple[float, float]], dist_mm: float):
@@ -160,13 +182,13 @@ def analyze_path(path: EsdPath, kv: float = 8.0, tvs: Tvs | None = None,
                  prefer: str = "auto") -> dict:
     """Simula la descarga sin TVS y con el TVS en cada punto de la pista."""
     tvs = tvs or Tvs()
-    base = _peaks(simulate(_deck(path, kv, None, None, segments, stop_s), prefer=prefer))
+    base = _run(path, kv, None, None, segments, stop_s, prefer)
     sweep = []
     for k in range(segments + 1):
         pos = round(path.trace_mm * k / segments, 3)
         if pos + 1e-9 < path.tvs_ok_from_mm:
             continue
-        peaks = _peaks(simulate(_deck(path, kv, tvs, k, segments, stop_s), prefer=prefer))
+        peaks = _run(path, kv, tvs, k, segments, stop_s, prefer)
         sweep.append({"position_mm": pos, **peaks,
                       "ok": peaks["pin_peak_a"] <= path.victim_imax_a,
                       "xy_mm": point_along(path.polyline_mm, pos)})
@@ -180,8 +202,7 @@ def analyze_path(path: EsdPath, kv: float = 8.0, tvs: Tvs | None = None,
         for r in (22, 47, 100, 220, 470, 1000):
             if r > path.max_series_ohm:
                 break
-            peaks = _peaks(simulate(_deck(path, kv, tvs, k, segments, stop_s, r),
-                                    prefer=prefer))
+            peaks = _run(path, kv, tvs, k, segments, stop_s, prefer, r)
             best = {**best, **peaks, "ok": peaks["pin_peak_a"] <= path.victim_imax_a}
             series = r
             if best["ok"]:

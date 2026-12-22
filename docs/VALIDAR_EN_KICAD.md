@@ -91,7 +91,7 @@ Usa una placa de prueba que puedas romper.
 
 - [ ] **3.1 ngspice de KiCad.** Sin definir `KICAD_AI_NGSPICE`, abre
   **Abrir simulador** (`/sim`) y corre `sim_demo`.
-  Esperado: carga `libngspice*.dll` de `C:\Program Files\KiCad\<versión>\bin\`
+  Esperado: carga el `ngspice.dll` del propio KiCad AI (o, si el plugin va suelto, el del KiCad instalado)
   y simula. Si no la encuentra, anota la ruta real de la DLL.
 - [ ] **3.2 Esquemático real.** Pide `sim_load_schematic` con un esquemático que
   tenga campos `Sim.*`.
