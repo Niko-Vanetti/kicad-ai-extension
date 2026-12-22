@@ -188,6 +188,7 @@ void SCOPE_VIEW::SetResult( const SIM_RESULT* aResult )
 {
     m_result = aResult;
     m_cursorX = std::nan( "" );
+    m_playX = std::nan( "" );
     m_xMin = 0.0;
     m_xMax = 1.0;
 
@@ -258,6 +259,21 @@ double SCOPE_VIEW::screenToX( double aPx, const wxRect& aPlot ) const
         return std::pow( 10.0, std::log10( m_xMin ) + t * ( std::log10( m_xMax ) - std::log10( m_xMin ) ) );
 
     return m_xMin + t * ( m_xMax - m_xMin );
+}
+
+
+void SCOPE_VIEW::SetPlayhead( double aFraction )
+{
+    m_playX = std::nan( "" );
+
+    // La fracción es de pantalla: en un eje logarítmico cada década dura lo mismo.
+    if( aFraction >= 0.0 && m_result && !m_result->traces.empty() )
+        m_playX = screenToX( std::min( aFraction, 1.0 ) * 1e6, wxRect( 0, 0, 1000000, 1 ) );
+
+    Refresh();
+
+    if( OnCursorMoved )
+        OnCursorMoved();
 }
 
 
@@ -509,9 +525,11 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
         gc->ResetClip();
 
         // Cursor: línea vertical con el valor del eje X.
-        if( std::isfinite( m_cursorX ) )
+        const double cursorX = CursorX();
+
+        if( std::isfinite( cursorX ) )
         {
-            const double px = xToScreen( m_cursorX, plot );
+            const double px = xToScreen( cursorX, plot );
             gc->SetPen( wxPen( wxColour( 0xE6, 0xE6, 0xE6 ), 1, wxPENSTYLE_SHORT_DASH ) );
             gc->StrokeLine( px, plot.y, px, plot.GetBottom() );
 
@@ -522,7 +540,7 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
                 if( !t.visible )
                     continue;
 
-                const double v = InterpolateAt( t.x, t.y, m_cursorX );
+                const double v = InterpolateAt( t.x, t.y, cursorX );
 
                 if( !std::isfinite( v ) )
                     continue;
@@ -533,7 +551,7 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
                 gc->DrawEllipse( px - FromDIP( 4 ), py - FromDIP( 4 ), FromDIP( 8 ), FromDIP( 8 ) );
             }
 
-            const wxString text = W( FormatEng( m_cursorX, m_result->xUnit, 4 ) );
+            const wxString text = W( FormatEng( cursorX, m_result->xUnit, 4 ) );
             const wxSize   te = mdc.GetTextExtent( text );
             FillRoundRect( gc.get(),
                            wxRect2DDouble( px - te.x / 2.0 - FromDIP( 4 ), plot.y,
@@ -615,6 +633,16 @@ void ROW_LIST::SetRows( std::vector<ROW> aRows )
     m_selected = -1;
     SetCursor( m_rows.empty() || !OnRowClicked ? wxNullCursor : wxCursor( wxCURSOR_HAND ) );
     Refresh();
+}
+
+
+void ROW_LIST::SetAside( size_t aRow, const wxString& aText )
+{
+    if( aRow < m_rows.size() && m_rows[aRow].aside != aText )
+    {
+        m_rows[aRow].aside = aText;
+        Refresh();
+    }
 }
 
 
@@ -882,6 +910,15 @@ void ROW_LIST::onClick( wxMouseEvent& aEvent )
 
 // --------------------------------------------------------------- AI_TOOLS_PANEL
 
+namespace
+{
+constexpr double PLAY_MS = 8000.0;    ///< lo que tarda el recorrido completo
+constexpr int    PLAY_TICK_MS = 40;
+constexpr double PLAY_STEP = 0.01;
+constexpr size_t MAX_CURRENTS = 6;
+} // namespace
+
+
 const std::vector<wxString>& AI_TOOLS_PANEL::Analyses()
 {
     static const std::vector<wxString> analyses = {
@@ -929,9 +966,10 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
         return btn;
     };
 
-    FLAT_BUTTON* pause = makeIconButton( ICON::PAUSE, T( "Pausar" ) );
-    FLAT_BUTTON* step = makeIconButton( ICON::STEP, T( "Avanzar un paso" ) );
-    FLAT_BUTTON* reset = makeIconButton( ICON::RESET, T( "Volver al principio" ) );
+    // Recorren el resultado ya calculado: la línea avanza y las sondas dan su valor ahí.
+    m_playButton = makeIconButton( ICON::PLAY, T( "Recorrer la señal" ) );
+    m_stepButton = makeIconButton( ICON::STEP, T( "Avanzar un paso" ) );
+    m_resetButton = makeIconButton( ICON::RESET, T( "Volver al principio" ) );
 
     m_analysis = new FLAT_BUTTON( bar, wxID_ANY, Analyses().front(), FLAT_BUTTON::KIND::SECONDARY,
                                   ICON::NONE, ICON::CHEVRON_DOWN );
@@ -939,15 +977,15 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
                                "(o su banco .sim.json)." ) );
 
     m_view = new TAB_STRIP( bar, wxID_ANY,
-                            { T( "Voltaje" ), T( "Corriente" ), T( "Lógica" ), T( "Cobre" ) },
+                            { T( "Voltaje" ), T( "Corriente" ) },
                             TAB_STRIP::STYLE::SEGMENTS );
-    m_view->SetToolTip( T( "Qué se ve sobre el lienzo durante la simulación" ) );
+    m_view->SetToolTip( T( "Qué se mide: el voltaje de las redes o la corriente de las piezas" ) );
 
     m_simToolbar = new wxBoxSizer( wxHORIZONTAL );
     m_simToolbar->Add( simulate, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
-    m_simToolbar->Add( pause, 0, wxALIGN_CENTER_VERTICAL );
-    m_simToolbar->Add( step, 0, wxALIGN_CENTER_VERTICAL );
-    m_simToolbar->Add( reset, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
+    m_simToolbar->Add( m_playButton, 0, wxALIGN_CENTER_VERTICAL );
+    m_simToolbar->Add( m_stepButton, 0, wxALIGN_CENTER_VERTICAL );
+    m_simToolbar->Add( m_resetButton, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
     m_simToolbar->Add( m_analysis, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
     m_simToolbar->Add( m_view, 0, wxALIGN_CENTER_VERTICAL );
 
@@ -957,7 +995,7 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
     bs->Add( m_simToolbar, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
 
     m_bar = bar;
-    m_optional = { m_view, m_analysis, reset, step, pause };
+    m_optional = { m_view, m_analysis, m_resetButton, m_stepButton, m_playButton };
 
     wxBoxSizer* bv = new wxBoxSizer( wxVERTICAL );
     bv->Add( bs, 1, wxEXPAND | wxTOP, FromDIP( 4 ) );
@@ -996,11 +1034,38 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
                    CallAfter( [this]() { fitToolbar(); } );
                } );
     simulate->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { Simulate(); } );
+    m_view->Bind( wxEVT_CHOICE, [this]( wxCommandEvent& ) { applyView(); } );
+    m_playButton->Bind( wxEVT_BUTTON,
+                        [this]( wxCommandEvent& ) { setPlaying( !m_playTimer.IsRunning() ); } );
+    m_stepButton->Bind( wxEVT_BUTTON,
+                        [this]( wxCommandEvent& )
+                        {
+                            setPlaying( false );
+                            movePlayhead( m_playPos < 0 ? 0.0 : m_playPos + PLAY_STEP );
+                        } );
+    m_resetButton->Bind( wxEVT_BUTTON,
+                         [this]( wxCommandEvent& )
+                         {
+                             setPlaying( false );
+                             movePlayhead( 0.0 );
+                         } );
+    m_playTimer.SetOwner( this );
+    Bind( wxEVT_TIMER,
+          [this]( wxTimerEvent& )
+          {
+              movePlayhead( m_playPos + PLAY_TICK_MS / PLAY_MS );
+
+              if( m_playPos >= 1.0 )
+                  setPlaying( false );
+          },
+          m_playTimer.GetId() );
 }
 
 
 AI_TOOLS_PANEL::~AI_TOOLS_PANEL()
 {
+    m_playTimer.Stop();
+
     // Una respuesta del motor que llegue después ya no toca este panel.
     *m_alive = false;
 }
@@ -1239,10 +1304,13 @@ void AI_TOOLS_PANEL::Simulate()
     if( wxString cli = kicadCliPath(); !cli.IsEmpty() )
         request["kicad_cli"] = std::string( cli.ToUTF8() );
 
+    setPlaying( false );
+    m_playPos = -1.0;
     m_running = true;
     m_simulate->SetLabel( T( "Simulando…" ) );
     m_simulate->Enable( false );
     m_addProbe->Enable( false );
+    m_view->Enable( false );
     fitToolbar();
     m_scope->SetMessage( T( "Simulando el esquemático con ngspice…" ) );
 
@@ -1272,6 +1340,16 @@ void AI_TOOLS_PANEL::Simulate()
                            }
 
                            m_result = ParseSimulation( aEvent );
+
+                           // Con «Corriente» elegida, la primera respuesta dice qué piezas hay.
+                           if( m_view->GetSelection() == 1 && m_probes.empty()
+                                   && !m_result.currents.empty() )
+                           {
+                               probeCurrents();
+                               Simulate();
+                               return;
+                           }
+
                            showResult();
 
                            if( unsaved )
@@ -1284,8 +1362,62 @@ void AI_TOOLS_PANEL::Simulate()
 }
 
 
+void AI_TOOLS_PANEL::setPlaying( bool aPlaying )
+{
+    if( aPlaying && !m_result.traces.empty() )
+    {
+        if( m_playPos < 0 || m_playPos >= 1.0 )
+            movePlayhead( 0.0 );
+
+        m_playTimer.Start( PLAY_TICK_MS );
+    }
+    else
+    {
+        m_playTimer.Stop();
+    }
+
+    const bool playing = m_playTimer.IsRunning();
+    m_playButton->SetIcon( playing ? ICON::PAUSE : ICON::PLAY );
+    m_playButton->SetToolTip( playing ? T( "Pausar" ) : T( "Recorrer la señal" ) );
+}
+
+
+void AI_TOOLS_PANEL::movePlayhead( double aFraction )
+{
+    m_playPos = std::clamp( aFraction, 0.0, 1.0 );
+    m_scope->SetPlayhead( m_playPos );
+}
+
+
+void AI_TOOLS_PANEL::probeCurrents()
+{
+    const size_t count = std::min( MAX_CURRENTS, m_result.currents.size() );
+    m_probes.assign( m_result.currents.begin(), m_result.currents.begin() + count );
+}
+
+
+void AI_TOOLS_PANEL::applyView()
+{
+    // Sin sondas propias, el motor elige los voltajes de las redes con nombre.
+    m_probes.clear();
+
+    if( m_view->GetSelection() == 1 )
+        probeCurrents();
+
+    Simulate();
+}
+
+
 void AI_TOOLS_PANEL::showResult()
 {
+    const bool hasTraces = !m_result.traces.empty();
+    m_playButton->Enable( hasTraces );
+    m_stepButton->Enable( hasTraces );
+    m_resetButton->Enable( hasTraces );
+
+    // El punto de operación ya da voltajes y corrientes juntos.
+    m_view->Enable( m_result.kind != "op" );
+
     auto probes = m_result.ScopeProbes();
     double voltage;
 
@@ -1367,7 +1499,9 @@ void AI_TOOLS_PANEL::showResult()
     }
 
     m_probeList->SetRows( std::move( rows ) );
-    updateReadings();
+
+    // Ocultar una sonda no pierde el sitio del recorrido.
+    m_scope->SetPlayhead( m_playPos );
 }
 
 
@@ -1404,6 +1538,20 @@ void AI_TOOLS_PANEL::updateReadings()
 
     const double               cursor = m_scope->CursorX();
     std::vector<ROW_LIST::ROW> rows;
+
+    // En la lista de sondas también, porque las lecturas se ocultan si el panel es estrecho.
+    for( size_t i = 0; i < m_result.traces.size(); ++i )
+    {
+        const SIM_TRACE& t = m_result.traces[i];
+        wxString         aside = t.unit == "A"    ? T( "corriente" )
+                                 : t.unit == "dB" ? T( "ganancia" )
+                                                  : T( "voltaje" );
+
+        if( t.visible && std::isfinite( cursor ) )
+            aside = W( FormatEng( InterpolateAt( t.x, t.y, cursor ), t.unit, 3 ) );
+
+        m_probeList->SetAside( i, aside );
+    }
 
     for( size_t i = 0; i < m_result.traces.size(); ++i )
     {

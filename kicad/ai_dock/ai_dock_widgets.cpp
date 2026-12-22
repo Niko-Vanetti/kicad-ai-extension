@@ -5,6 +5,7 @@
  */
 
 #include "ai_dock_widgets.h"
+#include "ai_dock_logic.h"
 
 #include <algorithm>
 #include <memory>
@@ -52,6 +53,13 @@ void FLAT_BUTTON::SetLabel( const wxString& aLabel )
     m_label = aLabel;
     wxControl::SetLabel( aLabel );
     InvalidateBestSize();
+    Refresh();
+}
+
+
+void FLAT_BUTTON::SetIcon( ICON aIcon )
+{
+    m_icon = aIcon;
     Refresh();
 }
 
@@ -736,7 +744,45 @@ wxStaticText* MakeSectionLabel( wxWindow* aParent, const wxString& aText )
     const THEME& theme = THEME::Get();
     wxFont       font = theme.SmallFont();
     font.SetWeight( wxFONTWEIGHT_SEMIBOLD );
-    return MakeLabel( aParent, aText.Upper(), theme.Muted(), font );
+    wxStaticText* label = MakeLabel( aParent, aText.Upper(), theme.Muted(), font );
+
+    // Un poco de aire: si al control le falta un píxel, Windows baja la última palabra
+    // a una segunda línea que no se ve («ENCAJE CON LA»).
+    const wxSize best = label->GetBestSize();
+    label->SetMinSize( wxSize( best.x + aParent->FromDIP( 6 ), best.y ) );
+    return label;
+}
+
+
+void SetWrappedLabel( wxStaticText* aLabel, const wxString& aText, int aWidth )
+{
+    auto measure = [aLabel]( const std::string& aLine )
+    {
+        return aLabel->GetTextExtent( wxString::FromUTF8( aLine ) ).x;
+    };
+
+    wxString wrapped;
+
+    for( const std::string& line : WrapText( std::string( aText.ToUTF8() ), aWidth, measure ) )
+    {
+        if( !wrapped.IsEmpty() )
+            wrapped << wxS( "\n" );
+
+        wrapped << wxString::FromUTF8( line );
+    }
+
+    aLabel->SetLabelText( wrapped );
+}
+
+
+void FitPageHeight( wxScrolledWindow* aPage )
+{
+    if( !aPage->GetSizer() )
+        return;
+
+    // Solo cuenta el alto: a lo ancho las columnas se ajustan solas.
+    aPage->SetVirtualSize( 1, aPage->GetSizer()->CalcMin().y );
+    aPage->Layout();
 }
 
 

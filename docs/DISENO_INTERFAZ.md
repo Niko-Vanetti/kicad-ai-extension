@@ -230,6 +230,14 @@ Si el esquema tiene cambios sin guardar, el título lo avisa: se simula lo
 guardado. Las sondas clavadas en el lienzo y los modos de vista sobre el
 esquema llegan después.
 
+Reproducir, pausa, paso y reinicio recorren el resultado ya calculado: una línea
+avanza por la pantalla y cada sonda da su valor en ese punto. Voltaje y Corriente
+eligen qué se mide y vuelven a simular.
+
+En una ventana estrecha se ocultan primero los paneles de la izquierda
+(Propiedades, Jerarquía) y después el asistente, para dejar al menos 320 px al
+lienzo. Vuelven solos al ensancharla.
+
 ## Así se ve la fase 7: Componentes
 
 La búsqueda «regulador 3.3» sobre las 22.942 piezas de las bibliotecas de

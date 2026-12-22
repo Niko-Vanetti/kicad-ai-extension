@@ -24,6 +24,7 @@
 #include <vector>
 
 #include <wx/panel.h>
+#include <wx/timer.h>
 
 class EDA_BASE_FRAME;
 class wxSimplebook;
@@ -61,8 +62,12 @@ public:
     const wxString& Message() const { return m_message; }
     const wxString& Title() const { return m_title; }
 
-    /// Posición del cursor en el eje X (NaN si el ratón no está encima).
-    double CursorX() const { return m_cursorX; }
+    /// Posición del cursor en el eje X: la del ratón y, si no está encima, la del recorrido.
+    /// NaN si no hay ninguna.
+    double CursorX() const { return std::isfinite( m_cursorX ) ? m_cursorX : m_playX; }
+
+    /// Lleva la línea del recorrido a una fracción del eje X (0 a 1); negativo la quita.
+    void SetPlayhead( double aFraction );
 
     std::function<void()> OnCursorMoved;
 
@@ -80,6 +85,7 @@ private:
     double            m_xMin = 0.0;
     double            m_xMax = 1.0;
     double            m_cursorX = std::nan( "" );
+    double            m_playX = std::nan( "" );
 };
 
 
@@ -101,6 +107,9 @@ public:
 
     void SetRows( std::vector<ROW> aRows );
     void SetEmptyText( const wxString& aText );
+
+    /// Cambia solo la nota de la derecha de una fila.
+    void SetAside( size_t aRow, const wxString& aText );
 
     /// Resalta una fila (-1: ninguna). SetRows quita el resaltado.
     void SetSelected( int aRow );
@@ -177,6 +186,14 @@ private:
     void onProbeMenu();
     void showResult();
     void updateReadings();
+
+    /// Recorrido de la señal: Reproducir/Pausar, un paso y volver al principio.
+    void setPlaying( bool aPlaying );
+    void movePlayhead( double aFraction );
+
+    /// Voltaje o Corriente: cambia lo que se mide y vuelve a simular.
+    void applyView();
+    void probeCurrents();
     wxString schematicPath() const;
     wxString kicadCliPath() const;
 
@@ -190,6 +207,9 @@ private:
     FLAT_BUTTON*  m_analysis;
     FLAT_BUTTON*  m_addProbe = nullptr;
     TAB_STRIP*    m_view;
+    FLAT_BUTTON*  m_playButton = nullptr;
+    FLAT_BUTTON*  m_stepButton = nullptr;
+    FLAT_BUTTON*  m_resetButton = nullptr;
     SCOPE_VIEW*   m_scope;
     COMPONENTS_PAGE* m_components = nullptr;
     FAB_PAGE*        m_fab = nullptr;
@@ -211,6 +231,8 @@ private:
     std::vector<std::string> m_probes;
     size_t                   m_analysisIndex = 0;
     bool                     m_running = false;
+    wxTimer                  m_playTimer;
+    double                   m_playPos = -1.0; ///< fracción del eje X; negativo: sin recorrido
 };
 
 } // namespace AI_DOCK

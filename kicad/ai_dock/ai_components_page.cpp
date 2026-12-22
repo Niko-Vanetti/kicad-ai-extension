@@ -588,8 +588,7 @@ void COMPONENTS_PAGE::showDetail( const nlohmann::json& aDetail )
 void COMPONENTS_PAGE::rewrapDescription()
 {
     const int width = std::max( FromDIP( 120 ), m_detailCol->GetClientSize().x - FromDIP( 4 ) );
-    m_desc->SetLabel( m_descText );
-    m_desc->Wrap( width );
+    SetWrappedLabel( m_desc, m_descText, width );
     m_detailCol->Layout();
 }
 
@@ -746,8 +745,8 @@ void COMPONENTS_PAGE::showShares( const nlohmann::json& aEvent )
         }
     }
 
-    m_shareInfo->SetLabel( info );
-    m_shareInfo->Wrap( std::max( FromDIP( 120 ), m_shareCol->GetClientSize().x - FromDIP( 4 ) ) );
+    SetWrappedLabel( m_shareInfo, info,
+                     std::max( FromDIP( 120 ), m_shareCol->GetClientSize().x - FromDIP( 4 ) ) );
     m_shareInfo->Show( !info.IsEmpty() );
     m_upload->Show( waiting || m_deciding );
     m_discard->Show( waiting || m_deciding );
