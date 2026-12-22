@@ -14,7 +14,10 @@
 #include "ai_firmware_page.h"
 #include "ai_modules_page.h"
 
+#include <algorithm>
 #include <map>
+#include <tuple>
+#include <vector>
 
 #include <eda_base_frame.h>
 #include <eda_draw_frame.h>
@@ -55,11 +58,29 @@ TOOL_ACTION AI_ACTIONS::showTools( TOOL_ACTION_ARGS()
 namespace
 {
 
+/// Paneles de un mismo lateral que se ocultan juntos, y el ancho que ocupaban.
+struct SIDE_GROUP
+{
+    std::vector<wxString> names;
+    int                   width = 0;
+};
+
+
 struct FRAME_INFO
 {
     wxAuiManager* auiMgr = nullptr;
     wxString      editor;
+
+    /// Ocultos porque la ventana es estrecha; vuelven solos al ensancharla.
+    std::vector<SIDE_GROUP> narrow;
+
+    /// La persona volvió a abrir uno en una ventana estrecha: se respeta hasta que quepa todo.
+    bool keepOpen = false;
 };
+
+
+/// Ancho mínimo que se le deja al lienzo, en DIP.
+constexpr int MIN_CANVAS = 320;
 
 
 std::map<EDA_BASE_FRAME*, FRAME_INFO>& Frames()
@@ -115,6 +136,201 @@ std::string Key( const wxString& aEditor, const char* aPane )
 }
 
 
+bool HiddenByWidth( const FRAME_INFO& aInfo, const wxString& aName )
+{
+    for( const SIDE_GROUP& group : aInfo.narrow )
+    {
+        if( std::find( group.names.begin(), group.names.end(), aName ) != group.names.end() )
+            return true;
+    }
+
+    return false;
+}
+
+
+/**
+ * En una ventana estrecha los laterales se comían el lienzo entero. Se ocultan primero los
+ * de la izquierda (Propiedades, Jerarquía…) y después el asistente, y vuelven solos cuando
+ * hay sitio.
+ */
+void FitSidePanes( EDA_BASE_FRAME* aFrame )
+{
+    auto it = Frames().find( aFrame );
+
+    if( it == Frames().end() || !it->second.auiMgr || aFrame->IsBeingDeleted()
+            || aFrame->IsIconized() )
+    {
+        return;
+    }
+
+    FRAME_INFO&   info = it->second;
+    wxAuiManager& mgr = *info.auiMgr;
+    const int     available = aFrame->GetClientSize().x;
+
+    if( available <= 0 )
+        return;
+
+    // Lo que se volvió a abrir a mano deja de ser cosa nuestra.
+    for( SIDE_GROUP& group : info.narrow )
+    {
+        auto reopened = [&mgr]( const wxString& aName )
+        {
+            return !mgr.GetPane( aName ).IsOk() || mgr.GetPane( aName ).IsShown();
+        };
+
+        auto end = std::remove_if( group.names.begin(), group.names.end(), reopened );
+
+        if( end != group.names.end() )
+        {
+            group.names.erase( end, group.names.end() );
+            info.keepOpen = true;
+        }
+    }
+
+    std::erase_if( info.narrow, []( const SIDE_GROUP& aGroup ) { return aGroup.names.empty(); } );
+
+    // Lo que ocupa cada lateral a la vista.
+    int                                   required = aFrame->FromDIP( MIN_CANVAS );
+    std::map<std::tuple<int, int>, int>   fixed;
+    std::map<std::tuple<int, int>, SIDE_GROUP> shown;
+    SIDE_GROUP                            assistant;
+
+    for( size_t i = 0; i < mgr.GetAllPanes().GetCount(); ++i )
+    {
+        const wxAuiPaneInfo& pane = mgr.GetAllPanes().Item( i );
+
+        if( !pane.IsShown() || pane.IsFloating() )
+            continue;
+
+        const bool left = pane.dock_direction == wxAUI_DOCK_LEFT;
+
+        if( !left && pane.dock_direction != wxAUI_DOCK_RIGHT )
+            continue;
+
+        const int width = pane.rect.width > 0 ? pane.rect.width : std::max( 0, pane.best_size.x );
+        const auto dock = std::make_tuple( left ? pane.dock_layer : -1 - pane.dock_layer,
+                                           pane.dock_row );
+
+        if( pane.name == ASSISTANT_PANE_NAME )
+        {
+            assistant.names = { pane.name };
+            assistant.width = width;
+        }
+        else if( left && !pane.IsToolbar() )
+        {
+            SIDE_GROUP& group = shown[dock];
+            group.names.push_back( pane.name );
+            group.width = std::max( group.width, width );
+        }
+        else
+        {
+            fixed[dock] = std::max( fixed[dock], width );
+        }
+    }
+
+    for( const auto& [dock, width] : fixed )
+        required += width;
+
+    // En el orden en que se ocultan: el asistente, siempre el último.
+    std::vector<SIDE_GROUP> groups;
+
+    for( const SIDE_GROUP& group : info.narrow )
+    {
+        if( group.names.front() == ASSISTANT_PANE_NAME )
+            assistant = group;
+        else
+            groups.push_back( group );
+    }
+
+    for( const auto& [dock, group] : shown )
+        groups.push_back( group );
+
+    if( !assistant.names.empty() )
+        groups.push_back( assistant );
+
+    std::vector<int> widths;
+
+    for( const SIDE_GROUP& group : groups )
+    {
+        widths.push_back( group.width );
+        required += group.width;
+    }
+
+    const int hide = CountItemsToHide( available, required, widths );
+
+    if( hide == 0 )
+        info.keepOpen = false;
+
+    std::vector<SIDE_GROUP> narrow;
+    bool                    changed = false;
+
+    for( size_t i = 0; i < groups.size(); ++i )
+    {
+        const bool wasHidden = !mgr.GetPane( groups[i].names.front() ).IsShown();
+        bool       hidden = static_cast<int>( i ) < hide;
+
+        if( info.keepOpen && !wasHidden )
+            hidden = false;
+
+        if( hidden )
+            narrow.push_back( groups[i] );
+
+        if( hidden != wasHidden )
+        {
+            for( const wxString& name : groups[i].names )
+                mgr.GetPane( name ).Show( !hidden );
+
+            changed = true;
+        }
+    }
+
+    info.narrow = std::move( narrow );
+
+    if( changed )
+        mgr.Update();
+}
+
+
+/// Antes de que KiCad guarde su diseño: lo oculto por falta de sitio cuenta como abierto.
+void RestoreSidePanes( EDA_BASE_FRAME* aFrame )
+{
+    auto it = Frames().find( aFrame );
+
+    if( it == Frames().end() || !it->second.auiMgr )
+        return;
+
+    for( const SIDE_GROUP& group : it->second.narrow )
+    {
+        for( const wxString& name : group.names )
+        {
+            if( wxAuiPaneInfo& pane = it->second.auiMgr->GetPane( name ); pane.IsOk() )
+                pane.Show( true );
+        }
+    }
+
+    it->second.narrow.clear();
+}
+
+
+/// Muestra el asistente si estaba oculto.
+void ShowAssistant( EDA_BASE_FRAME* aFrame )
+{
+    auto it = Frames().find( aFrame );
+
+    if( it == Frames().end() || !it->second.auiMgr )
+        return;
+
+    wxAuiPaneInfo& pane = it->second.auiMgr->GetPane( ASSISTANT_PANE_NAME );
+
+    if( !pane.IsOk() || pane.IsShown() )
+        return;
+
+    pane.Show( true );
+    it->second.auiMgr->Update();
+    FitSidePanes( aFrame );
+}
+
+
 /// Guarda si los paneles de este editor están abiertos, sin tocar los de otros editores.
 void RememberFrame( EDA_BASE_FRAME* aFrame )
 {
@@ -127,7 +343,8 @@ void RememberFrame( EDA_BASE_FRAME* aFrame )
     LoadState( state );
 
     wxAuiManager& mgr = *it->second.auiMgr;
-    state[Key( it->second.editor, "asistente" )] = mgr.GetPane( ASSISTANT_PANE_NAME ).IsShown();
+    state[Key( it->second.editor, "asistente" )] = mgr.GetPane( ASSISTANT_PANE_NAME ).IsShown()
+                                                   || HiddenByWidth( it->second, ASSISTANT_PANE_NAME );
     state[Key( it->second.editor, "herramientas" )] = mgr.GetPane( TOOLS_PANE_NAME ).IsShown();
     SaveState( state );
 }
@@ -237,6 +454,7 @@ int PANELS_TOOL::toggle( const wxString& aPaneName )
 
     pane.Show( !pane.IsShown() );
     it->second.auiMgr->Update();
+    FitSidePanes( frame );
     RememberFrame( frame );
     return 0;
 }
@@ -326,10 +544,20 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
 
     KeepToolbarsInPlace( aFrame, aAuiMgr );
 
+    chat->OnNeedVisible = [aFrame]() { ShowAssistant( aFrame ); };
+
+    aFrame->Bind( wxEVT_SIZE,
+                  [aFrame]( wxSizeEvent& aEvent )
+                  {
+                      aEvent.Skip();
+                      aFrame->CallAfter( [aFrame]() { FitSidePanes( aFrame ); } );
+                  } );
+
     // Al cerrar el editor se recuerda qué paneles estaban abiertos.
     aFrame->Bind( wxEVT_CLOSE_WINDOW,
                   [aFrame]( wxCloseEvent& aEvent )
                   {
+                      RestoreSidePanes( aFrame );
                       RememberFrame( aFrame );
                       aEvent.Skip();
                   } );
@@ -404,6 +632,8 @@ void AfterLayoutRestore( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
         assistant.Show( state[assistantKey] );
         tools.Show( state.count( toolsKey ) ? state[toolsKey] : true );
     }
+
+    aFrame->CallAfter( [aFrame]() { FitSidePanes( aFrame ); } );
 }
 
 

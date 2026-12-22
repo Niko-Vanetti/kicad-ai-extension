@@ -33,7 +33,7 @@ Fabricación, Firmware y Módulos). Se prueba en Windows 11.
 | 1.2 | Lo mismo en orden inverso: la placa y luego el esquema. | Igual. |
 | 1.3 | En la placa: Herramientas > Complementos externos > Refrescar complementos. Espera 20 s. | Las barras siguen en su sitio. |
 | 1.4 | Preferencias: cambia el tamaño de los iconos, acepta y vuelve a dejarlo como estaba. | Igual tras cada cambio. |
-| 1.5 | Minimiza y restaura; maximiza y restaura; reduce la ventana a media pantalla. | Nada encimado. Los iconos que no caben quedan en la flecha al final de la barra. |
+| 1.5 | Minimiza y restaura; maximiza y restaura; reduce la ventana a media pantalla. | Nada encimado. La placa siempre se ve: a media pantalla se ocultan Propiedades y, si hace falta, el asistente, y vuelven solos al ensanchar. Los iconos que no caben quedan en la flecha al final de la barra. |
 | 1.6 | Ver > Paneles: oculta y muestra el asistente y Herramientas. Cierra y reabre el editor. | Se ocultan y aparecen; al reabrir se recuerda cómo estaban. |
 | 1.7 | Si hay dos monitores con distinta escala, pasa la ventana de uno a otro. | Textos nítidos y nada encimado. |
 
@@ -83,7 +83,8 @@ aparece, anota qué abriste, en qué orden y cuánto tardó.
 | N.º | Qué hacer | Qué debe pasar |
 |---|---|---|
 | 5.1 | Abre `sallen_key` de los ejemplos y pulsa Simular desde el esquema. | Curvas en el osciloscopio y sondas con el mismo color sobre las redes. |
-| 5.2 | Prueba pausa, paso, reinicio y ocultar una sonda. | Cada botón hace lo que dice; la curva y su marca se ocultan juntas. |
+| 5.2 | Con un resultado a la vista, pulsa reproducir, pausa, paso y reinicio. Oculta una sonda. | Una línea recorre la curva, se detiene, avanza y vuelve al principio; cada sonda da su valor en ese punto. La curva y su marca se ocultan juntas. |
+| 5.2b | Ensancha la ventana y cambia Voltaje por Corriente. Vuelve a Voltaje. | Vuelve a simular y salen las corrientes de las piezas; después, otra vez los voltajes. |
 | 5.3 | Componentes: busca `resistor`. | Salen resultados y se puede ver el detalle. |
 | 5.4 | Fabricación, Firmware y Módulos con el Dron. | Cargan sin error ni texto cortado. No generes pedidos. |
 | 5.5 | Reduce la altura del panel al mínimo en cada pestaña. | Nada encimado; lo que no cabe se desplaza. |

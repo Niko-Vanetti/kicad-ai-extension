@@ -34,6 +34,7 @@
 
 #include <json_common.h>   // no <nlohmann/json.hpp>: en Windows kicommon.dll ya exporta esas plantillas
 #include <wx/panel.h>
+#include <wx/scrolwin.h>
 
 class EDA_BASE_FRAME;
 class wxStaticText;
@@ -46,7 +47,7 @@ class FLAT_BUTTON;
 class ROW_LIST;
 
 
-class MODULES_PAGE : public wxPanel
+class MODULES_PAGE : public wxScrolledWindow
 {
 public:
     explicit MODULES_PAGE( wxWindow* aParent );

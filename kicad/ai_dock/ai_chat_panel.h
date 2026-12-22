@@ -157,6 +157,9 @@ public:
     /// Deja el texto en la caja del chat, sin enviarlo, para que la persona lo termine.
     void Prefill( const wxString& aText );
 
+    /// Algo dejó texto en el chat: si el asistente está oculto, hay que mostrarlo.
+    std::function<void()> OnNeedVisible;
+
 private:
     void onNewChat( wxCommandEvent& aEvent );
     void onModelMenu( wxCommandEvent& aEvent );

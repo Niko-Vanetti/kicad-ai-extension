@@ -164,11 +164,14 @@ wxColour StateColour( const std::string& aState )
 
 
 MODULES_PAGE::MODULES_PAGE( wxWindow* aParent ) :
-        wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                 wxBORDER_NONE | wxTAB_TRAVERSAL ),
+        wxScrolledWindow( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                          wxBORDER_NONE | wxTAB_TRAVERSAL ),
         m_alive( std::make_shared<bool>( true ) )
 {
     SetBackgroundColour( THEME::Get().Bg0() );
+
+    // Con el panel bajo, lo que no cabe se desplaza.
+    SetScrollRate( 0, FromDIP( 12 ) );
 
     m_listCol = buildListColumn();
     m_fitCol = buildFitColumn();
@@ -870,11 +873,11 @@ void MODULES_PAGE::wrap( wxStaticText* aLabel, const wxString& aText, wxWindow* 
     m_wrapped[aLabel] = { aText, aColumn };
 
     const int width = std::max( FromDIP( 120 ), aColumn->GetClientSize().x - FromDIP( 4 ) );
-    aLabel->SetLabel( aText );
-    aLabel->Wrap( width );
+    SetWrappedLabel( aLabel, aText, width );
     aLabel->Show( !aText.IsEmpty() );
     aLabel->Refresh();
     aColumn->Layout();
+    FitPageHeight( this );
 }
 
 } // namespace AI_DOCK

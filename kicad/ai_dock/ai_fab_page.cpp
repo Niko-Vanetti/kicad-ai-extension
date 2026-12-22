@@ -117,11 +117,14 @@ wxString Plural( long long aCount, const wxString& aOne, const wxString& aMany )
 
 
 FAB_PAGE::FAB_PAGE( wxWindow* aParent ) :
-        wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                 wxBORDER_NONE | wxTAB_TRAVERSAL ),
+        wxScrolledWindow( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                          wxBORDER_NONE | wxTAB_TRAVERSAL ),
         m_alive( std::make_shared<bool>( true ) )
 {
     SetBackgroundColour( THEME::Get().Bg0() );
+
+    // Con el panel bajo, lo que no cabe se desplaza.
+    SetScrollRate( 0, FromDIP( 12 ) );
 
     m_orderCol = buildOrderColumn();
     m_bomCol = buildBomColumn();
@@ -168,6 +171,7 @@ wxWindow* FAB_PAGE::buildOrderColumn()
     m_fabName = MakeLabel( col, wxEmptyString, theme.Text(), theme.BoldFont().Scaled( 1.15f ) );
     m_boardLine = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
     m_options = new ROW_LIST( col, T( "Abre una placa guardada para elegir las opciones." ) );
+    m_options->SetMinSize( FromDIP( wxSize( 120, 44 ) ) );
     m_warnings = MakeLabel( col, wxEmptyString, theme.Warn(), theme.SmallFont() );
 
     m_prepare = new FLAT_BUTTON( col, wxID_ANY, T( "Preparar archivos" ),
@@ -212,6 +216,7 @@ wxWindow* FAB_PAGE::buildBomColumn()
     m_stockButton->SetToolTip( T( "Consulta el stock y el precio de cada pieza. Solo se envían "
                                   "los números de LCSC." ) );
     m_bomList = new ROW_LIST( col, T( "La placa no tiene piezas para montar." ) );
+    m_bomList->SetMinSize( FromDIP( wxSize( 120, 44 ) ) );
 
     wxSizer* vs = col->GetSizer();
     vs->Add( m_bomCount, 0, wxEXPAND );
@@ -1234,11 +1239,11 @@ void FAB_PAGE::wrap( wxStaticText* aLabel, const wxString& aText, wxWindow* aCol
     m_wrapped[aLabel] = { aText, aColumn };
 
     const int width = std::max( FromDIP( 120 ), aColumn->GetClientSize().x - FromDIP( 4 ) );
-    aLabel->SetLabel( aText );
-    aLabel->Wrap( width );
+    SetWrappedLabel( aLabel, aText, width );
     aLabel->Show( !aText.IsEmpty() );
     aLabel->Refresh();
     aColumn->Layout();
+    FitPageHeight( this );
 }
 
 } // namespace AI_DOCK

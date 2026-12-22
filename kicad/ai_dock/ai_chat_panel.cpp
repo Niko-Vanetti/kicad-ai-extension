@@ -1472,7 +1472,9 @@ void AI_CHAT_PANEL::RefreshProblems()
                     if( m_retriesLeft > 0 )
                         m_retriesLeft--;
 
-                    m_problemList->SetStatus( WStr( aEvent, "text" ), true );
+                    // Un proyecto que solo tiene esquema no es un error.
+                    m_problemList->SetStatus( WStr( aEvent, "text" ),
+                                              wxFileName::FileExists( m_watchedBoard ) );
                     m_boardFailed = true;
                 }
 
@@ -1588,6 +1590,9 @@ void AI_CHAT_PANEL::Ask( const wxString& aText )
         return;
 
     // Si la IA está ocupada, el pedido espera en la caja hasta que la persona lo envíe.
+    if( OnNeedVisible )
+        OnNeedVisible();
+
     m_input->SetValue( aText );
 
     if( !m_busy )
@@ -1597,6 +1602,9 @@ void AI_CHAT_PANEL::Ask( const wxString& aText )
 
 void AI_CHAT_PANEL::Prefill( const wxString& aText )
 {
+    if( OnNeedVisible )
+        OnNeedVisible();
+
     m_input->SetValue( aText );
     m_input->GetTextCtrl()->SetFocus();
 }

@@ -21,6 +21,7 @@
 #include <wx/control.h>
 #include <wx/windowid.h>
 #include <wx/panel.h>
+#include <wx/scrolwin.h>
 
 class wxStaticText;
 class wxTextCtrl;
@@ -47,6 +48,8 @@ public:
                  ICON aIcon = ICON::NONE, ICON aTrailingIcon = ICON::NONE );
 
     void SetLabel( const wxString& aLabel ) override;
+
+    void SetIcon( ICON aIcon );
 
     /// Color del ícono; por defecto el del texto.
     void SetIconColour( const wxColour& aColour );
@@ -151,6 +154,16 @@ private:
 wxStaticText* MakeSectionLabel( wxWindow* aParent, const wxString& aText );
 
 /// Texto con un color del tema.
+/**
+ * Pone un texto partido en líneas de como mucho aWidth píxeles.
+ * No usa wxStaticText::Wrap: desde wxWidgets 3.3.4 no hace nada si el ancho es el mismo
+ * que la vez anterior, aunque el texto haya cambiado, y la etiqueta salía cortada.
+ */
+void SetWrappedLabel( wxStaticText* aLabel, const wxString& aText, int aWidth );
+
+/// Recalcula el alto de una página: si no cabe, se desplaza en vez de encimarse.
+void FitPageHeight( wxScrolledWindow* aPage );
+
 wxStaticText* MakeLabel( wxWindow* aParent, const wxString& aText, const wxColour& aColour,
                          const wxFont& aFont );
 
