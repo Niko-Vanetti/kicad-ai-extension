@@ -8,9 +8,9 @@ name: KiCad AI · Windows
 on:
   push:
     branches: [main]
-    paths: ["kicad/**", ".github/workflows/kicad-ai-windows.yml"]
+    paths: ["kicad/**", "kicad_ai/**", "firmware/**", "providers/**", "requirements.txt", "plugin.json", ".github/workflows/kicad-ai-windows.yml"]
   pull_request:
-    paths: ["kicad/**", ".github/workflows/kicad-ai-windows.yml"]
+    paths: ["kicad/**", "kicad_ai/**", "firmware/**", "providers/**", "requirements.txt", "plugin.json", ".github/workflows/kicad-ai-windows.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,6 +27,10 @@ jobs:
       VCPKG_DEFAULT_TRIPLET: x64-windows
     steps:
       - uses: actions/checkout@v4
+      - name: Identificar compilacion
+        shell: bash
+        run: |
+          printf 'v%s\n' "$(tr -d ' \r\n' < kicad/VERSION)" > kicad_ai/release.txt
       - name: Código de KiCad con los paneles
         shell: pwsh
         run: kicad\preparar.ps1 -Destino C:\k\src
@@ -34,6 +38,9 @@ jobs:
         shell: pwsh
         run: |
           git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+          # Fijo: el CMake 4.5 de vcpkg más nuevo no configura el Boost de KiCad 10.0.9.
+          git -C $env:VCPKG_ROOT checkout --quiet 2f5a750a236d056eac8007ccf8a4bf30b016e80c
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo fijar vcpkg" }
           & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
           New-Item -ItemType Directory -Force C:\vcpkg-binarios | Out-Null
       - uses: actions/cache/restore@v4
@@ -54,6 +61,7 @@ jobs:
           -DCMAKE_INSTALL_PREFIX="C:/k/KiCad AI"
           -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_SPICE_QA=OFF
           -DKICAD_USE_SENTRY=OFF
+          -DKICAD_BUILD_I18N=ON -DKICAD_WIN32_DPI_AWARE=ON
       - uses: actions/cache/save@v4
         if: always()
         with:
@@ -68,7 +76,26 @@ jobs:
       - name: Instalar
         shell: pwsh
         run: cmake --install C:\k\build
+      - name: Completar el paquete (DLL, Python y bibliotecas)
+        shell: pwsh
+        run: kicad\empaquetar.ps1 -Arbol "C:\k\KiCad AI" -Vcpkg C:\k\build\vcpkg_installed\x64-windows
+      - name: Prueba de humo (abrir los programas)
+        shell: pwsh
+        run: kicad\prueba_humo.ps1 -Arbol "C:\k\KiCad AI" -Capturas capturas
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas-windows
+          path: capturas
+      - name: Empaquetar Windows
+        shell: pwsh
+        run: |
+          tar.exe -a -cf KiCad-AI-Windows-x64.zip -C C:\k 'KiCad AI'
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo crear el archivo ZIP" }
+          if ((Get-Item KiCad-AI-Windows-x64.zip).Length -ge 2GB) { throw "GitHub no admite archivos de 2 GB" }
       - uses: actions/upload-artifact@v4
         with:
           name: KiCad-AI-Windows-x64
-          path: C:\k\KiCad AI
+          path: KiCad-AI-Windows-x64.zip
+          compression-level: 0
+          if-no-files-found: error

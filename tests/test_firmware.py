@@ -175,6 +175,17 @@ class ToolchainTests(unittest.TestCase):
         code, _ = run_streaming(loop, timeout_s=0.3)
         self.assertEqual(code, -9)
 
+    @unittest.skipUnless(os.name == "nt", "proceso lanzado desde un archivo .bat")
+    def test_run_streaming_timeout_stops_windows_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = _script(Path(tmp) / "wrapper", """
+                import time
+                print("ready", flush=True)
+                time.sleep(30)
+            """)
+            code, lines = run_streaming([fake], cwd=tmp, timeout_s=1)
+            self.assertEqual((code, lines), (-9, ["ready"]))
+
 
 class BuildTests(unittest.TestCase):
     def test_flash_size(self):

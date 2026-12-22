@@ -301,9 +301,9 @@ class CommunityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             (base / "parts/nmos/ej").mkdir(parents=True)
-            (base / "parts/nmos/ej/ej-n1.json").write_text(self.rec.to_json())
+            (base / "parts/nmos/ej/ej-n1.json").write_text(self.rec.to_json(), encoding="utf-8")
             (base / "index.json").write_text(json.dumps(
-                {"schema": 1, "parts": [index_entry(self.rec)]}))
+                {"schema": 1, "parts": [index_entry(self.rec)]}), encoding="utf-8")
             idx = CommunityIndex(str(base), cache_dir=base / "cache")
             self.assertEqual(idx.find_mpn("EJ-N1")[0]["id"], self.rec.id)
             self.assertEqual(idx.fetch(self.rec.id).mpn, "EJ-N1")

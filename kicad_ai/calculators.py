@@ -73,3 +73,84 @@ def microstrip_impedance(width_mm: float, height_mm: float,
         "delay_ps_per_mm": round(delay_ps_per_mm, 3),
         "formula": "Z0 = 87/sqrt(er+1.41) * ln(5.98h/(0.8w+t)) (IPC-2141)",
     }
+
+
+# IPC-2221, tabla 6-1: separación mínima en mm por tensión de pico entre conductores.
+# Mismos valores que la calculadora de KiCad (panel_electrical_spacing_ipc2221.cpp).
+IPC2221_SPACING = [   # (hasta V, B1 interna, B2 externa sin recubrir, B4 externa bajo máscara,
+    (15, 0.05, 0.1, 0.05, 0.13),        # A6 terminal de componente sin recubrir)
+    (30, 0.05, 0.1, 0.05, 0.25),
+    (50, 0.1, 0.6, 0.13, 0.4),
+    (100, 0.1, 0.6, 0.13, 0.5),
+    (150, 0.2, 0.6, 0.4, 0.8),
+    (170, 0.2, 1.25, 0.4, 0.8),
+    (250, 0.2, 1.25, 0.4, 0.8),
+    (300, 0.2, 1.25, 0.4, 0.8),
+    (500, 0.25, 2.5, 0.8, 1.5),
+]
+_IPC2221_PER_VOLT = (0.0025, 0.005, 0.00305, 0.00305)
+_IPC2221_CASES = ("B1", "B2", "B4", "A6")
+
+
+def ipc2221_spacing(voltage_v: float, case: str = "B4") -> dict:
+    """Separación mínima entre conductores (IPC-2221, tabla 6-1). `voltage_v` es la
+    tensión de pico ENTRE los dos conductores. No sirve para aislar de la red
+    eléctrica: ahí manda la norma de seguridad del producto (IEC 62368-1...)."""
+    if case not in _IPC2221_CASES:
+        raise ValueError(f"Caso desconocido: {case}. Usa {', '.join(_IPC2221_CASES)}")
+    col = _IPC2221_CASES.index(case)
+    v = abs(voltage_v)
+    row = next((r for r in IPC2221_SPACING if v <= r[0]), None)
+    if row is not None:
+        mm = row[col + 1]
+    else:
+        mm = IPC2221_SPACING[-1][col + 1] + (v - 500) * _IPC2221_PER_VOLT[col]
+    out = {"spacing_mm": round(mm, 3), "case": case, "formula": "IPC-2221, tabla 6-1"}
+    if v > 60:
+        out["warning"] = ("Por encima de 60 V CC (o si toca la red eléctrica) comprueba también "
+                          "la norma de seguridad del producto; esta tabla no da aislamiento de "
+                          "seguridad.")
+    return out
+
+
+def critical_length(rise_ns: float, delay_ps_per_mm: float = 6.0) -> dict:
+    """Longitud a partir de la cual una pista se trata como línea de transmisión:
+    el retardo de ida llega al 20 % (aviso) o a la mitad (límite) de la subida."""
+    if rise_ns <= 0 or delay_ps_per_mm <= 0:
+        raise ValueError("La subida y el retardo deben ser positivos")
+    full = rise_ns * 1000 / delay_ps_per_mm
+    return {
+        "caution_mm": round(full * 0.2, 1),
+        "limit_mm": round(full * 0.5, 1),
+        "formula": "aviso: retardo = 0,2·tr; límite: ida y vuelta = tr (l = tr / 2·tpd)",
+        "note": "Manda el tiempo de subida del driver, no la frecuencia del reloj.",
+    }
+
+
+def i2c_pullup(vdd: float, bus_pf: float, rise_ns: float = 300.0, vol: float = 0.4,
+               iol_ma: float = 3.0) -> dict:
+    """Intervalo de pull-up para I2C (NXP UM10204 y TI SLVA689)."""
+    if bus_pf <= 0 or iol_ma <= 0:
+        raise ValueError("La capacidad y la corriente deben ser positivas")
+    r_min = (vdd - vol) / (iol_ma / 1000)
+    r_max = rise_ns * 1e-9 / (0.8473 * bus_pf * 1e-12)
+    return {"r_min_ohm": round(r_min), "r_max_ohm": round(r_max), "possible": r_min <= r_max,
+            "formula": "Rmin = (VDD - VOL)/IOL; Rmax = tr/(0,8473·Cb)"}
+
+
+def snap_fit(length_mm: float, root_thickness_mm: float, deflection_mm: float,
+             allowable_strain_pct: float, tapered: bool = False,
+             repeated: bool = False) -> dict:
+    """Deformación en la raíz de un gancho en voladizo (guía de encajes de Bayer).
+
+    `allowable_strain_pct` es la del material YA IMPRESO en esa orientación (ficha o
+    probeta). Con uso repetido se toma el 60 %."""
+    if min(length_mm, root_thickness_mm, allowable_strain_pct) <= 0:
+        raise ValueError("Largo, espesor y deformación admisible deben ser positivos")
+    k = 1.09 if tapered else 0.67
+    strain = deflection_mm * root_thickness_mm / (k * length_mm ** 2) * 100
+    limit = allowable_strain_pct * (0.6 if repeated else 1.0)
+    return {"strain_pct": round(strain, 2), "limit_pct": round(limit, 2), "ok": strain <= limit,
+            "max_deflection_mm": round(k * limit / 100 * length_mm ** 2 / root_thickness_mm, 2),
+            "formula": f"y = {k}·e·l²/h" + (" (espesor h en la raíz y h/2 en la punta)"
+                                             if tapered else " (sección constante)")}

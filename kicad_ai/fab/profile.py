@@ -119,6 +119,8 @@ class FabProfile:
             "clearance": tw["clearance"],
             "via_hole": r["via_hole_thin_enig"] if thin_enig else r["via_hole"],
             "via_diameter": r["via_diameter_thin_enig"] if thin_enig else r["via_diameter"],
+            "via_annular": r["via_annular"]["min"],
+            "via_annular_recommended": r["via_annular"]["recommended"],
             "annular_ring": r["annular_ring"][ring_key]["min"],
             "annular_ring_recommended": r["annular_ring"][ring_key]["recommended"],
             "pth_min_drill": r["pth_min_drill"],

@@ -7,13 +7,16 @@ Ejecutar desde la carpeta del plugin:  python -m unittest discover tests
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -23,7 +26,7 @@ from kicad_ai.agent import ChatController  # noqa: E402
 from kicad_ai.kicad_bridge import _track_length_mm  # noqa: E402
 from kicad_ai.sim import http as sim_http  # noqa: E402
 from kicad_ai.sim.circuit import Circuit, spice_node  # noqa: E402
-from kicad_ai.sim.engine import canonical_name, find_library  # noqa: E402
+from kicad_ai.sim.engine import NgspiceShared, _candidate_libraries, canonical_name, find_library  # noqa: E402
 from kicad_ai.sim.esd import EsdPath, Tvs, analyze_path, exposed_nets  # noqa: E402
 from kicad_ai.sim.firmware_link import PinTraceSink, RecordedPins  # noqa: E402
 from kicad_ai.sim.instruments import multimeter, setup_hold  # noqa: E402
@@ -91,6 +94,37 @@ class NamesAndParsing(unittest.TestCase):
 
     def test_delay_per_mm_fr4(self):
         self.assertTrue(5.5 < delay_ps_per_mm(4.3) < 7.5)
+
+
+class WindowsNgspice(unittest.TestCase):
+    def test_detects_user_and_system_installations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            system = root / "Program Files" / "KiCad/10.0/bin/libngspice-0.dll"
+            user = root / "Local/Programs/KiCad/10.0/bin/ngspice.dll"
+            for dll in (system, user):
+                dll.parent.mkdir(parents=True)
+                dll.touch()
+            env = {"ProgramFiles": str(root / "Program Files"), "LOCALAPPDATA": str(root / "Local")}
+            with patch.dict(os.environ, env, clear=True), patch.object(sys, "platform", "win32"), \
+                    patch("kicad_ai.sim.engine.ctypes.util.find_library", return_value=None):
+                self.assertEqual(_candidate_libraries()[:2], [str(system), str(user)])
+
+    def test_loads_bundled_code_models_with_spaces_in_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "KiCad Test"
+            dll = root / "bin/ngspice.dll"
+            model = root / "lib/ngspice/digital.cm"
+            model.parent.mkdir(parents=True)
+            model.touch()
+            with patch.dict(os.environ, {}, clear=True), patch.object(sys, "platform", "win32"), \
+                    patch("kicad_ai.sim.engine.ctypes.CDLL"), patch.object(NgspiceShared, "_cmd") as cmd:
+                NgspiceShared(str(dll))
+                cmd.assert_called_once_with(f"codemodel '{model.as_posix()}'")
+                cmd.reset_mock()
+                os.environ["SPICE_SCRIPTS"] = str(root)
+                NgspiceShared(str(dll))
+                cmd.assert_not_called()
 
 
 class Geometry(unittest.TestCase):
@@ -209,14 +243,13 @@ class Simulation(unittest.TestCase):
         self.assertLess(sweep[0.0], sweep[21.0] / 2)
 
     def test_window_routes(self):
-        urls: list[str] = []
-        thread = threading.Thread(target=server.serve, daemon=True,
-                                  kwargs={"on_ready": urls.append,
-                                          "controller": ChatController(NS())})
+        httpd, url = server.create_server(controller=ChatController(NS()))
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
-        while not urls:
-            pass
-        base, token = urls[0].split("/?t=")
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(httpd.shutdown)
+        base, token = url.split("/?t=")
         page = urllib.request.urlopen(f"{base}/sim?t={token}").read().decode()
         self.assertIn("Simulador", page)
 

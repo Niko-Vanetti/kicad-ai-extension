@@ -41,6 +41,11 @@
     "via_diameter": 0.25,
     "via_hole_thin_enig": 0.1,
     "via_diameter_thin_enig": 0.2,
+    "via_annular": {
+      "min": 0.05,
+      "recommended": 0.075,
+      "note": "«Via diameter should be 0.1mm(0.15mm preferred) larger than Via hole size». annular_ring es la fila «PTH annular ring», para pads de componentes."
+    },
     "annular_ring": {
       "two_layer_1oz": {
         "min": 0.18,

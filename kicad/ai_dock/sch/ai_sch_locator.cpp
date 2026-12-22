@@ -298,7 +298,31 @@ REVEALER MakeRevealer( EDA_DRAW_FRAME* aFrame )
 }
 
 
-const bool g_registered = RegisterLocator( wxS( "eeschema" ), &MakeLocator )
+LOCATOR ProbeLocator( EDA_DRAW_FRAME* aFrame )
+{
+    auto* frame = dynamic_cast<SCH_EDIT_FRAME*>( aFrame );
+    return [frame]( const PROBLEM& query )
+    {
+        std::vector<MARK_SPOT> spots;
+        if( frame && frame->GetScreen() && !query.nets.empty() )
+        {
+            int score = 0;
+            auto pos = FindNet( frame->GetScreen(), frame->GetCurrentSheet(),
+                                wxString::FromUTF8( query.nets.front() ), &score );
+            if( pos && score == 2 )
+            {
+                MARK_SPOT spot;
+                spot.center = *pos;
+                spots.push_back( spot );
+            }
+        }
+        return spots;
+    };
+}
+
+
+const bool g_registered = RegisterLocator( wxS( "eeschema-probe" ), &ProbeLocator )
+                          && RegisterLocator( wxS( "eeschema" ), &MakeLocator )
                           && RegisterRevealer( wxS( "eeschema" ), &MakeRevealer );
 
 } // namespace

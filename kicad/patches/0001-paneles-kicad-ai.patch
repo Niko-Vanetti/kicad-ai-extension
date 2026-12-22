@@ -98,7 +98,9 @@ diff --git a/pcbnew/CMakeLists.txt b/pcbnew/CMakeLists.txt
 index 02cd40bb..4df7982c 100644
 --- a/pcbnew/CMakeLists.txt
 +++ b/pcbnew/CMakeLists.txt
-@@ -843,6 +843,7 @@ make_lexer(
+@@ -843,6 +843,9 @@ make_lexer(
++target_sources( pcbnew_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/ai_pcb_probe.cpp )
++
  target_link_libraries( pcbnew_kiface_objects
      PRIVATE
          common

@@ -512,6 +512,21 @@ static void TestComponents()
 
 int main()
 {
+    SIM_RESULT result;
+    result.traces = { { "out", "V", {}, {} }, { "in", "V", {}, {}, false },
+                      { "R1", "A", {}, {} }, { "out2", "dB", {}, {} } };
+    auto probes = result.ScopeProbes();
+    CHECK( probes.size() == 2 );
+    CHECK( probes.at( 1 ).channel == 3 );
+    CHECK( probes.at( 0 ).net == "out" );
+    double p, n;
+    CHECK( !result.Voltage( "GND", n ) );
+    result.kind = "op";
+    result.values = { { "out", "V", -2 }, { "in", "V", 3 }, { "R1", "A", 1 } };
+    CHECK( result.Voltage( "GND", n ) && n == 0 );
+    CHECK( result.Voltage( "out", p ) && result.Voltage( "in", n ) && p - n == -5 );
+    CHECK( !result.Voltage( "R1", p ) );
+    CHECK( !result.Voltage( "missing", p ) );
     TestContrast();
     TestPaletteReadable();
     TestWrapBasic();

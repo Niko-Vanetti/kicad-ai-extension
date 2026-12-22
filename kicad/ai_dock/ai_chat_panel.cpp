@@ -581,6 +581,25 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
         }
     };
 
+    wxFileName build( m_engine->EngineDir(), wxS( "release.txt" ) );
+    build.AppendDir( wxS( "kicad_ai" ) );
+
+    if( build.FileExists() )
+    {
+        m_engine->Request( { { "cmd", "update" },
+                             { "settings", std::string( PATHS::GetUserSettingsPath().ToUTF8() ) } },
+                [this]( const nlohmann::json& aEvent )
+                {
+                    wxString path = wxString::FromUTF8( aEvent.value( "path", "" ) );
+
+                    if( !path.IsEmpty() )
+                        m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
+                                       T( "Actualización de KiCad AI descargada y verificada. "
+                                          "Cierra KiCad antes de extraerla en una carpeta nueva. " )
+                                               + path } );
+                } );
+    }
+
     m_boardTimer.SetOwner( this );
     Bind( wxEVT_TIMER, &AI_CHAT_PANEL::onBoardTimer, this, m_boardTimer.GetId() );
 

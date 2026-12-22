@@ -127,15 +127,15 @@ def test_share_queue_only_moves_on_the_panel_decision(tmp_path):
 
 
 def test_saved_locally_is_not_called_uploaded(tmp_path, monkeypatch):
+    home = tmp_path / "casa"
+    monkeypatch.setattr(panel.Path, "home", staticmethod(lambda: home))
     queue, policy = ShareQueue(), SharePolicy(tmp_path / "settings.json")
     req = queue.request(_record("EJ-N2"))
     folder = tmp_path / "para-subir"
     panel.decide(req.id, True, queue, lambda: ExportBackend(folder))
     [item] = panel.shares(queue, policy)["shares"]
-    assert item["state"] == "saved" and str(folder) in item["note"]
+    assert item["state"] == "saved" and folder.as_posix() in item["note"]
     assert item["saved"].endswith("ej-n2.json")
-    home = tmp_path / "casa"
-    monkeypatch.setattr(panel.Path, "home", staticmethod(lambda: home))
     short = panel._short_folder(home / ".kicad-ai" / "para-subir" / "parts" / "x.json")
     assert short == "~/.kicad-ai/para-subir"
 

@@ -39,6 +39,9 @@ class SimSession:
     result: SimResult | None = None
     vdd: float = 3.3
     prefer: str = "auto"
+    compat: str = ""                       # ngbehavior: cómo se leen los modelos
+    limit_s: float | None = None           # tiempo máximo de cálculo
+    folder: str | None = None              # carpeta de los archivos que citan los modelos
     esd: list[dict] = field(default_factory=list)   # últimos análisis de ESD
     # placa real: con pcb y on_board, el circuito se simula sobre su cobre
     board: object | None = None            # board.Board
@@ -93,7 +96,8 @@ class SimSession:
             if self.mcu and self.live:
                 external, on_step = live_callbacks(*self.mcu)
             self.result = simulate(self.deck(), external=external, on_step=on_step,
-                                   prefer=self.prefer)
+                                   prefer=self.prefer, compat=self.compat,
+                                   folder=self.folder, limit_s=self.limit_s)
             return self.result
 
     def view(self, mode: str, **opts) -> dict:

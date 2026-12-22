@@ -143,6 +143,9 @@ class Board:
     zones: list[dict] = field(default_factory=list)     # {net, layers}
     thickness_mm: float = 1.6
     outline: tuple[float, float, float, float] | None = None   # xmin xmax ymin ymax
+    edges: list[tuple[tuple[float, float], tuple[float, float]]] = field(
+        default_factory=list)   # tramos rectos del borde real (curvas en trozos)
+    tree: list | None = field(default=None, repr=False, compare=False)   # el .kicad_pcb leído
     source: str = ""
     fab: dict = field(default_factory=dict)   # reglas del fabricante (apply_fab_rules)
 
@@ -195,7 +198,10 @@ class Board:
         if not self.outline:
             return None
         x0, x1, y0, y1 = self.outline
-        return min(x - x0, x1 - x, y - y0, y1 - y)
+        box = min(x - x0, x1 - x, y - y0, y1 - y)
+        if not self.edges or box < 0:
+            return box
+        return min(_point_seg((x, y), a, b) for a, b in self.edges)
 
     def has_plane(self, net: str) -> bool:
         return any(z["net"] == net for z in self.zones)
@@ -245,6 +251,52 @@ def _net_of(node, names: dict[str, str]) -> str:
 def _rot(x: float, y: float, deg: float) -> tuple[float, float]:
     a = math.radians(-deg)
     return x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a)
+
+
+def _point_seg(p, a, b) -> float:
+    """Distancia de un punto a un tramo recto."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    d2 = dx * dx + dy * dy
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / d2)) if d2 else 0.0
+    return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+
+def _edge_points(g) -> list[tuple[float, float]]:
+    """Puntos de un dibujo de Edge.Cuts en orden; las curvas van en trozos cortos."""
+    def at(name):
+        q = _kid(g, name)
+        return (_num(q), _num(q, 2)) if q else None
+
+    kind, s, e, m, c = g[0], at("start"), at("end"), at("mid"), at("center")
+    if kind == "gr_line" and s and e:
+        return [s, e]
+    if kind == "gr_rect" and s and e:
+        return [s, (e[0], s[1]), e, (s[0], e[1]), s]
+    if kind == "gr_circle" and c and e:
+        r = math.dist(c, e)
+        return [(c[0] + r * math.cos(k * math.pi / 32), c[1] + r * math.sin(k * math.pi / 32))
+                for k in range(65)]
+    if kind == "gr_arc" and s and m and e:
+        (x1, y1), (x2, y2), (x3, y3) = s, m, e
+        d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+        if abs(d) < 1e-9:
+            return [s, e]
+        q1, q2, q3 = x1 * x1 + y1 * y1, x2 * x2 + y2 * y2, x3 * x3 + y3 * y3
+        ux = (q1 * (y2 - y3) + q2 * (y3 - y1) + q3 * (y1 - y2)) / d
+        uy = (q1 * (x3 - x2) + q2 * (x1 - x3) + q3 * (x2 - x1)) / d
+        r, a0 = math.dist((ux, uy), s), math.atan2(y1 - uy, x1 - ux)
+        full = 2 * math.pi
+        to_mid = (math.atan2(y2 - uy, x2 - ux) - a0) % full
+        sweep = (math.atan2(y3 - uy, x3 - ux) - a0) % full
+        if to_mid > sweep:
+            sweep -= full
+        return [(ux + r * math.cos(a0 + sweep * k / 16), uy + r * math.sin(a0 + sweep * k / 16))
+                for k in range(17)]
+    if kind == "gr_poly":
+        pts = _kid(g, "pts")
+        out = [(_num(q), _num(q, 2)) for q in _kids(pts, "xy")] if pts else []
+        return out + out[:1]
+    return []
 
 
 def _arc_length(a, m, b) -> float:
@@ -311,7 +363,7 @@ def _ensure_layers(board: Board) -> None:
 
 
 def _from_pcb_tree(t, source: str) -> Board:
-    b = Board(source=source)
+    b = Board(source=source, tree=t)
     names = {n[1]: n[2] for n in _kids(t, "net") if len(n) > 2}
     gen = _kid(t, "general")
     if gen is not None and _kid(gen, "thickness"):
@@ -357,15 +409,10 @@ def _from_pcb_tree(t, source: str) -> Board:
             lay = _kid(g, "layer")
             if not lay or lay[1] != "Edge.Cuts":
                 continue
-            for k in ("start", "end", "mid", "center"):
-                q = _kid(g, k)
-                if q:
-                    xs.append(_num(q))
-                    ys.append(_num(q, 2))
-            pts = _kid(g, "pts")
-            for xy in _kids(pts, "xy") if pts else []:
-                xs.append(_num(xy))
-                ys.append(_num(xy, 2))
+            pts = _edge_points(g)
+            b.edges += list(zip(pts, pts[1:]))
+            xs += [q[0] for q in pts]
+            ys += [q[1] for q in pts]
     if xs:
         b.outline = (min(xs), max(xs), min(ys), max(ys))
     stack = []

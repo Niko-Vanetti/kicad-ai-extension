@@ -91,7 +91,8 @@ def test_placed_and_saved_board_fits(project, rotation):
     where = {"x": 40.0, "y": 30.0, "rotation": rotation, "side": "top"}
     pcb = module_board(proj / "demo.kicad_pcb", rec, ix, placement=where)
     panel.save_place(proj, rec["sheet"]["instance"], **where)
-    os.utime(pcb)  # guardada después de colocar
+    saved_at = panel._load_place(proj, rec["sheet"]["instance"])["at"] + 1
+    os.utime(pcb, (saved_at, saved_at))  # guardada después de colocar
     out = panel.overview(str(pcb), "", "pcbnew")
     assert out["modules"][0]["state"] == "placed"
     assert out["modules"][0]["state_text"] == "Encaja"
@@ -109,7 +110,8 @@ def test_moved_socket_is_reported(project):
     pcb = module_board(proj / "demo.kicad_pcb", rec, ix, placement=where,
                        shift={"J2": (0.5, 0.0)})
     panel.save_place(proj, rec["sheet"]["instance"], **where)
-    os.utime(pcb)
+    saved_at = panel._load_place(proj, rec["sheet"]["instance"])["at"] + 1
+    os.utime(pcb, (saved_at, saved_at))
     out = panel.overview(str(pcb), "", "pcbnew")
     assert out["modules"][0]["state"] == "moved"
     parts = {p["key"]: p for p in out["detail"]["parts"]}

@@ -118,6 +118,28 @@ def find_libqemu(env: dict[str, str]) -> dict[str, str]:
     return found
 
 
+def _own_kicad_cli() -> str | None:
+    """El kicad-cli del KiCad AI que trae este motor, si va dentro de uno."""
+    try:
+        from kicad_ai.install import own_cli
+    except ImportError:
+        return None
+    return own_cli()
+
+
+def find_installed_kicad_cli(env: dict[str, str]) -> str | None:
+    """kicad-cli de una instalación de Windows que no está en el PATH: para todos
+    los usuarios (ProgramFiles) o solo para este (LOCALAPPDATA\\Programs)."""
+    roots = [Path(env["ProgramFiles"]) / "KiCad"] if env.get("ProgramFiles") else []
+    if env.get("LOCALAPPDATA"):
+        roots.append(Path(env["LOCALAPPDATA"]) / "Programs" / "KiCad")
+    found = [p for root in roots for p in root.glob("*/bin/kicad-cli.exe")]
+    if not found:
+        return None
+    return str(max(found, key=lambda p: tuple(int(n) for n in p.parts[-3].split(".")
+                                              if n.isdigit())))
+
+
 def detect_tools(which: Callable[[str], str | None] = shutil.which,
                  env: dict[str, str] | None = None,
                  runner: Runner = _default_runner) -> ToolStatus:
@@ -125,7 +147,7 @@ def detect_tools(which: Callable[[str], str | None] = shutil.which,
     status = ToolStatus()
     status.eim = which("eim")
     status.arduino_cli = which("arduino-cli")
-    status.kicad_cli = which("kicad-cli")
+    status.kicad_cli = _own_kicad_cli() or which("kicad-cli") or find_installed_kicad_cli(env)
     status.cc = env.get("CC") or which("gcc") or which("clang") or which("cc")
     status.cxx = env.get("CXX") or which("g++") or which("clang++") or which("c++")
     status.libqemu = find_libqemu(env)
@@ -212,9 +234,20 @@ def run_streaming(cmd: list[str], cwd: str | Path | None = None,
                             text=True, encoding="utf-8", errors="replace", bufsize=1)
     timed_out = threading.Event()
 
+    def stop_process():
+        if proc.poll() is not None:
+            return
+        if os.name == "nt":
+            # idf.py y los archivos .bat pueden lanzar otros procesos.
+            # Detener solo el padre deja el simulador y sus archivos abiertos.
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if proc.poll() is None:
+            proc.kill()
+
     def kill():
         timed_out.set()
-        proc.kill()
+        stop_process()
 
     timer = threading.Timer(timeout_s, kill) if timeout_s else None
     if timer:
@@ -227,7 +260,7 @@ def run_streaming(cmd: list[str], cwd: str | Path | None = None,
             if on_line:
                 on_line(line)
             if stop_when and stop_when(line):
-                proc.kill()
+                stop_process()
                 proc.wait()
                 return 0, lines
         code = proc.wait()

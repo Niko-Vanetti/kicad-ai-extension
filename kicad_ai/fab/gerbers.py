@@ -9,29 +9,43 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import zipfile
 from pathlib import Path
 from typing import Callable
 
+from ..install import own_cli
 from .profile import FabProfile
 
 Runner = Callable[[list[str]], subprocess.CompletedProcess]
+
+
+def _version_key(name: str) -> tuple[int, ...]:
+    """'10.0' va después de '9.0' (como texto iría antes)."""
+    return tuple(int(n) for n in re.findall(r"\d+", name)) or (0,)
 
 
 def find_kicad_cli() -> str | None:
     env = os.environ.get("KICAD_CLI")
     if env and Path(env).is_file():
         return env
+    if own := own_cli():
+        return own
     found = shutil.which("kicad-cli")
     if found:
         return found
     system = platform.system()
     candidates = []
     if system == "Windows":
-        base = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "KiCad"
-        candidates = sorted(base.glob("*/bin/kicad-cli.exe"), reverse=True)
+        # KiCad se instala para todos (Program Files) o solo para el usuario
+        # (AppData\\Local\\Programs).
+        bases = [Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "KiCad"]
+        if local := os.environ.get("LOCALAPPDATA"):
+            bases.append(Path(local) / "Programs" / "KiCad")
+        found_exes = [p for base in bases for p in base.glob("*/bin/kicad-cli.exe")]
+        candidates = sorted(found_exes, key=lambda p: _version_key(p.parts[-3]), reverse=True)
     elif system == "Darwin":
         candidates = [Path("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli")]
     for c in candidates:
@@ -41,7 +55,8 @@ def find_kicad_cli() -> str | None:
 
 
 def _run(cmd: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=300)
 
 
 def gerber_layers(copper_layers: int, fab: FabProfile) -> list[str]:

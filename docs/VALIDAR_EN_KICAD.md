@@ -91,7 +91,7 @@ Usa una placa de prueba que puedas romper.
 
 - [ ] **3.1 ngspice de KiCad.** Sin definir `KICAD_AI_NGSPICE`, abre
   **Abrir simulador** (`/sim`) y corre `sim_demo`.
-  Esperado: carga `libngspice*.dll` de `C:\Program Files\KiCad\<versión>\bin\`
+  Esperado: carga el `ngspice.dll` del propio KiCad AI (o, si el plugin va suelto, el del KiCad instalado)
   y simula. Si no la encuentra, anota la ruta real de la DLL.
 - [ ] **3.2 Esquemático real.** Pide `sim_load_schematic` con un esquemático que
   tenga campos `Sim.*`.
@@ -305,3 +305,14 @@ Usa un proyecto de prueba con una hoja raíz y una PCB con contorno.
   «Volver a revisar» el estado pasa a «Encaja». Mueve un agujero, guarda y
   revisa: el estado pasa a «Se movió algo». Ctrl+Z dos veces deja la placa
   como estaba.
+
+## 9. Auditoría de la placa
+
+- [ ] **9.1 Panel Problemas.** Abre una placa con zonas rellenas y pulsa revisar.
+  Esperado: aparecen avisos de auditoría con su límite y su fuente; al pulsar uno,
+  el editor va a esas coordenadas.
+- [ ] **9.2 Asistente.** Pide «audita esta placa».
+  Esperado: usa `audit_board`, separa norma, fábrica, práctica y estilo, y dice qué
+  filas quedan pendientes de una persona.
+- [ ] **9.3 Carcasa.** Pide «dame los datos para la carcasa».
+  Esperado: mide con la regla de KiCad los tres puntos de control y coinciden.

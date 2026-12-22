@@ -5,9 +5,9 @@ name: KiCad AI · Linux
 on:
   push:
     branches: [main]
-    paths: ["kicad/**", ".github/workflows/kicad-ai-linux.yml"]
+    paths: ["kicad/**", "kicad_ai/**", "firmware/**", "providers/**", "requirements.txt", "plugin.json", ".github/workflows/kicad-ai-linux.yml"]
   pull_request:
-    paths: ["kicad/**", ".github/workflows/kicad-ai-linux.yml"]
+    paths: ["kicad/**", "kicad_ai/**", "firmware/**", "providers/**", "requirements.txt", "plugin.json", ".github/workflows/kicad-ai-linux.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,6 +28,10 @@ jobs:
           sudo apt-get update
           grep -v '^#' kicad/dependencias-ubuntu.txt | xargs sudo apt-get install -y --no-install-recommends
           sudo apt-get install -y xvfb xdotool imagemagick
+      - name: Identificar compilacion
+        shell: bash
+        run: |
+          printf 'v%s\n' "$(tr -d ' \r\n' < kicad/VERSION)" > kicad_ai/release.txt
       - name: Código de KiCad con los paneles
         run: kicad/preparar.sh "$RUNNER_TEMP/kicad-src"
       - uses: actions/cache/restore@v4
@@ -61,3 +65,13 @@ jobs:
         with:
           name: capturas-linux
           path: capturas
+
+      - name: Empaquetar Linux
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        run: tar -C "$RUNNER_TEMP" -czf KiCad-AI-Linux-x64.tar.gz kicad-ai
+      - uses: actions/upload-artifact@v4
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        with:
+          name: KiCad-AI-Linux-x64
+          path: KiCad-AI-Linux-x64.tar.gz
+          if-no-files-found: error

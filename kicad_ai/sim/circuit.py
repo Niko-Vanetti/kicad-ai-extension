@@ -123,17 +123,23 @@ class Circuit:
     def from_spice(cls, text: str) -> "Circuit":
         lines = _join_continuations(text)
         circuit = cls(title=lines[0].strip("* ").strip() if lines else "circuito")
-        in_subckt = False
+        in_subckt = in_control = False
         for line in lines[1:]:
             stripped = line.strip()
             low = stripped.lower()
             if not stripped or stripped.startswith("*"):
                 continue
+            # .control es un guion para la consola de ngspice, no parte del circuito
+            if low.startswith((".control", ".endc")):
+                in_control = low.startswith(".control")
+                continue
+            if in_control:
+                continue
             if low.startswith(".subckt"):
                 in_subckt = True
             if in_subckt or stripped.startswith("."):
-                if low.startswith((".end", ".tran", ".op", ".ac", ".dc", ".control",
-                                   ".endc", ".save", ".probe")) and not low.startswith(".ends"):
+                if low.startswith((".end", ".tran", ".op", ".ac", ".dc",
+                                   ".save", ".probe")) and not low.startswith(".ends"):
                     continue  # el análisis lo pone el simulador
                 circuit.directives.append(stripped)
                 if low.startswith(".ends"):

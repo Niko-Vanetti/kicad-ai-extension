@@ -1,0 +1,51 @@
+# Publica una versión de KiCad AI. Solo a mano, cuando una persona ya probó esa
+# compilación: usa los paquetes que CI hizo para ese commit de main, sin recompilar.
+name: KiCad AI - Distribucion
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit de main ya probado (40 caracteres)
+        required: true
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: kicad-ai-release
+  cancel-in-progress: false
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comprobar las dos compilaciones y publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Hace falta el commit completo"; exit 1; }
+          find_run() {
+            gh api "repos/$GH_REPO/actions/workflows/$1/runs?branch=main&head_sha=$SHA&per_page=100" --jq '[.workflow_runs[] | select((.event=="push" or .event=="workflow_dispatch") and .status=="completed" and .conclusion=="success")][0].id // empty'
+          }
+          linux=$(find_run kicad-ai-linux.yml)
+          windows=$(find_run kicad-ai-windows.yml)
+          if [ -z "$linux" ] || [ -z "$windows" ]; then
+            echo "Ese commit no tiene las dos compilaciones correctas en main"; exit 1
+          fi
+          leer() { gh api "repos/$GH_REPO/contents/kicad/$1?ref=$SHA" --jq .content | base64 -d | tr -d ' \r\n'; }
+          base=$(leer BASE_TAG)
+          version=$(leer VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag ya está publicada: sube kicad/VERSION"; exit 1
+          fi
+          mkdir -p release
+          gh run download "$linux" --name KiCad-AI-Linux-x64 --dir release
+          gh run download "$windows" --name KiCad-AI-Windows-x64 --dir release
+          test -s release/KiCad-AI-Linux-x64.tar.gz
+          test -s release/KiCad-AI-Windows-x64.zip
+          (cd release && sha256sum KiCad-AI-Linux-x64.tar.gz KiCad-AI-Windows-x64.zip > SHA256SUMS)
+          gh release create "$tag" --target "$SHA" --title "KiCad AI $version" --latest \
+            --notes "KiCad AI $version, sobre KiCad $base. Compilaciones de Linux y Windows hechas en CI." release/*

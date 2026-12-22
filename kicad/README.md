@@ -65,6 +65,7 @@ raíz de este repositorio.
 | Ruta | Qué es |
 | --- | --- |
 | `BASE_TAG` | Versión de KiCad sobre la que se compila (siempre la última estable). |
+| `VERSION` | Versión de KiCad AI. Se sube antes de publicar otra. |
 | `ai_dock/` | Código C++ de los paneles. `ai_dock_logic.h` es lógica sin interfaz y tiene pruebas. |
 | `ai_dock/ai_problem_list.*` | La lista de problemas del asistente. |
 | `ai_dock/ai_tools_panel.*` | El panel de abajo: osciloscopio, multímetro, sondas y lecturas. |
@@ -77,6 +78,8 @@ raíz de este repositorio.
 | `patches/` | Los cambios mínimos a KiCad: enlazar `ai_dock`, crear los paneles y añadirlos al menú Ver. |
 | `preparar.sh` / `preparar.ps1` | Descargan KiCad en `BASE_TAG`, copian `ai_dock` y aplican los parches. |
 | `dependencias-ubuntu.txt` | Paquetes para compilar en Ubuntu 24.04. |
+| `empaquetar.ps1` | Completa la carpeta de Windows con DLL, Python, ngspice, símbolos, huellas, plantillas y modelos 3D. |
+| `prueba_humo.ps1` | Abre KiCad y los dos editores en Windows sin nada del entorno de compilación. |
 | `prueba_humo.sh` | Abre los dos editores en una pantalla virtual y saca capturas. |
 
 ## Compilar en Linux
@@ -103,6 +106,7 @@ cmake -G Ninja -S C:/k/src -B C:/k/build -DCMAKE_BUILD_TYPE=Release `
       -DCMAKE_INSTALL_PREFIX="C:/k/KiCad AI"
 cmake --build C:/k/build
 cmake --install C:/k/build
+kicad\empaquetar.ps1 -Arbol "C:\k\KiCad AI" -Vcpkg C:\k\build\vcpkg_installed\x64-windows
 ```
 
 KiCad AI se instala aparte del KiCad oficial y usa su misma configuración y
@@ -121,3 +125,48 @@ Edita la copia preparada en `build/kicad-src` y vuelve a generar el parche:
 ```bash
 git -C build/kicad-src diff -- . ':!ai_dock' > kicad/patches/0001-paneles-kicad-ai.patch
 ```
+
+## Publicar una versión
+
+Nada se publica solo. Cada cambio en `main` deja los paquetes de Windows y Linux
+como artefactos de CI. Cuando alguien haya probado esa compilación:
+
+```bash
+gh workflow run kicad-ai-release.yml -f sha=<commit de main probado>
+```
+
+El flujo crea `v` + `VERSION` con esos mismos paquetes, sin recompilar, y se niega si la
+versión ya existe. Después sube `VERSION` para la siguiente.
+
+## Actualizaciones de KiCad AI
+
+Las distribuciones de CI incluyen su versión (`v1.0.0`) en `kicad_ai/release.txt`.
+Al crear el panel, si la comprobación de actualizaciones de KiCad está
+activada en la configuración guardada, el motor consulta la última versión
+estable de GitHub una vez por día UTC y versión instalada. Para desactivar
+solo esta consulta, inicia KiCad con `KICAD_AI_NO_UPDATES=1`.
+
+En Windows y Linux x64 se descarga el paquete en `ai-updates` dentro de la
+carpeta de configuración de KiCad. El chat avisa cuando coinciden el tamaño
+y el SHA-256 publicados por GitHub. Esta comprobación de integridad depende
+de GitHub y no constituye una firma independiente. Cierra KiCad, extrae el
+paquete en una carpeta nueva y conserva la anterior hasta comprobar el
+funcionamiento. El motor nunca ejecuta el archivo ni sustituye la instalación.
+Si se interrumpe la descarga, se vuelve a intentar al abrir el panel otro día.
+
+## Sondas en el lienzo
+
+En **Herramientas → Simulación**, ejecuta el análisis del proyecto guardado.
+En transitorio y AC, cada canal de tensión visible tiene un círculo del color
+de la curva. Ocultar la curva retira su marca. Las corrientes de componentes
+no se asignan a un nodo de tensión.
+
+En punto de operación, abre **Sondas → + Añadir** para elegir las redes de
+**Punta +** y **Punta −**. La primera fila de Lecturas muestra V(+) − V(−).
+La referencia predeterminada es GND a 0 V. Si la referencia del proyecto
+tiene otro nombre, la marca GND puede quedar sin ubicación.
+
+El esquemático usa la red de la hoja visible y la placa da prioridad al pad
+seleccionado en esa red, o al primero que encuentre. Vuelve a simular tras
+mover o seleccionar pads. Las marcas se calculan en el editor donde simulas,
+sin modificar el diseño. Las redes sin coincidencia no llevan marca.

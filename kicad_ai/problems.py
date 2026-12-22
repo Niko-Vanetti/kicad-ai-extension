@@ -380,6 +380,38 @@ def from_recommendation(rec: dict) -> Problem:
 # ---------------------------------------------------------------------------
 
 
+# Lo que ya cubre otra revisión de esta lista, o no es un sitio de la placa.
+_AUDIT_SKIP = {"desacoplo", "bom", "silk_visible", "silk_legible", "puntos_prueba"}
+
+
+def from_audit(board: Board) -> list[Problem]:
+    """Un problema por comprobación de kicad_ai/audit que no se cumple, en su primer
+    sitio; el detalle lista los demás. Así una placa con cien vías iguales no
+    llena el panel."""
+    from .audit import FAIL, WARN, audit_board
+    out = []
+    for chk in audit_board(board)["checks"]:
+        if chk["status"] not in (FAIL, WARN) or not chk["spots"] or chk["id"] in _AUDIT_SKIP:
+            continue
+        spot = chk["spots"][0]
+        x, y = spot["x_mm"], spot["y_mm"]
+        category = ("error" if chk["status"] == FAIL else
+                    "senal" if chk["row"] == 15 else "mejora")
+        more = [f"{s['text']} en ({s['x_mm']:.1f}, {s['y_mm']:.1f})" for s in chk["spots"][1:]]
+        detail = f"{spot['text']}. Límite: {chk['limit']}. Fuente ({chk['kind']}): {chk['source']}."
+        if more:
+            detail += f" También: {'; '.join(more)}."
+        if chk["total"] > len(chk["spots"]):
+            detail += f" Hay {chk['total']} en total."
+        out.append(Problem(
+            id=f"audit-{chk['id']}", category=category, title=chk["title"], summary=chk["result"],
+            detail=detail, x_mm=x, y_mm=y, layer=spot["layer"], area=(x - 1, y - 1, x + 1, y + 1),
+            nets=spot["nets"], near={"ref": spot["ref"]} if spot["ref"] else {},
+            source=chk["source"],
+            search=f"Explícame cómo resolver esto en la placa: {chk['title']}. {spot['text']}."))
+    return out
+
+
 def board_problems(board: Board, checks: Iterable[str] | None = None, **review_args) -> dict:
     """Todos los problemas de la placa, ordenados por tipo y gravedad."""
     problems: list[Problem] = []
@@ -393,6 +425,11 @@ def board_problems(board: Board, checks: Iterable[str] | None = None, **review_a
         problems += check_spacing(board)
     if on("borde"):
         problems += check_edge(board)
+    if on("auditoria") and board.tree is not None and board.parts:
+        try:
+            problems += from_audit(board)
+        except Exception as exc:   # un archivo raro no debe tapar las demás revisiones
+            state.append(f"No pude completar la auditoría: {exc}")
     sim_checks = [c for c in ("desacoplo", "corriente", "esd", "ferrita", "longitud") if on(c)]
     if sim_checks and board.parts:
         try:
