@@ -211,7 +211,7 @@ class PanelBridge:
             try:
                 from .problems import board_problems
                 board = (self._board_loader or _load_board)(path)
-                out = board_problems(board, checks=checks)
+                out = board_problems(board, checks=checks, board_path=path or None)
                 self._reply(rid, {"type": "problems", **out})
             except Exception as exc:
                 self._reply(rid, {"type": "error", "text": _message(exc)})

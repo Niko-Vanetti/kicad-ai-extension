@@ -4,6 +4,7 @@
 |---|---|---|
 | Código de la extensión | GPL-3.0-or-later | `LICENSE` de este repositorio |
 | Modelos de la base comunitaria | CC-BY-SA-4.0 con permiso adicional para diseños | `LICENSE` y `LICENCIA.md` de kicad-ai-components |
+| fastroute 0.2.0, que se descarga al rutear por primera vez | GPL-3.0 | [parisxmas/fastroute](https://github.com/parisxmas/fastroute) |
 | Herramientas de la base (`tools/`) | GPL-3.0-or-later | `tools/LICENSE` de kicad-ai-components |
 
 ## Por qué estas
