@@ -59,6 +59,18 @@ def _field(node: list, key: str) -> str | None:
     return None
 
 
+def _pin_name(function: str | None, pin: str | None) -> str | None:
+    """El nombre del pin tal como está en el símbolo.
+
+    Cuando un símbolo repite nombres de pin, KiCad 10 escribe en la netlist el nombre
+    con el número detrás ("DN1_A7", "IO12_13", "EN_3"); ese número sobra para
+    reconocer el pin y rompe la búsqueda por nombre.
+    """
+    if function and pin and function.endswith("_" + pin) and len(function) > len(pin) + 1:
+        return function[: -len(pin) - 1]
+    return function
+
+
 def parse_netlist(text: str) -> list[dict]:
     """Devuelve un dict por nodo: ref, pin, pinfunction, pintype, net."""
     tree = parse_sexpr(text)
@@ -75,7 +87,8 @@ def parse_netlist(text: str) -> list[dict]:
                         "net": net,
                         "ref": _field(child, "ref"),
                         "pin": _field(child, "pin"),
-                        "pinfunction": _field(child, "pinfunction"),
+                        "pinfunction": _pin_name(_field(child, "pinfunction"),
+                                                 _field(child, "pin")),
                         "pintype": _field(child, "pintype"),
                     })
             return

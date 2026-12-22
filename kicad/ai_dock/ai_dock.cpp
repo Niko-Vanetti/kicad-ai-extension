@@ -10,6 +10,7 @@
 #include "ai_tools_panel.h"
 #include "ai_components_page.h"
 #include "ai_fab_page.h"
+#include "ai_firmware_page.h"
 
 #include <map>
 
@@ -252,6 +253,12 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
 
     // «Pedir a la IA» en Fabricación deja escrito el pedido de un sustituto revisado.
     tools->GetFabrication()->OnAskAssistant = [chat]( const wxString& aText )
+    {
+        chat->Prefill( aText );
+    };
+
+    // «Pedir a la IA» en Firmware deja escrita la pregunta sobre el código o el cableado.
+    tools->GetFirmware()->OnAskAssistant = [chat]( const wxString& aText )
     {
         chat->Prefill( aText );
     };

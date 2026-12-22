@@ -7,6 +7,7 @@
 #include "ai_tools_panel.h"
 #include "ai_components_page.h"
 #include "ai_fab_page.h"
+#include "ai_firmware_page.h"
 #include "ai_dock_logic.h"
 #include "ai_engine.h"
 
@@ -20,6 +21,7 @@
 #include <json_common.h>   // no <nlohmann/json.hpp>: en Windows kicommon.dll ya exporta esas plantillas
 
 #include <wx/dcbuffer.h>
+#include <wx/dcscreen.h>
 #include <wx/filename.h>
 #include <wx/menu.h>
 #include <wx/simplebook.h>
@@ -602,6 +604,15 @@ ROW_LIST::ROW_LIST( wxWindow* aParent, const wxString& aEmpty ) :
     Bind( wxEVT_PAINT, &ROW_LIST::onPaint, this );
     Bind( wxEVT_LEFT_DOWN, &ROW_LIST::onClick, this );
     Bind( wxEVT_MOUSEWHEEL, &ROW_LIST::onWheel, this );
+
+    // Con detalles partidos al ancho, la altura de las filas cambia con el tamaño.
+    Bind( wxEVT_SIZE,
+          [this]( wxSizeEvent& aEvent )
+          {
+              aEvent.Skip();
+              clampScroll();
+              Refresh();
+          } );
 }
 
 
@@ -635,9 +646,45 @@ void ROW_LIST::SetEmptyText( const wxString& aText )
 }
 
 
+std::vector<wxString> ROW_LIST::detailLines( const ROW& aRow ) const
+{
+    std::vector<wxString> lines;
+
+    if( aRow.detail.IsEmpty() )
+        return lines;
+
+    if( !aRow.wrapDetail )
+    {
+        for( const wxString& line : wxSplit( aRow.detail, '\n', '\0' ) )
+            lines.push_back( line );
+
+        return lines;
+    }
+
+    wxScreenDC dc;
+    dc.SetFont( THEME::Get().SmallFont() );
+
+    auto measure = [&dc]( const std::string& aLine )
+    {
+        return dc.GetTextExtent( wxString::FromUTF8( aLine ) ).x;
+    };
+
+    const int textX = aRow.colour.IsOk() ? FromDIP( 16 ) : 0;
+    const int width = std::max( 40, GetClientSize().x - textX - FromDIP( 12 ) );
+
+    for( const wxString& para : wxSplit( aRow.detail, '\n', '\0' ) )
+    {
+        for( const std::string& line : WrapText( std::string( para.ToUTF8() ), width, measure ) )
+            lines.push_back( wxString::FromUTF8( line ) );
+    }
+
+    return lines;
+}
+
+
 int ROW_LIST::rowHeight( const ROW& aRow ) const
 {
-    const int lines = aRow.detail.IsEmpty() ? 0 : static_cast<int>( aRow.detail.Freq( '\n' ) ) + 1;
+    const int lines = static_cast<int>( detailLines( aRow ).size() );
     return FromDIP( 22 ) + lines * FromDIP( 16 );
 }
 
@@ -795,7 +842,7 @@ void ROW_LIST::onPaint( wxPaintEvent& )
             gc->SetFont( theme.SmallFont(), row.dimmed ? theme.Dim() : theme.Muted() );
             int dy = y + FromDIP( 21 );
 
-            for( const wxString& line : wxSplit( row.detail, '\n', '\0' ) )
+            for( const wxString& line : detailLines( row ) )
             {
                 gc->DrawText( fit( line, size.x - textX - FromDIP( 12 ) ), textX, dy );
                 dy += FromDIP( 16 );
@@ -931,10 +978,9 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
     m_fab = new FAB_PAGE( m_book );
     m_fab->KicadCli = [this]() { return kicadCliPath(); };
     m_book->AddPage( m_fab, T( "Fabricación" ) );
-    m_book->AddPage( buildEmptyPage( m_book, T( "Firmware" ),
-                                     T( "Aquí compilarás el firmware y lo subirás por la conexión "
-                                        "real de tu placa: USB, UART o JTAG." ) ),
-                     T( "Firmware" ) );
+    m_firmware = new FIRMWARE_PAGE( m_book );
+    m_firmware->KicadCli = [this]() { return kicadCliPath(); };
+    m_book->AddPage( m_firmware, T( "Firmware" ) );
     m_book->AddPage( buildEmptyPage( m_book, T( "Módulos" ),
                                      T( "Aquí acoplarás módulos, como un ESC, con los agujeros de "
                                         "su datasheet." ) ),
@@ -1068,6 +1114,7 @@ void AI_TOOLS_PANEL::SetPage( int aPage )
     m_simToolbar->ShowItems( aPage == SIMULATION );
     m_components->SetActive( aPage == COMPONENTS );
     m_fab->SetActive( aPage == FABRICATION );
+    m_firmware->SetActive( aPage == FIRMWARE );
     fitToolbar();
     Layout();
 }
@@ -1159,6 +1206,7 @@ void AI_TOOLS_PANEL::AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame,
     m_frame = aFrame;
     m_components->AttachEngine( aEngine, aFrame, aEditor );
     m_fab->AttachEngine( aEngine, aFrame );
+    m_firmware->AttachEngine( aEngine, aFrame, aEditor );
 }
 
 

@@ -34,6 +34,7 @@ namespace AI_DOCK
 class AI_ENGINE;
 class COMPONENTS_PAGE;
 class FAB_PAGE;
+class FIRMWARE_PAGE;
 
 /// Color fijo de cada canal del osciloscopio (la pantalla siempre es oscura).
 wxColour TraceColour( size_t aIndex );
@@ -92,6 +93,7 @@ public:
         wxString detail;   ///< puede tener varias líneas
         wxString aside;    ///< nota corta a la derecha, en la misma línea
         bool     dimmed = false;
+        bool     wrapDetail = false; ///< parte el detalle al ancho en vez de cortarlo con «…»
     };
 
     ROW_LIST( wxWindow* aParent, const wxString& aEmpty );
@@ -103,6 +105,9 @@ public:
     void SetSelected( int aRow );
     void ScrollToTop();
 
+    /// Alto de todas las filas, para que una lista corta no ocupe más de lo que necesita.
+    int ContentHeight() const { return contentHeight(); }
+
     /// Clic en una fila (índice).
     std::function<void( int )> OnRowClicked;
 
@@ -111,6 +116,9 @@ private:
     void onClick( wxMouseEvent& aEvent );
     void onWheel( wxMouseEvent& aEvent );
     int  rowHeight( const ROW& aRow ) const;
+
+    /// Las líneas del detalle tal como se dibujan (partidas al ancho si la fila lo pide).
+    std::vector<wxString> detailLines( const ROW& aRow ) const;
     int  contentHeight() const;
     void clampScroll();
 
@@ -148,6 +156,7 @@ public:
 
     COMPONENTS_PAGE* GetComponents() const { return m_components; }
     FAB_PAGE*        GetFabrication() const { return m_fab; }
+    FIRMWARE_PAGE*   GetFirmware() const { return m_firmware; }
 
     /// Corre la simulación del esquemático del proyecto.
     void Simulate();
@@ -181,6 +190,7 @@ private:
     SCOPE_VIEW*   m_scope;
     COMPONENTS_PAGE* m_components = nullptr;
     FAB_PAGE*        m_fab = nullptr;
+    FIRMWARE_PAGE*   m_firmware = nullptr;
     ROW_LIST*     m_probeList = nullptr;
     ROW_LIST*     m_readings = nullptr;
     wxWindow*     m_bar = nullptr;

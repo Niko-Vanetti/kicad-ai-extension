@@ -270,6 +270,14 @@ class PinTests(unittest.TestCase):
         probes = probes_from_nodes(nodes, "U1")
         self.assertEqual([(p.gpio, p.net) for p in probes], [(4, "/LED"), (6, "/SDA")])
 
+    def test_netlist_pin_names_with_number_suffix(self):
+        # KiCad 10 escribe "DN1_A7" o "IO12_13" (nombre y número) cuando el símbolo repite nombres de pin.
+        text = NETLIST.replace('(pinfunction "IO4")', '(pinfunction "IO4_6")')
+        nodes = parse_netlist(text)
+        self.assertIn("IO4", [n["pinfunction"] for n in nodes])
+        self.assertEqual([(p.gpio, p.net) for p in probes_from_nodes(nodes, "U1")],
+                         [(4, "/LED"), (6, "/SDA")])
+
     def test_vcd_round_trip(self):
         vcd = parse_vcd(VCD)
         self.assertEqual(vcd.end_ns, 1_000_000_000)
@@ -463,6 +471,13 @@ class UploadCheckTests(unittest.TestCase):
     def test_jtag_header(self):
         report = check_upload(c3_board(usb=False, jtag_header=True))
         self.assertEqual((report.ok, report.via), (True, "JTAG"))
+
+    def test_usb_c_with_numbered_pin_names(self):
+        # Huellas de EasyEDA nombran los pines DP1/DN1 y DP2/DN2 (One-Air-Max de KiCad).
+        text = c3_board().replace('"D+"', '"DP1"').replace('"D-"', '"DN1"')
+        report = check_upload(text)
+        self.assertTrue(report.ok, report.problems)
+        self.assertEqual(report.via, "USB-Serial/JTAG del chip")
 
     def test_usb_c_without_cc_resistors_warns(self):
         report = check_upload(c3_board(cc_pulldowns=False))
