@@ -264,6 +264,12 @@ nada ni hace pedidos. Detalles en [docs/fabricacion.md](docs/fabricacion.md).
 normas, límites de la fábrica y buenas prácticas, con fuente y coordenadas. Solo lee.
 Ver [docs/auditoria.md](docs/auditoria.md).
 
+## Colocación y ruteo según el datasheet
+
+La IA guarda las reglas de cada datasheet con su cita, comprueba la colocación (un USB-C en el
+borde, la antena del ESP32 fuera del centro) y guía un enrutador local que propone una copia
+solo si mejora la placa. Ver [docs/colocacion_y_ruteo.md](docs/colocacion_y_ruteo.md).
+
 ## Pruebas
 
 ```

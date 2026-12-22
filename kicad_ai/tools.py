@@ -310,6 +310,12 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
     from .audit import register_audit_tools
     register_audit_tools(tool, bridge)
     # Módulos ya hechos (ESC, BEC...) acoplados a la placa (kicad_ai/modules).
+    from .layout.tools import register_layout_tools
+    register_layout_tools(tool, bridge)
+
+    from .route.tools import register_route_tools
+    register_route_tools(tool, bridge)
+
     from .modules.tools import register_module_tools
     register_module_tools(tool, bridge)
 

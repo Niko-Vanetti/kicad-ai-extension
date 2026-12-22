@@ -412,7 +412,30 @@ def from_audit(board: Board) -> list[Problem]:
     return out
 
 
-def board_problems(board: Board, checks: Iterable[str] | None = None, **review_args) -> dict:
+def from_layout(board: Board, board_path: str | None = None) -> list[Problem]:
+    """Reglas de colocación y ruteo de los datasheets que no se cumplen."""
+    from .layout import evaluate, load_rules
+    out = []
+    for f in evaluate(board, load_rules(board_path or board.source)):
+        if f.ok is not False:
+            continue
+        detail = f"{f.measured}. Se pide: {f.limit}. Fuente: {f.source}."
+        if not f.verified:
+            detail += " La cita no se comprobó contra el PDF."
+        if f.suggestion:
+            spot = f.suggestion
+            detail += f" Sitio sugerido: ({spot['x_mm']}, {spot['y_mm']}) mm"
+            detail += f", girada a {spot['rotation_deg']:g}°." if spot.get("turns") else "."
+        out.append(Problem(
+            id=f.id, category=f.severity, title=f.title, summary=f.measured, detail=detail,
+            x_mm=f.x, y_mm=f.y, layer=f.layer, area=(f.x - 1, f.y - 1, f.x + 1, f.y + 1),
+            nets=f.nets, near={"ref": f.ref}, source=f.source,
+            search=f"Explícame cómo resolver esto en la placa: {f.title}. {f.measured}."))
+    return out
+
+
+def board_problems(board: Board, checks: Iterable[str] | None = None,
+                   board_path: str | None = None, **review_args) -> dict:
     """Todos los problemas de la placa, ordenados por tipo y gravedad."""
     problems: list[Problem] = []
     state: list[str] = []
@@ -425,6 +448,11 @@ def board_problems(board: Board, checks: Iterable[str] | None = None, **review_a
         problems += check_spacing(board)
     if on("borde"):
         problems += check_edge(board)
+    if on("datasheet") and board.tree is not None:
+        try:
+            problems += from_layout(board, board_path)
+        except Exception as exc:
+            state.append(f"No pude comprobar las reglas de los datasheets: {exc}")
     if on("auditoria") and board.tree is not None and board.parts:
         try:
             problems += from_audit(board)

@@ -71,8 +71,8 @@ Con KiCad 10 hoy:
   módulos acoplados donde convenga), dar la lista de símbolos para el
   esquemático, y una vez en la PCB colocar todo, trazar pistas, vías y zonas,
   revisar con DRC y marcar cada problema en la placa.
-- **Queda en tus manos:** poner los símbolos en el esquemático y pulsar F8, y el
-  autorrutado con Freerouting (herramienta libre) desde el menú de KiCad.
+- **Queda en tus manos:** poner los símbolos en el esquemático y pulsar F8. El ruteo
+  guiado propone una copia que tú revisas (ver `docs/colocacion_y_ruteo.md`).
 - **Con KiCad 11:** la IA podrá dibujar el esquemático jerárquico y colocar
   huellas desde la biblioteca sin pasos tuyos.
 
