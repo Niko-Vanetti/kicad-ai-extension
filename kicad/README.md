@@ -38,7 +38,12 @@ este repositorio, el mismo que usa el resto de la extensión:
    operación. `components` busca en las bibliotecas de símbolos (devuelve los
    mejores y el total), `component` da la ficha de un símbolo, y `shares`,
    `share_decide` y `share_policy` llevan la cola de modelos por compartir.
-   Cada orden de componentes corre en su propio hilo para no frenar el chat.
+   `fab` lleva la pestaña Fabricación con una `action`: `overview` (fábrica,
+   opciones, lista de materiales y propuestas de cambio), `option`, `stock`,
+   `substitutes`, `use_substitute`, `decide`, `revert` y `prepare` (DRC,
+   gerbers, BOM y CPL en la carpeta de la fábrica; no sube nada ni hace
+   pedidos). Cada orden de componentes y de fabricación corre en su propio
+   hilo para no frenar el chat, y solo se prepara un pedido a la vez.
 4. Las claves de API se guardan en el almacén seguro del sistema (llavero de
    Windows, Llavero de macOS, Secret Service en Linux). El proveedor y el
    modelo elegidos se guardan en `kicad_ai_asistente.txt`, sin claves.
@@ -56,6 +61,7 @@ raíz de este repositorio.
 | `ai_dock/ai_tools_panel.*` | El panel de abajo: osciloscopio, multímetro, sondas y lecturas. |
 | `ai_dock/ai_canvas_link.*` | Zonas de color, círculos con «!», la ventanita de recomendación y Alt + clic sobre el lienzo. |
 | `ai_dock/ai_components_page.*` | La pestaña Componentes: búsqueda, ficha y cola de subidas. |
+| `ai_dock/ai_fab_page.*` | La pestaña Fabricación: opciones del pedido, lista de materiales con stock, sustitutos y archivos para la fábrica. |
 | `ai_dock/sch/` | Se compila dentro del editor de esquemas: ubica cada problema en sus redes y abre la hoja donde está, y coloca en el cursor la pieza elegida en Componentes. |
 | `patches/` | Los cambios mínimos a KiCad: enlazar `ai_dock`, crear los paneles y añadirlos al menú Ver. |
 | `preparar.sh` / `preparar.ps1` | Descargan KiCad en `BASE_TAG`, copian `ai_dock` y aplican los parches. |
