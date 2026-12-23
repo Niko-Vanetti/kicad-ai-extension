@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import shutil
 import sys
 import tempfile
@@ -215,6 +216,15 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(events[-1]["type"], "error")
 
 
+class CycleTests(unittest.TestCase):
+    def test_measures_what_repeats_and_nothing_else(self):
+        times = [i * 1e-5 for i in range(1000)]
+        self.assertAlmostEqual(live.cycle_time([(t, math.sin(2 * math.pi * 1e3 * t)) for t in times]), 1e-3, 5)
+        self.assertAlmostEqual(live.cycle_time([(t, 3.3 * (t % 5e-4 < 2.5e-4)) for t in times]), 5e-4, 5)
+        self.assertIsNone(live.cycle_time([(t, 3.3) for t in times]))
+        self.assertIsNone(live.cycle_time([(t, 3.3 * (t > 5e-3)) for t in times]))
+
+
 class SwitchTests(unittest.TestCase):
     def test_connectors_are_dropped_and_a_two_way_switch_has_two_contacts(self):
         circuit = Circuit()
@@ -235,6 +245,23 @@ HAS_CC = installed_zig() is not None or bool(shutil.which("gcc") and shutil.whic
 @unittest.skipUnless(HAS_CC and panel.find_kicad_cli(), "hacen falta un compilador y kicad-cli")
 class GeneratorTests(unittest.TestCase):
     """El encargo: el ESP32 cambia de onda cuando le llega un 1, con todo en marcha."""
+
+    def test_the_screen_follows_the_rhythm_of_the_program(self):
+        schematic = str(EXAMPLE / "generador.kicad_sch")
+        ready = panel.prepare(schematic, [])
+        program, about = start_program(schematic, None, ready.session.circuit, None)
+        self.addCleanup(shutil.rmtree, program.folder, True)
+        events = []
+        sim = live.LiveSim(ready, events.append, mcu=program[:2], program=about)
+        thread = threading.Thread(target=sim.run, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (sim.stop(), thread.join(10)))
+        wide = sim.window
+        self.assertTrue(wait_for(lambda: sim.window < wide, 25))
+        self.assertTrue(8e-3 <= sim.window <= 25e-3, sim.window)       # ondas de 2 a 3 ms
+        starts = [e for e in list(events) if e["type"] == "sim_start"]
+        self.assertEqual(starts[-1]["window"], sim.window)
+        self.assertFalse([t["name"] for t in starts[-1]["traces"] if "mando" in t["name"]])
 
     def test_the_button_changes_the_wave(self):
         schematic = str(EXAMPLE / "generador.kicad_sch")

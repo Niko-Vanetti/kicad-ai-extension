@@ -29,6 +29,8 @@ SCREEN_S = 4.0          # lo que tarda en pasar una pantalla a velocidad 1
 SEND_S = 0.04           # cada cuánto se mandan puntos al panel
 SCREEN_POINTS = 400     # puntos de cálculo por pantalla, como mínimo
 MAX_SCREEN_POINTS = 5000
+PROGRAM_STEP = 20e-6    # con un programa, la señal puede ser rápida aunque el circuito sea lento
+FIT_CYCLES = 6          # ondas a la vista cuando el ritmo lo pone un programa
 CYCLE_POINTS = 40       # puntos por periodo de la fuente más rápida
 SPEEDS = (0.125, 32.0)
 WINDOWS = (1e-8, 60.0)
@@ -47,6 +49,22 @@ def _time_constant(circuit: Circuit) -> float | None:
     ohms = statistics.median(values["r"])
     found = [ohms * c for c in values["c"]] + [h / ohms for h in values["l"]]
     return max(found) if found else None
+
+
+def cycle_time(points: list[tuple[float, float]]) -> float | None:
+    """Periodo de una señal que se repite, por sus subidas; None si no se repite."""
+    low, high = min(v for _t, v in points), max(v for _t, v in points)
+    if high - low < 0.05:
+        return None
+    ups, down = [], points[0][1] < low + (high - low) * 0.3
+    for t, v in points:
+        if v < low + (high - low) * 0.3:
+            down = True
+        elif down and v > low + (high - low) * 0.7:
+            ups.append(t)
+            down = False
+    gaps = [b - a for a, b in zip(ups, ups[1:])]
+    return statistics.median(gaps) if len(gaps) >= 3 else None
 
 
 def screen_time(circuit: Circuit, waves: list, analysis: str | None) -> float:
@@ -82,7 +100,10 @@ class LiveSim:
                               WINDOWS[0]), WINDOWS[1])
         fast = [w.freq for w in waves]
         points = max([SCREEN_POINTS] + [self.window * f * CYCLE_POINTS for f in fast])
+        if mcu:
+            points = max(points, self.window / PROGRAM_STEP)
         self.step = self.window / min(points, MAX_SCREEN_POINTS)
+        self._fit_at = self.window / 5 if mcu and not window else math.inf
         self.controls = take_controls(circuit, ready.switches, 2 * self.step)
         if mcu:
             mcu[0].add_to(circuit)
@@ -139,6 +160,8 @@ class LiveSim:
                 self._announce()
                 self._hold_clock()
             self._pending.append((t, values))
+            if t >= self._fit_at:
+                self._fit()
             while not self._halt.is_set():
                 self._flush()
                 if self.paused:
@@ -155,6 +178,23 @@ class LiveSim:
                         self._hold_clock()
                     return
                 self._wake.wait(min(ahead / self.rate, SEND_S))
+
+    def _fit(self) -> None:
+        """Ajusta la pantalla al ritmo de la señal del programa: ni 50 ondas ni media."""
+        recent = [p for p in self._seen if p[0] >= self.now - 4 * self.window]
+        found = [c for k in self.keys if (c := cycle_time([(t, v.get(k, 0.0)) for t, v in recent]))]
+        if found:
+            cycle = max(found)
+            wanted = max(FIT_CYCLES * cycle, FIT_CYCLES * CYCLE_POINTS / 2 * self.step)
+            digit = 10 ** math.floor(math.log10(wanted))
+            wanted = min((n * digit for n in (1, 2, 3, 5, 10)), key=lambda w: abs(w - wanted))
+            if not self.window / 2.5 < wanted < self.window * 2.5:
+                self.window = min(max(wanted, WINDOWS[0]), WINDOWS[1])
+                self._hold_clock()
+                self._pending = []
+                self._announce()
+                self._send([p for p in self._seen if p[0] >= self.now - self.window])
+        self._fit_at = self.now + self.window / 2
 
     # ---- lo que ve el panel -----------------------------------------------
     def _choose(self) -> None:

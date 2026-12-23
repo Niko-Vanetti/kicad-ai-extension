@@ -378,11 +378,12 @@ private:
         const BOX2D now = canvasView()->GetViewport();
 
         // Solo se mueve si algo queda fuera o se ve demasiado pequeño.
-        if( now.Contains( want ) && want.GetWidth() > now.GetWidth() * 0.12 )
+        if( now.Contains( want )
+            && std::max( want.GetWidth() / now.GetWidth(), want.GetHeight() / now.GetHeight() ) > 0.4 )
             return { { "moved", false } };
 
         const double margin = std::max( { want.GetWidth(), want.GetHeight(),
-                                          static_cast<double>( schIUScale.mmToIU( 40 ) ) } ) * 0.2;
+                                          static_cast<double>( schIUScale.mmToIU( 40 ) ) } ) * 0.08;
         want.Inflate( margin );
         canvasView()->SetViewport( want );
         m_frame->GetCanvas()->Refresh();
