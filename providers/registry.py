@@ -59,11 +59,19 @@ def create_session(provider_id: str, system_prompt: str, tools: list[ToolSpec],
     if kind == "claude_code_cli":
         from .cli_agents import ClaudeCodeSession
         return ClaudeCodeSession(system_prompt, tools, executor, model=model, **options)
+    if kind == "antigravity_cli":
+        from .cli_agents import AntigravitySession
+        return AntigravitySession(system_prompt, tools, executor, model=model, **options)
     raise ProviderError(f"Tipo de proveedor no soportado: {kind}")
 
 
 def list_models(provider_id: str, api_key: str | None = None) -> list[str]:
     entry = get_entry(provider_id)
+    if entry["kind"] == "antigravity_cli":
+        from .cli_agents import antigravity_models
+        return antigravity_models()
+    if entry["kind"] == "claude_code_cli":
+        return ["haiku", "opus", "sonnet"]      # el programa usa la versión más nueva de cada uno
     if entry["kind"] != "openai_compat":
         return [entry["default_model"]] if entry.get("default_model") else []
     from .openai_compat import list_models as _list

@@ -7,7 +7,7 @@
     {"id": "claude-code", "name": "Claude Code (tu suscripción de Claude)", "kind": "claude_code_cli",
      "auth": "official_cli", "verified": true},
     {"id": "antigravity", "name": "Google Antigravity (tu cuenta de Google)", "kind": "antigravity_cli",
-     "auth": "official_cli", "status": "planned", "verified": true},
+     "auth": "official_cli", "verified": true},
     {"id": "opencode", "name": "OpenCode", "kind": "openai_compat", "auth": "api_key",
      "env_key": "OPENCODE_API_KEY", "base_url": "https://opencode.ai/inference/openai/v1",
      "models_url": "https://opencode.ai/inference/v1/models", "verified": true},
