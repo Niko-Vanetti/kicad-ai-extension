@@ -41,18 +41,6 @@ namespace AI_DOCK
 namespace
 {
 
-/// Nombre de red sin la «/» del principio, para comparar placa y esquemático.
-wxString Plain( const wxString& aNet )
-{
-    wxString net = aNet;
-
-    if( net.StartsWith( wxS( "/" ) ) )
-        net = net.Mid( 1 );
-
-    return net;
-}
-
-
 wxString Short( const wxString& aNet )
 {
     return aNet.AfterLast( '/' );
@@ -69,7 +57,7 @@ int Match( const SCH_ITEM* aItem, const SCH_SHEET_PATH& aSheet, const wxString& 
 
     wxString name = conn->Name();
 
-    if( Plain( name ) == Plain( aNet ) )
+    if( SameNet( std::string( name.ToUTF8() ), std::string( aNet.ToUTF8() ) ) )
         return 2;
 
     if( Short( name ) == Short( aNet ) && !Short( aNet ).IsEmpty() )
@@ -394,7 +382,133 @@ LOCATOR PartLocator( EDA_DRAW_FRAME* aFrame )
 }
 
 
-const bool g_registered = RegisterLocator( wxS( "eeschema-part" ), &PartLocator )
+/// Lo que hay bajo la sonda: primero cables, pines y etiquetas; si no, la pieza.
+PICKER MakePicker( EDA_DRAW_FRAME* aFrame )
+{
+    auto* frame = dynamic_cast<SCH_EDIT_FRAME*>( aFrame );
+
+    return [frame]( const VECTOR2D& aAt, double aSlack )
+    {
+        PROBE_TARGET best;
+
+        if( !frame || !frame->GetScreen() )
+            return best;
+
+        SCH_SCREEN*          screen = frame->GetScreen();
+        const SCH_SHEET_PATH sheet = frame->GetCurrentSheet();
+        double               nearest = aSlack;
+
+        auto netOf = [&sheet]( const SCH_ITEM* aItem )
+        {
+            SCH_CONNECTION* conn = aItem->Connection( &sheet );
+            const wxString  name = conn && conn->IsNet() ? conn->Name() : wxString();
+            return name.StartsWith( wxS( "unconnected-" ) ) ? std::string()
+                                                            : std::string( name.ToUTF8() );
+        };
+
+        auto offer = [&]( const std::string& aNet, const VECTOR2D& aPoint, double aDistance )
+        {
+            if( !aNet.empty() && aDistance <= nearest )
+            {
+                best.net = aNet;
+                best.point = aPoint;
+                nearest = aDistance;
+            }
+        };
+
+        for( SCH_ITEM* item : screen->Items().OfType( SCH_LINE_T ) )
+        {
+            const SCH_LINE* line = static_cast<SCH_LINE*>( item );
+
+            if( !line->IsWire() )
+                continue;
+
+            const VECTOR2I    a = line->GetStartPoint(), b = line->GetEndPoint();
+            const SEGMENT_HIT hit = NearestOnSegment( aAt.x, aAt.y, a.x, a.y, b.x, b.y );
+
+            if( hit.distance <= nearest )
+                offer( netOf( line ), VECTOR2D( hit.x, hit.y ), hit.distance );
+        }
+
+        for( KICAD_T type : { SCH_LABEL_T, SCH_GLOBAL_LABEL_T, SCH_HIER_LABEL_T } )
+        {
+            for( SCH_ITEM* item : screen->Items().OfType( type ) )
+            {
+                if( item->GetBoundingBox().Contains( VECTOR2I( aAt ) ) )
+                    offer( netOf( item ), VECTOR2D( item->GetPosition() ), 0.5 * aSlack );
+            }
+        }
+
+        SCH_SYMBOL* under = nullptr;
+        double      area = 0;
+
+        for( SCH_ITEM* item : screen->Items().OfType( SCH_SYMBOL_T ) )
+        {
+            SCH_SYMBOL* symbol = static_cast<SCH_SYMBOL*>( item );
+
+            for( SCH_PIN* pin : symbol->GetPins( &sheet ) )
+            {
+                const VECTOR2D at( pin->GetPosition() );
+                const double   distance = ( at - aAt ).EuclideanNorm();
+
+                if( distance <= nearest )
+                    offer( netOf( pin ), at, distance );
+            }
+
+            const BOX2I box = symbol->GetBodyAndPinsBoundingBox();
+
+            if( box.Contains( VECTOR2I( aAt ) ) )
+            {
+                const double size = double( box.GetWidth() ) * box.GetHeight();
+
+                if( !under || size < area )
+                {
+                    under = symbol;
+                    area = size;
+                }
+            }
+        }
+
+        if( best.net.empty() && under )
+        {
+            if( under->IsPower() )
+            {
+                // El símbolo de +5V o de GND es su red.
+                for( SCH_PIN* pin : under->GetPins( &sheet ) )
+                {
+                    best.net = netOf( pin );
+                    best.point = VECTOR2D( pin->GetPosition() );
+                }
+            }
+            else
+            {
+                const BOX2I box = under->GetBodyAndPinsBoundingBox();
+                best.part = true;
+                best.net = std::string( under->GetRef( &sheet ).ToUTF8() );
+                best.box = BOX2D( VECTOR2D( box.GetOrigin() ), VECTOR2D( box.GetSize() ) );
+                best.box.Normalize();
+                best.point = best.box.GetCenter();
+            }
+        }
+
+        if( !best.part && !best.net.empty() )
+        {
+            for( SCH_ITEM* item : screen->Items().OfType( SCH_LINE_T ) )
+            {
+                const SCH_LINE* line = static_cast<SCH_LINE*>( item );
+
+                if( line->IsWire() && SameNet( netOf( line ), best.net ) )
+                    best.wires.emplace_back( line->GetStartPoint(), line->GetEndPoint() );
+            }
+        }
+
+        return best;
+    };
+}
+
+
+const bool g_registered = RegisterPicker( wxS( "eeschema" ), &MakePicker )
+                          && RegisterLocator( wxS( "eeschema-part" ), &PartLocator )
                           && RegisterLocator( wxS( "eeschema-probe" ), &ProbeLocator )
                           && RegisterLocator( wxS( "eeschema" ), &MakeLocator )
                           && RegisterRevealer( wxS( "eeschema" ), &MakeRevealer );

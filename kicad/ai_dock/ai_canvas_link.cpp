@@ -126,6 +126,25 @@ DRAWER MakeDrawer( const wxString& aEditor, EDA_BASE_FRAME* aFrame )
 }
 
 
+namespace
+{
+
+std::map<wxString, PICKER_FACTORY>& Pickers()
+{
+    static std::map<wxString, PICKER_FACTORY> pickers;
+    return pickers;
+}
+
+} // namespace
+
+
+bool RegisterPicker( const wxString& aEditor, PICKER_FACTORY aFactory )
+{
+    Pickers()[aEditor] = std::move( aFactory );
+    return true;
+}
+
+
 bool RegisterRevealer( const wxString& aEditor, REVEALER_FACTORY aFactory )
 {
     Revealers()[aEditor] = std::move( aFactory );
@@ -160,6 +179,16 @@ struct DRAW_SWITCH
 };
 
 
+/// La sonda en la mano, con lo que mediría si se suelta.
+struct DRAW_GHOST
+{
+    bool           shown = false;
+    DRAW_MARK      mark;
+    PROBE_TARGET   target;
+    KIGFX::COLOR4D colour;
+};
+
+
 /// Reloj de pared en segundos, para las animaciones.
 double WallSeconds()
 {
@@ -176,6 +205,7 @@ class MARKS_ITEM : public KIGFX::VIEW_ITEM
 public:
     std::vector<DRAW_MARK>  marks;
     std::vector<DRAW_SWITCH> switches;
+    DRAW_GHOST              ghost;
     std::vector<MARK_POINT> points;       ///< círculos de los avisos; se juntan al dibujar
     int                     selected = -1;
     int                     hover = -1;
@@ -206,10 +236,14 @@ public:
         const std::vector<MARK_CLUSTER> clusters = ClusterMarks( points, CLUSTER_PX * px );
 
         m_depth = gal.GetMinDepth() + 0.01 * ( 8.0 * marks.size() + 10.0 * clusters.size()
-                                                 + 16.0 * switches.size() + 2.0 );
+                                                 + 16.0 * switches.size()
+                                                 + ( ghost.shown ? 14.0 : 0.0 ) + 2.0 );
 
         for( const DRAW_SWITCH& s : switches )
             drawSwitch( gal, s, outline, px );
+
+        if( ghost.shown )
+            drawTarget( gal, px );
 
         // Primero las no elegidas, para que la elegida quede encima.
         for( int pass = 0; pass < 2; ++pass )
@@ -245,6 +279,12 @@ public:
                 drawBadge( gal, m, ClusterBadge( cluster.problems.size() ),
                            ToColor4D( IssueColour( cluster.kind ) ), outline, px );
             }
+        }
+
+        if( ghost.shown )
+        {
+            drawBang( gal, ghost.mark, ghost.colour, outline, px );
+            drawName( gal, ghost.target, ghost.mark.spot.center, outline, px );
         }
     }
 
@@ -376,6 +416,59 @@ private:
         }
     }
 
+    /// Toda la red bajo la sonda, o la pieza, iluminada con el color de su curva.
+    void drawTarget( KIGFX::GAL& aGal, double aPx ) const
+    {
+        aGal.SetIsFill( true );
+        aGal.SetIsStroke( false );
+        above( aGal );
+        aGal.SetFillColor( ghost.colour.WithAlpha( 0.45 ) );
+
+        for( const auto& [from, to] : ghost.target.wires )
+            aGal.DrawSegment( from, to, 8 * aPx );
+
+        if( ghost.target.part )
+        {
+            BOX2D box = ghost.target.box;
+            box.Inflate( 4 * aPx );
+            aGal.SetFillColor( ghost.colour.WithAlpha( 0.25 ) );
+            aGal.DrawPolygon( RoundRect( box, 7 * aPx ) );
+            stroke( aGal, RoundRect( box, 7 * aPx ), 2 * aPx, ghost.colour );
+        }
+    }
+
+    /// El nombre de lo que se va a medir, junto a la sonda.
+    void drawName( KIGFX::GAL& aGal, const PROBE_TARGET& aTarget, const VECTOR2D& aAt,
+                   const KIGFX::COLOR4D& aOutline, double aPx ) const
+    {
+        if( aTarget.net.empty() )
+            return;
+
+        const std::string label = NetLabel( aTarget.net );
+        const wxString    text = aTarget.part ? wxString::Format( T( "Corriente de %s" ), U( label ) )
+                                              : U( label );
+        const double   half = 4.1 * aPx * std::max<size_t>( text.length(), 2 );
+        const VECTOR2D c = aAt + VECTOR2D( 20 * aPx + half, -18 * aPx );
+
+        aGal.SetIsFill( true );
+        aGal.SetIsStroke( false );
+        aGal.SetFillColor( aOutline );
+        above( aGal );
+        aGal.DrawSegment( c - VECTOR2D( half, 0 ), c + VECTOR2D( half, 0 ), 21 * aPx );
+
+        above( aGal );
+        aGal.SetIsFill( false );
+        aGal.SetIsStroke( true );
+        aGal.SetStrokeColor( KIGFX::COLOR4D( 1.0, 1.0, 1.0, 1.0 ) );
+        aGal.SetLineWidth( 1.3 * aPx );
+        aGal.SetFontBold( false );
+        aGal.SetTextMirrored( false );
+        aGal.SetGlyphSize( VECTOR2I( KiROUND( 9 * aPx ), KiROUND( 9 * aPx ) ) );
+        aGal.SetHorizontalJustify( GR_TEXT_H_ALIGN_CENTER );
+        aGal.SetVerticalJustify( GR_TEXT_V_ALIGN_CENTER );
+        aGal.BitmapText( text, VECTOR2I( KiROUND( c.x ), KiROUND( c.y ) ), ANGLE_HORIZONTAL );
+    }
+
     void drawZone( KIGFX::GAL& aGal, const DRAW_MARK& aMark, const KIGFX::COLOR4D& aColour,
                    const KIGFX::COLOR4D& aOutline, double aPx ) const
     {
@@ -431,6 +524,11 @@ private:
             {
                 VECTOR2D x( r * 0.55, 0 ), y( 0, r * 0.55 );
                 aGal.DrawSegment( c - x, c + x, r * 0.24 );
+                if( aMark.probe == 'a' ) // una flecha: corriente
+                {
+                    aGal.DrawSegment( c + x, c + VECTOR2D( r * 0.1, r * 0.42 ), r * 0.24 );
+                    aGal.DrawSegment( c + x, c + VECTOR2D( r * 0.1, -r * 0.42 ), r * 0.24 );
+                }
                 if( aMark.probe == '+' )
                     aGal.DrawSegment( c - y, c + y, r * 0.24 );
             }
@@ -679,6 +777,9 @@ CANVAS_LINK::CANVAS_LINK( EDA_DRAW_FRAME* aFrame, const wxString& aEditor ) :
     if( auto it = Locators().find( aEditor + wxS( "-part" ) ); it != Locators().end() )
         m_partLocator = it->second( aFrame );
 
+    if( auto it = Pickers().find( aEditor ); it != Pickers().end() )
+        m_picker = it->second( aFrame );
+
     if( auto it = Revealers().find( aEditor ); it != Revealers().end() )
         m_revealer = it->second( aFrame );
 
@@ -883,17 +984,36 @@ void CANVAS_LINK::relocate()
     }
 
     m_probeSpots.clear();
-    if( m_probeLocator )
+    if( m_frame )
     {
         for( const auto& probe : m_probes )
         {
-            PROBLEM query;
-            query.nets = { probe.net };
-            auto spots = m_probeLocator( query );
-            if( spots.empty() )
-                continue;
+            MARK_SPOT spot;
+            bool      found = false;
 
-            MARK_SPOT spot = spots.front();
+            // Donde la soltó la persona, si ahí sigue estando lo que mide.
+            if( probe.placed && m_picker )
+            {
+                const VECTOR2D     at( probe.x, probe.y );
+                const PROBE_TARGET under = m_picker( at, 0.3 * m_frame->GetIuScale().IU_PER_MM );
+                found = under.part == probe.Current() && SameNet( under.net, probe.net );
+                spot.center = at;
+            }
+
+            if( !found )
+            {
+                PROBLEM query;
+                query.nets = { probe.net };
+                query.nearRef = probe.net;
+                const LOCATOR& locate = probe.Current() ? m_partLocator : m_probeLocator;
+                const auto     spots = locate ? locate( query ) : std::vector<MARK_SPOT>();
+
+                if( spots.empty() )
+                    continue;
+
+                spot.center = spots.front().center;
+            }
+
             for( const auto& existing : m_probeSpots )
                 if( ( existing.first.center - spot.center ).EuclideanNorm() < 1 )
                     ++spot.stack;
@@ -961,9 +1081,29 @@ void CANVAS_LINK::redraw()
         }
     }
 
-    for( const auto& [spot, probe] : m_probeSpots )
-        m_item->marks.push_back( { ISSUE_KIND::SIGNAL, spot, true, false, probe.tip, probe.channel } );
+    for( size_t i = 0; i < m_probeSpots.size(); ++i )
+    {
+        const auto& [spot, probe] = m_probeSpots[i];
 
+        if( static_cast<int>( i ) != m_dragFrom )
+            m_item->marks.push_back( { ISSUE_KIND::SIGNAL, spot, true, false, probe.tip, probe.channel } );
+    }
+
+    m_item->ghost = DRAW_GHOST();
+
+    if( m_drag )
+    {
+        const wxColour c = TraceColour( m_drag->channel );
+        const bool     over = !m_dragTarget.net.empty();
+        DRAW_GHOST&    ghost = m_item->ghost;
+        ghost.shown = true;
+        ghost.target = m_dragTarget;
+        ghost.colour = over ? KIGFX::COLOR4D( c.Red() / 255., c.Green() / 255., c.Blue() / 255., 1. )
+                            : KIGFX::COLOR4D( 0.6, 0.6, 0.6, 0.8 );
+        ghost.mark.kind = ISSUE_KIND::SIGNAL;
+        ghost.mark.spot.center = over ? m_dragTarget.point : m_dragPoint;
+        ghost.mark.probe = m_dragTarget.part ? 'a' : m_drag->tip == 'a' ? 'o' : m_drag->tip;
+    }
 
     for( size_t i = 0; i < m_spots.size(); ++i )
     {
@@ -1099,8 +1239,125 @@ bool CANVAS_LINK::keyDown( const wxMouseEvent& aEvent ) const
 }
 
 
+int CANVAS_LINK::probeAt( const wxPoint& aClient ) const
+{
+    if( !m_frame || !m_frame->GetCanvas() )
+        return -1;
+
+    KIGFX::VIEW*   view = m_frame->GetCanvas()->GetView();
+    const VECTOR2D world = view->ToWorld( VECTOR2D( aClient.x, aClient.y ) );
+    const double   px = view->ToWorld( 1.0 );
+
+    for( size_t i = m_probeSpots.size(); i-- > 0; )
+    {
+        const MARK_SPOT& spot = m_probeSpots[i].first;
+        const VECTOR2D   center = spot.center + VECTOR2D( spot.stack * BANG_STEP_PX * px, 0 );
+
+        if( ( center - world ).EuclideanNorm() < 11 * px )
+            return static_cast<int>( i );
+    }
+
+    return -1;
+}
+
+
+PROBE_TARGET CANVAS_LINK::pick( const wxPoint& aClient, char aTip ) const
+{
+    if( !m_picker || !m_frame || !m_frame->GetCanvas() )
+        return {};
+
+    KIGFX::VIEW*   view = m_frame->GetCanvas()->GetView();
+    const VECTOR2D world = view->ToWorld( VECTOR2D( aClient.x, aClient.y ) );
+    PROBE_TARGET   target = m_picker( world, 14 * view->ToWorld( 1.0 ) );
+
+    // Las puntas del multímetro solo miden voltaje.
+    if( target.part && ( aTip == '+' || aTip == '-' ) )
+        return {};
+
+    return target;
+}
+
+
+wxString CANVAS_LINK::DragProbe( const SIM_PROBE& aProbe, const wxPoint& aScreen )
+{
+    if( !m_frame || !m_frame->GetCanvas() )
+        return wxEmptyString;
+
+    EDA_DRAW_PANEL_GAL* canvas = m_frame->GetCanvas();
+    const wxPoint       at = canvas->ScreenToClient( aScreen );
+
+    if( !canvas->GetClientRect().Contains( at ) )
+    {
+        // Todavía sobre el panel: aún no hay nada que enseñar en el lienzo.
+        if( m_drag )
+        {
+            m_drag.reset();
+            m_dragTarget = {};
+            redraw();
+        }
+
+        return wxEmptyString;
+    }
+
+    m_drag = aProbe;
+    m_dragTarget = pick( at, aProbe.tip );
+    m_dragPoint = canvas->GetView()->ToWorld( VECTOR2D( at.x, at.y ) );
+    redraw();
+
+    if( m_dragTarget.net.empty() )
+        return wxEmptyString;
+
+    const wxString name = U( NetLabel( m_dragTarget.net ) );
+    return m_dragTarget.part ? wxString::Format( T( "Corriente de %s" ), name ) : name;
+}
+
+
+std::optional<SIM_PROBE> CANVAS_LINK::DropProbe( const wxPoint& aScreen )
+{
+    std::optional<SIM_PROBE> dropped;
+
+    if( m_drag )
+        DragProbe( SIM_PROBE( *m_drag ), aScreen );
+
+    if( m_drag && !m_dragTarget.net.empty() )
+    {
+        dropped = m_drag;
+        dropped->net = m_dragTarget.net;
+        dropped->tip = m_dragTarget.part ? 'a' : m_drag->tip == 'a' ? 'o' : m_drag->tip;
+        dropped->placed = true;
+        dropped->x = m_dragTarget.point.x;
+        dropped->y = m_dragTarget.point.y;
+    }
+
+    CancelDrag();
+    return dropped;
+}
+
+
+void CANVAS_LINK::CancelDrag()
+{
+    m_drag.reset();
+    m_dragTarget = {};
+    m_dragFrom = -1;
+    redraw();
+}
+
+
 void CANVAS_LINK::onMotion( wxMouseEvent& aEvent )
 {
+    if( m_dragFrom >= 0 )
+    {
+        if( aEvent.LeftIsDown() && m_dragFrom < static_cast<int>( m_probeSpots.size() ) )
+        {
+            const SIM_PROBE probe = m_probeSpots[m_dragFrom].second;
+            DragProbe( probe, m_frame->GetCanvas()->ClientToScreen( aEvent.GetPosition() ) );
+            return;
+        }
+
+        CancelDrag();
+        m_eatLeftUp = false;
+    }
+
     if( m_finger.Down() )
     {
         if( aEvent.LeftIsDown() )
@@ -1140,8 +1397,20 @@ void CANVAS_LINK::onMotion( wxMouseEvent& aEvent )
 
 void CANVAS_LINK::onLeftDown( wxMouseEvent& aEvent )
 {
+    m_eatLeftUp = false;
+
     if( !aEvent.HasAnyModifiers() )
     {
+        // Una sonda ya puesta se agarra y se lleva a otro cable.
+        if( const int probe = m_picker ? probeAt( aEvent.GetPosition() ) : -1; probe >= 0 )
+        {
+            m_dragFrom = probe;
+            m_dragStart = aEvent.GetPosition();
+            m_eatLeftUp = true;
+            hidePopup();
+            return;
+        }
+
         if( const int i = switchAt( aEvent.GetPosition() ); i >= 0 )
         {
             // Con la simulación en marcha el interruptor se acciona, no se edita.
@@ -1190,6 +1459,28 @@ void CANVAS_LINK::onLeftUp( wxMouseEvent& aEvent )
 {
     releaseSwitch();
 
+    if( m_dragFrom >= 0 )
+    {
+        const wxPoint moved = aEvent.GetPosition() - m_dragStart;
+        const bool    far = std::abs( moved.x ) + std::abs( moved.y ) > 4;
+        const int     from = m_dragFrom;
+
+        if( far && m_drag && from < static_cast<int>( m_probeSpots.size() ) )
+        {
+            const SIM_PROBE before = m_probeSpots[from].second;
+            const auto      after = DropProbe(
+                    m_frame->GetCanvas()->ClientToScreen( aEvent.GetPosition() ) );
+
+            // Soltarla donde no hay nada la deja donde estaba.
+            if( after && OnProbeMoved )
+                OnProbeMoved( before, *after );
+        }
+        else
+        {
+            CancelDrag();
+        }
+    }
+
     if( m_eatLeftUp )
     {
         m_eatLeftUp = false;
@@ -1212,6 +1503,9 @@ void CANVAS_LINK::onLeave( wxMouseEvent& aEvent )
 {
     m_hoverTimer.Stop();
     releaseSwitch();
+
+    if( m_dragFrom >= 0 )
+        CancelDrag();
 
     if( !m_hover.empty() || m_overSwitch >= 0 )
     {

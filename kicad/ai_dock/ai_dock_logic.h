@@ -1319,6 +1319,18 @@ struct SIM_RESULT
         return -1;
     }
 
+    /// El nombre con el que el multímetro conoce una red del esquema.
+    std::string ValueName( const std::string& aNet ) const
+    {
+        for( const SIM_VALUE& v : values )
+        {
+            if( v.unit == "V" && SameNet( v.name, aNet ) )
+                return v.name;
+        }
+
+        return aNet;
+    }
+
     bool Voltage( const std::string& aName, double& aValue ) const
     {
         if( kind != "op" )

@@ -21,6 +21,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -153,6 +154,9 @@ public:
     /// Clic en una fila (índice).
     std::function<void( int )> OnRowClicked;
 
+    /// Con esto puesto, cada fila tiene una «×» para quitarla.
+    std::function<void( int )> OnRowRemoved;
+
 private:
     void onPaint( wxPaintEvent& aEvent );
     void onClick( wxMouseEvent& aEvent );
@@ -168,6 +172,35 @@ private:
     wxString         m_empty;
     int              m_scroll = 0;   ///< píxeles desplazados con la rueda
     int              m_selected = -1;
+};
+
+
+/// La sonda que se agarra con el ratón y se lleva a un cable del esquema.
+class PROBE_SOURCE : public wxWindow
+{
+public:
+    PROBE_SOURCE( wxWindow* aParent, char aTip, const wxString& aLabel );
+
+    std::function<wxString( const wxPoint& )> OnDrag;  ///< devuelve lo que hay debajo
+    std::function<void( const wxPoint& )>     OnDrop;
+    std::function<void()>                     OnCancel;
+
+    char Tip() const { return m_tip; }
+
+    /// El color que tendrá su curva.
+    void SetChannel( size_t aChannel );
+
+private:
+    void onPaint( wxPaintEvent& aEvent );
+    void onMouse( wxMouseEvent& aEvent );
+    void finish();
+
+    char     m_tip;
+    size_t   m_channel = 0;
+    wxString m_label;
+    wxString m_over;
+    bool     m_down = false;
+    bool     m_hover = false;
 };
 
 
@@ -209,6 +242,14 @@ public:
 
     std::function<void( const std::vector<SIM_PROBE>& )> OnProbes;
 
+    /// Arrastrar una sonda por el esquema: lo que mediría ahí, soltarla y arrepentirse.
+    std::function<wxString( const SIM_PROBE&, const wxPoint& )>   OnDragProbe;
+    std::function<std::optional<SIM_PROBE>( const wxPoint& )>     OnDropProbe;
+    std::function<void()>                                         OnCancelProbe;
+
+    /// Una sonda ya clavada se llevó a otro sitio del esquema.
+    void MoveProbe( const SIM_PROBE& aFrom, const SIM_PROBE& aTo );
+
     /// Los interruptores de la simulación viva y cómo están (vacío al detenerla).
     std::function<void( const std::vector<SIM_SWITCH>& )> OnSwitches;
 
@@ -224,11 +265,10 @@ private:
     wxWindow* buildSimulationPage( wxWindow* aParent );
 
     void onAnalysisMenu( wxCommandEvent& aEvent );
-    void onProbeMenu();
     void showResult();
 
     /// Simulación viva: arrancar, atender lo que llega y mandar órdenes.
-    void startLive();
+    void startLive( bool aAgain = false );
     void stopLive();
     void onLiveEvent( const nlohmann::json& aEvent );
     void onLiveState( const nlohmann::json& aEvent );
@@ -250,11 +290,19 @@ private:
     void setPlaying( bool aPlaying );
     void movePlayhead( double aFraction );
 
-    /// Voltaje o Corriente: cambia lo que se mide y vuelve a simular.
-    void applyView();
+    /// Las sondas las pone la persona arrastrándolas; mientras no toque ninguna valen las
+    /// del banco del proyecto.
+    void requestProbes( nlohmann::json& aRequest ) const;
+    void dropProbe( const wxPoint& aScreen );
+    void probesChanged();
+    void adoptProbes();
+    void pushProbes();
+
+    /// La simulación viva sigue al esquema: al cambiarlo vuelve a arrancar sola.
+    int  editCount() const;
+    void onFollowTimer();
     /// Enseña bajo la pantalla lo último que escribió el programa. Vacío: se oculta.
     void showProgram( const wxString& aText, bool aError = false );
-    void probeCurrents();
     wxString schematicPath() const;
     wxString kicadCliPath() const;
 
@@ -266,8 +314,9 @@ private:
     wxSizer*      m_simToolbar;
     FLAT_BUTTON*  m_simulate = nullptr;
     FLAT_BUTTON*  m_analysis;
-    FLAT_BUTTON*  m_addProbe = nullptr;
-    TAB_STRIP*    m_view;
+    PROBE_SOURCE* m_probeSource = nullptr;
+    PROBE_SOURCE* m_plusSource = nullptr;
+    PROBE_SOURCE* m_minusSource = nullptr;
     FLAT_BUTTON*  m_playButton = nullptr;
     FLAT_BUTTON*  m_stepButton = nullptr;
     FLAT_BUTTON*  m_resetButton = nullptr;
@@ -295,7 +344,8 @@ private:
     std::string              m_positive;
     std::string              m_negative = "GND";
     SIM_RESULT               m_result;
-    std::vector<std::string> m_probes;
+    PROBE_SET                m_probes;
+    bool                     m_ownProbes = false; ///< la persona o la IA ya eligió las suyas
     size_t                   m_analysisIndex = 0;
     bool                     m_running = false;
     wxTimer                  m_playTimer;
@@ -317,6 +367,12 @@ private:
     nlohmann::json           m_controls = nlohmann::json::array();
     nlohmann::json           m_motion = nlohmann::json::object(); ///< cómo se mueve cada pieza
     nlohmann::json           m_relays = nlohmann::json::object(); ///< cuáles están atraídos
+    bool                     m_follow = false;    ///< la simulación viva sigue al esquema
+    wxTimer                  m_followTimer;
+    int                      m_editSeen = 0;
+    bool                     m_edited = false;
+    wxLongLong               m_editAt = 0;
+    nlohmann::json           m_keep;              ///< interruptores a dejar como estaban
     double                   m_playPos = -1.0; ///< fracción del eje X; negativo: sin recorrido
 };
 
