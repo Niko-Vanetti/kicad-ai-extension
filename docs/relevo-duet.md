@@ -3,6 +3,32 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 18:58 UTC · Punto 4: botones de rutear a la vista
+
+**Entregado:** `f4efcff` · Punto 4, botones en `ui/live.html`.
+
+- Nueva sección «Rutear a la vista» con el paso en que va («Paso 3 de 12»), el estado, el siguiente
+  grupo, la nota (en rojo si hay conflicto o error) y la lista de redes.
+- Botones según el estado: «Aprobar y empezar» (o «Empezar» si el plan ya está aprobado), «Pausa»
+  mientras pone pistas o KiCad está ocupado, «Seguir» en pausa, «Parar» mientras no ha terminado y
+  «Atrás» si hay algo que deshacer. Si «Atrás» no puede porque la persona tocó lo puesto, pregunta
+  si deshacer igualmente, como el botón «Deshacer» de los cambios de la IA.
+- El plan del ruteo ya no sale repetido en «Planes» (se filtra por `scope == "ruteo"`).
+- Textos en la tabla `TEXTS`, como el resto de la página.
+
+**Qué corrió:**
+
+- `tests/test_route_ui.py`: las rutas `/api/live/route/*` con el servidor de verdad y su token
+  (cargar, empezar sin aprobar, aprobar, empezar, pausa, atrás, seguir, parar, acción desconocida =
+  400, token malo = 403).
+- La página con un DOM de mentira en Node (`tests/ui_live_harness.js`): qué botones salen en cada
+  estado y qué ruta llama cada uno. Se omite si no hay Node. **No la vi en un navegador.**
+- Suite: 535 pasan, 0 fallos (tres pasadas seguidas).
+
+**Validar en el PC:** abrir la ventana del copiloto con un ruteo cargado y pulsar los cinco botones.
+
+**Sigo con:** el punto 5, leer solo pistas y vías entre grupos.
+
 ## 2026-12-23 18:52 UTC · Punto 3: prueba al azar del ruteo a la vista
 
 **Entregado:** `dba9a67` · Punto 3, prueba al azar (`tests/test_route_random.py`).
