@@ -8,6 +8,8 @@ Peticiones (entrada):
     {"id": 1, "cmd": "hello"}
     {"id": 2, "cmd": "configure", "provider": "openai", "model": "...", "api_key": "..."}
     {"id": 3, "cmd": "models", "provider": "openai", "api_key": "..."}
+    {"id": 18, "cmd": "login", "new_account": false}     (ChatGPT, por el navegador)
+    {"id": 19, "cmd": "logout"}
     {"id": 4, "cmd": "send", "text": "Revisa la placa", "board_path": "proyecto.kicad_pcb",
      "schematic_path": "proyecto.kicad_sch"}
     {"id": 5, "cmd": "reset"}
@@ -144,6 +146,8 @@ class PanelBridge:
                 self._configure(rid, request)
             elif cmd == "models":
                 self._models(rid, request)
+            elif cmd in ("login", "logout"):
+                self._login(rid, cmd, bool(request.get("new_account")))
             elif cmd == "send":
                 self._send(rid, str(request.get("text", "")).strip(), request)
             elif cmd == "canvas_result":
@@ -172,7 +176,7 @@ class PanelBridge:
             else:
                 self._reply(rid, {"type": "error", "text": f"Orden desconocida: {cmd}"})
         except Exception as exc:  # el panel siempre recibe una respuesta
-            self._reply(rid, {"type": "error", "text": _message(exc)})
+            self._reply(rid, _error(exc))
         return True
 
     def _hello(self, rid) -> None:
@@ -180,7 +184,7 @@ class PanelBridge:
         providers = [
             {key: entry.get(key) for key in
              ("id", "name", "kind", "auth", "status", "default_model", "env_key", "has_env_key",
-              "description")}
+              "description", "key_url", "signed_in")}
             for entry in get_catalog()
         ]
         self._reply(rid, {
@@ -204,6 +208,19 @@ class PanelBridge:
         from providers.registry import list_models
         models = list_models(str(request.get("provider", "")), request.get("api_key") or None)
         self._reply(rid, {"type": "models", "models": list(models)})
+
+    def _login(self, rid, cmd: str, new_account: bool) -> None:
+        """Entra en ChatGPT por el navegador, o sale. Va en su hilo: espera a la persona."""
+        def run() -> None:
+            from providers import chatgpt_login
+            try:
+                if cmd == "logout":
+                    self._reply(rid, {"type": "logout", "confirmed": chatgpt_login.logout()})
+                else:
+                    self._reply(rid, {"type": "login", **chatgpt_login.login(new_account)})
+            except Exception as exc:
+                self._reply(rid, _error(exc))
+        threading.Thread(target=run, name=f"kicad-ai-{cmd}", daemon=True).start()
 
     def _send(self, rid, text: str, request: dict) -> None:
         if not text:
@@ -229,7 +246,7 @@ class PanelBridge:
                         continue
                     self._reply(rid, _plain(event))
             except Exception as exc:
-                self._reply(rid, {"type": "error", "text": _message(exc)})
+                self._reply(rid, _error(exc))
             finally:
                 self._reply(rid, {"type": "done"})
 
@@ -532,6 +549,14 @@ def _message(exc: BaseException) -> str:
     if isinstance(exc, (ProviderError, ValueError, RuntimeError, FileNotFoundError)):
         return str(exc)
     return f"{type(exc).__name__}: {exc}"
+
+
+def _error(exc: BaseException) -> dict:
+    from providers.base import LoginRequired
+    event = {"type": "error", "text": _message(exc)}
+    if isinstance(exc, LoginRequired):
+        event["login"] = True               # el panel vuelve a pedir la entrada
+    return event
 
 
 def _load_board(path: str):

@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Iterator
 
-from .base import Event, ProviderError, Session, ToolExecutor, ToolSpec, run_tool
+from .base import (Event, HttpError, ProviderError, Session, ToolExecutor, ToolSpec, explain,
+                   run_tool)
 
 MAX_STEPS = 40
+NAMES = {"generativelanguage.googleapis.com": "Gemini", "api.openai.com": "OpenAI"}
 
 
 def _request(url: str, api_key: str | None, payload: dict | None = None, timeout: int = 300) -> dict:
@@ -28,15 +31,18 @@ def _request(url: str, api_key: str | None, payload: dict | None = None, timeout
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode(errors="replace")[:500]
-        raise ProviderError(f"El proveedor respondió {exc.code}: {body}") from exc
+        body = exc.read().decode(errors="replace")
+        host = urllib.parse.urlparse(url).hostname or "El proveedor"
+        name = NAMES.get(host, host)
+        raise HttpError(exc.code, "", explain(name, exc.code, body)) from exc
     except urllib.error.URLError as exc:
         raise ProviderError(f"No pude conectar con {url}: {exc.reason}") from exc
 
 
 def list_models(models_url: str, api_key: str | None) -> list[str]:
     data = _request(models_url, api_key)
-    return sorted(m.get("id", "") for m in data.get("data", []) if m.get("id"))
+    # Gemini los da como «models/gemini-…» y los pide sin ese prefijo.
+    return sorted(m["id"].removeprefix("models/") for m in data.get("data", []) if m.get("id"))
 
 
 class OpenAICompatSession(Session):

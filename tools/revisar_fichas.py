@@ -7,7 +7,7 @@ Dos comprobaciones que no se fían de quien la escribió:
 2. A ciegas: otra IA lee las mismas páginas del PDF sin saber qué números propone la ficha. Tiene
    que sacar los mismos.
 
-    python tools/revisar_fichas.py [--ia anthropic|gemini|claude-code] [--modelo M] [archivos...]
+    python tools/revisar_fichas.py [--ia anthropic|gemini] [--modelo M] [archivos...]
 
 Con --ia auto usa la clave que haya (ANTHROPIC_API_KEY o GEMINI_API_KEY). Sin clave la ficha queda
 pendiente y el programa termina con error: nada entra sin la segunda lectura.
@@ -98,7 +98,7 @@ def blind(data: dict, pdf: Path, provider: str, model: str | None) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("files", nargs="*", type=Path)
-    ap.add_argument("--ia", default="auto", choices=["auto", "no", "claude-code", *KEYS])
+    ap.add_argument("--ia", default="auto", choices=["auto", "no", *KEYS])
     ap.add_argument("--modelo")
     args = ap.parse_args()
     logging.getLogger("pypdf").setLevel(logging.CRITICAL)

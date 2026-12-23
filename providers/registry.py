@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,9 +26,21 @@ def get_catalog() -> list[dict]:
     for entry in _load():
         item = dict(entry)
         env_key = entry.get("env_key")
-        item["has_env_key"] = bool(env_key and os.environ.get(env_key))
+        item["has_env_key"] = bool(env_key and os.environ.get(env_key)) \
+            or (entry["kind"] == "anthropic" and _console_login())
+        if entry.get("auth") == "chatgpt_login":
+            from .chatgpt_login import signed_in
+            item["signed_in"] = signed_in()
         items.append(item)
     return items
+
+
+def _console_login() -> bool:
+    """Si hay una sesión de Claude Console hecha con `ant auth login`: el SDK la usa solo."""
+    folder = os.environ.get("ANTHROPIC_CONFIG_DIR") or (
+        Path(os.environ.get("APPDATA", "")) / "Anthropic" if sys.platform == "win32"
+        else Path.home() / ".config" / "anthropic")
+    return any((Path(folder) / "credentials").glob("*.json"))
 
 
 def get_entry(provider_id: str) -> dict:
@@ -56,25 +70,38 @@ def create_session(provider_id: str, system_prompt: str, tools: list[ToolSpec],
         return OpenAICompatSession(system_prompt, tools, executor, base_url=entry["base_url"],
                                    model=model or entry.get("default_model", ""),
                                    api_key=key, **options)
-    if kind == "claude_code_cli":
-        from .cli_agents import ClaudeCodeSession
-        return ClaudeCodeSession(system_prompt, tools, executor, model=model, **options)
-    if kind == "antigravity_cli":
-        from .cli_agents import AntigravitySession
-        return AntigravitySession(system_prompt, tools, executor, model=model, **options)
+    if kind == "openai_responses":
+        from .openai_responses import OpenAIResponsesSession
+        plan = entry.get("auth") == "chatgpt_login"
+        if plan:
+            from .chatgpt_login import access_token
+            access_token()                  # si hay que entrar, se sabe antes de escribir
+            credential = access_token
+        elif not key:
+            raise ProviderError(f"Falta la clave de API de {entry['name']}.")
+        else:
+            def credential(rejected=None):
+                return key
+        return OpenAIResponsesSession(system_prompt, tools, executor,
+                                      model=model or entry.get("default_model", ""),
+                                      credential=credential, plan=plan, **options)
     raise ProviderError(f"Tipo de proveedor no soportado: {kind}")
 
 
 def list_models(provider_id: str, api_key: str | None = None) -> list[str]:
     entry = get_entry(provider_id)
-    if entry["kind"] == "antigravity_cli":
-        from .cli_agents import antigravity_models
-        return antigravity_models()
-    if entry["kind"] == "claude_code_cli":
-        return ["haiku", "opus", "sonnet"]      # el programa usa la versión más nueva de cada uno
-    if entry["kind"] != "openai_compat":
-        return [entry["default_model"]] if entry.get("default_model") else []
-    from .openai_compat import list_models as _list
     key = api_key or (os.environ.get(entry["env_key"]) if entry.get("env_key") else None)
+    if entry["kind"] == "anthropic":
+        from .anthropic_api import list_models as claude_models
+        return claude_models(key)
+    if entry.get("auth") == "chatgpt_login":
+        from .chatgpt_login import access_token
+        from .openai_responses import plan_models
+        return plan_models(access_token())
+    from .openai_compat import list_models as _list
     url = entry.get("models_url") or entry["base_url"].rstrip("/") + "/models"
-    return _list(url, key)
+    names = _list(url, key)
+    if "models_match" not in entry:
+        return names
+    # Solo los que sirven para el chat, y primero los más nuevos.
+    return sorted((n for n in names if re.fullmatch(entry["models_match"], n)), reverse=True)

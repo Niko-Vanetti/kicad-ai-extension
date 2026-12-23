@@ -20,7 +20,9 @@
 
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
+#include <wx/dialog.h>
 #include <wx/ffile.h>
+#include <wx/hyperlink.h>
 #include <wx/log.h>
 #include <wx/filename.h>
 #include <wx/textdlg.h>
@@ -1025,6 +1027,73 @@ void AI_CHAT_PANEL::forgetKey()
 }
 
 
+void AI_CHAT_PANEL::setSignedIn( const std::string& aProvider, bool aSignedIn )
+{
+    for( PROVIDER_INFO& provider : m_providers )
+    {
+        if( provider.id == aProvider )
+            provider.signedIn = aSignedIn;
+    }
+}
+
+
+void AI_CHAT_PANEL::showError( const std::string& aProvider, const nlohmann::json& aEvent )
+{
+    if( aEvent.value( "login", false ) )
+        setSignedIn( aProvider, false );
+
+    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
+}
+
+
+void AI_CHAT_PANEL::login( const std::string& aProvider, bool aNewAccount, std::function<void()> aThen )
+{
+    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
+                   T( "Abrí tu navegador para que entres en ChatGPT. Cuando termines, vuelve aquí." ) } );
+
+    m_engine->Request( { { "cmd", "login" }, { "new_account", aNewAccount } },
+            [this, aProvider, aThen]( const nlohmann::json& aEvent )
+            {
+                if( Str( aEvent, "type" ) != "login" )
+                {
+                    showError( aProvider, aEvent );
+                    return;
+                }
+
+                setSignedIn( aProvider, true );
+                m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
+                               wxString::Format( T( "Entraste como %s. Estás usando tu plan de ChatGPT: lo "
+                                                    "que preguntes aquí gasta de ese plan. El uso se ve en "
+                                                    "el botón del modelo." ),
+                                                 WStr( aEvent, "email" ) ) } );
+
+                if( aThen )
+                    aThen();
+            } );
+}
+
+
+void AI_CHAT_PANEL::logout( const std::string& aProvider )
+{
+    m_engine->Request( { { "cmd", "logout" } },
+            [this, aProvider]( const nlohmann::json& aEvent )
+            {
+                if( Str( aEvent, "type" ) != "logout" )
+                {
+                    showError( aProvider, aEvent );
+                    return;
+                }
+
+                setSignedIn( aProvider, false );
+                m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
+                               aEvent.value( "confirmed", false )
+                                       ? T( "Cerré tu sesión de ChatGPT." )
+                                       : T( "Cerré tu sesión en este equipo, pero OpenAI no lo confirmó. "
+                                            "Puedes quitar KiCad AI en los ajustes de ChatGPT." ) } );
+            } );
+}
+
+
 // ---- Motor --------------------------------------------------------------------
 
 void AI_CHAT_PANEL::withProviders( std::function<void()> aThen, std::function<void()> aFailed )
@@ -1059,10 +1128,23 @@ void AI_CHAT_PANEL::withProviders( std::function<void()> aThen, std::function<vo
                     info.status = Str( item, "status" );
                     info.defaultModel = Str( item, "default_model" );
                     info.kind = Str( item, "kind" );
+                    info.keyUrl = WStr( item, "key_url" );
                     info.hasEnvKey = item.value( "has_env_key", false );
+                    info.signedIn = item.value( "signed_in", nlohmann::json() ) == true;
 
                     if( !info.id.empty() )
                         m_providers.push_back( std::move( info ) );
+                }
+
+                if( !m_provider.empty() && !findProvider( m_provider ) )
+                {
+                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
+                                   T( "La IA que usabas ya no está en KiCad AI: su empresa no deja "
+                                      "usar esa suscripción desde otros programas. Elige otra en el "
+                                      "botón del modelo." ) } );
+                    m_provider.clear();
+                    m_model.clear();
+                    m_configured = false;
                 }
 
                 const nlohmann::json kicad = aEvent.value( "kicad", nlohmann::json::object() );
@@ -1099,6 +1181,25 @@ void AI_CHAT_PANEL::configure( const std::string& aProvider, const std::string& 
         return;
     }
 
+    if( provider->UsesLogin() && !provider->signedIn )
+    {
+        // El texto se queda en la caja mientras la persona entra en su cuenta.
+        fail();
+        login( aProvider, false,
+               [this, aProvider, aModel]()
+               {
+                   // La conversación sigue donde estaba: el motor toma el permiso nuevo solo.
+                   if( m_configured && aProvider == m_provider )
+                       return;
+
+                   if( aModel.empty() )
+                       pickModel( *findProvider( aProvider ), nullptr );
+                   else
+                       configure( aProvider, aModel, nullptr );
+               } );
+        return;
+    }
+
     wxString key;
 
     if( !ensureKey( *provider, key ) )
@@ -1121,7 +1222,7 @@ void AI_CHAT_PANEL::configure( const std::string& aProvider, const std::string& 
                 if( Str( aEvent, "type" ) != "configured" )
                 {
                     m_configured = false;
-                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
+                    showError( aProvider, aEvent );
 
                     if( aFailed )
                         aFailed();
@@ -1148,16 +1249,35 @@ bool AI_CHAT_PANEL::ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey )
     if( !aKey.IsEmpty() || !aProvider.NeedsKey() || aProvider.hasEnvKey )
         return true;
 
-    wxPasswordEntryDialog dlg( wxGetTopLevelParent( this ),
-                               wxString::Format( T( "Pega tu clave de API de %s. KiCad AI la "
-                                                    "guarda en el almacén seguro del sistema." ),
-                                                 aProvider.name ),
-                               T( "Clave de API" ) );
+    wxDialog dlg( wxGetTopLevelParent( this ), wxID_ANY, T( "Clave de API" ) );
+    auto*    sizer = new wxBoxSizer( wxVERTICAL );
+    auto*    text = new wxStaticText( &dlg, wxID_ANY,
+                                      wxString::Format( T( "Pega tu clave de API de %s. KiCad AI la "
+                                                           "guarda en el almacén seguro del sistema. El "
+                                                           "uso se cobra aparte en esa cuenta: una "
+                                                           "suscripción de chat no la incluye." ),
+                                                        aProvider.name.BeforeFirst( '(' ).Trim() ) );
+    auto*    entry = new wxTextCtrl( &dlg, wxID_ANY, wxEmptyString, wxDefaultPosition,
+                                     dlg.FromDIP( wxSize( 380, -1 ) ), wxTE_PASSWORD );
+    text->Wrap( dlg.FromDIP( 380 ) );
+    sizer->Add( text, 0, wxALL, dlg.FromDIP( 12 ) );
+
+    if( !aProvider.keyUrl.IsEmpty() )
+    {
+        sizer->Add( new wxHyperlinkCtrl( &dlg, wxID_ANY, T( "Conseguir una clave" ), aProvider.keyUrl ),
+                    0, wxLEFT | wxRIGHT | wxBOTTOM, dlg.FromDIP( 12 ) );
+    }
+
+    sizer->Add( entry, 0, wxEXPAND | wxLEFT | wxRIGHT, dlg.FromDIP( 12 ) );
+    sizer->Add( dlg.CreateButtonSizer( wxOK | wxCANCEL ), 0, wxEXPAND | wxALL, dlg.FromDIP( 12 ) );
+    dlg.SetSizerAndFit( sizer );
+    entry->SetFocus();
+    dlg.CentreOnParent();
 
     if( dlg.ShowModal() != wxID_OK )
         return false;
 
-    aKey = dlg.GetValue().Trim().Trim( false );
+    aKey = entry->GetValue().Trim().Trim( false );
 
     if( aKey.IsEmpty() )
         return false;
@@ -1182,8 +1302,8 @@ void AI_CHAT_PANEL::chooseProvider( const PROVIDER_INFO& aProvider )
         m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, wxString::Format( T( "Ahora hablas con %s." ), name ) } );
     };
 
-    // Sin modelo por defecto (Ollama, LM Studio, OpenRouter...) hay que elegir uno.
-    if( aProvider.defaultModel.empty() && aProvider.ChoosesModel() && !aProvider.IsCli() )
+    // Sin modelo por defecto (Ollama, OpenRouter, el plan de ChatGPT...) hay que elegir uno.
+    if( aProvider.defaultModel.empty() )
         pickModel( aProvider, announce );
     else
         configure( id, aProvider.defaultModel, announce );
@@ -1199,12 +1319,19 @@ void AI_CHAT_PANEL::chooseModel()
 
 void AI_CHAT_PANEL::pickModel( const PROVIDER_INFO& aProvider, std::function<void()> aThen )
 {
+    std::string id = aProvider.id;
+
+    if( aProvider.UsesLogin() && !aProvider.signedIn )
+    {
+        login( id, false, [this, id, aThen]() { pickModel( *findProvider( id ), aThen ); } );
+        return;
+    }
+
     wxString key;
 
     if( !ensureKey( aProvider, key ) )
         return;
 
-    std::string    id = aProvider.id;
     std::string    current = id == m_provider ? m_model : aProvider.defaultModel;
     nlohmann::json request = { { "cmd", "models" }, { "provider", id } };
 
@@ -1226,10 +1353,11 @@ void AI_CHAT_PANEL::pickModel( const PROVIDER_INFO& aProvider, std::function<voi
                 }
                 else
                 {
-                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
-                }
+                    showError( id, aEvent );
 
-                std::sort( models.begin(), models.end() );
+                    if( aEvent.value( "login", false ) )
+                        return;
+                }
 
                 wxMenu         menu;
                 const MENU_IDS ids( 1001 ); // modelos y "otro modelo"
@@ -1293,13 +1421,15 @@ void AI_CHAT_PANEL::Send()
     withProviders(
             [this, text, giveBack]()
             {
-                if( m_configured )
+                const PROVIDER_INFO* provider = findProvider( m_provider );
+
+                if( m_configured && !( provider && provider->UsesLogin() && !provider->signedIn ) )
                 {
                     sendToEngine( text );
                     return;
                 }
 
-                if( !findProvider( m_provider ) )
+                if( !provider )
                 {
                     // Sin IA elegida: se abre el menú para elegirla, sin publicar nada.
                     giveBack();
@@ -1393,7 +1523,7 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                 }
                 else if( type == "notice" || type == "error" )
                 {
-                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
+                    showError( m_provider, aEvent );
                     m_hasAnswer = false;
                 }
                 else if( type == "done" )
@@ -1463,7 +1593,7 @@ void AI_CHAT_PANEL::onModelMenu( wxCommandEvent& )
             [this]()
             {
                 wxMenu         menu;
-                const MENU_IDS ids( 502 ); // proveedores, modelo y olvidar la clave
+                const MENU_IDS ids( 505 ); // proveedores, modelo y cuenta
                 const int      firstId = ids[0];
                 int       index = 0;
 
@@ -1482,16 +1612,25 @@ void AI_CHAT_PANEL::onModelMenu( wxCommandEvent& )
                 const PROVIDER_INFO* current = findProvider( m_provider );
                 const int            modelId = firstId + 500;
                 const int            forgetId = firstId + 501;
+                const int            usageId = firstId + 502;
+                const int            otherId = firstId + 503;
+                const int            logoutId = firstId + 504;
 
                 if( current )
                 {
                     menu.AppendSeparator();
 
-                    if( current->ChoosesModel() )
-                        menu.Append( modelId, T( "Cambiar el modelo…" ) );
+                    menu.Append( modelId, T( "Cambiar el modelo…" ) );
 
-                    if( current->AcceptsKey() && !loadKey( m_provider ).IsEmpty() )
+                    if( current->NeedsKey() && !loadKey( m_provider ).IsEmpty() )
                         menu.Append( forgetId, T( "Olvidar la clave de API" ) );
+
+                    if( current->UsesLogin() && current->signedIn )
+                    {
+                        menu.Append( usageId, T( "Ver el uso de mi plan de ChatGPT" ) );
+                        menu.Append( otherId, T( "Usar otra cuenta de ChatGPT…" ) );
+                        menu.Append( logoutId, T( "Cerrar sesión de ChatGPT" ) );
+                    }
                 }
 
                 int picked = m_modelButton->GetParent()->GetPopupMenuSelectionFromUser(
@@ -1501,6 +1640,12 @@ void AI_CHAT_PANEL::onModelMenu( wxCommandEvent& )
                     chooseModel();
                 else if( picked == forgetId )
                     forgetKey();
+                else if( picked == usageId )
+                    wxLaunchDefaultBrowser( wxS( "https://chatgpt.com/settings/usage" ) );
+                else if( picked == otherId )
+                    login( m_provider, true, [this]() { chooseModel(); } );
+                else if( picked == logoutId )
+                    logout( m_provider );
                 else if( picked >= firstId && picked < firstId + index )
                     chooseProvider( m_providers[picked - firstId] );
             } );

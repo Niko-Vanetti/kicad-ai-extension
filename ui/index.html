@@ -74,7 +74,7 @@ function selected() { return catalog.find(p => p.id === $("provider").value) || 
 
 function refreshFields() {
   const p = selected();
-  $("key").hidden = p.auth !== "api_key" && p.auth !== "console_login_or_api_key";
+  $("key").hidden = p.auth !== "api_key";
   $("key").placeholder = p.has_env_key ? "Clave tomada del entorno" : "Clave de API (no se guarda)";
   $("model").value = p.default_model || "";
 }
@@ -83,6 +83,7 @@ async function loadProviders() {
   const data = await api("/api/providers");
   catalog = data.providers;
   for (const p of catalog) {
+    if (p.auth === "chatgpt_login" && !p.signed_in) continue;   // se entra desde KiCad AI
     const opt = document.createElement("option");
     opt.value = p.id;
     opt.textContent = p.status === "planned" ? `${p.name} (próximamente)` : p.name;
@@ -97,7 +98,7 @@ $("provider").addEventListener("change", refreshFields);
 $("connect").addEventListener("click", async () => {
   const body = { provider: $("provider").value, model: $("model").value, api_key: $("key").value };
   try {
-    if (selected().kind === "openai_compat" && !body.model) {
+    if (!selected().default_model && !body.model) {
       const m = await api("/api/models", body);
       $("models").replaceChildren(...m.models.map(id => Object.assign(document.createElement("option"), { value: id })));
       add("note", `Hay ${m.models.length} modelos. Elige uno y pulsa Conectar otra vez.`);

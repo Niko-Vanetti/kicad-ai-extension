@@ -1,15 +1,18 @@
 """Adaptador para la API de Claude con el SDK oficial de Anthropic.
 
-Credenciales: el cliente sin argumentos usa la sesión de `ant auth login`
-(cuenta de Claude Console) o la variable ANTHROPIC_API_KEY. Nunca usa ni
-guarda credenciales de claude.ai: Anthropic no lo permite a apps de terceros.
+Credenciales: una clave de API de Claude Console. Quien ya tenga la variable
+ANTHROPIC_API_KEY o haya entrado con `ant auth login` (cuenta de Console) no
+tiene que escribirla. Nunca usa una suscripción de claude.ai: Anthropic no lo
+permite a apps de terceros.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Iterator
 
-from .base import Event, ProviderError, Session, ToolExecutor, ToolSpec, run_tool
+from .base import (Event, HttpError, ProviderError, Session, ToolExecutor, ToolSpec, explain,
+                   run_tool)
 
 DEFAULT_MODEL = "claude-opus-5-5"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -20,17 +23,37 @@ SERVER_TOOLS = [
 MAX_STEPS = 40
 
 
+def _client(api_key: str | None):
+    try:
+        import anthropic
+    except ImportError as exc:
+        raise ProviderError("Falta el paquete 'anthropic' en el entorno del plugin.") from exc
+    return anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
+
+
+@contextmanager
+def _friendly():
+    """Los errores del SDK, dichos para la persona."""
+    import anthropic
+    try:
+        yield
+    except anthropic.APIStatusError as exc:
+        raise HttpError(exc.status_code, "", explain("Claude", exc.status_code, exc.message)) from exc
+    except anthropic.APIConnectionError as exc:
+        raise ProviderError(f"No pude conectar con Claude: {exc}") from exc
+
+
+def list_models(api_key: str | None) -> list[str]:
+    """Los modelos de la cuenta, del más nuevo al más viejo."""
+    with _friendly():
+        return [m.id for m in _client(api_key).models.list()]
+
+
 class AnthropicSession(Session):
     def __init__(self, system_prompt: str, tools: list[ToolSpec], executor: ToolExecutor,
                  api_key: str | None = None, model: str | None = None,
                  client=None, effort: str = "high") -> None:
-        if client is None:
-            try:
-                import anthropic
-            except ImportError as exc:
-                raise ProviderError("Falta el paquete 'anthropic' en el entorno del plugin.") from exc
-            client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
-        self._client = client
+        self._client = client or _client(api_key)
         self._model = model or DEFAULT_MODEL
         self._system = system_prompt
         self._specs = {t.name: t for t in tools}
@@ -91,7 +114,7 @@ class AnthropicSession(Session):
         yield {"type": "done"}
 
     def _stream_once(self):
-        with self._client.beta.messages.stream(
+        with _friendly(), self._client.beta.messages.stream(
             model=self._model,
             max_tokens=64000,
             system=self._system,

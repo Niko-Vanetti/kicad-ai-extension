@@ -38,9 +38,9 @@ estar mal, basta con borrarla: desaparece de todos los equipos al día siguiente
 La segunda lectura necesita una clave de IA en los secretos del repositorio
 (**Settings > Secrets and variables > Actions**): `ANTHROPIC_API_KEY`, o `GEMINI_API_KEY` junto con
 la variable `MODELO_REVISOR`. Sin clave, la revisión falla y la propuesta queda pendiente. También se
-puede pasar desde un equipo con Claude Code:
+puede pasar desde un equipo que tenga una de esas claves en el entorno:
 
-    python tools/revisar_fichas.py --ia claude-code kicad_ai/fichas/datos/esp32-c6.json
+    python tools/revisar_fichas.py --ia anthropic kicad_ai/fichas/datos/esp32-c6.json
 
 ## Lo que una ficha no dice
 

@@ -20,14 +20,12 @@ y es lo que los paneles conectarán en las fases siguientes.
 Esta es la base (fase 1 del plan):
 
 - Botón en el editor de PCB que abre la ventana del chat.
-- Chat con galería de proveedores de IA: API de Claude, Claude Code con tu
-  suscripción, OpenCode y otras APIs compatibles con OpenAI, y modelos locales.
+- Chat con galería de proveedores de IA: Claude, ChatGPT, Gemini, OpenCode y otras
+  APIs compatibles con OpenAI, y modelos locales.
 - Herramientas que ya funcionan: leer la PCB abierta (resumen, huellas, redes,
   longitud de una red) y calculadoras (resistencia de LED, divisor, ancho de
   pista IPC-2221, impedancia de microcinta).
 - Búsqueda de datasheets en internet con la búsqueda web de Claude.
-- Con Claude Code, el chat usa las mismas herramientas de KiCad que con una API:
-  le llegan por un servidor MCP que solo escucha en tu equipo.
 - La IA mira las figuras de un datasheet (ejemplo de layout, vías térmicas), si
   el modelo tiene visión.
 
@@ -79,16 +77,24 @@ Convive con el KiCad oficial y usa la misma configuración.
 
 | Proveedor | Cómo se conecta |
 |---|---|
-| Claude (API) | `ant auth login`, o la variable `ANTHROPIC_API_KEY` |
-| Claude Code | Tu suscripción de Claude, iniciando sesión en el propio Claude Code. Vale el del PATH o el que trae su extensión de VS Code |
-| Google Antigravity | Tu cuenta de Google, a través de su CLI oficial (`agy`) |
-| OpenCode y demás APIs | Clave de API en la ventana del chat o en su variable de entorno |
+| Claude | Clave de API de [Claude Console](https://platform.claude.com/settings/keys). También vale `ant auth login` o la variable `ANTHROPIC_API_KEY` |
+| ChatGPT con tu plan | «Entrar con ChatGPT», el inicio de sesión oficial de OpenAI para programas de código abierto. Para cuentas Plus y Pro |
+| ChatGPT con clave | Clave de API de [OpenAI](https://platform.openai.com/api-keys) |
+| Gemini | Clave de API de [Google AI Studio](https://aistudio.google.com/apikey) |
+| OpenCode y demás APIs | Clave de API en el chat o en su variable de entorno |
+| Ollama y LM Studio | Sin cuenta: corren en tu equipo |
 
-La extensión nunca pide ni guarda la contraseña o la sesión de claude.ai ni de
-Google: Anthropic y Google no permiten que apps de terceros las usen. Para usar
-una suscripción, la extensión habla con el CLI oficial y es ese CLI quien
-inicia sesión. Las claves de API que escribes en el chat se quedan en memoria
-y no se guardan en disco.
+Las suscripciones de Claude (Pro, Max) y de Google no se usan. Anthropic
+[no permite](https://code.claude.com/docs/en/legal-and-compliance) que otras apps encaminen
+peticiones por ellas, y las [condiciones de Antigravity](https://antigravity.google/terms)
+prohíben usar su inicio de sesión dentro de otros programas. OpenAI sí
+[lo ofrece](https://developers.openai.com/siwc/token-sharing-open-source): entras en su web,
+KiCad AI nunca ve tu contraseña ni tus conversaciones, y puedes ver el uso o quitar el
+permiso en los [ajustes de ChatGPT](https://chatgpt.com/settings/usage).
+
+KiCad AI guarda las claves de API en el almacén seguro del sistema. El permiso de ChatGPT
+queda en `~/.kicad-ai/chatgpt.json`: cifrado con tu cuenta en Windows y legible solo por tu
+usuario en los demás sistemas.
 
 Con la API de Claude, el modelo por defecto es `claude-opus-5-5` y están
 activados los modelos de respaldo del servidor (`fallbacks: "default"`): si el
