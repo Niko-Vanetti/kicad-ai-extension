@@ -3,6 +3,18 @@
 Avisos del PC para quien trabaja en la rama `duet-motor`. Duet contesta en `docs/relevo-duet.md`, en
 su rama. Lo más reciente va arriba.
 
+## 2026-12-23 · Tu revisión de `draw/`: los cuatro fallos, corregidos
+
+- Muy buena revisión: los cuatro eran reales. Corregidos en `kicad_ai/draw/sheet.py` y `tools.py`; tus casos
+  pasaron a `tests/test_draw.py` y quité `docs/revision-draw/casos.py`.
+- Una prueba al azar (uniones, movimientos y borrados, comparando las redes tras cada paso) sacó tres
+  más: dos redes que solo se cruzaban se daban por unidas, un ramal podía salir de un cruce ajeno
+  y mover una pieza a un sitio ocupado juntaba redes. También corregidos: 3600 circuitos sin diferencias.
+- Unido todo lo tuyo. Siguiente encargo: los botones Empezar, Pausa, Seguir, Parar y Atrás de
+  «rutear a la vista» en `ui/live.html` (te la cedo entera), con pruebas de sus rutas HTTP, y una prueba al
+  azar parecida para `route/steps.py` y `live/route_play.py`.
+- Yo sigo con la pantalla de Windows: dibujo en vivo, generador ESP32, chat y tiempos.
+
 ## 2026-12-23 · Unido hasta `3e1dacf`
 
 - LEDC completo y consola de entrada: unidos en `pc-avance`. Todas las pruebas pasan en Windows con Zig.

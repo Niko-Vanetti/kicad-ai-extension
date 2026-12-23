@@ -65,10 +65,12 @@ class LiveSheet:
             raise SheetError(f"«{name}»: escribe pieza.pin, por ejemplo R1.2 o D1.K.")
         parts = self.symbols(ref)
         for key in ("num", "name"):
-            for s in parts:
-                for p in s["pins"]:
-                    if p[key].lower() == pin.lower():
-                        return s, p
+            hits = [(s, p) for s in parts for p in s["pins"] if p[key].lower() == pin.lower()]
+            if len({cell(p["at"]) for _s, p in hits}) > 1:
+                nums = ", ".join(p["num"] for _s, p in hits)
+                raise SheetError(f"{ref} tiene varios pines {pin} ({nums}): di cuál por su número.")
+            if hits:
+                return hits[0]
         pins = ", ".join(f"{p['num']}={p['name']}" if p["name"] not in ("", "~", p["num"]) else p["num"]
                          for s in parts for p in s["pins"])
         raise SheetError(f"{ref} no tiene el pin {pin}. Tiene: {pins}.")
@@ -136,7 +138,7 @@ class LiveSheet:
         for ref in refs:
             for s in self.symbols(ref):
                 for p in s["pins"]:
-                    self._release(p)
+                    self._release(s, p)
         ids = [s["id"] for ref in refs for s in self.symbols(ref)]
         self.link.do("delete", ids=ids)
         self.refresh()
@@ -148,21 +150,44 @@ class LiveSheet:
         [s, *more] = self.symbols(ref)
         if more:
             raise SheetError(f"{ref} tiene varias unidades: muévela a mano.")
-        ends = {p["num"]: self._release(p) for p in s["pins"]}
+        joined = self._joined(s)
+        ends = {p["num"]: self._release(s, p, touching=True) for p in s["pins"]}
+        # Una red que solo seguía en otro pin de esta misma pieza se mueve con ella.
+        ends = {num: end for num, end in ends.items() if end is not None and self._stays(end, s["id"])}
         order = {k: v for k, v in (("rot", rot), ("mirror", mirror)) if v is not None}
         if x is not None and y is not None:
             order.update(x=snap(x), y=snap(y))
-        self.link.do("edit", id=s["id"], **order)
+        done = self.link.do("edit", id=s["id"], **order)
+        # En un sitio ocupado un pin quedaría apoyado en otra red.
+        shift = self._free_shift(room(done), s["id"])
+        if shift and shift != (0, 0):
+            self.link.do("edit", id=s["id"], x=snap(done["at"][0] + shift[0]),
+                         y=snap(done["at"][1] + shift[1]))
         self.refresh()
         self._pause()
-        loose = []
-        for num, end in ends.items():
-            if end is None:
-                continue
-            _s, p = self.pin(f"{ref}.{num}")
-            if not self._wire(cell(p["at"]), end):
-                loose.append(f"{ref}.{num}")
-        return loose
+        [s] = self.symbols(ref)
+        now = {p["num"]: cell(p["at"]) for p in s["pins"]}
+        loose = [num for num, end in ends.items() if not self._wire(now[num], end)]
+        for first, *rest in joined:
+            for num in rest:
+                if num not in loose and now[num] not in wiring.cluster_at(self.state, now[first]).cells \
+                        and not self._wire(now[first], now[num]):
+                    loose.append(num)
+        return [f"{ref}.{num}" for num in loose]
+
+    def _joined(self, s: dict) -> list[list[str]]:
+        """Los pines de una pieza unidos entre sí por cables."""
+        groups: list[list[str]] = []
+        for p in s["pins"]:
+            if not any(p["num"] in g for g in groups):
+                near = wiring.cluster_at(self.state, cell(p["at"]))
+                groups.append([p["num"], *(q["num"] for o, q in near.pins
+                                           if o["id"] == s["id"] and q["num"] != p["num"])])
+        return [g for g in groups if len(g) > 1]
+
+    def _stays(self, end: Cell, symbol: str) -> bool:
+        rest = wiring.cluster_at(self.state, end)
+        return bool(rest.wires or rest.labels or any(o["id"] != symbol for o, _p in rest.pins))
 
     # ---- cables ----
 
@@ -180,12 +205,20 @@ class LiveSheet:
 
     def _wire(self, a: Cell, b: Cell) -> bool:
         one, two = wiring.cluster_at(self.state, a), wiring.cluster_at(self.state, b)
-        path = wiring.find_path(self.state, one.cells, two.cells, self._exits())
+        if b in one.cells:
+            return True
+        path = wiring.find_path(self.state, self._ends(one), self._ends(two), self._exits())
         if path is None:
             return False
         if path:
             self.draw([mm(c) for c in path])
         return True
+
+    def _ends(self, net: wiring.Cluster) -> set[Cell]:
+        """Dónde puede empezar un cable: no en un cruce, que juntaría la otra red."""
+        mine = {w["id"] for w in net.wires}
+        others = [(cell(w["a"]), cell(w["b"])) for w in self.state["wires"] if w["id"] not in mine]
+        return {c for c in net.cells if not any(wiring.on_segment(c, *w) for w in others)}
 
     def connect(self, a: str, b: str) -> str:
         """Une dos pines. Devuelve una nota si no quedó con un cable directo."""
@@ -198,10 +231,26 @@ class LiveSheet:
         if self._wire(cell(pa["at"]), cell(pb["at"])):
             return ""
         # Sin camino limpio: el mismo nombre de red en los dos lados.
-        name = f"{sa['ref']}_{pa['name'] if pa['name'] not in ('', '~') else pa['num']}"
-        self.label(a, name)
-        self.label(b, name)
+        near = {n: wiring.cluster_at(self.state, cell(p["at"])).labels for n, p in ((a, pa), (b, pb))}
+        old = next((la for las in near.values() for la in las), None)
+        name, kind = (old["text"], old["kind"]) if old else (self._net_name(sa, pa), "local")
+        for pin, labels in near.items():
+            if not any(la["text"] == name for la in labels):
+                self.label(pin, name, kind)
         return f"no cabía un cable limpio; los uní con la etiqueta {name}"
+
+    def _net_name(self, s: dict, p: dict) -> str:
+        """Un nombre que nadie use en la hoja: repetirlo juntaría dos redes."""
+        used = {la["text"].lower() for la in self.state["labels"]} \
+            | {o["value"].lower() for o in self.state["symbols"] if o["power"]}
+        plain = p["name"] not in ("", "~", p["num"])
+        name = f"{s['ref']}_{p['name'] if plain else p['num']}"
+        if name.lower() in used and plain:
+            name += f"_{p['num']}"
+        base, n = name, 2
+        while name.lower() in used:
+            name, n = f"{base}_{n}", n + 1
+        return name
 
     def label(self, pin: str, text: str, kind: str = "local") -> None:
         s, p = self.pin(pin)
@@ -240,7 +289,8 @@ class LiveSheet:
                 continue
             break
         else:
-            x, y = px + out[0] * 2 * GRID, py + down * 4 * GRID
+            self.label(pin, name.split(":")[-1], "global")
+            return f"no había hueco para el símbolo; puse la etiqueta global {name.split(':')[-1]}"
         lib = name if ":" in name else f"power:{name}"
         done = self.link.do("symbol", lib=lib, x=snap(x), y=snap(y))
         self.refresh()
@@ -252,38 +302,59 @@ class LiveSheet:
         self.label(pin, name, "global")
         return f"no cabía el símbolo; puse la etiqueta global {name}"
 
-    def _release(self, pin: dict) -> Cell | None:
-        """Suelta un pin de su red y la deja entera sin él. Devuelve dónde quedó la red."""
+    def _release(self, symbol: dict, pin: dict, touching: bool = False) -> Cell | None:
+        """Suelta un pin de su red y la deja entera sin él. Devuelve dónde quedó la red.
+
+        Con `touching` cuenta también lo que se apoya en el propio pin (la pieza se va a mover)."""
         start = cell(pin["at"])
-        joints = {cell(j["at"]) for j in self.state["junctions"]}
-        labels = {cell(la["at"]) for la in self.state["labels"]}
-        pins = {cell(p["at"]) for s in self.state["symbols"] for p in s["pins"]}
-        wires = [(w["id"], cell(w["a"]), cell(w["b"])) for w in self.state["wires"]]
+        # Donde la red tiene algo más: nudos, etiquetas, pines y finales de cable.
+        stops = {cell(at): at for at in
+                 [j["at"] for j in self.state["junctions"]] + [la["at"] for la in self.state["labels"]]
+                 + [p["at"] for s in self.state["symbols"] for p in s["pins"]]}
+        wires = {w["id"]: (cell(w["a"]), cell(w["b"]), w) for w in self.state["wires"]}
         gone: list[str] = []
         ends: list[Cell] = []
-        for first in [w for w in wires if start in (w[1], w[2])]:
+        keep: list[list] = []
+        for first in [k for k, w in wires.items() if start in w[:2]]:
             # Cada cable se quita desde el pin hasta donde la red sigue por otro lado.
-            wire, here = first, start
-            while True:
-                gone.append(wire[0])
-                here = wire[2] if here == wire[1] else wire[1]
-                left = [w for w in wires if w[0] not in gone]
-                nexts = [w for w in left if here in (w[1], w[2])]
-                if here in joints or here in labels or here in pins or len(nexts) != 1 \
-                        or any(wiring.on_segment(here, w[1], w[2]) for w in left if w not in nexts):
+            key, here = first, start
+            while key not in gone:
+                a, b, w = wires[key]
+                far, far_at = (b, w["b"]) if here == a else (a, w["a"])
+                gone.append(key)
+                left = {k: v for k, v in wires.items() if k not in gone}
+                points = {**stops, **{c: at for u, v, o in left.values()
+                                      for c, at in ((u, o["a"]), (v, o["b"]))}}
+                middle = [c for c in points if c not in (here, far) and wiring.on_segment(c, here, far)]
+                if middle:      # algo se apoya en medio: el resto del cable se queda
+                    here = min(middle, key=lambda c: abs(c[0] - here[0]) + abs(c[1] - here[1]))
+                    keep.append([points[here], far_at])
                     break
-                wire = nexts[0]
+                here = far
+                nexts = [k for k, v in left.items() if here in v[:2]]
+                if here in stops or len(nexts) != 1 \
+                        or any(wiring.on_segment(here, *v[:2]) for k, v in left.items() if k not in nexts):
+                    break
+                key = nexts[0]
             ends.append(here)
-        if not gone:
-            return None
-        self.link.do("delete", ids=gone)
-        self.refresh()
-        self._pause(0.5)
+        if touching and (any(cell(la["at"]) == start for la in self.state["labels"])
+                         or any(cell(p["at"]) == start for s in self.state["symbols"]
+                                if s["id"] != symbol["id"] for p in s["pins"])):
+            ends.insert(0, start)
+        if gone:
+            self.link.do("delete", ids=gone)
+            for points in keep:
+                self.link.do("wire", points=points)
+            self.refresh()
+            self._pause(0.5)
         alive = []
         for end in ends:
             rest = wiring.cluster_at(self.state, end)
             if rest.wires or rest.pins or rest.labels:
-                alive.append(end)
+                # En medio de un cable podría cruzar otra red después; en un extremo, no.
+                tips = {cell(w[k]) for w in rest.wires for k in "ab"} | {cell(p["at"]) for _s, p in rest.pins} \
+                    | {cell(la["at"]) for la in rest.labels}
+                alive.append(min(tips, key=lambda c: (abs(c[0] - end[0]) + abs(c[1] - end[1]), c)))
         # Si el pin hacía de unión entre varios cables, se unen entre ellos.
         for other in alive[1:]:
             self._wire(alive[0], other)
@@ -291,8 +362,8 @@ class LiveSheet:
 
     def disconnect(self, pins: list[str]) -> None:
         for name in pins:
-            _s, p = self.pin(name)
-            end = self._release(p)
+            s, p = self.pin(name)
+            end = self._release(s, p)
             if end is None:
                 continue
             # Un símbolo de alimentación que se queda solo se va con su cable.

@@ -12,6 +12,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
+from . import wiring
 from .link import EditorBusy, EditorError, EditorLink
 from .sheet import LiveSheet, SheetError, room
 
@@ -22,6 +23,12 @@ def _mm(box) -> list[float]:
     return [round(v, 1) for v in box]
 
 
+def _leads_nowhere(state: dict, at) -> bool:
+    net = wiring.cluster_at(state, wiring.cell(at))
+    edges = [wiring.Obstacles._cells(o["box"]) for o in state["others"] if o["kind"] == "sheet"]
+    return len(net.pins) < 2 and not net.labels and not any(net.cells & set(e) for e in edges)
+
+
 def describe(state: dict) -> dict:
     """La hoja en palabras cortas: piezas, redes y pines sueltos."""
     nets: dict[str, list[str]] = defaultdict(list)
@@ -29,13 +36,17 @@ def describe(state: dict) -> dict:
     wired = {tuple(p) for w in state["wires"] for p in (w["a"], w["b"])} \
         | {tuple(la["at"]) for la in state["labels"]}
     count: dict[tuple, int] = defaultdict(int)
+    mates: dict[str, int] = defaultdict(int)
     for s in state["symbols"]:
         for p in s["pins"]:
             count[tuple(p["at"])] += 1
+            mates[p["net"]] += 1 if p["net"] else 0
     for s in state["symbols"]:
         for p in s["pins"]:
             name = f"{s['ref']}.{p['num']}"
             alone = tuple(p["at"]) not in wired and count[tuple(p["at"])] == 1
+            if not alone and mates[p["net"]] < 2:       # con cable, pero sin llegar a nada
+                alone = _leads_nowhere(state, p["at"])
             if alone:
                 loose.append(name)
             elif not s["power"]:
