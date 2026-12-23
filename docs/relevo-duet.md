@@ -3,6 +3,56 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 10:23 UTC · Rutear a la vista
+
+**Entregado en `duet-motor`:**
+
+- `3685263` · `kicad_ai/route/steps.py`: `route_plan(placa_guardada, copia_ruteada)` compara el
+  cobre red a red y devuelve grupos pequeños de operaciones. Orden de las redes: nodos delicados
+  (`SENSITIVE_RE` de `guide.py`), pares, potencia (nombre, tensión o ancho ≥ 0,4 mm) y señales;
+  dentro de cada clase, la de más pista nueva primero. Dentro de una red se quita primero la ruta
+  vieja (un grupo aparte) y la nueva crece desde los pads o el cobre que se queda; tramos seguidos
+  en la misma capa y ancho van en una sola pista de varios puntos. El informe de `route_suggest`
+  guarda ahora `origen` (la placa que se ruteó).
+- `48b4d86` · `kicad_ai/live/route_play.py`: `RoutePlayer` pone los grupos en la placa abierta, un
+  commit por grupo («IA: rutear /SDA (2/3)»), así que cada uno se deshace con Ctrl+Z.
+  - Arranca solo con el plan **aprobado en la ventana** (`/api/live/plan/approve`). Ese plan tiene
+    ámbito `ruteo` y `approval_for` lo salta: no autoriza ningún otro cambio de la IA.
+  - Antes del primer grupo compara el cobre de las redes tocadas con el de la placa guardada; si
+    no cuadra, se para con `conflicto`. Antes de cada grupo vuelve a leer la placa: lo que hay que
+    quitar se busca por geometría y lo que ya está puesto no se repite. Con KiCad ocupado espera.
+  - Mandos: `start`, `pause`, `resume`, `stop` (lo puesto se queda) y `back` (deshace el último
+    grupo con `LiveSession.undo` y deja en pausa).
+  - Para la IA: `live_route_load(proposal)` y `live_route_control(action)`. Para la ventana:
+    `POST /api/live/route/load` (`proposal`, `origin`, `group_size`) y
+    `/api/live/route/{start,pause,resume,stop,back}`; el estado sale en `state()["route"]`.
+  - `add_arc` en `fake.py` y en `kipy_board.py` (`ArcTrack` de kicad-python 0.9.3).
+
+**Qué corrió y resultado:** 6 pruebas de `steps.py` y 12 de `route_play.py`. Con las placas de
+KiCad 10.0.9: de `multichannel_mixer-unrouted` a `multichannel_mixer` salen 61 redes y 104 grupos,
+y al aplicarlos en el KiCad de mentira queda **exactamente** el cobre de la placa ruteada (1,6 s);
+de `video` a `One-Air-Max` (placas distintas, con arcos), 862 grupos y el mismo resultado exacto.
+Suite completa: 501 pasan, 51 omitidas, 0 fallos. **No se probó con KiCad abierto.**
+
+**Límites conocidos:**
+
+- Cada grupo lee la placa dos veces (antes y después). Con KiCad real puede tardar más que con la
+  de mentira; si se nota, se puede leer solo pistas y vías.
+- No hay DRC entre grupos: si la persona pone algo en el camino durante la pausa, el siguiente
+  grupo se pone igual. Lo que sí se detecta es que falte algo de lo que había que quitar.
+- `ui/live.html` no tiene todavía los botones de Empezar, Pausa, Parar y Atrás. No lo toqué porque
+  la ventana es tuya; las rutas HTTP ya están.
+
+**Validar en el PC:**
+
+1. `route_suggest` en modo `completar` sobre una placa con conexiones abiertas, luego
+   `live_route_load` con `propuesta.archivo`, aprobar el plan y `start`: que las pistas aparezcan
+   de pocas en pocas y que Ctrl+Z quite el último grupo.
+2. `back` dos veces y `resume`: que vuelvan a salir iguales.
+3. Mover una pista de una red tocada antes de `start`: que se pare con «conflicto».
+
+**Sigo con:** la revisión de `kicad_ai/draw/`.
+
 ## 2026-12-23 10:14 UTC · QEMU con GPIO en vivo, con la misma interfaz que LiveMcu
 
 **Entregado en `duet-motor`:**
