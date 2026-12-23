@@ -7,6 +7,7 @@ ventana del simulador, así lo que hace el chat se ve en la ventana.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
 from .circuit import Circuit
@@ -14,6 +15,7 @@ from .esd import EsdPath, Tvs, analyze_path, exposed_nets
 from .netprops import PadPoint, Segment, branch_lengths, delay_ps_per_mm
 from .schematic import Schematic
 from .session import DEMOS, SimSession
+from .stimulus import fill_stimulus, is_ground
 from .board import Board, apply_fab_rules, net_parasitics, programming_paths, review
 from .instruments import MULTIMETER_MODES
 from .pcb import BoardDeck, between_layers
@@ -87,9 +89,40 @@ def register_sim_tools(tool: Callable, bridge) -> None:
         sch = Schematic.from_file(args["path"])
         SCHEMATIC["current"] = sch
         SESSION.circuit = Circuit.from_schematic(args["path"])
+        assumed = fill_stimulus(SESSION.circuit)
         SESSION.lines.clear()
         SESSION.result = None
-        return {**SESSION.summary(), "unsimulated": sch.unsimulated()}
+        return {**SESSION.summary(), "unsimulated": sch.unsimulated(),
+                "assumed_sources": assumed}
+
+    @tool("sim_set_source",
+          "Pone o cambia una fuente solo para la simulación, sin tocar el esquemático: la "
+          "señal de una fuente que ya existe (ref) o una fuente nueva entre una red y tierra "
+          "(net). Decide tú el valor por lo que hace el circuito y dilo en la respuesta.",
+          {"ref": _str("Referencia de la fuente, por ejemplo V1"),
+           "net": _str("Red que alimenta o excita, por ejemplo /entrada"),
+           "value": _str("Valor SPICE: 'DC 5', 'SIN(0 2 60)', 'PULSE(0 3.3 0 1n 1n 5u 10u)'")},
+          ["value"])
+    def _(args):
+        value = args["value"].strip()
+        if not re.fullmatch(r"[\w ().,+-]+", value):
+            raise ValueError("Escribe solo el valor de la fuente, por ejemplo SIN(0 2 60)")
+        circuit = SESSION.circuit
+        if args.get("ref"):
+            part = circuit.part(args["ref"])
+            if part.kind not in "vi":
+                raise ValueError(f"{part.ref} no es una fuente")
+            part.rest = value
+        else:
+            net = args.get("net") or ""
+            if net not in circuit.nets():
+                raise ValueError(f"No hay ninguna red «{net}»")
+            ground = next((n for n in circuit.nets() if is_ground(n)), "0")
+            used = {p.ref for p in circuit.parts}
+            ref = next(f"Vsim{i}" for i in range(1, 999) if f"Vsim{i}" not in used)
+            part = circuit.add(ref, [net, ground], value)
+        SESSION.result = None
+        return {"ref": part.ref, "nodes": part.nodes, "value": part.rest}
 
     @tool("sim_set_analysis",
           "Cambia el análisis de ngspice, por ejemplo '.tran 1n 10u' o '.op'.",

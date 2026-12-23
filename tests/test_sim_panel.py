@@ -187,6 +187,16 @@ class RealSimulationTests(unittest.TestCase):
         # La fuente tiene AC 1: 0 dB en todo el barrido.
         self.assertAlmostEqual(signal["y"][0], 0.0, places=3)
 
+    def test_a_clean_schematic_simulates_and_says_what_it_assumed(self):
+        clean = "\n".join("V1 /signal_in GND SIN( )" if line.startswith("V1") else line
+                          for line in RECTIFIER.splitlines() if not line.startswith((".tran", ".ac")))
+        out = panel.simulate_schematic(str(self.sch), "auto",
+                                       kicad_cli=fake_kicad_cli(self.folder, clean))
+        self.assertEqual(out["kind"], "tran")
+        self.assertEqual(out["analysis"], "5 ms · puse V1: seno de 1 V a 1 kHz")
+        traces = {t["name"]: t for t in out["traces"]}
+        self.assertGreater(max(traces["/rect_out"]["y"]), 0.2)
+
     def test_a_bench_next_to_the_schematic_sets_the_analysis_and_probes(self):
         bench = {"format": "kicad-ai-sim", "version": 1,
                  "analysis": {"type": "tran", "step": "10u", "stop": "2m"},

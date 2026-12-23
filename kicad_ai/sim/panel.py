@@ -28,6 +28,7 @@ from .circuit import Circuit
 from .engine import SimResult, SimulationError
 from .instruments import fmt_si
 from .session import SimSession
+from .stimulus import fill_stimulus
 
 # Análisis que ofrece el panel. "auto" usa el del esquemático (o el del banco).
 KINDS = ("auto", "tran", "op", "ac")
@@ -355,6 +356,7 @@ def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | N
 
     bench_path = path.with_suffix(".sim.json")
     from_bench = None
+    assumed: list[str] = []
     if bench_path.is_file():
         from .bench import Bench, BenchError, analysis_line
         try:
@@ -368,6 +370,8 @@ def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | N
             probes = [p if isinstance(p, str) else str(p.get("net", ""))
                       for p in bench.probes]
     else:
+        # Sin banco propio, lo que falte por alimentar o excitar se deduce del dibujo.
+        assumed = fill_stimulus(circuit)
         session = SimSession(circuit=circuit)
     session.limit_s = LIMIT_S
     session.compat = model_mode(path)
@@ -390,6 +394,13 @@ def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | N
     out = panel_result(result, shown, [p for p in (probes or []) if p],
                        node_names(circuit))
     out["title"] = path.stem
+    out["assumed"] = assumed
+    if not (from_bench or from_schematic) and shown.startswith(".tran"):
+        shown = fmt_si(spice_number(shown.split()[2]) or 0.0, "s")
+    if assumed:
+        more = f" y {len(assumed) - 3} más" if len(assumed) > 3 else ""
+        shown = f"{shown} · puse {', '.join(assumed[:3])}{more}"
+    out["analysis"] = shown
     if result.partial:
         out["partial"] = True
         reached = result.time[-1] if result.time else 0.0
