@@ -12,13 +12,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from firmware import zigcc  # noqa: E402
+
 from firmware.backends.base import SimRun, SimulationError  # noqa: E402
 from firmware.backends.host import HostBackend  # noqa: E402
 from firmware.targets import get_target  # noqa: E402
 from firmware.toolchain import detect_tools  # noqa: E402
 
+# Con gcc o clang, o con el Zig que el simulador baja la primera vez (Windows).
 HAS_CC = bool((shutil.which("gcc") or shutil.which("clang")) and
-              (shutil.which("g++") or shutil.which("clang++")))
+              (shutil.which("g++") or shutil.which("clang++"))) or zigcc.installed_zig() is not None
 
 
 @unittest.skipUnless(HAS_CC, "hace falta gcc o clang")
