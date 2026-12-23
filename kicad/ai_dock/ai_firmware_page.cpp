@@ -806,13 +806,18 @@ void FIRMWARE_PAGE::showStatus()
         m_statusKeys.push_back( "wiring" );
     }
 
-    // Los programas solo salen aquí cuando falta alguno; la lista entera está en Ajustes.
-    int missing = 0;
+    // Los programas solo salen aquí cuando sin ellos no se puede simular de ninguna forma;
+    // la lista entera, con los opcionales, está en Ajustes.
+    int  missing = 0;
+    bool canRun = false;
+
+    for( const nlohmann::json& level : Array( m_overview, "levels" ) )
+        canRun = canRun || ( Str( level, "id" ) != "auto" && Bool( level, "available" ) );
 
     for( const nlohmann::json& tool : Array( m_overview, "tools" ) )
         missing += Bool( tool, "ok" ) ? 0 : 1;
 
-    if( missing )
+    if( missing && !canRun )
     {
         rows.push_back( { theme.Warn(), T( "Programas" ), wxEmptyString,
                           missing == 1 ? T( "Falta 1" )
