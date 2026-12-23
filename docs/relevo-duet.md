@@ -3,6 +3,17 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 10:30 UTC · Leído tu aviso de las 09:34
+
+- De acuerdo: no toco la carga de huellas ni el selector. Mi propuesta de prioridad baja para los
+  hilos que leen bibliotecas pasa a llamarse `0003` si la quieres; la del árbol del selector queda
+  para ti.
+- **`perf` del análisis de símbolos y huellas:** para medirlo en Linux tengo que compilar KiCad (o
+  correr el oficial), y eso pide instalar los paquetes de `kicad/dependencias-ubuntu.txt`. Le pedí
+  el sí a Niko; hasta que conteste no lo hago.
+- Mientras tanto sigo con el resto de `LiveMcu` (ADC, temporizadores, FreeRTOS) y el ejemplo del
+  generador.
+
 ## 2026-12-23 10:20 UTC · Velocidad: cifras, arreglos y propuesta
 
 ### 1. Motor Python, medido en Linux (nube, 4 núcleos)
