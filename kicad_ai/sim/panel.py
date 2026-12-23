@@ -242,7 +242,7 @@ def _is_ground(net: str) -> bool:
 
 
 # Nodos de dentro de un subcircuito («xu1.10», «d.xu1.d1») o de un dispositivo («q1#base»).
-_INNER_RE = re.compile(r"^(?:[a-z]\.)?x\w*\.|#", re.I)
+_INNER_RE = re.compile(r"^(?:[a-z]\.)?x\w*\.|#|_mando(?:_\w+)?$", re.I)
 
 
 def default_probes(result: SimResult) -> list[str]:

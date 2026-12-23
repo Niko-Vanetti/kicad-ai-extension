@@ -237,38 +237,19 @@ inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
 }
 
 
-/// Lo que está haciendo la IA cuando usa una herramienta, dicho para la persona.
-inline std::string ToolLabel( const std::string& aTool )
+/// Lo que lleva un paso de la IA: «4 s», «1 min 05 s». Vacío si fue tan corto que no aporta.
+inline std::string StepTime( double aSeconds )
 {
-    static const std::vector<std::pair<std::string, std::string>> labels = {
-        { "audit_", "Auditando la placa" },
-        { "layout_", "Comprobando la colocación" },
-        { "board_simulate", "Simulando la placa" },
-        { "board_", "Revisando la placa" },
-        { "kicad_", "Leyendo la placa" },
-        { "calc_", "Calculando" },
-        { "component_", "Trabajando con componentes" },
-        { "datasheet_", "Leyendo el datasheet" },
-        { "esd_", "Revisando la protección ESD" },
-        { "fab_", "Revisando la fabricación" },
-        { "firmware_", "Trabajando con el firmware" },
-        { "live_apply", "Aplicando el cambio en KiCad" },
-        { "live_undo", "Deshaciendo el cambio en KiCad" },
-        { "live_", "Trabajando en KiCad" },
-        { "module_", "Trabajando con el módulo" },
-        { "route_", "Estudiando el enrutado" },
-        { "rules_", "Leyendo las reglas de diseño" },
-        { "sim_", "Simulando el circuito" },
-        { "Web", "Buscando en internet" },
-    };
+    if( !( aSeconds >= 1.0 ) )
+        return "";
 
-    for( const auto& [prefix, label] : labels )
-    {
-        if( aTool.rfind( prefix, 0 ) == 0 )
-            return label;
-    }
+    const long total = static_cast<long>( aSeconds );
 
-    return aTool.empty() ? "Usando una herramienta" : "Usando " + aTool;
+    if( total < 60 )
+        return std::to_string( total ) + " s";
+
+    const std::string rest = std::to_string( total % 60 );
+    return std::to_string( total / 60 ) + " min " + ( rest.size() < 2 ? "0" : "" ) + rest + " s";
 }
 
 
@@ -1033,6 +1014,54 @@ struct SIM_PROBE
 };
 
 
+/// Un interruptor o pulsador de la simulación viva, para accionarlo desde el esquema.
+struct SIM_SWITCH
+{
+    std::string ref;
+    bool        closed = false;
+    bool        momentary = false; ///< pulsador
+};
+
+
+/**
+ * El dedo sobre un interruptor. Un clic lo cambia y así se queda. Un pulsador que se
+ * mantiene apretado vuelve a su sitio al soltarlo, como el de verdad.
+ */
+class SWITCH_FINGER
+{
+public:
+    static constexpr double HOLD_S = 0.35; ///< desde aquí ya no es un clic
+
+    /// Aprieta; devuelve cómo queda el contacto.
+    bool Press( const SIM_SWITCH& aSwitch, double aWall )
+    {
+        m_ref = aSwitch.ref;
+        m_momentary = aSwitch.momentary;
+        m_before = aSwitch.closed;
+        m_wall = aWall;
+        return !aSwitch.closed;
+    }
+
+    /// Suelta; true si hay que devolver el contacto a Before().
+    bool Release( double aWall )
+    {
+        const bool back = !m_ref.empty() && m_momentary && aWall - m_wall >= HOLD_S;
+        m_ref.clear();
+        return back;
+    }
+
+    bool               Down() const { return !m_ref.empty(); }
+    bool               Before() const { return m_before; }
+    const std::string& Ref() const { return m_ref; }
+
+private:
+    std::string m_ref;
+    bool        m_momentary = false;
+    bool        m_before = false;
+    double      m_wall = 0.0;
+};
+
+
 /// Lo que devuelve la orden «simulate» del motor.
 struct SIM_RESULT
 {
@@ -1386,6 +1415,87 @@ inline PLOT_RANGE SteadyRange( const PLOT_RANGE& aBefore, double aMin, double aM
 
     return PadRange( aMin, aMax );
 }
+
+
+/**
+ * El presente de la pantalla viva. Los datos llegan a tandas; este reloj avanza sin saltos
+ * entre una y otra, un poco por detrás de lo último, al ritmo al que de verdad se calcula.
+ */
+class LIVE_CLOCK
+{
+public:
+    /// Ritmo que se pide: segundos de señal por segundo de reloj.
+    void SetRate( double aRate )
+    {
+        if( aRate == m_asked )
+            return;
+
+        m_asked = m_rate = aRate;
+        m_markWall = -1.0;
+    }
+
+    void SetPaused( bool aPaused )
+    {
+        m_paused = aPaused;
+        m_markWall = -1.0;
+    }
+
+    /// Llegó señal hasta aLatest.
+    void Push( double aLatest, double aWall )
+    {
+        if( aLatest < m_latest )
+            m_shown = aLatest; // empezó otra simulación
+
+        m_latest = aLatest;
+
+        if( m_markWall < 0.0 || aLatest < m_mark )
+        {
+            m_markWall = aWall;
+            m_mark = aLatest;
+        }
+        else if( aWall - m_markWall >= 0.3 )
+        {
+            const double measured = ( aLatest - m_mark ) / ( aWall - m_markWall );
+
+            if( measured > 0.0 )
+                m_rate = 0.5 * m_rate + 0.5 * measured;
+
+            m_markWall = aWall;
+            m_mark = aLatest;
+        }
+    }
+
+    /// Hasta dónde se enseña la señal en este instante; nunca retrocede ni adelanta a los datos.
+    double At( double aWall )
+    {
+        const double dt = m_wall < 0.0 ? 0.0 : std::clamp( aWall - m_wall, 0.0, 0.1 );
+        m_wall = aWall;
+
+        if( m_paused || m_rate <= 0.0 )
+            return m_shown = m_latest;
+
+        const double behind = m_latest - DELAY_S * m_rate - m_shown;
+
+        if( behind > 0.6 * m_rate )
+            m_shown = m_latest - DELAY_S * m_rate; // muy atrás: al presente
+        else
+            m_shown += m_rate * dt * ( 1.0 + std::clamp( behind / m_rate * 2.0, -0.4, 0.4 ) );
+
+        return m_shown = std::min( m_shown, m_latest );
+    }
+
+private:
+    static constexpr double DELAY_S = 0.15; ///< margen para que nunca falte señal
+
+    double m_asked = 0.0;
+    double m_rate = 0.0;
+    double m_latest = 0.0;
+    double m_shown = 0.0;
+    double m_wall = -1.0;
+    double m_mark = 0.0;
+    double m_markWall = -1.0;
+    bool   m_paused = false;
+};
 
 
 /// Lecturas de una curva: lo que mostraría un multímetro y un frecuencímetro.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import shutil
 import sys
 import tempfile
 import threading
@@ -12,14 +14,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from firmware.zigcc import installed_zig  # noqa: E402
 from kicad_ai.panel_bridge import PanelBridge  # noqa: E402
 from kicad_ai.sim import live, panel  # noqa: E402
 from kicad_ai.sim.circuit import Circuit, Part  # noqa: E402
 from kicad_ai.sim.controls import Level, Switch, take_controls, take_source  # noqa: E402
 from kicad_ai.sim.firmware_link import LiveWires  # noqa: E402
+from kicad_ai.sim.live_firmware import start_program  # noqa: E402
 from kicad_ai.sim.session import SimSession  # noqa: E402
-from test_sim import needs_ngspice  # noqa: E402
+from kicad_ai.sim.engine import find_library  # noqa: E402
 from test_sim_panel import RECTIFIER, fake_kicad_cli  # noqa: E402
+
+needs_library = unittest.skipUnless(find_library(), "falta la biblioteca de ngspice")
 
 
 def wait_for(check, seconds: float = 15.0) -> bool:
@@ -106,7 +112,7 @@ class FakeMcu:
         self.stopped = True
 
 
-@needs_ngspice
+@needs_library
 class LiveTests(unittest.TestCase):
     def start(self, sim):
         self.errors = []
@@ -210,7 +216,24 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(events[-1]["type"], "error")
 
 
+class CycleTests(unittest.TestCase):
+    def test_measures_what_repeats_and_nothing_else(self):
+        times = [i * 1e-5 for i in range(1000)]
+        self.assertAlmostEqual(live.cycle_time([(t, math.sin(2 * math.pi * 1e3 * t)) for t in times]), 1e-3, 5)
+        self.assertAlmostEqual(live.cycle_time([(t, 3.3 * (t % 5e-4 < 2.5e-4)) for t in times]), 5e-4, 5)
+        self.assertIsNone(live.cycle_time([(t, 3.3) for t in times]))
+        self.assertIsNone(live.cycle_time([(t, 3.3 * (t > 5e-3)) for t in times]))
+
+
 class SwitchTests(unittest.TestCase):
+    def test_push_buttons_are_momentary_and_some_rest_closed(self):
+        found = {}
+        for part in ("SW_Push", "SW_SPST", "SW_Push_Open"):
+            state = Switch("SW1", ["/a", "/b"], part=part).add_to(Circuit(), live=True)
+            found[part] = (state.info()["momentary"], state.info()["value"])
+        self.assertEqual(found, {"SW_Push": (True, 0.0), "SW_SPST": (False, 0.0),
+                                 "SW_Push_Open": (True, 1.0)})
+
     def test_connectors_are_dropped_and_a_two_way_switch_has_two_contacts(self):
         circuit = Circuit()
         Switch("SW2", ["/a", "/com", "/b"]).add_to(circuit, live=True)
@@ -220,6 +243,69 @@ class SwitchTests(unittest.TestCase):
         circuit = Circuit.from_spice(text)
         self.assertEqual(panel.add_switches(circuit, text, "x", None), [])
         self.assertEqual([p.ref for p in circuit.parts], ["R1"])
+
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "ejemplos" / "generador-esp32"
+HAS_CC = installed_zig() is not None or bool(shutil.which("gcc") and shutil.which("g++"))
+
+
+@needs_library
+@unittest.skipUnless(HAS_CC and panel.find_kicad_cli(), "hacen falta un compilador y kicad-cli")
+class GeneratorTests(unittest.TestCase):
+    """El encargo: el ESP32 cambia de onda cuando le llega un 1, con todo en marcha."""
+
+    def test_the_screen_follows_the_rhythm_of_the_program(self):
+        schematic = str(EXAMPLE / "generador.kicad_sch")
+        ready = panel.prepare(schematic, [])
+        program, about = start_program(schematic, None, ready.session.circuit, None)
+        self.addCleanup(shutil.rmtree, program.folder, True)
+        events = []
+        sim = live.LiveSim(ready, events.append, mcu=program[:2], program=about)
+        thread = threading.Thread(target=sim.run, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (sim.stop(), thread.join(10)))
+        wide = sim.window
+        self.assertTrue(wait_for(lambda: sim.window < wide, 25))
+        self.assertTrue(8e-3 <= sim.window <= 25e-3, sim.window)       # ondas de 2 a 3 ms
+        starts = [e for e in list(events) if e["type"] == "sim_start"]
+        self.assertEqual(starts[-1]["window"], sim.window)
+        self.assertFalse([t["name"] for t in starts[-1]["traces"] if "mando" in t["name"]])
+
+    def test_the_button_changes_the_wave(self):
+        schematic = str(EXAMPLE / "generador.kicad_sch")
+        ready = panel.prepare(schematic, ["SALIDA"])
+        program, about = start_program(schematic, None, ready.session.circuit, None)
+        self.addCleanup(shutil.rmtree, program.folder, True)
+        self.assertEqual(about, "U1 con el código de «firmware»")
+        self.assertEqual(sorted(program.wires.pins), ["GPIO25", "GPIO4"])
+        events = []
+        sim = live.LiveSim(ready, events.append, 0.02, mcu=program[:2], program=about)
+        thread = threading.Thread(target=sim.run, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (sim.stop(), thread.join(10)))
+
+        def recent(count):
+            """Los últimos milisegundos, repartidos por igual en el tiempo."""
+            rows = [(t, v) for e in list(events) if e["type"] == "sim_data"
+                    for t, v in zip(e["t"], e["v"][0])]
+            return [v for t, v in rows if t > rows[-1][0] - count]
+
+        def halfway(values):
+            return sum(0.6 < v < 2.7 for v in values) / len(values)
+
+        def said():
+            return [line for e in list(events) if e["type"] == "sim_serial" for line in e["lines"]]
+
+        sim.command("speed", {"value": 8})
+        self.assertTrue(wait_for(lambda: sim.now > 0.015, 25))
+        self.assertEqual(said(), ["Onda cuadrada"])
+        self.assertLess(halfway(recent(0.01)), 0.3)
+        self.assertLess(max(recent(0.01)), 3.45)          # sin picos falsos
+        sim.command("set", {"control": "SW1", "change": {}})
+        start = sim.now
+        self.assertTrue(wait_for(lambda: sim.now > start + 0.015, 25))
+        self.assertEqual(said()[-1], "Onda triangular")
+        self.assertGreater(halfway(recent(0.01)), 0.4)
 
 
 if __name__ == "__main__":

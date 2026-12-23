@@ -161,10 +161,12 @@ class ClaudeCodeSession(CliSession):
     def reset(self) -> None:
         self._session_id = str(uuid.uuid4())
         self._started = False
+        self._streamed = False
 
     def _command(self) -> list[str]:
         """El mensaje va por la entrada estándar: en Windows la línea de comandos es corta."""
         cmd = [self._binary, "-p", "--output-format", "stream-json", "--verbose",
+               "--include-partial-messages",
                "--append-system-prompt-file", str(self._prompt_file),
                "--tools", WEB, "--strict-mcp-config", "--mcp-config", str(self._mcp_file),
                "--allowedTools", f"mcp__{SERVER_NAME},{WEB}", "--permission-mode", "dontAsk"]
@@ -189,6 +191,17 @@ class ClaudeCodeSession(CliSession):
                 if server.get("name") == SERVER_NAME and server.get("status") == "failed":
                     yield {"type": "notice", "text": "Claude Code no pudo conectar con las "
                                                      "herramientas de KiCad."}
+        elif kind == "stream_event":
+            # El texto llega mientras se escribe; el mensaje completo de después se repite.
+            event = item.get("event") or {}
+            delta = event.get("delta") or {}
+            if item.get("parent_tool_use_id"):
+                return
+            if event.get("type") == "message_start":
+                self._streamed = False
+            elif delta.get("type") == "text_delta" and delta.get("text"):
+                self._streamed = True
+                yield {"type": "text", "text": delta["text"]}
         elif kind == "result" and item.get("is_error"):
             yield {"type": "error", "text": friendly_error(
                 self.label, str(item.get("result") or "Claude Code falló"))}
@@ -200,6 +213,8 @@ class ClaudeCodeSession(CliSession):
             content = message.get("content")
             for block in content if isinstance(content, list) else []:
                 if block.get("type") == "text" and kind == "assistant":
+                    if self._streamed:
+                        continue
                     yield {"type": "text", "text": block.get("text", "")}
                 elif block.get("type") == "tool_use":
                     name = str(block.get("name", "")).removeprefix(PREFIX)

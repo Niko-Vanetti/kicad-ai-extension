@@ -735,6 +735,19 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
             chat->CanvasLink()->SetProbes( probes );
     };
 
+    // Con la simulación en marcha, los interruptores se accionan en el propio esquema.
+    tools->OnSwitches = [chat, tools]( const std::vector<SIM_SWITCH>& switches )
+    {
+        if( CANVAS_LINK* link = chat->CanvasLink() )
+        {
+            link->OnSwitch = [tools]( const std::string& aRef, bool aClosed )
+            {
+                tools->TurnSwitch( aRef, aClosed );
+            };
+            link->SetSwitches( switches );
+        }
+    };
+
     tools->AttachEngine( chat->Engine(), aFrame, aEditor );
 
     // «Preguntar a la IA» en la pestaña Componentes deja la pregunta empezada en el chat.
@@ -764,6 +777,19 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
     KeepToolbarsInPlace( aFrame, aAuiMgr );
 
     chat->OnNeedVisible = [aFrame]() { ShowAssistant( aFrame ); };
+
+    // Cuando la IA termina un circuito puede encender la simulación viva.
+    chat->OnShowSimulation = [aFrame, tools, &aAuiMgr]( const std::vector<std::string>& aProbes )
+    {
+        if( wxAuiPaneInfo& pane = aAuiMgr.GetPane( TOOLS_PANE_NAME ); !pane.IsShown() )
+        {
+            pane.Show( true );
+            aAuiMgr.Update();
+            RememberFrame( aFrame );
+        }
+
+        tools->ShowLive( aProbes );
+    };
 
     aFrame->Bind( wxEVT_SIZE,
                   [aFrame]( wxSizeEvent& aEvent )

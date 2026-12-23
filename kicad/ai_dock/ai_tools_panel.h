@@ -26,9 +26,11 @@
 #include <vector>
 
 #include <wx/panel.h>
+#include <wx/stopwatch.h>
 #include <wx/timer.h>
 
 class EDA_BASE_FRAME;
+class wxStaticText;
 class wxSimplebook;
 class wxWrapSizer;
 
@@ -66,6 +68,15 @@ public:
     /// eje se cuentan hacia atrás desde el presente, como en un osciloscopio.
     void SetLive( const SIM_RESULT* aResult, double aNow, double aSpan );
 
+    /// Ritmo de la señal viva; la pantalla fluye sola entre una tanda de datos y la siguiente.
+    void SetFlow( double aRate, bool aPaused );
+
+    /// La simulación viva terminó: la pantalla se queda quieta.
+    void StopFlow();
+
+    /// El presente que se está enseñando, en segundos de señal.
+    double Now() const { return m_xMax; }
+
     /// Se llama al pintarse, así que la pantalla está a la vista.
     std::function<void()> OnShown;
 
@@ -84,6 +95,8 @@ public:
 private:
     void onPaint( wxPaintEvent& aEvent );
     void onMouse( wxMouseEvent& aEvent );
+    void flow();
+    double wall() const { return m_watch.TimeInMicro().ToDouble() / 1e6; }
 
     wxRect plotArea() const;
     double xToScreen( double aX, const wxRect& aPlot ) const;
@@ -99,6 +112,12 @@ private:
     bool              m_live = false;
     double            m_cursorBack = 0.0;   ///< en vivo, el cursor se queda quieto en la pantalla
     std::map<std::string, PLOT_RANGE> m_liveRanges;
+    LIVE_CLOCK        m_clock;
+    double            m_span = 1.0;         ///< segundos que caben en la pantalla viva
+    double            m_paintS = 0.0;       ///< lo que cuesta pintar, para no acaparar el procesador
+    double            m_flowed = 0.0;
+    wxStopWatch       m_watch;
+    wxTimer           m_flowTimer;
 };
 
 
@@ -185,7 +204,16 @@ public:
     /// Corre la simulación del esquemático del proyecto.
     void Simulate();
 
+    /// La IA enciende la simulación viva con estas redes a la vista (vacío: las de siempre).
+    void ShowLive( const std::vector<std::string>& aProbes );
+
     std::function<void( const std::vector<SIM_PROBE>& )> OnProbes;
+
+    /// Los interruptores de la simulación viva y cómo están (vacío al detenerla).
+    std::function<void( const std::vector<SIM_SWITCH>& )> OnSwitches;
+
+    /// Cierra o abre un interruptor de la simulación viva.
+    void TurnSwitch( const std::string& aRef, bool aClosed );
 
     const SIM_RESULT& Result() const { return m_result; }
 
@@ -223,6 +251,8 @@ private:
 
     /// Voltaje o Corriente: cambia lo que se mide y vuelve a simular.
     void applyView();
+    /// Enseña bajo la pantalla lo último que escribió el programa. Vacío: se oculta.
+    void showProgram( const wxString& aText, bool aError = false );
     void probeCurrents();
     wxString schematicPath() const;
     wxString kicadCliPath() const;
@@ -244,6 +274,8 @@ private:
     wxPanel*      m_controlBar = nullptr;
     wxWrapSizer*  m_controlSizer = nullptr;
     std::vector<FLAT_BUTTON*> m_controlButtons;
+    wxStaticText* m_program = nullptr;            ///< consola del programa del ESP32
+    std::vector<wxString> m_serial;
     SCOPE_VIEW*   m_scope;
     COMPONENTS_PAGE* m_components = nullptr;
     FAB_PAGE*        m_fab = nullptr;

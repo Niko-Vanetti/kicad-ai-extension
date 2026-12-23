@@ -145,7 +145,8 @@ private:
     void updateHeight();
 
     wxTextCtrl*   m_text;
-    wxStaticText* m_hint;
+    wxStaticText* m_hint = nullptr; ///< No se usa en Windows.
+    bool          m_hintShown = true;
     wxSizer*      m_footer;
     bool          m_focused = false;
     bool          m_multiline = false;

@@ -29,6 +29,8 @@ SCREEN_S = 4.0          # lo que tarda en pasar una pantalla a velocidad 1
 SEND_S = 0.04           # cada cuánto se mandan puntos al panel
 SCREEN_POINTS = 400     # puntos de cálculo por pantalla, como mínimo
 MAX_SCREEN_POINTS = 5000
+PROGRAM_STEP = 20e-6    # con un programa, la señal puede ser rápida aunque el circuito sea lento
+FIT_CYCLES = 6          # ondas a la vista cuando el ritmo lo pone un programa
 CYCLE_POINTS = 40       # puntos por periodo de la fuente más rápida
 SPEEDS = (0.125, 32.0)
 WINDOWS = (1e-8, 60.0)
@@ -49,6 +51,22 @@ def _time_constant(circuit: Circuit) -> float | None:
     return max(found) if found else None
 
 
+def cycle_time(points: list[tuple[float, float]]) -> float | None:
+    """Periodo de una señal que se repite, por sus subidas; None si no se repite."""
+    low, high = min(v for _t, v in points), max(v for _t, v in points)
+    if high - low < 0.05:
+        return None
+    ups, down = [], points[0][1] < low + (high - low) * 0.3
+    for t, v in points:
+        if v < low + (high - low) * 0.3:
+            down = True
+        elif down and v > low + (high - low) * 0.7:
+            ups.append(t)
+            down = False
+    gaps = [b - a for a, b in zip(ups, ups[1:])]
+    return statistics.median(gaps) if len(gaps) >= 3 else None
+
+
 def screen_time(circuit: Circuit, waves: list, analysis: str | None) -> float:
     """Cuánta señal cabe en la pantalla: cinco periodos de la fuente más lenta."""
     slow = [1 / w.freq for w in waves]
@@ -66,11 +84,13 @@ class LiveSim:
     """Una simulación en marcha. `emit` recibe los eventos del panel desde el hilo de cálculo."""
 
     def __init__(self, ready: Ready, emit: Callable[[dict], None], window: float | None = None,
-                 title: str = "", mcu=None) -> None:
+                 title: str = "", mcu=None, program: str = "") -> None:
         self.ready = ready
         self.emit = emit
         self.title = title
         self.mcu = mcu                      # (unión con el circuito, LiveMcu) o None
+        self.program = program              # qué programa corre, para la pantalla
+        self._mcu_error = ""
         circuit = ready.session.circuit
         self.names = node_names(circuit)
         self.nets = {n.lower() for n in circuit.nets() if not _is_ground(n)}
@@ -80,10 +100,15 @@ class LiveSim:
                               WINDOWS[0]), WINDOWS[1])
         fast = [w.freq for w in waves]
         points = max([SCREEN_POINTS] + [self.window * f * CYCLE_POINTS for f in fast])
+        if mcu:
+            points = max(points, self.window / PROGRAM_STEP)
         self.step = self.window / min(points, MAX_SCREEN_POINTS)
+        self._fit_at = self.window / 5 if mcu and not window else math.inf
         self.controls = take_controls(circuit, ready.switches, 2 * self.step)
         if mcu:
             mcu[0].add_to(circuit)
+            # Los flancos de un programa son saltos: con trapecios la salida oscila en falso.
+            circuit.directives.append(".options method=gear")
         start = " uic" if re.search(r"\buic\b", ready.analysis or "", re.I) else ""
         # ngspice reserva memoria según el primer número (paso de impresión); el que manda en
         # el cálculo es el último. Con 1 s la reserva es mínima.
@@ -135,6 +160,8 @@ class LiveSim:
                 self._announce()
                 self._hold_clock()
             self._pending.append((t, values))
+            if t >= self._fit_at:
+                self._fit()
             while not self._halt.is_set():
                 self._flush()
                 if self.paused:
@@ -152,6 +179,23 @@ class LiveSim:
                     return
                 self._wake.wait(min(ahead / self.rate, SEND_S))
 
+    def _fit(self) -> None:
+        """Ajusta la pantalla al ritmo de la señal del programa: ni 50 ondas ni media."""
+        recent = [p for p in self._seen if p[0] >= self.now - 4 * self.window]
+        found = [c for k in self.keys if (c := cycle_time([(t, v.get(k, 0.0)) for t, v in recent]))]
+        if found:
+            cycle = max(found)
+            wanted = max(FIT_CYCLES * cycle, FIT_CYCLES * CYCLE_POINTS / 2 * self.step)
+            digit = 10 ** math.floor(math.log10(wanted))
+            wanted = min((n * digit for n in (1, 2, 3, 5, 10)), key=lambda w: abs(w - wanted))
+            if not self.window / 2.5 < wanted < self.window * 2.5:
+                self.window = min(max(wanted, WINDOWS[0]), WINDOWS[1])
+                self._hold_clock()
+                self._pending = []
+                self._announce()
+                self._send([p for p in self._seen if p[0] >= self.now - self.window])
+        self._fit_at = self.now + self.window / 2
+
     # ---- lo que ve el panel -----------------------------------------------
     def _choose(self) -> None:
         sample = SimResult("tran", {k: [v] for k, v in self._seen[-1][1].items()})
@@ -168,7 +212,7 @@ class LiveSim:
                    "nets": [_label(k, self.names)[0] for k in shown],
                    "currents": [_label(k, self.names)[0] for k in shown if k.startswith("i(")],
                    "assumed": self.ready.assumed, "bench": self.ready.bench,
-                   "note": self.mcu[1].note if self.mcu else ""})
+                   "program": self.program, "note": self.mcu[1].note if self.mcu else ""})
         self._state()
 
     def _state(self) -> None:
@@ -178,8 +222,12 @@ class LiveSim:
 
     def _flush(self, force: bool = False) -> None:
         clock = time.monotonic()
-        if self.mcu and (lines := self.mcu[1].serial()):
+        if self.mcu and (lines := [line for line in self.mcu[1].serial()
+                                   if line.strip() and not line.startswith("ksim:")]):
             self.emit({"type": "sim_serial", "lines": lines})
+        if self.mcu and (error := getattr(self.mcu[1], "error", None)) and error != self._mcu_error:
+            self._mcu_error = error
+            self.emit({"type": "sim_serial", "lines": [], "error": error})
         if not self._pending or (not force and clock - self._sent < SEND_S):
             return
         self._sent = clock
@@ -247,7 +295,7 @@ class LiveSim:
                 raise explain(err, self.ready.netlist) from err
             lines = [line for line in str(err).splitlines() if line.strip()]
             raise PanelSimError("ngspice no pudo seguir: "
-                                + (lines[-1] if lines else "se detuvo sin dar motivo.")) from err
+                                + (" · ".join(lines[-6:]) if lines else "se detuvo sin dar motivo.")) from err
         finally:
             self.stop()
             if self.mcu:

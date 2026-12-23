@@ -37,13 +37,14 @@ from firmware.toolchain import (IdfEnvironment, ToolStatus, detect_tools,  # noq
                                 install_plan, parse_eim_list, run_streaming)
 from firmware.pcb import read_pcb  # noqa: E402
 from firmware.upload import check_upload, check_upload_nodes, find_mcus  # noqa: E402
+from firmware.zigcc import installed_zig  # noqa: E402
 from firmware.vcd import parse_vcd, write_vcd  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "tests"))
 from netlist_fixtures import c3_board, c3_devkit, c6_module  # noqa: E402
 from pcb_fixtures import pcb_from_netlist, pcb_from_parts  # noqa: E402
 
-HAS_CC = bool((shutil.which("gcc") or shutil.which("clang")) and
+HAS_CC = installed_zig() is not None or bool((shutil.which("gcc") or shutil.which("clang")) and
               (shutil.which("g++") or shutil.which("clang++")))
 
 NETLIST = """(export (version "E")

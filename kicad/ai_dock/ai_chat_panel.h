@@ -47,6 +47,22 @@ struct CHAT_MESSAGE
 
     ROLE     role;
     wxString text;
+
+    /// Solo en TOOL: qué trabajo es (se anima), con qué datos y cómo terminó.
+    enum class STATE
+    {
+        RUNNING,
+        DONE,
+        FAILED
+    };
+
+    int         step = 0;
+    std::string activity;
+    wxString    detail;
+    wxString    summary;
+    STATE       state = STATE::DONE;
+    wxLongLong  since = 0;
+    wxLongLong  until = 0;
 };
 
 
@@ -67,6 +83,13 @@ public:
     /// Añade texto al final de un mensaje (las respuestas llegan a trozos).
     void AppendText( size_t aIndex, const wxString& aText );
 
+    /// Un paso en marcha cambia su detalle, o termina con su resultado.
+    void SetStepDetail( int aStep, const wxString& aDetail );
+    void EndStep( int aStep, bool aOk, const wxString& aSummary );
+
+    /// Los que quedaran en marcha se dan por acabados.
+    void EndAllSteps();
+
     void ClearMessages();
 
     /// Mientras la IA trabaja, la marca se dibuja y se borra al final de la conversación.
@@ -83,11 +106,18 @@ private:
         size_t                messageIndex;
         wxRect                bubble;
         std::vector<wxString> lines;
+        std::vector<wxString> detail;    ///< solo en los pasos de la IA
+        std::vector<wxString> summary;
     };
 
     void onPaint( wxPaintEvent& aEvent );
     void onSize( wxSizeEvent& aEvent );
     void onMouse( wxMouseEvent& aEvent );
+
+    CHAT_MESSAGE* findStep( int aStep );
+    bool          stepRunning() const;
+    void          paintStep( wxGraphicsContext* aGc, const LAYOUT_ITEM& aItem, bool aLast );
+    void          changed();
 
     void relayout();
     void scrollToEnd();
@@ -100,9 +130,11 @@ private:
     int                       m_hoverExample = -1;
     int                       m_contentHeight = 0;
     bool                      m_busy = false;
+    bool                      m_dirty = false;      ///< hay texto nuevo sin colocar
     wxRect                    m_busyRect;      ///< sitio de la marca animada, sin desplazar
     wxTimer                   m_busyTimer;
     wxLongLong                m_busySince;
+    wxLongLong                m_quietSince;    ///< desde cuándo no llega nada: la IA piensa
     SLIM_SCROLL               m_scroll;
 };
 
@@ -172,6 +204,9 @@ public:
 
     /// Algo dejó texto en el chat: si el asistente está oculto, hay que mostrarlo.
     std::function<void()> OnNeedVisible;
+
+    /// La IA pide encender la simulación viva con estas redes a la vista.
+    std::function<void( const std::vector<std::string>& )> OnShowSimulation;
 
 private:
     void onNewChat( wxCommandEvent& aEvent );

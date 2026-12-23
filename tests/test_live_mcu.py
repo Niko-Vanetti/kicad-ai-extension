@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from firmware import zigcc  # noqa: E402
 
 from firmware.live_mcu import LiveMcu, LiveMcuError  # noqa: E402
+from firmware.zigcc import installed_zig  # noqa: E402
 
 # Con gcc o clang, o con el Zig que el simulador baja la primera vez (Windows).
 HAS_CC = bool((shutil.which("gcc") or shutil.which("clang")) and

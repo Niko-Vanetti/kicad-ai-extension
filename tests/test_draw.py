@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import random
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
-from fakesheet import FakeEditor  # noqa: E402
+from fakesheet import LIBS, FakeEditor  # noqa: E402
 from kicad_ai.draw import wiring  # noqa: E402
 from kicad_ai.draw.link import EditorError, EditorLink  # noqa: E402
-from kicad_ai.draw.tools import describe, draw_steps  # noqa: E402
+from kicad_ai.draw.tools import describe, draw_steps, snapshot  # noqa: E402
 
 
 def draw(ed, *steps):
@@ -107,6 +110,130 @@ class DrawTests(unittest.TestCase):
         self.assertNotIn("failed", out)
         self.same(ed, "D1.1", "C1.1", "R2.1")
         self.same(ed, "V1.2", "C1.2", "R2.2")
+
+    def label_in_the_middle(self):
+        """La persona pone SDA en medio del cable R1-R2: KiCad no lo parte ahí."""
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 100, "y": 100},
+             {"do": "place", "lib": "Device:R", "ref": "R2", "x": 130, "y": 100},
+             {"do": "place", "lib": "Device:R", "ref": "R3", "x": 160, "y": 140},
+             {"do": "connect", "from": "R1.1", "to": "R2.1"},
+             {"do": "label", "pin": "R3.1", "text": "SDA"})
+        w = max(ed.wires.values(), key=lambda w: abs(w["a"][0] - w["b"][0]))
+        x, y = wiring.mm(wiring.cell(((w["a"][0] + w["b"][0]) / 2, w["a"][1])))
+        ed.do({"op": "label", "text": "SDA", "kind": "local", "x": x, "y": y})
+        self.same(ed, "R1.1", "R2.1", "R3.1")
+        return ed
+
+    def test_a_label_in_the_middle_of_a_wire_keeps_its_net(self):
+        ed = self.label_in_the_middle()
+        draw(ed, {"do": "move", "ref": "R1", "x": 100, "y": 115})
+        self.same(ed, "R1.1", "R2.1", "R3.1")
+        ed = self.label_in_the_middle()
+        draw(ed, {"do": "delete", "refs": ["R2"]})
+        self.same(ed, "R1.1", "R3.1")
+
+    def test_pins_of_one_part_joined_together_move_together(self):
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 100, "y": 100},
+             {"do": "place", "lib": "Device:C", "ref": "C1", "x": 130, "y": 100},
+             {"do": "connect", "from": "R1.1", "to": "R1.2"},
+             {"do": "connect", "from": "R1.2", "to": "C1.1"},
+             {"do": "move", "ref": "R1", "x": 100, "y": 125})
+        self.same(ed, "R1.1", "R1.2", "C1.1")
+
+    def test_labels_instead_of_wires_never_join_two_nets(self):
+        double = ((-2.54, -2.54, 2.54, 2.54), {"1": ("IN", -5.08, -1.27), "2": ("IN", -5.08, 1.27)}, "U")
+        with mock.patch.dict(LIBS, {"Test:DOBLE": double}), \
+                mock.patch.object(wiring, "find_path", return_value=None):
+            ed = FakeEditor()
+            out = draw(ed, {"do": "place", "lib": "Test:DOBLE", "ref": "U1", "x": 100, "y": 100},
+                       {"do": "place", "lib": "Device:R", "ref": "R1", "x": 70, "y": 80},
+                       {"do": "place", "lib": "Device:R", "ref": "R2", "x": 70, "y": 120},
+                       {"do": "connect", "from": "U1.1", "to": "R1.1"},
+                       {"do": "connect", "from": "U1.2", "to": "R2.1"},
+                       {"do": "connect", "from": "U1.IN", "to": "R2.2"})
+            self.same(ed, "U1.1", "R1.1")
+            self.same(ed, "U1.2", "R2.1")
+        self.assertIn("varios pines IN (1, 2)", out["failed"][0]["error"])
+
+    def test_power_without_room_uses_a_label(self):
+        ed = FakeEditor()
+        with mock.patch("kicad_ai.draw.sheet._touch", return_value=True):
+            draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 100, "y": 100},
+                 {"do": "power", "name": "GND", "pin": "R1.2"})
+        self.assertEqual([la["text"] for la in ed.labels.values()], ["GND"])
+        self.assertFalse([i for i in ed.items.values() if i["lib"].startswith("power:")])
+
+    def test_a_wire_that_leads_nowhere_is_loose(self):
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 100, "y": 100})
+        x, y = ed.state()["symbols"][0]["pins"][0]["at"]
+        ed.do({"op": "wire", "points": [[x, y], [x, y - 5.08]]})
+        self.assertEqual(describe(ed.state())["unconnected_pins"], ["R1.1", "R1.2"])
+
+    def test_the_copy_for_the_erc_finds_the_project_libraries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project, copy = Path(tmp) / "p", Path(tmp) / "c"
+            project.mkdir()
+            copy.mkdir()
+            (project / "sym-lib-table").write_text('(uri "${KIPRJMOD}/mias.kicad_sym")', encoding="utf-8")
+            (project / "diode.mod").write_text(".model D D", encoding="utf-8")
+            link = mock.Mock(ready=True)
+            link.do.return_value = {"source": str(project / "a.kicad_sch"), "path": str(copy / "a.kicad_sch")}
+            self.assertEqual(snapshot(link, copy), str(copy / "a.kicad_sch"))
+            self.assertIn(f"{project.as_posix()}/mias.kicad_sym",
+                          (copy / "sym-lib-table").read_text(encoding="utf-8"))
+            self.assertTrue((copy / "diode.mod").is_file())
+
+    def test_a_part_keeps_its_texts_off_the_others(self):
+        ed = FakeEditor()
+        ed.others.append({"id": "t", "kind": "text", "box": [95, 90, 130, 95]})
+        ed.texts = [-3, -8, 3, -4]      # referencia y valor encima del cuerpo
+        for _ in range(3):
+            draw(ed, {"do": "place", "lib": "Device:D", "x": 100, "y": 100})
+        parts = ed.state()["symbols"]
+        boxes = [t for s in parts for t in s["texts"]] + [[95, 90, 130, 95]]
+        for i, a in enumerate(boxes):
+            for b in boxes[i + 1:] + [s["body"] for s in parts]:
+                self.assertFalse(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3], (a, b))
+
+    def test_random_edits_keep_exactly_the_nets_asked(self):
+        for seed in range(40):
+            rnd = random.Random(seed)
+            ed, nets = FakeEditor(), {}
+            for i in range(6):
+                ref = f"R{i + 1}"
+                draw(ed, {"do": "place", "lib": rnd.choice(["Device:R", "Device:C", "Device:D"]), "ref": ref,
+                          "x": 60 + 30 * (i % 3), "y": 60 + 35 * (i // 3), "rot": rnd.choice([0, 90])})
+                nets.update({f"{ref}.{n}": {f"{ref}.{n}"} for n in "12"})
+            for _ in range(14):
+                kind = rnd.choice(["connect"] * 4 + ["move"] * 3 + ["disconnect", "delete"])
+                if kind == "connect":
+                    a, b = rnd.sample(sorted(nets), 2)
+                    step = {"do": kind, "from": a, "to": b}
+                    if nets[a] is not nets[b]:
+                        nets[a] |= nets[b]
+                        for p in list(nets[b]):
+                            nets[p] = nets[a]
+                elif kind == "move":
+                    step = {"do": kind, "ref": rnd.choice(sorted(nets))[:-2], "x": rnd.randrange(50, 150),
+                            "y": rnd.randrange(50, 130)}
+                elif kind == "disconnect":
+                    a = rnd.choice(sorted(nets))
+                    step = {"do": kind, "pins": [a]}
+                    nets[a].discard(a)
+                    nets[a] = {a}
+                else:
+                    ref = rnd.choice(sorted(nets))[:-2]
+                    if len(nets) <= 6:
+                        continue
+                    step = {"do": kind, "refs": [ref]}
+                    for p in (f"{ref}.1", f"{ref}.2"):
+                        nets.pop(p).discard(p)
+                out = draw(ed, step)
+                real = {p: set(q) for p, q in ed.nets().items()}
+                self.assertEqual(real, nets, (seed, step, out.get("failed")))
 
     def test_deleting_a_part_takes_its_own_wires(self):
         ed = FakeEditor()

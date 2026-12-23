@@ -82,9 +82,13 @@ foreach ($nombre in "kicad-symbols", "kicad-footprints", "kicad-templates", "kic
 }
 $env:Path = $ruta
 
+# Un archivo por biblioteca: leer 15 000 huellas sueltas por primera vez tarda entre 5 y 11 s.
+Invoke-Paso "Empaquetar huellas" { & $python (Join-Path $PSScriptRoot "empaquetar_huellas.py") (Join-Path $share "kicad\footprints") }
+
 foreach ($necesario in "bin\python311.dll", "bin\ngspice.dll", "bin\Lib\site-packages\wx",
                        "lib\ngspice\analog.cm", "share\kicad\symbols\Device.kicad_sym",
-                       "share\kicad\footprints\Resistor_SMD.pretty", "share\kicad\template\sym-lib-table",
+                       "share\kicad\footprints\Resistor_SMD.pretty", "share\kicad\footprints-pack\Resistor_SMD.pretty.pack",
+                       "share\kicad\template\sym-lib-table",
                        "share\kicad\3dmodels\Resistor_SMD.3dshapes", "share\kicad\internat\es",
                        "bin\scripting\plugins\org.niko.kicad-ai\main.py") {
     if (-not (Test-Path (Join-Path $Arbol $necesario))) { throw "Falta $necesario en el paquete" }

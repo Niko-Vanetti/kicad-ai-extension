@@ -9,6 +9,7 @@ add_library( ai_dock STATIC
     ai_dock.cpp
     ai_dock_theme.cpp
     ai_dock_widgets.cpp
+    ai_activity.cpp
     ai_chat_panel.cpp
     ai_tools_panel.cpp
     ai_components_page.cpp

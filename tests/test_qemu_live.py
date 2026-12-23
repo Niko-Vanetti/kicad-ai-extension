@@ -132,13 +132,11 @@ class AdcRawTests(unittest.TestCase):
 @unittest.skipUnless(HAS_CC, "hace falta gcc, clang o Zig para la biblioteca falsa")
 class QemuLiveTests(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)        # después de parar el proceso: Windows no borra su carpeta antes
+        self.tmp = Path(tmp.name)
         self.image = self.tmp / "flash.bin"
         self.image.write_bytes(b"\xff" * 16)
-
-    def tearDown(self):
-        self._tmp.cleanup()
 
     def start(self, target="esp32", **kw):
         tgt = get_target(target)

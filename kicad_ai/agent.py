@@ -8,6 +8,7 @@ from typing import Iterator
 
 from providers import ProviderError, Session, create_session
 
+from .activity import Narrator
 from .draw.link import EditorLink
 from .kicad_bridge import KiCadBridge
 from .tools import build_tools
@@ -67,6 +68,11 @@ Cómo trabajas:
    y las sondas, por lo que hace el circuito. Lo pones con sim_set_analysis y sim_set_source,
    que no tocan el esquemático. Nunca le pides a la persona que escriba directivas (.tran, .ac),
    parámetros ni notas en el dibujo, ni las escribes tú. Dices en una frase qué supusiste.
+   Para que la persona lo vea funcionar enciendes la simulación viva con sim_show.
+13. El programa del ESP32 también lo escribes tú, con firmware_write_code: va a la carpeta del
+   proyecto y se comprueba solo. Con sim_show el programa corre a la vez que el circuito: si una
+   entrada cambia, la salida cambia al momento. Ahí funcionan GPIO, PWM, DAC y consola; Wi-Fi,
+   I2C y SPI no. El DAC solo está en ESP32 (GPIO25 y 26) y ESP32-S2 (GPIO17 y 18).
 
 El esquema lo dibujas tú (herramientas sch_*):
 - Tienes manos en el editor: pones piezas, cables, alimentación y etiquetas, cambias valores,
@@ -112,13 +118,15 @@ class ChatController:
         se crea al primer uso contra el KiCad abierto."""
         self._bridge = bridge or KiCadBridge()
         self._live = live
+        self._open_files: dict[str, str] = {}
         self.editor = EditorLink()
-        self._tools, self._execute = build_tools(self._bridge, self.live_session,
-                                                 editor=self.editor)
+        self.narrator = Narrator()
+        self._tools, self._run = build_tools(
+            self._bridge, self.live_session, editor=self.editor,
+            project=lambda: self._open_files.get("Esquema") or self._open_files.get("Placa", ""))
         self._session: Session | None = None
         self._lock = threading.Lock()
         self.provider_id: str | None = None
-        self._open_files: dict[str, str] = {}
 
     def set_open_files(self, board: str = "", schematic: str = "") -> None:
         """La placa y el esquema abiertos en KiCad. Solo cuentan si ya están guardados."""
@@ -142,9 +150,22 @@ class ChatController:
         if not self._lock.acquire(blocking=False):
             raise ProviderError("Espera a que termine la respuesta anterior.")
         try:
-            yield from self._session.send(self._with_live_context(text))
+            self.narrator.begin()
+            for event in self._session.send(self._with_live_context(text)):
+                if event.get("type") == "done":
+                    yield from self.narrator.close()
+                yield self.narrator.follow(event)
         finally:
             self._lock.release()
+
+    def _execute(self, name: str, args: dict):
+        try:
+            result = self._run(name, args)
+        except Exception as exc:
+            self.narrator.failed(name, exc)
+            raise
+        self.narrator.finished(name, args, result)
+        return result
 
     def live_session(self):
         from .live import get_session
@@ -181,4 +202,4 @@ class ChatController:
     def execute_tool(self, name: str, args: dict):
         """Llama a una herramienta sin pasar por el modelo (la usa la ventana
         del simulador)."""
-        return self._execute(name, args)
+        return self._run(name, args)

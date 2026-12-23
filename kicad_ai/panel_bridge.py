@@ -31,9 +31,10 @@ Peticiones (entrada):
 
 Respuestas (salida): cada línea lleva el "id" de la petición a la que
 responde. "send" devuelve los eventos del proveedor (text, tool_call,
-tool_result, notice, error) y termina siempre con {"type": "done"}; las demás
+tool_progress, tool_result, notice, error) y termina siempre con {"type": "done"}; las demás
 devuelven un solo evento (hello, configured, models, problems, simulation, ok
-o error). Mientras responde, la IA puede pedir cambios en el lienzo: llega un
+o error). Cada paso lleva "step", y al empezar "activity" (el tipo de trabajo, que el panel
+anima), "label" y "detail"; al acabar, "summary" (ver kicad_ai/activity.py). Mientras responde, la IA puede pedir cambios en el lienzo: llega un
 evento {"type": "canvas", "call": 3, "order": {...}} y el panel lo hace y contesta
 con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
 "problems" revisa la placa abierta en KiCad (o el archivo si KiCad no la
@@ -74,6 +75,7 @@ import threading
 from typing import Any, Callable, Iterable, TextIO
 
 PROTOCOL_VERSION = 1
+WARM_DELAY_S = 4.0
 
 
 class PanelBridge:
@@ -213,6 +215,10 @@ class PanelBridge:
             editor.attach((lambda call, order: self._reply(
                 rid, {"type": "canvas", "call": call, "order": order}))
                 if request.get("canvas") else None)
+            narrator = getattr(self.controller(), "narrator", None)
+            editor.on_progress = lambda detail: self._reply(
+                rid, {"type": "tool_progress", "detail": detail,
+                      "step": getattr(narrator, "current", None) or 0})
 
         def run() -> None:
             try:
@@ -287,19 +293,24 @@ class PanelBridge:
         self._live_token = token
 
         def run() -> None:
+            program = None
             try:
                 if before is not None:
                     before.join(10)
                 from pathlib import Path
                 from .sim.live import LiveSim
+                from .sim.live_firmware import start_program
                 from .sim.panel import prepare
                 schematic = str(request.get("schematic") or "")
                 source = request.get("source") or None
                 ready = prepare(schematic, [str(p) for p in request.get("probes") or []],
                                 request.get("kicad_cli") or None, source)
+                program, about = start_program(
+                    schematic, source, ready.session.circuit, request.get("kicad_cli") or None,
+                    lambda text: self._reply(rid, {"type": "sim_wait", "text": text}))
                 live = LiveSim(ready, lambda event: self._reply(rid, event),
                                float(request["window"]) if request.get("window") else None,
-                               Path(source or schematic).stem)
+                               Path(source or schematic).stem, program and program[:2], about)
                 if self._live_token is not token:    # se paró mientras se preparaba
                     return
                 self._live = live
@@ -307,6 +318,10 @@ class PanelBridge:
             except Exception as exc:
                 self._reply(rid, {"type": "error", "text": _message(exc)})
             finally:
+                if program is not None:
+                    import shutil
+                    program.mcu.stop()
+                    shutil.rmtree(program.folder, ignore_errors=True)
                 if self._live_token is token:
                     self._live = None
                 self._reply(rid, {"type": "done"})
@@ -571,12 +586,23 @@ def serve(lines: Iterable[str], out: TextIO, bridge_factory=PanelBridge) -> None
 
 
 def main() -> None:
+    from .quiet import no_windows
+    no_windows()
     # El protocolo usa la salida estándar real; cualquier print del motor va a
     # la salida de errores para no romper las líneas JSON.
     protocol_out = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n",
                                     line_buffering=True)
     sys.stdout = sys.stderr
     stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8")
+
+    def warm() -> None:
+        from .components import panel
+        panel.warm()
+
+    # Cuando el editor ya terminó de abrir: la primera búsqueda sale al momento.
+    timer = threading.Timer(WARM_DELAY_S, warm)
+    timer.daemon = True
+    timer.start()
     serve(stdin, protocol_out)
 
 

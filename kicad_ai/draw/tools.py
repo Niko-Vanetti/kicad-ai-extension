@@ -12,14 +12,22 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
+from . import wiring
 from .link import EditorBusy, EditorError, EditorLink
 from .sheet import LiveSheet, SheetError, room
 
+MODEL_FILES = {".mod", ".lib", ".sub", ".cir", ".inc", ".sp", ".spice", ".ibs", ".va"}
 _ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete")
 
 
 def _mm(box) -> list[float]:
     return [round(v, 1) for v in box]
+
+
+def _leads_nowhere(state: dict, at) -> bool:
+    net = wiring.cluster_at(state, wiring.cell(at))
+    edges = [wiring.Obstacles._cells(o["box"]) for o in state["others"] if o["kind"] == "sheet"]
+    return len(net.pins) < 2 and not net.labels and not any(net.cells & set(e) for e in edges)
 
 
 def describe(state: dict) -> dict:
@@ -29,13 +37,17 @@ def describe(state: dict) -> dict:
     wired = {tuple(p) for w in state["wires"] for p in (w["a"], w["b"])} \
         | {tuple(la["at"]) for la in state["labels"]}
     count: dict[tuple, int] = defaultdict(int)
+    mates: dict[str, int] = defaultdict(int)
     for s in state["symbols"]:
         for p in s["pins"]:
             count[tuple(p["at"])] += 1
+            mates[p["net"]] += 1 if p["net"] else 0
     for s in state["symbols"]:
         for p in s["pins"]:
             name = f"{s['ref']}.{p['num']}"
             alone = tuple(p["at"]) not in wired and count[tuple(p["at"])] == 1
+            if not alone and mates[p["net"]] < 2:       # con cable, pero sin llegar a nada
+                alone = _leads_nowhere(state, p["at"])
             if alone:
                 loose.append(name)
             elif not s["power"]:
@@ -185,7 +197,13 @@ def snapshot(link: EditorLink | None, folder: str) -> str | None:
             copy.with_suffix(ext).write_bytes(side.read_bytes())
     for name in ("sym-lib-table", "fp-lib-table"):
         if (source.parent / name).is_file():
-            (copy.parent / name).write_bytes((source.parent / name).read_bytes())
+            table = (source.parent / name).read_text(encoding="utf-8")
+            (copy.parent / name).write_text(table.replace("${KIPRJMOD}", source.parent.as_posix()),
+                                            encoding="utf-8")
+    # Los modelos de simulación que el esquema nombra por su archivo suelto.
+    for side in source.parent.iterdir():
+        if side.suffix.lower() in MODEL_FILES and side.is_file() and side.stat().st_size < 5_000_000:
+            (copy.parent / side.name).write_bytes(side.read_bytes())
     return str(copy)
 
 

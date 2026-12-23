@@ -1,0 +1,111 @@
+diff --git a/pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp b/pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp
+index 3352ead..0d9abf6 100644
+--- a/pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp
++++ b/pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp
+@@ -71,6 +71,9 @@
+ #include <build_version.h>
+ #include <filter_reader.h>
+ #include <ctl_flags.h>
++#include <paths.h>
++
++#include "../../../ai_dock/ai_fp_pack.h"
+ 
+ 
+ using namespace PCB_KEYS_T;
+@@ -172,6 +175,43 @@ void FP_CACHE::Load()
+     // the filename thereafter.
+     WX_FILENAME fn( m_lib_raw_path, wxT( "dummyName" ) );
+ 
++    // Reading thousands of small files is very slow on a cold Windows machine, so try a single
++    // file with the whole library first.  It is only used when it matches the folder.
++#ifdef _WIN32
++    const std::filesystem::path libPath( m_lib_raw_path.ToStdWstring() );
++    const std::filesystem::path userCache( PATHS::GetUserCachePath().ToStdWstring() );
++#else
++    const std::filesystem::path libPath( m_lib_raw_path.utf8_string() );
++    const std::filesystem::path userCache( PATHS::GetUserCachePath().utf8_string() );
++#endif
++    const std::filesystem::path   packFile = AI_FP_PACK::UserPath( userCache / "footprints", libPath );
++    std::vector<AI_FP_PACK::ITEM> packItems;
++    std::map<wxString, size_t>    packIndex;
++    std::vector<std::string>      packTexts;
++    AI_FP_PACK::PACK              pack;
++    bool                          usePack = false;
++    bool                          savePack = false;
++
++    try
++    {
++        if( AI_FP_PACK::List( libPath, packItems ) && packItems.size() >= AI_FP_PACK::MIN_FILES )
++        {
++            usePack = pack.Load( AI_FP_PACK::ShippedPath( libPath ), packItems )
++                      || pack.Load( packFile, packItems );
++            savePack = !usePack;
++
++            for( size_t i = 0; i < packItems.size(); ++i )
++                packIndex[wxString::FromUTF8( AI_FP_PACK::Utf8( packItems[i].name ) )] = i;
++
++            if( savePack )
++                packTexts.resize( packItems.size() );
++        }
++    }
++    catch( const std::exception& )
++    {
++        usePack = savePack = false;
++    }
++
+     if( dir.GetFirst( &fullName, fileSpec ) )
+     {
+         wxString cacheError;
+@@ -180,11 +220,32 @@ void FP_CACHE::Load()
+         {
+             fn.SetFullName( fullName );
+ 
++            auto                         packed = packIndex.find( fullName );
++            std::unique_ptr<LINE_READER> source;
++
+             // Queue I/O errors so only files that fail to parse don't get loaded.
+             try
+             {
+-                FILE_LINE_READER reader( fn.GetFullPath() );
+-                PCB_IO_KICAD_SEXPR_PARSER       parser( &reader, nullptr, nullptr );
++                if( usePack && packed != packIndex.end() )
++                {
++                    source = std::make_unique<STRING_LINE_READER>(
++                            AI_FP_PACK::Unix( pack.Text( packed->second ) ), fn.GetFullPath() );
++                }
++                else if( savePack && packed != packIndex.end()
++                         && AI_FP_PACK::ReadAll( libPath / packItems[packed->second].name,
++                                                 packItems[packed->second].size,
++                                                 packTexts[packed->second] ) )
++                {
++                    source = std::make_unique<STRING_LINE_READER>(
++                            AI_FP_PACK::Unix( packTexts[packed->second] ), fn.GetFullPath() );
++                }
++                else
++                {
++                    savePack = false;
++                    source = std::make_unique<FILE_LINE_READER>( fn.GetFullPath() );
++                }
++
++                PCB_IO_KICAD_SEXPR_PARSER       parser( source.get(), nullptr, nullptr );
+ 
+                 FOOTPRINT* footprint = dynamic_cast<FOOTPRINT*>( parser.Parse() );
+                 wxString fpName = fn.GetName();
+@@ -219,6 +280,17 @@ void FP_CACHE::Load()
+ 
+         m_cache_timestamp = GetTimestamp( m_lib_raw_path );
+ 
++        try
++        {
++            // Save() rejects the pack if any file was not read completely.
++            if( savePack )
++                AI_FP_PACK::Save( packFile, packItems, packTexts );
++        }
++        catch( const std::exception& )
++        {
++            // The cache is optional: the library is already loaded.
++        }
++
+         if( !cacheError.IsEmpty() )
+             THROW_IO_ERROR( cacheError );
+     }

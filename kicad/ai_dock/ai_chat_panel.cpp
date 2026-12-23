@@ -5,6 +5,7 @@
  */
 
 #include "ai_chat_panel.h"
+#include "ai_activity.h"
 #include "ai_canvas_link.h"
 #include "ai_engine.h"
 #include "ai_problem_list.h"
@@ -75,11 +76,32 @@ CHAT_VIEW::CHAT_VIEW( wxWindow* aParent ) :
     Bind( wxEVT_TIMER,
           [this]( wxTimerEvent& )
           {
-              // Solo se repinta la marca, y nada si el chat no está a la vista.
-              if( IsShownOnScreen() )
-                  RefreshRect( wxRect( CalcScrolledPosition( m_busyRect.GetPosition() ),
-                                       m_busyRect.GetSize() ),
+              if( m_dirty )
+                  changed();
+
+              // Solo se repinta lo que se mueve, y nada si el chat no está a la vista.
+              if( !IsShownOnScreen() )
+                  return;
+
+              auto refresh = [this]( const wxRect& aRect )
+              {
+                  RefreshRect( wxRect( CalcScrolledPosition( aRect.GetPosition() ),
+                                       aRect.GetSize() ),
                                false );
+              };
+
+              refresh( m_busyRect );
+
+              for( const LAYOUT_ITEM& item : m_layout )
+              {
+                  const CHAT_MESSAGE& msg = m_messages[item.messageIndex];
+
+                  if( msg.role == CHAT_MESSAGE::ROLE::TOOL
+                      && msg.state == CHAT_MESSAGE::STATE::RUNNING )
+                  {
+                      refresh( item.bubble );
+                  }
+              }
           },
           m_busyTimer.GetId() );
 }
@@ -95,6 +117,7 @@ void CHAT_VIEW::SetBusy( bool aBusy )
     if( aBusy )
     {
         m_busySince = wxGetUTCTimeMillis();
+        m_quietSince = m_busySince;
         m_busyTimer.Start( 33 );
     }
     else
@@ -125,9 +148,87 @@ const std::vector<wxString>& CHAT_VIEW::Examples()
 }
 
 
+CHAT_MESSAGE* CHAT_VIEW::findStep( int aStep )
+{
+    for( auto it = m_messages.rbegin(); it != m_messages.rend(); ++it )
+    {
+        if( it->role == CHAT_MESSAGE::ROLE::USER )
+            break;   // los pasos de otra respuesta ya no cambian
+
+        if( it->role == CHAT_MESSAGE::ROLE::TOOL && it->step == aStep )
+            return &*it;
+    }
+
+    return nullptr;
+}
+
+
+bool CHAT_VIEW::stepRunning() const
+{
+    return std::any_of( m_messages.begin(), m_messages.end(),
+                        []( const CHAT_MESSAGE& aMsg )
+                        {
+                            return aMsg.role == CHAT_MESSAGE::ROLE::TOOL
+                                   && aMsg.state == CHAT_MESSAGE::STATE::RUNNING;
+                        } );
+}
+
+
+void CHAT_VIEW::changed()
+{
+    m_quietSince = wxGetUTCTimeMillis();
+    m_dirty = false;
+    const bool follow = atEnd();
+    relayout();
+
+    if( follow )
+        scrollToEnd();
+
+    Refresh();
+}
+
+
+void CHAT_VIEW::SetStepDetail( int aStep, const wxString& aDetail )
+{
+    if( CHAT_MESSAGE* msg = findStep( aStep ); msg && msg->detail != aDetail )
+    {
+        msg->detail = aDetail;
+        changed();
+    }
+}
+
+
+void CHAT_VIEW::EndStep( int aStep, bool aOk, const wxString& aSummary )
+{
+    if( CHAT_MESSAGE* msg = findStep( aStep ) )
+    {
+        msg->state = aOk ? CHAT_MESSAGE::STATE::DONE : CHAT_MESSAGE::STATE::FAILED;
+        msg->summary = aSummary;
+        msg->until = wxGetUTCTimeMillis();
+        changed();
+    }
+}
+
+
+void CHAT_VIEW::EndAllSteps()
+{
+    for( CHAT_MESSAGE& msg : m_messages )
+    {
+        if( msg.role == CHAT_MESSAGE::ROLE::TOOL && msg.state == CHAT_MESSAGE::STATE::RUNNING )
+        {
+            msg.state = CHAT_MESSAGE::STATE::DONE;
+            msg.until = wxGetUTCTimeMillis();
+        }
+    }
+
+    changed();
+}
+
+
 size_t CHAT_VIEW::Add( const CHAT_MESSAGE& aMessage )
 {
     m_messages.push_back( aMessage );
+    m_quietSince = wxGetUTCTimeMillis();
     relayout();
     scrollToEnd();
     Refresh();
@@ -141,14 +242,13 @@ void CHAT_VIEW::AppendText( size_t aIndex, const wxString& aText )
         return;
 
     // Solo se sigue el final si la persona no subió a leer algo anterior.
-    bool follow = atEnd();
     m_messages[aIndex].text += aText;
-    relayout();
 
-    if( follow )
-        scrollToEnd();
-
-    Refresh();
+    // Las respuestas llegan letra a letra: se coloca todo una vez por fotograma, no por trozo.
+    if( m_busy )
+        m_dirty = true;
+    else
+        changed();
 }
 
 
@@ -258,8 +358,29 @@ void CHAT_VIEW::relayout()
             break;
         }
 
-        case CHAT_MESSAGE::ROLE::NOTICE:
         case CHAT_MESSAGE::ROLE::TOOL:
+        {
+            const int indent = FromDIP( 30 );
+            const int textW = width - 2 * margin - indent;
+            const int smallH = lineH - FromDIP( 2 );
+            // Sitio para el tiempo, a la derecha del título.
+            item.lines = Wrap( dc, msg.text, textW - FromDIP( 64 ) );
+            dc.SetFont( THEME::Get().SmallFont() );
+
+            if( !msg.detail.IsEmpty() )
+                item.detail = Wrap( dc, msg.detail, textW );
+
+            if( !msg.summary.IsEmpty() )
+                item.summary = Wrap( dc, msg.summary, textW );
+
+            dc.SetFont( THEME::Get().Font() );
+            const int bh = static_cast<int>( item.lines.size() ) * lineH
+                           + static_cast<int>( item.detail.size() + item.summary.size() ) * smallH;
+            item.bubble = wxRect( margin, y, width - 2 * margin, std::max( bh, FromDIP( 22 ) ) );
+            break;
+        }
+
+        case CHAT_MESSAGE::ROLE::NOTICE:
         {
             item.lines = Wrap( dc, msg.text, width - 2 * margin - 2 * padX - FromDIP( 3 ) );
             int bh = static_cast<int>( item.lines.size() ) * lineH + 2 * padY;
@@ -268,13 +389,16 @@ void CHAT_VIEW::relayout()
         }
         }
 
-        y = item.bubble.GetBottom() + FromDIP( 14 );
+        // Los pasos seguidos van juntos, como una lista.
+        const bool stepNext = msg.role == CHAT_MESSAGE::ROLE::TOOL && i + 1 < m_messages.size()
+                              && m_messages[i + 1].role == CHAT_MESSAGE::ROLE::TOOL;
+        y = item.bubble.GetBottom() + FromDIP( stepNext ? 8 : 14 );
         m_layout.push_back( std::move( item ) );
     }
 
     if( m_busy )
     {
-        m_busyRect = wxRect( margin, y, FromDIP( 40 ), FromDIP( 40 ) );
+        m_busyRect = wxRect( margin, y, width - 2 * margin, FromDIP( 40 ) );
         y = m_busyRect.GetBottom() + FromDIP( 10 );
     }
 
@@ -361,6 +485,70 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
 }
 
 
+void CHAT_VIEW::paintStep( wxGraphicsContext* aGc, const LAYOUT_ITEM& aItem, bool aLast )
+{
+    const THEME&        theme = THEME::Get();
+    const CHAT_MESSAGE& msg = m_messages[aItem.messageIndex];
+    const wxRect&       rc = aItem.bubble;
+    const bool          running = msg.state == CHAT_MESSAGE::STATE::RUNNING;
+    const bool          failed = msg.state == CHAT_MESSAGE::STATE::FAILED;
+    const double        side = FromDIP( 20 );
+    const wxLongLong    end = running ? wxGetUTCTimeMillis() : msg.until;
+    const double        seconds = std::max( 0.0, ( end - msg.since ).ToDouble() / 1000.0 );
+
+    // La raya que une un paso con el siguiente.
+    if( !aLast )
+    {
+        aGc->SetPen( wxPen( theme.Line(), std::max( 1, FromDIP( 1 ) ) ) );
+        aGc->StrokeLine( rc.x + side / 2, rc.y + side + FromDIP( 3 ), rc.x + side / 2,
+                         rc.GetBottom() + FromDIP( 6 ) );
+    }
+
+    DrawActivity( aGc, msg.activity, wxRect2DDouble( rc.x, rc.y, side, side ),
+                  running ? seconds : -1.0, failed ? theme.Error() : theme.Muted(),
+                  failed ? theme.Error() : running ? theme.Accent() : theme.Muted() );
+
+    wxClientDC dc( this );
+    dc.SetFont( theme.Font() );
+    const int lineH = dc.GetCharHeight() + FromDIP( 3 );
+    const int smallH = lineH - FromDIP( 2 );
+    const int tx = rc.x + FromDIP( 30 );
+    int       ty = rc.y;
+
+    aGc->SetFont( theme.Font(), running ? theme.Text() : theme.Muted() );
+
+    for( const wxString& line : aItem.lines )
+    {
+        aGc->DrawText( line, tx, ty );
+        ty += lineH;
+    }
+
+    if( const std::string time = StepTime( seconds ); !time.empty() )
+    {
+        double w = 0, h = 0;
+        aGc->SetFont( theme.SmallFont(), theme.Dim() );
+        aGc->GetTextExtent( wxString::FromUTF8( time ), &w, &h );
+        aGc->DrawText( wxString::FromUTF8( time ), rc.GetRight() - w, rc.y + FromDIP( 2 ) );
+    }
+
+    aGc->SetFont( theme.SmallFont(), running ? theme.Muted() : theme.Dim() );
+
+    for( const wxString& line : aItem.detail )
+    {
+        aGc->DrawText( line, tx, ty );
+        ty += smallH;
+    }
+
+    aGc->SetFont( theme.SmallFont(), failed ? theme.Error() : theme.Text() );
+
+    for( const wxString& line : aItem.summary )
+    {
+        aGc->DrawText( line, tx, ty );
+        ty += smallH;
+    }
+}
+
+
 void CHAT_VIEW::onPaint( wxPaintEvent& )
 {
     wxAutoBufferedPaintDC dc( this );
@@ -425,12 +613,19 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
             break;
         }
 
-        case CHAT_MESSAGE::ROLE::NOTICE:
         case CHAT_MESSAGE::ROLE::TOOL:
+        {
+            const size_t next = item.messageIndex + 1;
+            paintStep( gc.get(), item,
+                       next >= m_messages.size()
+                               || m_messages[next].role != CHAT_MESSAGE::ROLE::TOOL );
+            continue;
+        }
+
+        case CHAT_MESSAGE::ROLE::NOTICE:
             FillRoundRect( gc.get(), wxRect2DDouble( rc.x, rc.y, rc.width, rc.height ), FromDIP( 7 ),
                            theme.Bg2(), theme.Line() );
-            gc->SetBrush( wxBrush( msg.role == CHAT_MESSAGE::ROLE::TOOL ? theme.Accent()
-                                                                       : theme.Warn() ) );
+            gc->SetBrush( wxBrush( theme.Warn() ) );
             gc->SetPen( *wxTRANSPARENT_PEN );
             gc->DrawRectangle( rc.x, rc.y + FromDIP( 6 ), FromDIP( 3 ), rc.height - FromDIP( 12 ) );
             gc->SetFont( theme.Font(), theme.Muted() );
@@ -455,6 +650,26 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
         DrawTraceMark( gc.get(),
                        wxRect2DDouble( m_busyRect.x, m_busyRect.GetBottom() - side, side, side ),
                        theme.Text(), TraceLoaderFrame( seconds ) );
+
+        // Entre un paso y otro el modelo piensa: se dice, con el tiempo que lleva.
+        if( !stepRunning() )
+        {
+            const double quiet = ( wxGetUTCTimeMillis() - m_quietSince ).ToDouble() / 1000.0;
+
+            if( quiet > 0.8 )
+            {
+                wxString text = T( "Pensando…" );
+
+                if( const std::string time = StepTime( quiet ); quiet >= 3.0 )
+                    text << wxS( "  " ) << wxString::FromUTF8( time );
+
+                gc->SetFont( theme.Font(), theme.Muted() );
+                double w = 0, h = 0;
+                gc->GetTextExtent( text, &w, &h );
+                gc->DrawText( text, m_busyRect.x + side + FromDIP( 12 ),
+                              m_busyRect.GetBottom() - ( side + h ) / 2 );
+            }
+        }
     }
 
     gc->PopState();
@@ -1153,29 +1368,28 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                 else if( type == "tool_call" )
                 {
                     m_turnUsedTools = true;
-                    const wxString label =
-                            wxString::FromUTF8( ToolLabel( aEvent.value( "name", "" ) ) ) + wxS( "…" );
-                    const auto& messages = m_view->Messages();
-
-                    // Varias seguidas del mismo tipo cuentan como un solo paso.
-                    if( messages.empty() || messages.back().role != CHAT_MESSAGE::ROLE::TOOL
-                        || messages.back().text != label )
-                    {
-                        m_view->Add( { CHAT_MESSAGE::ROLE::TOOL, label } );
-                    }
-
+                    CHAT_MESSAGE step{ CHAT_MESSAGE::ROLE::TOOL, WStr( aEvent, "label" ) };
+                    step.step = aEvent.value( "step", 0 );
+                    step.activity = Str( aEvent, "activity" );
+                    step.detail = WStr( aEvent, "detail" );
+                    step.state = CHAT_MESSAGE::STATE::RUNNING;
+                    step.since = wxGetUTCTimeMillis();
+                    m_view->Add( step );
                     m_hasAnswer = false;   // lo que siga va en una burbuja nueva
                 }
                 else if( type == "tool_result" )
                 {
-                    if( !aEvent.value( "ok", true ) )
-                    {
-                        m_view->Add( { CHAT_MESSAGE::ROLE::TOOL,
-                                       wxString::Format( T( "%s: no salió bien. La IA lo sabe y "
-                                                            "puede corregirse." ),
-                                                         wxString::FromUTF8( ToolLabel(
-                                                                 aEvent.value( "name", "" ) ) ) ) } );
-                    }
+                    const bool ok = aEvent.value( "ok", true );
+                    wxString   summary = WStr( aEvent, "summary" );
+
+                    if( !ok && summary.IsEmpty() )
+                        summary = T( "No salió bien; la IA lo sabe y puede corregirse." );
+
+                    m_view->EndStep( aEvent.value( "step", 0 ), ok, summary );
+                }
+                else if( type == "tool_progress" )
+                {
+                    m_view->SetStepDetail( aEvent.value( "step", 0 ), WStr( aEvent, "detail" ) );
                 }
                 else if( type == "notice" || type == "error" )
                 {
@@ -1184,6 +1398,7 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                 }
                 else if( type == "done" )
                 {
+                    m_view->EndAllSteps();
                     setBusy( false );
                     m_hasAnswer = false;
 
@@ -1202,7 +1417,25 @@ void AI_CHAT_PANEL::onCanvasOrder( const nlohmann::json& aEvent )
     nlohmann::json result = { { "ok", false }, { "error", "Este editor no se puede dibujar." } };
 
     if( auto it = aEvent.find( "order" ); m_drawer && it != aEvent.end() && it->is_object() )
-        result = m_drawer( *it );
+    {
+        if( it->value( "op", "" ) == "simulate" && OnShowSimulation )
+        {
+            std::vector<std::string> probes;
+
+            for( const nlohmann::json& probe : it->value( "probes", nlohmann::json::array() ) )
+            {
+                if( probe.is_string() )
+                    probes.push_back( probe.get<std::string>() );
+            }
+
+            OnShowSimulation( probes );
+            result = { { "ok", true } };
+        }
+        else
+        {
+            result = m_drawer( *it );
+        }
+    }
 
     m_engine->Request( { { "cmd", "canvas_result" },
                          { "call", aEvent.value( "call", 0 ) },

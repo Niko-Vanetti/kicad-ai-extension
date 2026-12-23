@@ -18,10 +18,12 @@
 #define NEAR
 #define FAR
 
+#include "ai_fp_pack.h"
 #include "ai_dock_logic.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <string>
 
 using namespace AI_DOCK;
@@ -592,10 +594,9 @@ void TestTraceLoader()
 
 static void TestLabels()
 {
-    CHECK( ToolLabel( "audit_board" ) == "Auditando la placa" );
-    CHECK( ToolLabel( "board_simulate" ) == "Simulando la placa" );
-    CHECK( ToolLabel( "WebSearch" ) == "Buscando en internet" );
-    CHECK( ToolLabel( "otra" ) == "Usando otra" );
+    CHECK( StepTime( 0.4 ).empty() );
+    CHECK( StepTime( 4.9 ) == "4 s" );
+    CHECK( StepTime( 65 ) == "1 min 05 s" );
     CHECK( NetLabel( "Net-_D1-A_" ) == "Net-(D1-A)" );
     CHECK( NetLabel( "/hoja/Net-_D1-A_" ) == "/hoja/Net-(D1-A)" );
     CHECK( NetLabel( "/rect_out" ) == "/rect_out" );
@@ -656,6 +657,181 @@ static void TestLiveScope()
 }
 
 
+static void TestSwitchFinger()
+{
+    SWITCH_FINGER finger;
+
+    // Un clic cambia el contacto y se queda, sea pulsador o interruptor.
+    CHECK( finger.Press( { "SW1", false, true }, 1.0 ) );
+    CHECK( finger.Down() && finger.Ref() == "SW1" );
+    CHECK( !finger.Release( 1.1 ) );
+    CHECK( !finger.Down() );
+    CHECK( !finger.Press( { "SW1", true, true }, 2.0 ) );
+    CHECK( !finger.Release( 2.1 ) );
+
+    // Un pulsador mantenido vuelve a como estaba; un interruptor no.
+    CHECK( finger.Press( { "SW1", false, true }, 3.0 ) );
+    CHECK( finger.Release( 4.0 ) && !finger.Before() );
+    CHECK( finger.Press( { "SW2", false, false }, 5.0 ) );
+    CHECK( !finger.Release( 6.0 ) );
+    CHECK( !finger.Release( 9.0 ) );
+}
+
+
+static void TestLiveClock()
+{
+    // Datos cada 40 ms (a veces 80) y pantalla cada 16 ms: el avance no da saltos ni para.
+    LIVE_CLOCK clock;
+    clock.SetRate( 2.5e-3 );
+    double latest = 0.0, before = 0.0, slowest = 1.0, fastest = 0.0;
+
+    for( int ms = 0; ms < 6000; ms += 8 )
+    {
+        const double wall = ms / 1000.0;
+
+        if( ms % 120 == 0 || ms % 120 == 40 )
+            clock.Push( latest = wall * 2.5e-3, wall );
+
+        if( ms % 16 )
+            continue;
+
+        const double at = clock.At( wall );
+        CHECK( at <= latest && at >= before );
+
+        if( ms > 1500 )
+        {
+            slowest = std::min( slowest, at - before );
+            fastest = std::max( fastest, at - before );
+        }
+
+        before = at;
+    }
+
+    CHECK( slowest > 0.016 * 2.5e-3 * 0.55 );
+    CHECK( fastest < 0.016 * 2.5e-3 * 1.45 );
+    CHECK( latest - before < 0.3 * 2.5e-3 );
+
+    // Si el cálculo no da abasto (a la mitad), también fluye.
+    slowest = 1.0;
+
+    for( int ms = 6000; ms < 12000; ms += 8 )
+    {
+        const double wall = ms / 1000.0;
+
+        if( ms % 40 == 0 )
+            clock.Push( latest += 0.04 * 1.25e-3, wall );
+
+        if( ms % 16 )
+            continue;
+
+        const double at = clock.At( wall );
+
+        if( ms > 9000 )
+            slowest = std::min( slowest, at - before );
+
+        before = at;
+    }
+
+    CHECK( slowest > 0.016 * 1.25e-3 * 0.5 );
+
+    // En pausa se ve lo último, y otra simulación empieza de cero.
+    clock.SetPaused( true );
+    CHECK( clock.At( 12.1 ) == latest );
+    clock.SetPaused( false );
+    clock.Push( 0.0, 12.2 );
+    CHECK( clock.At( 12.3 ) == 0.0 );
+}
+
+
+static void TestFootprintPack()
+{
+    namespace fs = std::filesystem;
+    using namespace AI_FP_PACK;
+
+    fs::path root = fs::temp_directory_path()
+                    / ( "ai_fp_pack_" + std::to_string( Ticks( fs::file_time_type::clock::now() ) ) );
+    fs::path lib = root / "footprints" / "Mía.pretty";
+    fs::path cache = root / "cache";
+    fs::create_directories( lib );
+
+    auto write = []( const fs::path& aFile, const std::string& aText )
+    {
+        std::ofstream( aFile, std::ios::binary ) << aText;
+    };
+
+    for( int i = 0; i < 10; ++i )
+        write( lib / ( "R " + std::to_string( i ) + ".kicad_mod" ), "(footprint\r\n" + std::to_string( i ) + ")\n" );
+
+    write( lib / "leeme.txt", "no" );
+
+    std::vector<ITEM>        items;
+    std::vector<std::string> texts;
+    CHECK( List( lib, items ) );
+    CHECK( items.size() == 10 );
+
+    for( const ITEM& item : items )
+    {
+        texts.emplace_back();
+        CHECK( ReadAll( lib / item.name, item.size, texts.back() ) );
+    }
+
+    fs::path file = UserPath( cache, lib );
+    PACK     pack;
+    CHECK( file != UserPath( cache, root / "Otra.pretty" ) );
+    CHECK( !pack.Load( file, items ) );
+    CHECK( Save( file, items, texts ) );
+    CHECK( pack.Load( file, items ) );
+    CHECK( pack.Text( 3 ) == texts[3] );
+    CHECK( Unix( pack.Text( 3 ) ) == "(footprint\n3)\n" );
+    CHECK( std::distance( fs::directory_iterator( cache ), fs::directory_iterator() ) == 1 );
+
+    // Misma medida y otra fecha, otro tamaño, un archivo menos: no vale.
+    std::vector<ITEM> other = items;
+    other[2].time += 1;
+    CHECK( !pack.Load( file, other ) );
+    other = items;
+    other[2].size += 1;
+    CHECK( !pack.Load( file, other ) );
+    other = items;
+    other.pop_back();
+    CHECK( !pack.Load( file, other ) );
+    other = items;
+    other[9].name = "R 99.kicad_mod";
+    CHECK( !pack.Load( file, other ) );
+
+    // Cortado a medias o con basura.
+    fs::path broken = cache / "roto.pack";
+    fs::copy_file( file, broken );
+    fs::resize_file( broken, fs::file_size( broken ) - 1 );
+    CHECK( !pack.Load( broken, items ) );
+    write( broken, std::string( 5000, 'x' ) );
+    CHECK( !pack.Load( broken, items ) );
+
+    // El que viene con el programa no lleva fechas: vale si nada es más nuevo.
+    fs::path    shipped = ShippedPath( lib );
+    std::string head = "KAIFP1 1 10\n", body;
+    CHECK( shipped == root / "footprints-pack" / "Mía.pretty.pack" );
+
+    for( size_t i = 0; i < items.size(); ++i )
+    {
+        head += std::to_string( items[i].size ) + " 0 " + Utf8( items[i].name ) + "\n";
+        body += texts[i];
+    }
+
+    fs::create_directories( shipped.parent_path() );
+    write( shipped, head + body );
+    fs::last_write_time( shipped, fs::file_time_type::clock::now() + std::chrono::seconds( 5 ) );
+    CHECK( pack.Load( shipped, items ) );
+    CHECK( pack.Text( 9 ) == texts[9] );
+    other = items;
+    other[0].time = Ticks( fs::file_time_type::clock::now() + std::chrono::hours( 1 ) );
+    CHECK( !pack.Load( shipped, other ) );
+
+    CHECK( !List( root / "no existe", items ) );
+    fs::remove_all( root );
+}
+
+
 int main()
 {
     SIM_RESULT result;
@@ -702,6 +878,9 @@ int main()
     TestScrollThumb();
     TestLabels();
     TestLiveScope();
+    TestLiveClock();
+    TestSwitchFinger();
+    TestFootprintPack();
 
     if( g_failures )
     {

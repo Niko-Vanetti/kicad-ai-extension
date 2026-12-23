@@ -51,6 +51,7 @@ struct MARK_SPOT
     BOX2D    box;            ///< zona a iluminar al elegirlo (solo en la placa)
     bool     hasBox = false; ///< si tiene zona que iluminar
     int      stack = 0;      ///< sondas en el mismo sitio: una al lado de la otra
+    std::vector<VECTOR2D> pins; ///< pines de la pieza, por número (solo «eeschema-part»)
 };
 
 /// Separación en píxeles entre sondas apiladas.
@@ -92,6 +93,10 @@ public:
     void Detach();
 
     void SetProbes( const std::vector<SIM_PROBE>& aProbes );
+    /// Interruptores de la simulación viva (vacío: no hay). Mientras los haya, el clic sobre
+    /// uno lo acciona y KiCad no lo recibe: ni lo selecciona ni abre sus propiedades.
+    void SetSwitches( const std::vector<SIM_SWITCH>& aSwitches );
+
     void SetProblems( const std::vector<PROBLEM>& aProblems );
 
     /// Resalta un problema (-1 ninguno) y, si aCenter, lleva la vista a su marca.
@@ -101,12 +106,16 @@ public:
     void SetClickKey( CLICK_KEY aKey ) { m_clickKey = aKey; }
 
     std::function<void( int )> OnPick;   ///< se eligió un problema desde el lienzo
+    std::function<void( const std::string&, bool )> OnSwitch; ///< se cerró (true) o abrió uno
     std::function<void( int )> OnSearch; ///< «Buscar pieza / solución» en la ventanita
 
 private:
     void attach();
     void relocate();
     void redraw();
+    int  switchAt( const wxPoint& aScreenPos );
+    void turnSwitch( const std::string& aRef, bool aClosed );
+    void releaseSwitch();
     std::vector<int> hitAt( const wxPoint& aScreenPos ) const;
     bool keyDown( const wxMouseEvent& aEvent ) const;
     void showPopup( std::vector<int> aGroup, size_t aIndex, bool aPinned );
@@ -126,6 +135,11 @@ private:
     LOCATOR                     m_probeLocator;
     std::vector<SIM_PROBE>      m_probes;
     std::vector<std::pair<MARK_SPOT, SIM_PROBE>> m_probeSpots;
+    LOCATOR                     m_partLocator;
+    std::vector<SIM_SWITCH>     m_switches;
+    std::vector<std::vector<MARK_SPOT>> m_switchSpots; ///< por interruptor
+    int                         m_overSwitch = -1;
+    SWITCH_FINGER               m_finger;
     REVEALER                    m_revealer;
     std::unique_ptr<MARKS_ITEM> m_item;
     bool                        m_attached = false;

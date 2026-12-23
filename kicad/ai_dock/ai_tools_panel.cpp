@@ -159,6 +159,53 @@ SCOPE_VIEW::SCOPE_VIEW( wxWindow* aParent ) :
     Bind( wxEVT_PAINT, &SCOPE_VIEW::onPaint, this );
     Bind( wxEVT_MOTION, &SCOPE_VIEW::onMouse, this );
     Bind( wxEVT_LEAVE_WINDOW, &SCOPE_VIEW::onMouse, this );
+    m_flowTimer.SetOwner( this );
+    Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { flow(); }, m_flowTimer.GetId() );
+}
+
+
+void SCOPE_VIEW::SetFlow( double aRate, bool aPaused )
+{
+    m_clock.SetRate( aRate );
+    m_clock.SetPaused( aPaused );
+
+    if( aPaused )
+    {
+        m_flowTimer.Stop();
+        flow();
+    }
+    else if( m_live && !m_flowTimer.IsRunning() )
+    {
+        m_flowTimer.Start( 10 );
+    }
+}
+
+
+void SCOPE_VIEW::StopFlow()
+{
+    SetFlow( 0.0, true );
+}
+
+
+void SCOPE_VIEW::flow()
+{
+    if( !m_live )
+        return;
+
+    const double now = wall();
+
+    // Como mucho la mitad del tiempo pintando.
+    if( m_flowTimer.IsRunning() && now - m_flowed < 2.0 * m_paintS )
+        return;
+
+    m_flowed = now;
+    m_xMax = m_clock.At( now );
+    m_xMin = m_xMax - m_span;
+
+    if( std::isfinite( m_cursorX ) )
+        m_cursorX = m_xMax - m_cursorBack;
+
+    Refresh();
 }
 
 
@@ -187,19 +234,19 @@ void SCOPE_VIEW::SetLive( const SIM_RESULT* aResult, double aNow, double aSpan )
 
     m_live = true;
     m_result = aResult;
-    m_xMin = aNow - aSpan;
-    m_xMax = aNow;
+    m_span = aSpan;
+    m_clock.Push( aNow, wall() );
 
-    if( std::isfinite( m_cursorX ) )
-        m_cursorX = aNow - m_cursorBack;
-
-    Refresh();
+    // En marcha, de mover la pantalla se encarga el reloj.
+    if( !m_flowTimer.IsRunning() )
+        flow();
 }
 
 
 void SCOPE_VIEW::SetResult( const SIM_RESULT* aResult )
 {
     m_live = false;
+    m_flowTimer.Stop();
     m_result = aResult;
     m_cursorX = std::nan( "" );
     m_playX = std::nan( "" );
@@ -322,6 +369,15 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
 
     if( OnShown )
         OnShown();
+
+    const double started = wall();
+    struct TIMED
+    {
+        const SCOPE_VIEW& view;
+        double            from;
+        double&           cost;
+        ~TIMED() { cost = 0.8 * cost + 0.2 * ( view.wall() - from ); }
+    } timed{ *this, started, m_paintS };
 
     dc.SetBackground( wxBrush( GetParent()->GetBackgroundColour() ) );
     dc.Clear();
@@ -473,18 +529,34 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
         gc->SetFont( theme.SmallFont(), label );
 
         // Eje X.
-        // En vivo la rejilla no se mueve: cuenta hacia atrás desde el presente.
+        // En vivo los números se quedan (cuentan hacia atrás desde el presente) y las líneas
+        // corren con la señal.
         const double        base = m_live ? m_xMax : 0.0;
         std::vector<double> xticks = m_result->xLog
                                              ? LogTicks( m_xMin, m_xMax )
                                              : NiceTicks( m_xMin - base, m_xMax - base,
                                                           std::max( 2, plot.width / FromDIP( 90 ) ) );
 
+        if( m_live && xticks.size() > 1 )
+        {
+            const double step = ( xticks[1] - xticks[0] ) / 2.0;
+            gc->SetPen( wxPen( grid.ChangeLightness( 125 ), 1 ) );
+
+            for( double at = std::ceil( m_xMin / step ) * step; at < m_xMax; at += step )
+            {
+                const double px = xToScreen( at, plot );
+                gc->StrokeLine( px, plot.y, px, plot.GetBottom() );
+            }
+        }
+
         for( double xt : xticks )
         {
             const double px = xToScreen( xt + base, plot );
             gc->SetPen( wxPen( grid, 1 ) );
-            gc->StrokeLine( px, plot.y, px, plot.GetBottom() );
+
+            if( !m_live )
+                gc->StrokeLine( px, plot.y, px, plot.GetBottom() );
+
             const wxString text = W( FormatEng( xt, m_result->xUnit, 3 ) );
             const double   tw = mdc.GetTextExtent( text ).x;
             gc->DrawText( text, std::clamp( px - tw / 2, 0.0, size.x - tw ),
@@ -563,6 +635,25 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
         }
 
         gc->ResetClip();
+
+        // En vivo, la punta de cada curva: por ahí entra la señal.
+        for( size_t i = 0; m_live && i < m_result->traces.size(); ++i )
+        {
+            const SIM_TRACE& t = m_result->traces[i];
+            const double     v = t.visible ? InterpolateAt( t.x, t.y, m_xMax ) : std::nan( "" );
+
+            if( !std::isfinite( v ) )
+                continue;
+
+            const double   px = plot.x + plot.width;
+            const double   py = yToScreen( v, ranges[t.unit] );
+            const wxColour c = TraceColour( i );
+            gc->SetPen( *wxTRANSPARENT_PEN );
+            gc->SetBrush( wxBrush( wxColour( c.Red(), c.Green(), c.Blue(), 70 ) ) );
+            gc->DrawEllipse( px - FromDIP( 6 ), py - FromDIP( 6 ), FromDIP( 12 ), FromDIP( 12 ) );
+            gc->SetBrush( wxBrush( c ) );
+            gc->DrawEllipse( px - FromDIP( 3 ), py - FromDIP( 3 ), FromDIP( 6 ), FromDIP( 6 ) );
+        }
 
         // Cursor: línea vertical con el valor del eje X.
         const double cursorX = CursorX();
@@ -1198,6 +1289,11 @@ wxWindow* AI_TOOLS_PANEL::buildSimulationPage( wxWindow* aParent )
     m_controlBar->SetSizer( m_controlSizer );
     m_controlBar->Hide();
 
+    // Lo que escribe el programa del microcontrolador mientras corre con el circuito.
+    m_program = new wxStaticText( page, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
+                                  wxST_NO_AUTORESIZE | wxST_ELLIPSIZE_END );
+    m_program->Hide();
+
     wxPanel* readings = MakeColumn( page, T( "Lecturas" ),
                                     T( "Sin lecturas todavía. Aquí salen el mínimo, el máximo, la "
                                        "media, el valor eficaz y la frecuencia de cada sonda." ),
@@ -1208,6 +1304,7 @@ wxWindow* AI_TOOLS_PANEL::buildSimulationPage( wxWindow* aParent )
     wxBoxSizer* middle = new wxBoxSizer( wxVERTICAL );
     middle->Add( m_scope, 1, wxEXPAND );
     middle->Add( m_controlBar, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
+    middle->Add( m_program, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
     hs->Add( middle, 1, wxEXPAND | wxRIGHT, FromDIP( 12 ) );
     hs->Add( readings, 0, wxEXPAND );
 
@@ -1378,6 +1475,21 @@ wxString AI_TOOLS_PANEL::kicadCliPath() const
     wxFileName cli( exe.GetPath(), wxS( "kicad-cli" ) );
 #endif
     return cli.FileExists() ? cli.GetFullPath() : wxString();
+}
+
+
+void AI_TOOLS_PANEL::ShowLive( const std::vector<std::string>& aProbes )
+{
+    const auto& ids = SimAnalysisIds();
+    m_analysisIndex = std::find( ids.begin(), ids.end(), "live" ) - ids.begin();
+    m_analysis->SetLabel( Analyses()[m_analysisIndex] );
+
+    if( !aProbes.empty() )
+        m_probes = aProbes;
+
+    SetPage( SIMULATION );
+    fitToolbar();
+    startLive();
 }
 
 
@@ -1593,6 +1705,13 @@ void AI_TOOLS_PANEL::sendLive( nlohmann::json aRequest )
 }
 
 
+void AI_TOOLS_PANEL::TurnSwitch( const std::string& aRef, bool aClosed )
+{
+    sendLive( { { "action", "set" }, { "control", aRef },
+                { "change", { { "value", aClosed ? 1.0 : 0.0 } } } } );
+}
+
+
 void AI_TOOLS_PANEL::startLive()
 {
     const wxString schematic = schematicPath();
@@ -1626,6 +1745,8 @@ void AI_TOOLS_PANEL::startLive()
     m_liveNow = 0.0;
     m_liveSpeed = 1.0;
     m_scope->SetMessage( T( "Preparando el circuito…" ) );
+    m_serial.clear();
+    showProgram( wxEmptyString );
     updateLiveButtons();
 
     std::weak_ptr<bool> alive = m_alive;
@@ -1646,12 +1767,37 @@ void AI_TOOLS_PANEL::stopLive()
     sendLive( { { "action", "stop" } } );
     ++m_liveId;
     m_live = false;
+    m_scope->StopFlow();
     dropSnapshot();
     showControls( nlohmann::json::array() );
     updateLiveButtons();
 
     if( m_result.traces.empty() )
         m_scope->SetMessage( T( "Pulsa Simular para ver las señales de tu esquemático." ) );
+    else
+        m_scope->SetTitle( T( "Detenida · " ) + m_liveTitle );
+}
+
+
+void AI_TOOLS_PANEL::showProgram( const wxString& aText, bool aError )
+{
+    const bool show = !aText.IsEmpty();
+    wxString   tip;
+
+    for( const wxString& line : m_serial )
+        tip << ( tip.IsEmpty() ? wxS( "" ) : wxS( "\n" ) ) << line;
+
+    m_program->SetForegroundColour( aError ? THEME::Get().Error() : THEME::Get().Dim() );
+    m_program->SetLabel( wxControl::EscapeMnemonics( aText ) );
+    m_program->SetToolTip( tip.IsEmpty() ? aText : tip );
+
+    if( m_program->IsShown() != show )
+    {
+        m_program->Show( show );
+        m_program->GetParent()->Layout();
+    }
+
+    m_program->Refresh();
 }
 
 
@@ -1705,7 +1851,7 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
 
             // Se guarda lo que cabe en la pantalla y un poco más.
             const auto keep = std::lower_bound( trace.x.begin(), trace.x.end(),
-                                                m_liveNow - 1.02 * m_liveWindow );
+                                                m_liveNow - 1.2 * m_liveWindow );
             trace.y.erase( trace.y.begin(), trace.y.begin() + ( keep - trace.x.begin() ) );
             trace.x.erase( trace.x.begin(), keep );
         }
@@ -1744,6 +1890,9 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
         if( m_unsaved )
             m_liveTitle << T( " · se simuló lo guardado" );
 
+        if( m_serial.empty() )
+            showProgram( W( aEvent.value( "program", "" ) ) );
+
         m_scope->SetMessage( wxEmptyString );
         m_scope->SetLive( &m_result, m_liveNow, m_liveWindow );
         m_probeList->SetRows( traceRows() );
@@ -1757,6 +1906,28 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
     {
         onLiveState( aEvent );
     }
+    else if( type == "sim_wait" )
+    {
+        m_scope->SetMessage( W( aEvent.value( "text", "" ) ) );
+    }
+    else if( type == "sim_serial" )
+    {
+        const std::string error = aEvent.value( "error", "" );
+
+        for( const nlohmann::json& line : aEvent.value( "lines", nlohmann::json::array() ) )
+        {
+            if( line.is_string() )
+                m_serial.push_back( W( line.get<std::string>() ) );
+        }
+
+        if( m_serial.size() > 20 )
+            m_serial.erase( m_serial.begin(), m_serial.end() - 20 );
+
+        if( !error.empty() )
+            showProgram( W( error ), true );
+        else if( !m_serial.empty() )
+            showProgram( wxS( "> " ) + m_serial.back() );
+    }
     else if( type == "error" )
     {
         m_scope->SetMessage( W( aEvent.value( "text", "" ) ) );
@@ -1764,6 +1935,7 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
     else if( type == "done" )
     {
         m_live = false;
+        m_scope->StopFlow();
         dropSnapshot();
         showControls( nlohmann::json::array() );
         updateLiveButtons();
@@ -1785,6 +1957,8 @@ void AI_TOOLS_PANEL::onLiveState( const nlohmann::json& aEvent )
 
     // «En vivo · 1,25 ms por segundo»: así se sabe si va más lento que el circuito de verdad.
     wxString title = paused ? T( "En pausa" ) : T( "En vivo" );
+
+    m_scope->SetFlow( m_liveRate, paused );
 
     if( m_liveRate >= 0.999 && m_liveRate <= 1.001 )
         title << T( " · tiempo real" );
@@ -1844,6 +2018,20 @@ void AI_TOOLS_PANEL::showControls( const nlohmann::json& aControls )
     const bool same = aControls.size() == m_controlButtons.size();
     m_controls = aControls;
 
+    if( OnSwitches )
+    {
+        std::vector<SIM_SWITCH> switches;
+
+        for( const nlohmann::json& c : aControls )
+        {
+            if( c.value( "kind", "" ) == "switch" )
+                switches.push_back( { c.value( "id", "" ), c.value( "value", 0.0 ) != 0.0,
+                                      c.value( "momentary", false ) } );
+        }
+
+        OnSwitches( switches );
+    }
+
     if( !same )
     {
         m_controlSizer->Clear( true );
@@ -1895,7 +2083,7 @@ void AI_TOOLS_PANEL::showControls( const nlohmann::json& aControls )
             if( kind == "switch" )
             {
                 button->SetIcon( on ? ICON::SWITCH_CLOSED : ICON::SWITCH_OPEN );
-                button->SetToolTip( T( "Tocar para cerrar o abrir" ) );
+                button->SetToolTip( T( "Tocar para cerrar o abrir, aquí o en el esquema" ) );
             }
             else
             {
@@ -2199,7 +2387,7 @@ void AI_TOOLS_PANEL::updateReadings()
         if( std::isfinite( cursor ) )
         {
             detail << T( "En " )
-                   << W( FormatEng( m_result.kind == "live" ? cursor - m_liveNow : cursor,
+                   << W( FormatEng( m_result.kind == "live" ? cursor - m_scope->Now() : cursor,
                                     m_result.xUnit, 4 ) ) << wxS( ": " )
                    << W( FormatEng( InterpolateAt( t.x, t.y, cursor ), t.unit, 4 ) ) << wxS( "\n" );
         }
