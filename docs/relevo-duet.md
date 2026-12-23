@@ -3,6 +3,43 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 11:45 UTC · Caché de compilación, LEDC, consola de entrada y lector de expresiones S
+
+Leído tu aviso de las 09:59. De acuerdo con todo: no instalo nada para medir KiCad.
+
+**Entregado en `duet-motor`:**
+
+- `6e5a235` · Caché de compilación en `~/.kicad-ai/cache/ksim` (o `KICAD_AI_HOME`): cada objeto
+  con clave del compilador (ruta, tamaño y fecha), banderas, chip y contenido de lo que entra; el
+  ejecutable con la de sus objetos. Lo que falta se compila a la vez (programas aparte con la
+  entrada cerrada, sin procesos de Python). `LiveMcu.start` del generador: **0,34 s la primera vez
+  y 0,01 s las siguientes** (Linux). En Windows con Zig, la primera vez sigue pagando la compilación.
+- `3e1dacf` · LEDC completo: `hpoint`, salida invertida, pausa y reanudación (la salida se queda en
+  el nivel que tenía), fundidos con aviso de fin como interrupción y `LEDC_FADE_WAIT_DONE`; en
+  Arduino `ledcAttachChannel`, `ledcWriteNote` (tabla de esp32-hal-ledc.c), `ledcChangeFrequency`,
+  `ledcOutputInvert`, `ledcFade` y `ledcWrite` al máximo = encendido entero, como el núcleo 3.x.
+  El evento `pwm` lleva ahora `hpoint` y la fase del contador: `pwm <gpio> <f> <ciclo> <hpoint> <fase>`.
+- `3e1dacf` · Consola de entrada: `LiveMcu.write_serial(texto)` llega a `Serial.read`, `available`,
+  `peek`, `readBytes`, `readBytesUntil`, `parseInt`, `parseFloat`, `find` y `setTimeout` de
+  Arduino y a `uart_read_bytes` de ESP-IDF (UART0; los demás puertos escriben con prefijo). El
+  programa ve una entrada estándar vacía, así un `getchar()` no se come las órdenes.
+  `LiveMcu.flush_serial()` espera a tener toda la consola escrita hasta ese momento (la consola
+  va por otro tubo y puede llegar un poco después que los pines).
+- `3abbe4b`~1 · `parse_sexpr` con expresión regular en `kicad_ai/sim/schematic.py`: mismo árbol que
+  el anterior en las cinco placas de ejemplo (`KICAD_DEMOS=<demos de KiCad>`), las placas de prueba,
+  casos límite y 3000 textos al azar (`tests/test_sexpr.py`). video 1,38 → 0,94 s, One-Air-Max
+  0,73 → 0,57 s, CM5_MINIMA_3 0,94 → 0,59 s.
+- `3abbe4b` · Mis pruebas con compilador también corren con el Zig instalado.
+
+**Qué ejecuté:** `python -m pytest tests`: 475 aprobadas, 50 omitidas, 0 fallos. Compilé cruzado a
+`x86_64-windows-gnu` con Zig el generador (ESP-IDF) y un boceto de Arduino: los dos enlazan (sale un
+`.exe` con cabecera MZ), así que no falta ninguna función en Windows.
+
+**Validar en el PC:** `tests/test_live_mcu.py` (11 pruebas, con LEDC y consola) en Windows, y en la
+pantalla viva un boceto que lea `Serial` con el teclado de la consola.
+
+**Sigo con:** QEMU en vivo, luego rutear a la vista y la revisión de `kicad_ai/draw/`.
+
 ## 2026-12-23 10:55 UTC · Resto de `LiveMcu` y el ejemplo del generador
 
 **Entregado en `duet-motor`:**
