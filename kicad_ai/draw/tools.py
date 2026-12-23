@@ -16,6 +16,7 @@ from . import wiring
 from .link import EditorBusy, EditorError, EditorLink
 from .sheet import LiveSheet, SheetError, room
 
+MODEL_FILES = {".mod", ".lib", ".sub", ".cir", ".inc", ".sp", ".spice", ".ibs", ".va"}
 _ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete")
 
 
@@ -196,7 +197,13 @@ def snapshot(link: EditorLink | None, folder: str) -> str | None:
             copy.with_suffix(ext).write_bytes(side.read_bytes())
     for name in ("sym-lib-table", "fp-lib-table"):
         if (source.parent / name).is_file():
-            (copy.parent / name).write_bytes((source.parent / name).read_bytes())
+            table = (source.parent / name).read_text(encoding="utf-8")
+            (copy.parent / name).write_text(table.replace("${KIPRJMOD}", source.parent.as_posix()),
+                                            encoding="utf-8")
+    # Los modelos de simulación que el esquema nombra por su archivo suelto.
+    for side in source.parent.iterdir():
+        if side.suffix.lower() in MODEL_FILES and side.is_file() and side.stat().st_size < 5_000_000:
+            (copy.parent / side.name).write_bytes(side.read_bytes())
     return str(copy)
 
 

@@ -11,9 +11,14 @@
 #include <memory>
 
 #include <wx/dcbuffer.h>
+#include <wx/dcclient.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
+
+#ifdef __WXMSW__
+#include <wx/msw/private.h>
+#endif
 
 namespace AI_DOCK
 {
@@ -556,6 +561,61 @@ void TAB_STRIP::onKey( wxKeyEvent& aEvent )
 
 // --------------------------------------------------------------------- TEXT_BOX
 
+#ifdef __WXMSW__
+/**
+ * La caja de Windows. Sin barra de desplazamiento, wxWidgets también quita el
+ * desplazamiento y Windows deja de aceptar letras cuando la caja se llena: aquí se
+ * devuelve. El texto de ayuda se dibuja dentro, porque encima otro control no se ve.
+ */
+class INPUT_EDIT : public wxTextCtrl
+{
+public:
+    INPUT_EDIT( wxWindow* aParent, const wxString& aHint, long aStyle, bool aMultiline ) :
+            m_hint( aHint ),
+            m_multiline( aMultiline )
+    {
+        Create( aParent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, aStyle );
+    }
+
+    WXDWORD MSWGetStyle( long aStyle, WXDWORD* aExStyle ) const override
+    {
+        return wxTextCtrl::MSWGetStyle( aStyle, aExStyle )
+               | ( m_multiline ? ES_AUTOVSCROLL : ES_AUTOHSCROLL );
+    }
+
+    WXLRESULT MSWWindowProc( WXUINT aMessage, WXWPARAM aWParam, WXLPARAM aLParam ) override
+    {
+        const WXLRESULT result = wxTextCtrl::MSWWindowProc( aMessage, aWParam, aLParam );
+
+        if( aMessage == WM_PAINT && IsEmpty() )
+        {
+            ::HideCaret( GetHwndOf( this ) );
+
+            {
+                const THEME& theme = THEME::Get();
+                wxClientDC   dc( this );
+                dc.SetFont( GetFont() );
+                dc.SetTextForeground( theme.Dim() );
+                dc.SetTextBackground( theme.Bg3() );
+                dc.SetBackgroundMode( wxBRUSHSTYLE_SOLID );
+                dc.DrawText( wxControl::Ellipsize( m_hint, dc, wxELLIPSIZE_END,
+                                                   GetClientSize().x - FromDIP( 4 ) ),
+                             FromDIP( 2 ), 0 );
+            }
+
+            ::ShowCaret( GetHwndOf( this ) );
+        }
+
+        return result;
+    }
+
+private:
+    wxString m_hint;
+    bool     m_multiline;
+};
+#endif
+
+
 TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) :
         wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                  wxBORDER_NONE | wxTAB_TRAVERSAL | wxFULL_REPAINT_ON_RESIZE )
@@ -572,11 +632,11 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
     long style = wxBORDER_NONE | wxTE_MULTILINE | wxTE_NO_VSCROLL | wxTE_PROCESS_ENTER;
 
 #ifdef __WXMSW__
-    style |= wxCLIP_SIBLINGS; // si no, la caja se pinta encima del texto de ayuda
-#endif
-
+    m_text = new INPUT_EDIT( this, aHint, style, aMultiline );
+#else
     m_text = new wxTextCtrl( this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
                              style );
+#endif
     m_text->SetBackgroundColour( theme.Bg3() );
     m_text->SetForegroundColour( theme.Text() );
     m_text->SetFont( theme.Font() );
@@ -608,6 +668,7 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
                       } );
     }
 
+#ifndef __WXMSW__
     m_hint = new wxStaticText( this, wxID_ANY, aHint );
     m_hint->SetBackgroundColour( theme.Bg3() );
     m_hint->SetForegroundColour( theme.Dim() );
@@ -615,6 +676,7 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
 
     // Clic en el texto de ayuda: el foco va a la caja.
     m_hint->Bind( wxEVT_LEFT_DOWN, [this]( wxMouseEvent& ) { m_text->SetFocus(); } );
+#endif
 
     m_footer = new wxBoxSizer( wxHORIZONTAL );
 
@@ -708,7 +770,17 @@ void TEXT_BOX::updateHeight()
 
 void TEXT_BOX::updateHint()
 {
-    bool show = m_text->GetValue().IsEmpty();
+    const bool show = m_text->IsEmpty();
+
+    if( !m_hint )
+    {
+        // Windows: lo dibuja la propia caja; aquí solo se borra o vuelve a salir.
+        if( show != m_hintShown )
+            m_text->Refresh();
+
+        m_hintShown = show;
+        return;
+    }
 
     if( show )
     {

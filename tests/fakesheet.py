@@ -31,6 +31,7 @@ class FakeEditor:
         self.others: list[dict] = []
         self.log: list[dict] = []
         self.busy = 0
+        self.texts: list | None = None      # caja de los textos respecto a la pieza
         self.n = 0
         self.link = EditorLink()
         self.link.attach(self._order)
@@ -94,7 +95,8 @@ class FakeEditor:
                            "at": [round(i["x"] + px, 4), round(i["y"] + py, 4)]})
         return {"id": i["id"], "ref": i["ref"], "value": i["value"], "lib": i["lib"], "unit": 1,
                 "units": 1, "power": i["lib"].startswith("power:"), "at": [i["x"], i["y"]],
-                "rot": i["rot"], "mirror": "", "texts": [], "pins": placed,
+                "rot": i["rot"], "mirror": "", "texts": [[i["x"] + t[0], i["y"] + t[1], i["x"] + t[2], i["y"] + t[3]]
+                                                    for t in [self.texts] if t], "pins": placed,
                 "fields": dict(i["fields"]),
                 "body": [round(v, 4) for v in (i["x"] + min(c[0] for c in cs), i["y"] + min(c[1] for c in cs),
                                                i["x"] + max(c[0] for c in cs), i["y"] + max(c[1] for c in cs))]}

@@ -12,6 +12,7 @@ from .link import EditorError, EditorLink
 from .wiring import GRID, Box, Cell, Point, cell, mm, snap
 
 PAUSE_S = 0.12      # entre pasos, para que se pueda seguir con la vista
+ROOMY = 180.0, 120.0    # hasta este tamaño (mm) el circuito entero se lee en pantalla
 FRAMES = 5          # dibujos intermedios de un cable que crece
 
 
@@ -27,6 +28,11 @@ def _touch(a, b) -> bool:
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
+def _union(boxes) -> Box:
+    return min(b[0] for b in boxes), min(b[1] for b in boxes), \
+        max(b[2] for b in boxes), max(b[3] for b in boxes)
+
+
 def room(symbol: dict) -> Box:
     """Cuerpo y pines de una pieza."""
     xs = [symbol["body"][0], symbol["body"][2], *(p["at"][0] for p in symbol["pins"])]
@@ -39,6 +45,8 @@ class LiveSheet:
         self.link = link
         self.pause_s = pause_s
         self.state: dict = {}
+        self.touched: Box | None = None     # por dónde se dibujó
+        self.seen: Box | None = None        # lo que se está enseñando
         self.refresh()
 
     def refresh(self) -> dict:
@@ -77,8 +85,19 @@ class LiveSheet:
 
     # ---- vista ----
 
+    def _used(self) -> list[Box]:
+        return [b for s in self.state["symbols"] for b in (room(s), *s["texts"])] \
+            + [o["box"] for o in self.state["others"]] + [la["box"] for la in self.state["labels"]]
+
     def show(self, box: Box) -> None:
-        self.link.do("view", x0=box[0], y0=box[1], x1=box[2], y1=box[3])
+        """Enseña dónde se trabaja, con el circuito entero alrededor si se lee bien."""
+        self.touched = _union([box, *([self.touched] if self.touched else [])])
+        whole = _grow(_union([box, *self._used()]), 5)
+        if whole[2] - whole[0] <= ROOMY[0] and whole[3] - whole[1] <= ROOMY[1]:
+            box = whole
+        if box != self.seen:
+            self.seen = box
+            self.link.do("view", x0=box[0], y0=box[1], x1=box[2], y1=box[3])
 
     # ---- piezas ----
 
@@ -86,21 +105,35 @@ class LiveSheet:
         return [room(s) for s in self.state["symbols"] if s["id"] != but] \
             + [o["box"] for o in self.state["others"]]
 
-    def _free_shift(self, box: Box, but: str) -> tuple[float, float] | None:
-        """El menor desplazamiento que saca la pieza de encima de otras y de los cables."""
-        boxes = [_grow(b, GRID * 0.9) for b in self._taken(but)]
-        for w in self.state["wires"]:
-            boxes.append((min(w["a"][0], w["b"][0]) - 0.1, min(w["a"][1], w["b"][1]) - 0.1,
-                          max(w["a"][0], w["b"][0]) + 0.1, max(w["a"][1], w["b"][1]) + 0.1))
+    def _free_shift(self, part: dict, inset: float = 0.0) -> tuple[float, float] | None:
+        """El menor desplazamiento que saca la pieza y sus textos de encima de lo demás."""
+        others = [s for s in self.state["symbols"] if s["id"] != part["id"]]
+        solid = self._taken(part["id"])
+        texts = [t for s in others for t in s["texts"]]
+        wires = [(min(w["a"][0], w["b"][0]) - 0.1, min(w["a"][1], w["b"][1]) - 0.1,
+                  max(w["a"][0], w["b"][0]) + 0.1, max(w["a"][1], w["b"][1]) + 0.1)
+                 for w in self.state["wires"]]
+        box = _grow(room(part), -inset)
+        around = [_grow(b, GRID * 0.9) for b in solid] + wires
+        about = solid + texts + wires + [la["box"] for la in self.state["labels"]]
+        # Si con los textos no hay sitio, basta con que quepa la pieza.
+        return self._search(box, around + texts, part["texts"], about) or self._search(box, around, [], [])
+
+    def _search(self, box: Box, around: list[Box], own: list[Box], about: list[Box]) -> tuple[float, float] | None:
+        def at(b: Box) -> Box:
+            return b[0] + x, b[1] + y, b[2] + x, b[3] + y
+
         step = 2 * GRID
         spots = sorted(((dx, dy) for dx in range(-14, 15) for dy in range(-14, 15)),
                        key=lambda d: (d[0] ** 2 + d[1] ** 2, abs(d[1])))
         width, height = self.state["page"]
         for dx, dy in spots:
-            moved = (box[0] + dx * step, box[1] + dy * step, box[2] + dx * step, box[3] + dy * step)
+            x, y = dx * step, dy * step
+            moved = at(box)
             inside = moved[0] > 10 and moved[1] > 10 and moved[2] < width - 10 and moved[3] < height - 10
-            if (inside or (dx, dy) == (0, 0)) and not any(_touch(moved, b) for b in boxes):
-                return dx * step, dy * step
+            if (inside or (dx, dy) == (0, 0)) and not any(_touch(moved, b) for b in around) \
+                    and not any(_touch(at(t), b) for t in own for b in about):
+                return x, y
         return None
 
     def place(self, lib: str, x: float, y: float, **options) -> tuple[dict, str]:
@@ -108,9 +141,9 @@ class LiveSheet:
         order = {k: v for k, v in options.items() if v not in (None, "")}
         done = self.link.do("symbol", lib=lib, x=snap(x), y=snap(y), **order)
         self._pause()
-        box, note = room(done), ""
+        note = ""
         # Tocar solo con la punta de un pin es conectar, no estorbar.
-        shift = self._free_shift((box[0] + 0.2, box[1] + 0.2, box[2] - 0.2, box[3] - 0.2), done["id"])
+        shift = self._free_shift(done, inset=0.2)
         if shift and shift != (0, 0):
             at = done["at"]
             done = self.link.do("edit", id=done["id"], x=snap(at[0] + shift[0]),
@@ -159,13 +192,14 @@ class LiveSheet:
             order.update(x=snap(x), y=snap(y))
         done = self.link.do("edit", id=s["id"], **order)
         # En un sitio ocupado un pin quedaría apoyado en otra red.
-        shift = self._free_shift(room(done), s["id"])
+        shift = self._free_shift(done)
         if shift and shift != (0, 0):
             self.link.do("edit", id=s["id"], x=snap(done["at"][0] + shift[0]),
                          y=snap(done["at"][1] + shift[1]))
         self.refresh()
         self._pause()
         [s] = self.symbols(ref)
+        self.show(_grow(room(s), 5))
         now = {p["num"]: cell(p["at"]) for p in s["pins"]}
         loose = [num for num, end in ends.items() if not self._wire(now[num], end)]
         for first, *rest in joined:
@@ -374,6 +408,9 @@ class LiveSheet:
 
     def finish(self) -> None:
         try:
+            if self.touched:
+                self.refresh()
+                self.show(self.touched)
             self.link.do("finish")
         except EditorError:
             pass

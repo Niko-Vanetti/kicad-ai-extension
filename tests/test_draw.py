@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -15,7 +16,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from fakesheet import LIBS, FakeEditor  # noqa: E402
 from kicad_ai.draw import wiring  # noqa: E402
 from kicad_ai.draw.link import EditorError, EditorLink  # noqa: E402
-from kicad_ai.draw.tools import describe, draw_steps  # noqa: E402
+from kicad_ai.draw.tools import describe, draw_steps, snapshot  # noqa: E402
 
 
 def draw(ed, *steps):
@@ -170,6 +171,32 @@ class DrawTests(unittest.TestCase):
         x, y = ed.state()["symbols"][0]["pins"][0]["at"]
         ed.do({"op": "wire", "points": [[x, y], [x, y - 5.08]]})
         self.assertEqual(describe(ed.state())["unconnected_pins"], ["R1.1", "R1.2"])
+
+    def test_the_copy_for_the_erc_finds_the_project_libraries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project, copy = Path(tmp) / "p", Path(tmp) / "c"
+            project.mkdir()
+            copy.mkdir()
+            (project / "sym-lib-table").write_text('(uri "${KIPRJMOD}/mias.kicad_sym")', encoding="utf-8")
+            (project / "diode.mod").write_text(".model D D", encoding="utf-8")
+            link = mock.Mock(ready=True)
+            link.do.return_value = {"source": str(project / "a.kicad_sch"), "path": str(copy / "a.kicad_sch")}
+            self.assertEqual(snapshot(link, copy), str(copy / "a.kicad_sch"))
+            self.assertIn(f"{project.as_posix()}/mias.kicad_sym",
+                          (copy / "sym-lib-table").read_text(encoding="utf-8"))
+            self.assertTrue((copy / "diode.mod").is_file())
+
+    def test_a_part_keeps_its_texts_off_the_others(self):
+        ed = FakeEditor()
+        ed.others.append({"id": "t", "kind": "text", "box": [95, 90, 130, 95]})
+        ed.texts = [-3, -8, 3, -4]      # referencia y valor encima del cuerpo
+        for _ in range(3):
+            draw(ed, {"do": "place", "lib": "Device:D", "x": 100, "y": 100})
+        parts = ed.state()["symbols"]
+        boxes = [t for s in parts for t in s["texts"]] + [[95, 90, 130, 95]]
+        for i, a in enumerate(boxes):
+            for b in boxes[i + 1:] + [s["body"] for s in parts]:
+                self.assertFalse(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3], (a, b))
 
     def test_random_edits_keep_exactly_the_nets_asked(self):
         for seed in range(40):
