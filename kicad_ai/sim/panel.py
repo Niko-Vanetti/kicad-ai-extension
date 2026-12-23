@@ -239,10 +239,20 @@ def _is_ground(net: str) -> bool:
     return net.lower() in ("0", "gnd", "/gnd", "gnda", "gndd")
 
 
+# Nodos de dentro de un subcircuito («xu1.10», «d.xu1.d1») o de un dispositivo («q1#base»).
+_INNER_RE = re.compile(r"^(?:[a-z]\.)?x\w*\.|#", re.I)
+
+
 def default_probes(result: SimResult) -> list[str]:
-    """Voltajes de las redes con nombre primero, luego las demás; sin tierra."""
+    """Voltajes de las redes con nombre primero, luego las demás; sin tierra.
+
+    Los nodos internos de los modelos no están en el esquemático, y en alterna una red
+    sin señal sale a -600 dB y aplasta la escala: ninguno de los dos se enseña de entrada."""
     volts = [k for k in result.vectors if k.startswith("v(")
              and not _is_ground(k[2:-1])]
+    volts = [k for k in volts if not _INNER_RE.search(k[2:-1])] or volts
+    if "frequency" in result.vectors:
+        volts = [k for k in volts if max(map(abs, result.vectors[k]), default=0) > 1e-9] or volts
     named = [k for k in volts if not k[2:].lower().startswith("net-")]
     others = [k for k in volts if k not in named]
     return (sorted(named) + sorted(others))[:MAX_TRACES]

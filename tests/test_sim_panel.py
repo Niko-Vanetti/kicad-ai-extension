@@ -109,6 +109,14 @@ class ResultTests(unittest.TestCase):
         self.assertIn(-3.0, ry)
         self.assertEqual(rx, sorted(rx))
 
+    def test_default_probes_skip_model_nodes_and_dead_nets(self):
+        res = SimResult("ac", {"frequency": [1, 10], "v(/out)": [1.0, 0.1], "v(+3.3v)": [0.0, 0.0],
+                               "v(xu1.10)": [1.0, 1.0], "v(d.xu1.d1)": [1.0, 1.0],
+                               "v(q1#base)": [1.0, 1.0]})
+        self.assertEqual(panel.default_probes(res), ["v(/out)"])
+        res = SimResult("tran", {"time": [0, 1], "v(+3.3v)": [0.0, 3.3], "v(x1.a)": [1, 1]})
+        self.assertEqual(panel.default_probes(res), ["v(+3.3v)"])
+
     def test_transient_traces_named_nets_first_without_ground(self):
         result = SimResult("tran", {"time": [0, 1, 2], "v(/out)": [0, 1, 2],
                                     "v(net-_r1-pad1_)": [3, 3, 3], "v(gnd)": [0, 0, 0],
