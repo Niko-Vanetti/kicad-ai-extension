@@ -15,7 +15,7 @@
 #ifndef AI_PROBLEM_LIST_H
 #define AI_PROBLEM_LIST_H
 
-#include "ai_dock_logic.h"
+#include "ai_dock_widgets.h"
 
 #include <functional>
 #include <vector>
@@ -97,6 +97,7 @@ private:
     HIT                     m_hover = HIT::NONE;
     int                     m_hoverRow = -1;
     bool                    m_pressed = false;
+    SLIM_SCROLL             m_scroll;
 };
 
 } // namespace AI_DOCK

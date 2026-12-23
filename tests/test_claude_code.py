@@ -142,6 +142,17 @@ class Sesion(unittest.TestCase):
         self.assertEqual([e for e in events if e["type"] == "error"],
                          [{"type": "error", "text": "Límite"}])
 
+    def test_el_limite_de_uso_sale_una_vez_y_en_espanol(self):
+        texto = "You've hit your 5-hour limit · resets 4:30am (America/Santo_Domingo)"
+        events = self.run_with([
+            INIT,
+            {"type": "assistant", "message": {"model": "<synthetic>", "content": [
+                {"type": "text", "text": texto}]}},
+            {"type": "result", "is_error": True, "result": texto}], code=1)
+        self.assertEqual([e["type"] for e in events], ["error", "done"])
+        self.assertIn("límite de uso de tu plan de Claude Code. Se renueva: 4:30am "
+                      "(America/Santo_Domingo). Mientras tanto", events[0]["text"])
+
 
 class Antigravity(unittest.TestCase):
     def step(self, index, state, kind="tool", **more):

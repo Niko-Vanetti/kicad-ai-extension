@@ -61,7 +61,7 @@ PROBLEM_LIST::PROBLEM_LIST( wxWindow* aParent ) :
 {
     SetBackgroundStyle( wxBG_STYLE_PAINT );
     SetScrollRate( 0, FromDIP( 8 ) );
-    ShowScrollbars( wxSHOW_SB_NEVER, wxSHOW_SB_DEFAULT );
+    m_scroll.Attach( this );
 
     Bind( wxEVT_PAINT, &PROBLEM_LIST::onPaint, this );
     Bind( wxEVT_SIZE, &PROBLEM_LIST::onSize, this );
@@ -168,6 +168,7 @@ void PROBLEM_LIST::relayout()
 
     dc.SetFont( theme.BoldFont() );
     m_headerHeight = FromDIP( 34 );
+    m_scroll.SetTop( m_headerHeight );
 
     m_refreshRect = wxRect( width - FromDIP( 8 ) - FromDIP( 24 ), FromDIP( 5 ), FromDIP( 24 ),
                             FromDIP( 24 ) );
@@ -299,6 +300,9 @@ PROBLEM_LIST::HIT PROBLEM_LIST::hitTest( const wxPoint& aPos, int* aRow ) const
 
 void PROBLEM_LIST::onMouse( wxMouseEvent& aEvent )
 {
+    if( m_scroll.OnMouse( aEvent ) )
+        return;
+
     int row = -1;
     HIT hit = aEvent.Leaving() ? HIT::NONE : hitTest( aEvent.GetPosition(), &row );
 
@@ -672,6 +676,7 @@ void PROBLEM_LIST::onPaint( wxPaintEvent& )
 
     // La cabecera se pinta encima, fija.
     paintHeader( gc.get(), width );
+    m_scroll.Paint( gc.get() );
 }
 
 } // namespace AI_DOCK

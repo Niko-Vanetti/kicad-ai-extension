@@ -91,7 +91,7 @@ COMPONENTS_PAGE::COMPONENTS_PAGE( wxWindow* aParent ) :
                  wxBORDER_NONE | wxTAB_TRAVERSAL ),
         m_alive( std::make_shared<bool>( true ) )
 {
-    SetBackgroundColour( THEME::Get().Bg0() );
+    SetBackgroundColour( THEME::Get().Well() );
 
     wxWindow* search = buildSearchColumn();
     m_detailCol = buildDetailColumn();

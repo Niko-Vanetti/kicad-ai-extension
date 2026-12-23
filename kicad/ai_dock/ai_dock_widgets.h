@@ -193,6 +193,35 @@ private:
     int m_first;
 };
 
+/**
+ * Barra de desplazamiento fina, pintada encima del contenido, para las vistas dibujadas a
+ * mano. La barra del sistema ocupa sitio y tapa las cabeceras fijas.
+ */
+class SLIM_SCROLL
+{
+public:
+    /// Oculta la barra del sistema en la vista y prepara la propia.
+    void Attach( wxScrolledCanvas* aView );
+
+    /// Alto de la cabecera fija de la vista, donde la barra no entra.
+    void SetTop( int aTop ) { m_top = aTop; }
+
+    /// Atiende el arrastre; true si el ratón está con la barra y no con el contenido.
+    bool OnMouse( wxMouseEvent& aEvent );
+
+    void Paint( wxGraphicsContext* aGc );
+
+private:
+    int          position() const;
+    SCROLL_THUMB thumb() const;
+
+    wxScrolledCanvas* m_view = nullptr;
+    int               m_top = 0;
+    int               m_grab = -1;      ///< dónde se agarró el mando; -1 si no se arrastra
+    bool              m_hover = false;
+};
+
+
 /// Hueco entre tarjetas y alrededor de ellas, en DIP.
 constexpr int CARD_GAP = 10;
 

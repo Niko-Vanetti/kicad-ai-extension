@@ -102,6 +102,7 @@ private:
     wxRect                    m_busyRect;      ///< sitio de la marca animada, sin desplazar
     wxTimer                   m_busyTimer;
     wxLongLong                m_busySince;
+    SLIM_SCROLL               m_scroll;
 };
 
 

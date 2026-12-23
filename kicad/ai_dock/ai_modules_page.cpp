@@ -161,7 +161,7 @@ MODULES_PAGE::MODULES_PAGE( wxWindow* aParent ) :
                           wxBORDER_NONE | wxTAB_TRAVERSAL ),
         m_alive( std::make_shared<bool>( true ) )
 {
-    SetBackgroundColour( THEME::Get().Bg0() );
+    SetBackgroundColour( THEME::Get().Well() );
 
     // Con el panel bajo, lo que no cabe se desplaza.
     SetScrollRate( 0, FromDIP( 12 ) );
@@ -268,7 +268,7 @@ wxWindow* MODULES_PAGE::buildPlaceColumn()
 {
     const THEME& theme = THEME::Get();
     wxPanel*     group = new wxPanel( this );
-    group->SetBackgroundColour( theme.Bg0() );
+    group->SetBackgroundColour( theme.Well() );
     group->SetMinSize( wxSize( FromDIP( 240 ), -1 ) );
 
     CARD* col = MakeColumn( group, T( "Colocar" ), -1 );
@@ -544,10 +544,10 @@ void MODULES_PAGE::showFit()
 
     if( detail.empty() )
     {
-        m_title->SetLabel( T( "Módulos" ) );
+        m_title->SetLabel( T( "Elige un módulo de la lista" ) );
         setNote( m_sub, wxEmptyString, theme.Muted() );
         m_parts->SetRows( {} );
-        m_parts->SetEmptyText( wxEmptyString );
+        m_parts->SetEmptyText( T( "Aquí ves si sus conectores y agujeros caben en tu placa." ) );
         setNote( m_fitNote, wxEmptyString, theme.Warn() );
         return;
     }
@@ -619,7 +619,11 @@ void MODULES_PAGE::showPlace()
 
     if( detail.empty() || !Array( detail, "parts" ).size() )
     {
-        m_place->Show( false );
+        m_place->Show( true );
+        m_place->SetRows( {} );
+        m_place->SetEmptyText( detail.empty()
+                                       ? T( "Aquí eliges la cara y el giro, y lo colocas." )
+                                       : T( "Faltan las medidas del módulo para colocarlo." ) );
         m_placeBtn->Show( false );
         m_askAi->Show( !detail.empty() );
         m_placeCol->Layout();
@@ -691,7 +695,7 @@ void MODULES_PAGE::showSignals()
     }
 
     m_signals->SetRows( rows );
-    m_signals->SetEmptyText( detail.empty() ? wxString()
+    m_signals->SetEmptyText( detail.empty() ? T( "Aquí ves a qué red va cada pin del módulo." )
                                             : T( "El módulo no tiene señales hacia la placa." ) );
 
     const std::vector<std::string> missing = Strings( detail, "missing" );

@@ -357,7 +357,7 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
             FillRoundRect( gc.get(), wxRect2DDouble( x, y, cardW, cardH ), FromDIP( 4 ),
                            screen.ChangeLightness( 120 ) );
             gc->SetFont( theme.SmallFont(), label );
-            gc->DrawText( W( v.name ), x + FromDIP( 8 ), y + FromDIP( 4 ) );
+            gc->DrawText( W( NetLabel( v.name ) ), x + FromDIP( 8 ), y + FromDIP( 4 ) );
             gc->SetFont( valueFont, v.unit == "V" ? TraceColour( 0 ) : TraceColour( 1 ) );
             gc->DrawText( W( FormatEng( v.value, v.unit, 4 ) ), x + FromDIP( 8 ),
                           y + FromDIP( 21 ) );
@@ -991,7 +991,7 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
     bar->SetSizer( bv );
 
     m_book = new wxSimplebook( this );
-    m_book->SetBackgroundColour( theme.Bg0() );
+    m_book->SetBackgroundColour( theme.Well() );
     m_book->AddPage( buildSimulationPage( m_book ), T( "Simulación" ) );
     m_components = new COMPONENTS_PAGE( m_book );
     m_book->AddPage( m_components, T( "Componentes" ) );
@@ -1064,7 +1064,7 @@ wxWindow* AI_TOOLS_PANEL::buildSimulationPage( wxWindow* aParent )
 {
     const THEME& theme = THEME::Get();
     wxPanel*     page = new wxPanel( aParent );
-    page->SetBackgroundColour( theme.Bg0() );
+    page->SetBackgroundColour( theme.Well() );
 
     wxPanel* probes = MakeColumn( page, T( "Sondas" ),
                                   T( "Al simular salen aquí las redes con nombre. Toca una para "
@@ -1463,7 +1463,7 @@ void AI_TOOLS_PANEL::showResult()
         const SIM_TRACE& t = m_result.traces[i];
         ROW_LIST::ROW     row;
         row.colour = TraceColour( i );
-        row.text = W( t.name );
+        row.text = W( NetLabel( t.name ) );
         row.aside = t.unit == "A" ? T( "corriente" ) : t.unit == "dB" ? T( "ganancia" )
                                                                      : T( "voltaje" );
         row.dimmed = !t.visible;
@@ -1516,7 +1516,7 @@ void AI_TOOLS_PANEL::updateReadings()
         {
             ROW_LIST::ROW row;
             row.colour = v.unit == "V" ? TraceColour( 0 ) : TraceColour( 1 );
-            row.text = W( v.name );
+            row.text = W( NetLabel( v.name ) );
             row.aside = W( FormatEng( v.value, v.unit, 4 ) );
             rows.push_back( row );
         }
@@ -1570,7 +1570,7 @@ void AI_TOOLS_PANEL::updateReadings()
                 detail << T( "\nFrecuencia " ) << W( FormatEng( s.freq, "Hz" ) );
         }
 
-        rows.push_back( { TraceColour( i ), W( t.name ), detail, wxEmptyString, false } );
+        rows.push_back( { TraceColour( i ), W( NetLabel( t.name ) ), detail, wxEmptyString, false } );
     }
 
     m_readings->SetEmptyText( T( "Todas las sondas están ocultas." ) );

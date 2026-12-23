@@ -114,7 +114,7 @@ FAB_PAGE::FAB_PAGE( wxWindow* aParent ) :
                           wxBORDER_NONE | wxTAB_TRAVERSAL ),
         m_alive( std::make_shared<bool>( true ) )
 {
-    SetBackgroundColour( THEME::Get().Bg0() );
+    SetBackgroundColour( THEME::Get().Well() );
 
     // Con el panel bajo, lo que no cabe se desplaza.
     SetScrollRate( 0, FromDIP( 12 ) );
@@ -499,8 +499,9 @@ void FAB_PAGE::showOverview( const nlohmann::json& aEvent )
         m_boardLine->SetLabel( error.empty() ? T( "Leyendo la placa…" ) : W( error ) );
         m_boardLine->SetForegroundColour( error.empty() ? theme.Muted() : theme.Warn() );
         m_options->SetRows( {} );
-        m_options->SetEmptyText( T( "Guarda la placa para elegir las opciones del pedido." ) );
+        m_options->SetEmptyText( T( "Aquí eliges el fabricante, el grosor, el color y la cantidad." ) );
         m_bomList->SetRows( {} );
+        m_bomList->SetEmptyText( T( "Aquí sale cada pieza con su código y su stock." ) );
         m_bomCount->SetLabel( wxEmptyString );
         m_prepare->Enable( false );
         m_folder->Enable( false );
@@ -515,6 +516,7 @@ void FAB_PAGE::showOverview( const nlohmann::json& aEvent )
     m_boardLine->SetForegroundColour( theme.Muted() );
     m_prepare->Enable( !m_preparing );
     m_stockButton->Enable( true );
+    m_bomList->SetEmptyText( T( "La placa no tiene piezas para montar." ) );
     showOrder();
     showBom();
     showLine();

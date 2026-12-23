@@ -58,6 +58,7 @@ public:
 
     const PALETTE& Palette() const { return m_palette; }
 
+    wxColour Well() const { return ToWx( m_palette.well ); }
     wxColour Bg0() const { return ToWx( m_palette.bg0 ); }
     wxColour Bg1() const { return ToWx( m_palette.bg1 ); }
     wxColour Bg2() const { return ToWx( m_palette.bg2 ); }

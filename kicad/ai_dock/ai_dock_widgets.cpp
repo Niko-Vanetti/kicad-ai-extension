@@ -571,6 +571,10 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
     // línea de GTK dibuja su propio marco aunque no lleve borde.
     long style = wxBORDER_NONE | wxTE_MULTILINE | wxTE_NO_VSCROLL | wxTE_PROCESS_ENTER;
 
+#ifdef __WXMSW__
+    style |= wxCLIP_SIBLINGS; // si no, la caja se pinta encima del texto de ayuda
+#endif
+
     m_text = new wxTextCtrl( this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
                              style );
     m_text->SetBackgroundColour( theme.Bg3() );
@@ -797,6 +801,129 @@ wxStaticText* MakeLabel( wxWindow* aParent, const wxString& aText, const wxColou
 }
 
 
+// ------------------------------------------------------------- barra de desplazamiento
+
+void SLIM_SCROLL::Attach( wxScrolledCanvas* aView )
+{
+    m_view = aView;
+    m_view->ShowScrollbars( wxSHOW_SB_NEVER, wxSHOW_SB_NEVER );
+
+    // Al desplazar se repinta todo: copiar píxeles arrastraría la barra y la cabecera fija.
+    m_view->EnableScrolling( false, false );
+
+    m_view->Bind( wxEVT_MOUSE_CAPTURE_LOST,
+                  [this]( wxMouseCaptureLostEvent& )
+                  {
+                      m_grab = -1;
+                      m_view->Refresh();
+                  } );
+}
+
+
+int SLIM_SCROLL::position() const
+{
+    int y = 0;
+    m_view->CalcUnscrolledPosition( 0, 0, nullptr, &y );
+    return y;
+}
+
+
+SCROLL_THUMB SLIM_SCROLL::thumb() const
+{
+    const int view = m_view->GetClientSize().y;
+    return ScrollThumb( m_top, view - m_top, view, m_view->GetVirtualSize().y, position(),
+                        m_view->FromDIP( 24 ) );
+}
+
+
+bool SLIM_SCROLL::OnMouse( wxMouseEvent& aEvent )
+{
+    const wxSize       size = m_view->GetClientSize();
+    const SCROLL_THUMB now = thumb();
+    const wxPoint      pos = aEvent.GetPosition();
+
+    if( m_grab >= 0 )
+    {
+        if( aEvent.Dragging() )
+        {
+            int unit = 0;
+            m_view->GetScrollPixelsPerUnit( nullptr, &unit );
+
+            const int target = ScrollFromThumb( pos.y - m_grab, m_top, size.y - m_top, now.height,
+                                                size.y, m_view->GetVirtualSize().y );
+
+            if( unit > 0 )
+                m_view->Scroll( 0, ( target + unit / 2 ) / unit );
+        }
+        else if( aEvent.LeftUp() )
+        {
+            m_grab = -1;
+
+            if( m_view->HasCapture() )
+                m_view->ReleaseMouse();
+
+            m_view->Refresh();
+        }
+
+        return true;
+    }
+
+    const bool over = !aEvent.Leaving() && now.height > 0 && pos.y >= m_top
+                      && pos.x >= size.x - m_view->FromDIP( 9 );
+
+    if( over != m_hover )
+    {
+        m_hover = over;
+
+        if( over )
+            m_view->SetCursor( wxNullCursor );
+
+        m_view->Refresh();
+    }
+
+    if( over && aEvent.LeftDown() )
+    {
+        // Fuera del mando, este salta hasta el ratón.
+        const bool inside = pos.y >= now.y && pos.y < now.y + now.height;
+        m_grab = inside ? pos.y - now.y : now.height / 2;
+        m_view->CaptureMouse();
+
+        if( !inside )
+        {
+            int unit = 0;
+            m_view->GetScrollPixelsPerUnit( nullptr, &unit );
+
+            if( unit > 0 )
+                m_view->Scroll( 0, ScrollFromThumb( pos.y - m_grab, m_top, size.y - m_top,
+                                                    now.height, size.y,
+                                                    m_view->GetVirtualSize().y ) / unit );
+        }
+
+        m_view->Refresh();
+    }
+
+    return over;
+}
+
+
+void SLIM_SCROLL::Paint( wxGraphicsContext* aGc )
+{
+    const SCROLL_THUMB now = thumb();
+
+    if( now.height <= 0 )
+        return;
+
+    const THEME& theme = THEME::Get();
+    const bool   active = m_hover || m_grab >= 0;
+    const double width = m_view->FromDIP( active ? 6 : 4 );
+
+    FillRoundRect( aGc,
+                   wxRect2DDouble( m_view->GetClientSize().x - width - 1, now.y + 1, width,
+                                   now.height - 2 ),
+                   width / 2, active ? theme.Muted() : theme.Line() );
+}
+
+
 // -------------------------------------------------------------------- tarjetas
 
 CARD::CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth, int aPadding ) :
@@ -815,7 +942,7 @@ CARD::CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth, int aPaddi
     m_body = new wxBoxSizer( wxVERTICAL );
 
     wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->Add( m_head, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, m_titled ? FromDIP( 10 ) : Padding() );
+    vs->Add( m_head, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, m_titled ? FromDIP( 10 ) : 0 );
 
     if( m_titled )
     {
@@ -823,6 +950,11 @@ CARD::CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth, int aPaddi
         title->SetForegroundColour( theme.Text() );
         m_head->Add( title, 1, wxALIGN_CENTER_VERTICAL );
         vs->AddSpacer( FromDIP( 13 ) ); // en medio va la línea
+    }
+    else
+    {
+        // Una fila vacía no guarda su margen, y el contenido taparía el borde de arriba.
+        vs->AddSpacer( Padding() );
     }
 
     vs->Add( m_body, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, Padding() );

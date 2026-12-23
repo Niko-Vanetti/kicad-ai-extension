@@ -62,11 +62,12 @@ CHAT_VIEW::CHAT_VIEW( wxWindow* aParent ) :
     SetBackgroundColour( THEME::Get().Bg0() );
     SetFont( THEME::Get().Font() );
     SetScrollRate( 0, FromDIP( 12 ) );
-    ShowScrollbars( wxSHOW_SB_NEVER, wxSHOW_SB_DEFAULT );
+    m_scroll.Attach( this );
 
     Bind( wxEVT_PAINT, &CHAT_VIEW::onPaint, this );
     Bind( wxEVT_SIZE, &CHAT_VIEW::onSize, this );
     Bind( wxEVT_MOTION, &CHAT_VIEW::onMouse, this );
+    Bind( wxEVT_LEFT_DOWN, &CHAT_VIEW::onMouse, this );
     Bind( wxEVT_LEFT_UP, &CHAT_VIEW::onMouse, this );
     Bind( wxEVT_LEAVE_WINDOW, &CHAT_VIEW::onMouse, this );
 
@@ -202,12 +203,18 @@ void CHAT_VIEW::relayout()
         // Ejemplos centrados en la vista vacía; la posición vertical se ajusta al pintar.
         const int rowW = width - 2 * margin;
         const int textW = rowW - FromDIP( 40 );
+        // Título y subtítulo de paintEmpty, con sus huecos.
+        const int room = GetClientSize().y - 2 * margin - lineH - FromDIP( 44 );
         y = 0;
 
         for( const wxString& example : Examples() )
         {
             int lines = static_cast<int>( Wrap( dc, example, textW ).size() );
             int h = lines * lineH + 2 * padY;
+
+            if( y + h > room )
+                break; // solo los que caben enteros
+
             m_exampleRects.emplace_back( margin, y, rowW, h );
             y += h + FromDIP( 6 );
         }
@@ -306,9 +313,11 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
     int       top = std::max( margin, ( aSize.y - blockH ) / 2 );
 
     int iconSide = FromDIP( 34 );
-    DrawIcon( aGc, ICON::TRACE,
-              wxRect2DDouble( ( aSize.x - iconSide ) / 2.0, top - iconSide - FromDIP( 10 ), iconSide,
-                              iconSide ),
+
+    if( top >= iconSide + FromDIP( 14 ) )
+        DrawIcon( aGc, ICON::TRACE,
+                  wxRect2DDouble( ( aSize.x - iconSide ) / 2.0, top - iconSide - FromDIP( 10 ), iconSide,
+                                  iconSide ),
               theme.Text() );
 
     aGc->DrawText( T( "¿Qué diseñamos hoy?" ), ( aSize.x - tw ) / 2.0, top );
@@ -376,6 +385,7 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
 
     int viewX = 0, viewY = 0;
     CalcUnscrolledPosition( 0, 0, &viewX, &viewY );
+    gc->PushState();
     gc->Translate( 0, -viewY );
 
     wxClientDC mdc( this );
@@ -446,11 +456,17 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
                        wxRect2DDouble( m_busyRect.x, m_busyRect.GetBottom() - side, side, side ),
                        theme.Text(), TraceLoaderFrame( seconds ) );
     }
+
+    gc->PopState();
+    m_scroll.Paint( gc.get() );
 }
 
 
 void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
 {
+    if( m_scroll.OnMouse( aEvent ) )
+        return;
+
     if( !m_messages.empty() )
     {
         aEvent.Skip();
@@ -493,7 +509,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
                  wxBORDER_NONE | wxTAB_TRAVERSAL )
 {
     const THEME& theme = THEME::Get();
-    SetBackgroundColour( theme.Bg0() );
+    SetBackgroundColour( theme.Well() );
     SetForegroundColour( theme.Text() );
     SetFont( theme.Font() );
 
@@ -1131,8 +1147,17 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                 else if( type == "tool_call" )
                 {
                     m_turnUsedTools = true;
-                    m_view->Add( { CHAT_MESSAGE::ROLE::TOOL,
-                                   wxString::Format( T( "Usando %s" ), WStr( aEvent, "name" ) ) } );
+                    const wxString label =
+                            wxString::FromUTF8( ToolLabel( aEvent.value( "name", "" ) ) ) + wxS( "…" );
+                    const auto& messages = m_view->Messages();
+
+                    // Varias seguidas del mismo tipo cuentan como un solo paso.
+                    if( messages.empty() || messages.back().role != CHAT_MESSAGE::ROLE::TOOL
+                        || messages.back().text != label )
+                    {
+                        m_view->Add( { CHAT_MESSAGE::ROLE::TOOL, label } );
+                    }
+
                     m_hasAnswer = false;   // lo que siga va en una burbuja nueva
                 }
                 else if( type == "tool_result" )
@@ -1140,9 +1165,10 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                     if( !aEvent.value( "ok", true ) )
                     {
                         m_view->Add( { CHAT_MESSAGE::ROLE::TOOL,
-                                       wxString::Format( T( "%s no funcionó; la IA lo sabe y "
+                                       wxString::Format( T( "%s: no salió bien. La IA lo sabe y "
                                                             "puede corregirse." ),
-                                                         WStr( aEvent, "name" ) ) } );
+                                                         wxString::FromUTF8( ToolLabel(
+                                                                 aEvent.value( "name", "" ) ) ) ) } );
                     }
                 }
                 else if( type == "notice" || type == "error" )

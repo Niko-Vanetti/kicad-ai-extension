@@ -142,6 +142,7 @@ struct PALETTE
 {
     bool dark = true;
 
+    COLOR_RGB well;       ///< fondo de página, detrás de las tarjetas
     COLOR_RGB bg0;        ///< fondo del panel (igual al de KiCad)
     COLOR_RGB bg1;        ///< cabeceras y barras
     COLOR_RGB bg2;        ///< tarjetas y burbujas de la IA
@@ -181,6 +182,7 @@ inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
 
     if( p.dark )
     {
+        p.well       = Mix( p.bg0, black, 0.300 );
         p.bg1        = Mix( p.bg0, white, 0.020 );
         p.bg2        = Mix( p.bg0, white, 0.045 );
         p.bg3        = Mix( p.bg0, white, 0.075 );
@@ -199,6 +201,7 @@ inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
     }
     else
     {
+        p.well       = Mix( p.bg0, black, 0.070 );
         p.bg1        = Mix( p.bg0, black, 0.025 );
         p.bg2        = RelativeLuminance( p.bg0 ) > 0.85 ? Mix( p.bg0, black, 0.030 )
                                                              : Mix( p.bg0, white, 0.60 );
@@ -219,7 +222,7 @@ inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
 
     // Los grises de texto se ajustan al fondo real: en un tema muy claro o
     // poco común siguen siendo legibles.
-    const std::vector<COLOR_RGB> panels{ p.bg0, p.bg1, p.bg2, p.bg3 };
+    const std::vector<COLOR_RGB> panels{ p.well, p.bg0, p.bg1, p.bg2, p.bg3 };
     const bool             towardWhite = p.dark;
 
     p.text  = EnsureContrast( p.text, panels, 7.0, towardWhite );
@@ -231,6 +234,96 @@ inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
         *status = EnsureContrast( *status, panels, 3.0, towardWhite );
 
     return p;
+}
+
+
+/// Lo que está haciendo la IA cuando usa una herramienta, dicho para la persona.
+inline std::string ToolLabel( const std::string& aTool )
+{
+    static const std::vector<std::pair<std::string, std::string>> labels = {
+        { "audit_", "Auditando la placa" },
+        { "layout_", "Comprobando la colocación" },
+        { "board_simulate", "Simulando la placa" },
+        { "board_", "Revisando la placa" },
+        { "kicad_", "Leyendo la placa" },
+        { "calc_", "Calculando" },
+        { "component_", "Trabajando con componentes" },
+        { "datasheet_", "Leyendo el datasheet" },
+        { "esd_", "Revisando la protección ESD" },
+        { "fab_", "Revisando la fabricación" },
+        { "firmware_", "Trabajando con el firmware" },
+        { "live_apply", "Aplicando el cambio en KiCad" },
+        { "live_undo", "Deshaciendo el cambio en KiCad" },
+        { "live_", "Trabajando en KiCad" },
+        { "module_", "Trabajando con el módulo" },
+        { "route_", "Estudiando el enrutado" },
+        { "rules_", "Leyendo las reglas de diseño" },
+        { "sim_", "Simulando el circuito" },
+        { "Web", "Buscando en internet" },
+    };
+
+    for( const auto& [prefix, label] : labels )
+    {
+        if( aTool.rfind( prefix, 0 ) == 0 )
+            return label;
+    }
+
+    return aTool.empty() ? "Usando una herramienta" : "Usando " + aTool;
+}
+
+
+/// Nombre de una red como lo escribe KiCad: el simulador cambia «Net-(D1-A)» por «Net-_D1-A_».
+inline std::string NetLabel( const std::string& aNet )
+{
+    const size_t start = aNet.find( "Net-_" );
+
+    if( start == std::string::npos || aNet.back() != '_' || aNet.size() < start + 7 )
+        return aNet;
+
+    std::string net = aNet;
+    net[start + 4] = '(';
+    net.back() = ')';
+    return net;
+}
+
+
+/// Mando de una barra de desplazamiento; alto 0 si todo el contenido cabe.
+struct SCROLL_THUMB
+{
+    int y = 0;
+    int height = 0;
+};
+
+
+/// Sitio del mando en una pista que empieza en aTop y mide aTrack.
+inline SCROLL_THUMB ScrollThumb( int aTop, int aTrack, int aView, int aContent, int aPos,
+                                 int aMinHeight )
+{
+    SCROLL_THUMB thumb;
+
+    if( aTrack <= 0 || aView <= 0 || aContent <= aView )
+        return thumb;
+
+    const double share = static_cast<double>( aView ) / aContent;
+    thumb.height = std::min( aTrack, std::max( aMinHeight, static_cast<int>( aTrack * share ) ) );
+
+    const double done = std::clamp( static_cast<double>( aPos ) / ( aContent - aView ), 0.0, 1.0 );
+    thumb.y = aTop + static_cast<int>( std::lround( done * ( aTrack - thumb.height ) ) );
+    return thumb;
+}
+
+
+/// Al revés: desplazamiento que deja el mando en aThumbY.
+inline int ScrollFromThumb( int aThumbY, int aTop, int aTrack, int aThumbHeight, int aView,
+                            int aContent )
+{
+    const int room = aTrack - aThumbHeight;
+
+    if( room <= 0 || aContent <= aView )
+        return 0;
+
+    const double done = std::clamp( static_cast<double>( aThumbY - aTop ) / room, 0.0, 1.0 );
+    return static_cast<int>( std::lround( done * ( aContent - aView ) ) );
 }
 
 

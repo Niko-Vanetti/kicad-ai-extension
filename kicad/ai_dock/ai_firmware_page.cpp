@@ -139,7 +139,7 @@ FIRMWARE_PAGE::FIRMWARE_PAGE( wxWindow* aParent ) :
         m_alive( std::make_shared<bool>( true ) ),
         m_poll( this )
 {
-    SetBackgroundColour( THEME::Get().Bg0() );
+    SetBackgroundColour( THEME::Get().Well() );
 
     // Con el panel bajo, lo que no cabe se desplaza.
     SetScrollRate( 0, FromDIP( 12 ) );
@@ -192,7 +192,7 @@ wxWindow* FIRMWARE_PAGE::buildChipColumn()
 {
     const THEME& theme = THEME::Get();
     wxPanel*     group = new wxPanel( this );
-    group->SetBackgroundColour( theme.Bg0() );
+    group->SetBackgroundColour( theme.Well() );
     group->SetMinSize( wxSize( FromDIP( 240 ), -1 ) );
 
     CARD* col = MakeColumn( group, T( "Chip y código" ), -1 );
@@ -268,7 +268,7 @@ wxWindow* FIRMWARE_PAGE::buildBoardColumn()
 {
     const THEME& theme = THEME::Get();
     wxPanel*     group = new wxPanel( this );
-    group->SetBackgroundColour( theme.Bg0() );
+    group->SetBackgroundColour( theme.Well() );
     group->SetMinSize( wxSize( FromDIP( 300 ), -1 ) );
 
     CARD* col = MakeColumn( group, T( "Placa simulada" ), -1 );

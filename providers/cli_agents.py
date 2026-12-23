@@ -128,6 +128,19 @@ class CliSession(Session):
         return user_text
 
 
+_LIMIT = re.compile(r"hit your .*limit|usage limit|rate.?limit|quota|resource.?exhausted", re.I)
+
+
+def friendly_error(label: str, text: str) -> str:
+    """El límite de uso del plan, en español y con qué hacer; lo demás queda como llega."""
+    if not _LIMIT.search(text):
+        return text
+    when = re.search(r"resets?\s+(?:at\s+)?([^·|\n]+)", text, re.I)
+    renews = f" Se renueva: {when.group(1).strip().rstrip('.')}." if when else ""
+    return (f"Llegaste al límite de uso de tu plan de {label}.{renews} Mientras tanto puedes "
+            "elegir otra IA en el botón del modelo, arriba del chat.")
+
+
 class ClaudeCodeSession(CliSession):
     label = "Claude Code"
     missing = ("No encontré Claude Code. Instálalo y ejecuta `claude` una vez para "
@@ -177,9 +190,14 @@ class ClaudeCodeSession(CliSession):
                     yield {"type": "notice", "text": "Claude Code no pudo conectar con las "
                                                      "herramientas de KiCad."}
         elif kind == "result" and item.get("is_error"):
-            yield {"type": "error", "text": str(item.get("result") or "Claude Code falló")}
+            yield {"type": "error", "text": friendly_error(
+                self.label, str(item.get("result") or "Claude Code falló"))}
         elif kind in ("assistant", "user"):
-            content = (item.get("message") or {}).get("content")
+            message = item.get("message") or {}
+            # Los errores llegan también como un mensaje fabricado: ya los cuenta «result».
+            if message.get("model") == "<synthetic>":
+                return
+            content = message.get("content")
             for block in content if isinstance(content, list) else []:
                 if block.get("type") == "text" and kind == "assistant":
                     yield {"type": "text", "text": block.get("text", "")}
@@ -240,8 +258,8 @@ class AntigravitySession(CliSession):
             if result.get("status") == "SUCCESS":
                 self._conversation = result.get("conversation_id") or self._conversation
             else:
-                yield {"type": "error", "text": str(result.get("error") or
-                                                    "Antigravity no terminó la respuesta.")}
+                yield {"type": "error", "text": friendly_error(self.label, str(
+                    result.get("error") or "Antigravity no terminó la respuesta."))}
             return
         step = item.get("step_update") or {}
         if step.get("text_delta") and step.get("step_type") == "agent_response":

@@ -83,6 +83,7 @@ static void TestPaletteReadable()
         CHECK( ContrastRatio( p.text, p.bg0 ) >= 7.0 );
         CHECK( ContrastRatio( p.text, p.bg2 ) >= 7.0 );
         CHECK( ContrastRatio( p.text, p.bg3 ) >= 7.0 );
+        CHECK( ContrastRatio( p.muted, p.well ) >= 4.5 );
 
         // Texto secundario y de ayuda: AA (4.5:1).
         CHECK( ContrastRatio( p.muted, p.bg0 ) >= 4.5 );
@@ -589,6 +590,38 @@ void TestTraceLoader()
 }
 
 
+static void TestLabels()
+{
+    CHECK( ToolLabel( "audit_board" ) == "Auditando la placa" );
+    CHECK( ToolLabel( "board_simulate" ) == "Simulando la placa" );
+    CHECK( ToolLabel( "WebSearch" ) == "Buscando en internet" );
+    CHECK( ToolLabel( "otra" ) == "Usando otra" );
+    CHECK( NetLabel( "Net-_D1-A_" ) == "Net-(D1-A)" );
+    CHECK( NetLabel( "/hoja/Net-_D1-A_" ) == "/hoja/Net-(D1-A)" );
+    CHECK( NetLabel( "/rect_out" ) == "/rect_out" );
+    CHECK( NetLabel( "Net-_" ) == "Net-_" );
+}
+
+
+static void TestScrollThumb()
+{
+    CHECK( ScrollThumb( 30, 200, 230, 200, 0, 24 ).height == 0 );   // cabe entero
+
+    SCROLL_THUMB first = ScrollThumb( 30, 200, 200, 1000, 0, 24 );
+    SCROLL_THUMB last = ScrollThumb( 30, 200, 200, 1000, 800, 24 );
+    CHECK( first.y == 30 && first.height == 40 );
+    CHECK( last.y + last.height == 230 );
+    CHECK( ScrollThumb( 0, 200, 200, 100000, 0, 24 ).height == 24 );
+
+    for( int pos : { 0, 200, 400, 800 } )
+        CHECK( ScrollFromThumb( ScrollThumb( 30, 200, 200, 1000, pos, 24 ).y, 30, 200, 40, 200,
+                                1000 ) == pos );
+
+    CHECK( ScrollFromThumb( -500, 30, 200, 40, 200, 1000 ) == 0 );
+    CHECK( ScrollFromThumb( 5000, 30, 200, 40, 200, 1000 ) == 800 );
+}
+
+
 int main()
 {
     SIM_RESULT result;
@@ -632,6 +665,8 @@ int main()
     TestModules();
     TestPlainFromMarkdown();
     TestTraceLoader();
+    TestScrollThumb();
+    TestLabels();
 
     if( g_failures )
     {

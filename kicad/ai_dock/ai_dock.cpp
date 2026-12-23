@@ -203,6 +203,11 @@ void SetToolsHeight( wxAuiManager& aMgr, wxAuiPaneInfo& aPane, int aHeight )
     const wxSize best = aPane.best_size;
     const wxSize min = aPane.min_size;
 
+#if wxCHECK_VERSION( 3, 3, 1 )
+    // Desde la 3.3 el tamaño guardado en el panel pasa por delante del preferido.
+    aPane.dock_size = aHeight;
+#endif
+
     aPane.BestSize( best.x, aHeight ).MinSize( min.x, aHeight ).Fixed();
     aMgr.Update();
     aPane.Resizable();
