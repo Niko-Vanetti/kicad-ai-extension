@@ -24,6 +24,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Iterable
 
+from .sim.board import _point_seg  # noqa: F401  (distancia de punto a tramo)
 from .sim.board import (SEVERITY_ORDER, Board, CopperLayer, Seg, line_params, rail_voltage,
                         review)
 
@@ -198,16 +199,29 @@ def check_spacing(board: Board, min_clearance_mm: float | None = None,
     grid = _buckets(segs, reach_mm)
     seen: set[tuple[int, int]] = set()
     pairs: dict[tuple[str, str, str], dict] = {}
+    seg_nets = [s.net for s in segs]
+    sin_max = math.sin(math.radians(MAX_ANGLE_DEG))
+    dirs = [_seg_dir(s) for s in segs]
+    c_cache: dict[tuple[float, str], float] = {}
 
     for idx in grid.values():
         for a_pos, i in enumerate(idx):
+            net_i = seg_nets[i]
             for j in idx[a_pos + 1:]:
-                key = (min(i, j), max(i, j))
+                # La misma net no cuenta: se descarta antes de mirar nada más.
+                if seg_nets[j] == net_i:
+                    continue
+                key = (i, j) if i < j else (j, i)
                 if key in seen:
                     continue
                 seen.add(key)
                 s1, s2 = segs[key[0]], segs[key[1]]
-                if s1.net == s2.net or s1.layer != s2.layer:
+                if s1.layer != s2.layer:
+                    continue
+                # Lo mismo que hace _parallel con el ángulo, sin repetir las raíces.
+                ux, uy, l1 = dirs[key[0]]
+                vx, vy, l2 = dirs[key[1]]
+                if l1 == 0 or l2 == 0 or abs(ux * vy - uy * vx) > sin_max:
                     continue
                 hit = _parallel(s1, s2)
                 if hit is None:
@@ -222,7 +236,10 @@ def check_spacing(board: Board, min_clearance_mm: float | None = None,
                     "mid_len": 0.0, "width": (s1.width_mm + s2.width_mm) / 2,
                     "pts": [], "mutual_pf": 0.0, "k": 0.0})
                 lay = _layer_of(board, s1.layer)
-                c_pf = line_params(rec["width"], lay)["c_pf_per_mm"]
+                ckey = (rec["width"], s1.layer)
+                c_pf = c_cache.get(ckey)
+                if c_pf is None:
+                    c_pf = c_cache[ckey] = line_params(rec["width"], lay)["c_pf_per_mm"]
                 k = coupling(d, _height(lay))
                 rec["parallel"] += overlap
                 rec["mutual_pf"] += k * c_pf * overlap
@@ -279,6 +296,50 @@ def check_spacing(board: Board, min_clearance_mm: float | None = None,
     return out
 
 
+class _EdgeIndex:
+    """Distancia al borde como `Board.edge_distance`, mirando solo los tramos
+    del borde cercanos. Si ninguno está a menos de `reach`, devuelve `reach`
+    (el punto está lejos y no importa cuánto). Dentro de `reach` da la misma
+    distancia que `Board.edge_distance`."""
+
+    def __init__(self, board: Board, reach: float, cell: float = 2.0) -> None:
+        self.board = board
+        self.reach = reach
+        self.cell = max(cell, reach)
+        self.grid: dict[tuple[int, int], list[tuple]] = defaultdict(list)
+        for a, b in board.edges or ():
+            gx0, gx1 = sorted((self._c(a[0]), self._c(b[0])))
+            gy0, gy1 = sorted((self._c(a[1]), self._c(b[1])))
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    self.grid[(gx, gy)].append((a, b))
+
+    def _c(self, v: float) -> int:
+        return int(math.floor(v / self.cell))
+
+    def distance(self, x: float, y: float) -> float | None:
+        board = self.board
+        if not board.outline:
+            return None
+        x0, x1, y0, y1 = board.outline
+        box = min(x - x0, x1 - x, y - y0, y1 - y)
+        if not board.edges or box < 0:
+            return box
+        best = None
+        seen: set[int] = set()
+        r = self.reach
+        for gx in range(self._c(x - r), self._c(x + r) + 1):
+            for gy in range(self._c(y - r), self._c(y + r) + 1):
+                for seg in self.grid.get((gx, gy), ()):
+                    if id(seg) in seen:
+                        continue
+                    seen.add(id(seg))
+                    d = _point_seg((x, y), seg[0], seg[1])
+                    if best is None or d < best:
+                        best = d
+        return r if best is None or best > r else best
+
+
 def check_edge(board: Board, min_edge_mm: float | None = None) -> list[Problem]:
     """Cobre más cerca del borde de lo que fabrica la fábrica."""
     if not board.outline:
@@ -296,13 +357,16 @@ def check_edge(board: Board, min_edge_mm: float | None = None) -> list[Problem]:
         else:
             prev[3].extend(pts)
 
+    widest = max([s.width_mm / 2 for s in board.segs] + [max(p.size) / 2 for p in board.pads]
+                 + [0.0])
+    edge = _EdgeIndex(board, reach=limit + widest + 0.01)
     for s in board.segs:
         for p in (s.a, s.b):
-            d = board.edge_distance(*p)
+            d = edge.distance(*p)
             if d is not None:
                 note(s.net or "(sin net)", d - s.width_mm / 2, p, s.layer, [s.a, s.b])
     for p in board.pads:
-        d = board.edge_distance(p.x, p.y)
+        d = edge.distance(p.x, p.y)
         if d is not None and p.net:
             note(p.net, d - max(p.size) / 2, (p.x, p.y), p.layers[0] if p.layers else "F.Cu",
                  [(p.x, p.y)])

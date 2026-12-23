@@ -263,15 +263,15 @@ class SymbolCatalog:
                 except (OSError, ValueError, KeyError, AttributeError):
                     libs = {}
                 _memory[cache_path] = libs
-            changed = False
-            for _nick, path in items:
-                stamp = _stamp(path)
-                cached = libs.get(path.name)
-                if not cached or cached.get("stamp") != stamp:
-                    libs[path.name] = {"stamp": stamp,
-                                       "symbols": _read_lib(path) if stamp != "missing" else []}
-                    changed = True
-            if changed:
+            stamps = {path: _stamp(path) for _nick, path in items}
+            stale = [path for path, stamp in stamps.items()
+                     if (libs.get(path.name) or {}).get("stamp") != stamp]
+            # Sin repartir entre procesos: en Windows los hijos se cuelgan con la
+            # entrada estándar que el motor usa para hablar con el panel.
+            for path in stale:
+                libs[path.name] = {"stamp": stamps[path],
+                                   "symbols": [] if stamps[path] == "missing" else _read_lib(path)}
+            if stale:
                 tmp = cache_path.with_suffix(f".{os.getpid()}.tmp")
                 try:
                     tmp.write_text(json.dumps({"version": CACHE_VERSION, "folder": str(folder),
