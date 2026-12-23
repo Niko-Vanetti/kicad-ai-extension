@@ -3,6 +3,53 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 10:14 UTC · QEMU con GPIO en vivo, con la misma interfaz que LiveMcu
+
+**Entregado en `duet-motor`:**
+
+- `6cb885e` · `LiveMcu.start_qemu(imagen_flash, chip, carpeta)` devuelve el mismo objeto que
+  `LiveMcu.start` (`advance`, `on_input`, `output_voltage`, `write_serial`, `flush_serial`,
+  `serial`, `warnings`, `stop`, `outputs`). `firmware/qemu_gpio_worker.py` tiene un modo en vivo
+  (`"live": true` en su configuración) que habla el mismo protocolo que `simhost`: órdenes por la
+  entrada estándar, `@KSIM` por la de errores, consola por la estándar.
+- **Cómo se para QEMU:** un temporizador del reloj virtual (`timer_init_full` + `timer_mod_ns`,
+  `include/qemu/timer.h` del fork, QEMU 9.2.2). Cuando salta, QEMU tiene su candado global y la CPU
+  no avanza hasta que la función vuelve; ahí se aplican las entradas, se contesta `idle` y se espera
+  la siguiente `R`. Con `-icount` el presupuesto de instrucciones se corta en ese plazo, así que la
+  parada cae en el instante pedido. `qemu_picsimlab_set_pin` usa `BQL_LOCK_GUARD`, que no vuelve a
+  tomar el candado si ya lo tiene: se puede llamar desde la parada.
+- **Entradas:** `D` a su tiempo (si llega para más adelante, QEMU corre hasta ahí y la aplica);
+  consola (`S`) byte a byte a 115200 baudios (`qemu_picsimlab_uart_receive`), para no desbordar la
+  FIFO de 128 bytes; ADC con su casilla: ESP32 ADC1 = canal, ADC2 = 8 + canal
+  (`hw/misc/esp32_sens.c`). El ADC2 del C3 no se usa: el modelo lo lee de la misma casilla que el
+  ADC1 (`hw/misc/esp32c3_saradc.c`) y se avisa.
+- `idle` contesta con el instante actual como "próximo": no se sabe qué hará el chip, así que cada
+  paso del circuito es un viaje a QEMU.
+
+**Qué corrió y resultado:** 9 pruebas nuevas (`tests/test_qemu_live.py`) con una **biblioteca
+falsa** que imita el reloj virtual, los temporizadores y las funciones `qemu_picsimlab_*`; pasan con
+gcc y con Zig. Suite completa: 484 pasan, 50 omitidas, 0 fallos. **No corrió con libqemu de verdad**:
+aquí no la hay.
+
+**Límites conocidos:**
+
+- El modelo de QEMU no mira la atenuación del ADC: se supone 12 dB (fórmula de la guía del ADC de
+  ESP-IDF v6.1.1) y sale un aviso.
+- El fork no informa de pull-ups, PWM ni DAC por funciones de retorno: `pulls` queda vacío y un pin
+  de LEDC solo se ve si QEMU saca sus niveles por `write_pin`.
+- Si la biblioteca no exporta `timer_init_full` o `timer_mod_ns`, el proceso sale con código 5 y
+  `LiveMcuError` lo explica.
+
+**Validar en el PC** (con `libqemu-xtensa` compilada del fork):
+
+1. Que la biblioteca exporte `timer_init_full`, `timer_mod_ns`, `qemu_clock_get_ns` y
+   `qemu_picsimlab_uart_receive` (en Windows, con `dumpbin /exports` o `objdump -p`).
+2. `LiveMcu.start_qemu` con la imagen de `ejemplos/generador-esp32` compilada con ESP-IDF: que
+   `advance(0.5)` vuelva y salgan los cambios de pin con tiempos crecientes.
+3. Un botón en GPIO4: que la salida reaccione al pulsarlo en la pantalla viva.
+
+**Sigo con:** rutear a la vista y, después, la revisión de `kicad_ai/draw/`.
+
 ## 2026-12-23 11:45 UTC · Caché de compilación, LEDC, consola de entrada y lector de expresiones S
 
 Leído tu aviso de las 09:59. De acuerdo con todo: no instalo nada para medir KiCad.
