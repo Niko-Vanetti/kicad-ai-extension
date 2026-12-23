@@ -6,7 +6,9 @@
 
 #include "ai_dock_theme.h"
 
+#include <initializer_list>
 #include <memory>
+#include <utility>
 
 #include <wx/brush.h>
 #include <wx/pen.h>
@@ -161,6 +163,47 @@ void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
 
         star( 0.42, 0.55, 0.40 );
         star( 0.80, 0.20, 0.17 );
+        return;
+    }
+
+    case ICON::TRACE:
+    {
+        // Mismas coordenadas que recursos/trace-pcb-marca.svg, recortadas a la marca.
+        auto at = [&]( double px, double py )
+        {
+            return P( ( px - 65 ) / 370.0, ( py - 67 ) / 370.0 );
+        };
+
+        auto line = [&]( std::initializer_list<std::pair<double, double>> aPoints )
+        {
+            wxGraphicsPath p = aGc->CreatePath();
+            bool           first = true;
+
+            for( const auto& [px, py] : aPoints )
+            {
+                if( first )
+                    p.MoveToPoint( at( px, py ) );
+                else
+                    p.AddLineToPoint( at( px, py ) );
+
+                first = false;
+            }
+
+            aGc->StrokePath( p );
+        };
+
+        aGc->SetPen( aGc->CreatePen( wxGraphicsPenInfo( aColor ).Width( s * 50 / 370.0 )
+                                             .Cap( wxCAP_ROUND ).Join( wxJOIN_ROUND ) ) );
+        line( { { 206, 236 }, { 172, 202 }, { 136, 202 }, { 88, 250 }, { 88, 322 }, { 136, 370 },
+                { 172, 370 }, { 344, 198 } } );
+        line( { { 306, 336 }, { 340, 370 }, { 376, 370 }, { 424, 322 }, { 424, 262 } } );
+
+        // La vía, en el ámbar de la familia Trace.
+        const wxPoint2DDouble via = at( 388, 154 );
+        const double          r = s * 30 / 370.0;
+        aGc->SetPen( aGc->CreatePen( wxGraphicsPenInfo( wxColour( 0xF2, 0xA9, 0x3B ) )
+                                             .Width( s * 28 / 370.0 ) ) );
+        aGc->DrawEllipse( via.m_x - r, via.m_y - r, r * 2, r * 2 );
         return;
     }
 

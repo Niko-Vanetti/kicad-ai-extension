@@ -553,6 +553,21 @@ static void TestComponents()
 }
 
 
+void TestPlainFromMarkdown()
+{
+    CHECK( PlainFromMarkdown( "Falta `kipy` y **C2** está *lejos*." ) == "Falta kipy y C2 está lejos." );
+    CHECK( PlainFromMarkdown( "### Resumen\n- **U1**: bien\n  * `C1`" ) == "Resumen\n• U1: bien\n  • C1" );
+    CHECK( PlainFromMarkdown( "Ver [DRV8424](file:///C:/a%20b.pdf), pág. 42" ) == "Ver DRV8424, pág. 42" );
+    CHECK( PlainFromMarkdown( "| Pieza | mm |\n|---|---:|\n| C2 | 7,0 |" ) == "Pieza · mm\nC2 · 7,0" );
+    CHECK( PlainFromMarkdown( "```c\nint *p = &a[0];\n```\nlisto" ) == "int *p = &a[0];\nlisto" );
+    // Lo que no es Markdown no se toca.
+    CHECK( PlainFromMarkdown( "3 * 4 * 5 y 2*3*4" ) == "3 * 4 * 5 y 2*3*4" );
+    CHECK( PlainFromMarkdown( "`a*b*` D[0](x) #12 **a medias" ) == "a*b* D[0](x) #12 **a medias" );
+    CHECK( PlainFromMarkdown( "" ).empty() );
+    CHECK( PlainFromMarkdown( "uno\n\ndos\n" ) == "uno\n\ndos\n" );
+}
+
+
 int main()
 {
     SIM_RESULT result;
@@ -594,6 +609,7 @@ int main()
     TestFabrication();
     TestFirmware();
     TestModules();
+    TestPlainFromMarkdown();
 
     if( g_failures )
     {

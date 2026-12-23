@@ -1,4 +1,4 @@
-"""Puente entre el panel nativo «Asistente de diseño» de KiCad AI y el motor.
+"""Puente entre el panel nativo «Trace PCB» de KiCad AI y el motor.
 
 KiCad AI arranca este módulo como proceso hijo (python -m kicad_ai.panel_bridge)
 y le habla por la entrada y la salida estándar: un objeto JSON por línea, en
@@ -8,7 +8,8 @@ Peticiones (entrada):
     {"id": 1, "cmd": "hello"}
     {"id": 2, "cmd": "configure", "provider": "openai", "model": "...", "api_key": "..."}
     {"id": 3, "cmd": "models", "provider": "openai", "api_key": "..."}
-    {"id": 4, "cmd": "send", "text": "Revisa la placa"}
+    {"id": 4, "cmd": "send", "text": "Revisa la placa", "board_path": "proyecto.kicad_pcb",
+     "schematic_path": "proyecto.kicad_sch"}
     {"id": 5, "cmd": "reset"}
     {"id": 6, "cmd": "problems", "board_path": "proyecto.kicad_pcb"}
     {"id": 7, "cmd": "simulate", "schematic": "proyecto.kicad_sch", "analysis": "auto",
@@ -127,7 +128,7 @@ class PanelBridge:
             elif cmd == "models":
                 self._models(rid, request)
             elif cmd == "send":
-                self._send(rid, str(request.get("text", "")).strip())
+                self._send(rid, str(request.get("text", "")).strip(), request)
             elif cmd == "problems":
                 self._problems(rid, request)
             elif cmd == "simulate":
@@ -181,11 +182,13 @@ class PanelBridge:
         models = list_models(str(request.get("provider", "")), request.get("api_key") or None)
         self._reply(rid, {"type": "models", "models": list(models)})
 
-    def _send(self, rid, text: str) -> None:
+    def _send(self, rid, text: str, request: dict) -> None:
         if not text:
             raise ValueError("Mensaje vacío")
         if self.busy():
             raise RuntimeError("Espera a que termine la respuesta anterior.")
+        self.controller().set_open_files(str(request.get("board_path") or ""),
+                                         str(request.get("schematic_path") or ""))
 
         def run() -> None:
             try:

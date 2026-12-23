@@ -16,6 +16,7 @@
 
 #include "ai_dock_theme.h"
 
+#include <functional>
 #include <vector>
 
 #include <wx/control.h>
@@ -203,7 +204,8 @@ constexpr int CARD_GAP = 10;
 class CARD : public wxPanel
 {
 public:
-    CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth );
+    /// Sin título queda solo el borde, para un contenido que ya trae su cabecera.
+    CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth, int aPadding = 10 );
 
     /// Donde va el contenido.
     wxBoxSizer* Body() const { return m_body; }
@@ -212,11 +214,26 @@ public:
     wxBoxSizer* Head() const { return m_head; }
 
     /// Espacio entre el borde y el contenido, a cada lado.
-    int Padding() const { return FromDIP( 10 ); }
+    int Padding() const { return FromDIP( m_padding ); }
 
 private:
     wxBoxSizer* m_head;
     wxBoxSizer* m_body;
+    int         m_padding;
+    bool        m_titled;
+};
+
+
+/**
+ * Pestañas de la columna que comparten Trace PCB y Propiedades. Cada panel lleva una igual
+ * arriba, con la suya marcada, así que al cambiar parece la misma.
+ */
+class SIDE_TABS : public wxPanel
+{
+public:
+    /// aOwn es la pestaña del panel donde va; aOnSelect recibe la otra al pulsarla.
+    SIDE_TABS( wxWindow* aParent, const std::vector<wxString>& aLabels, int aOwn,
+               std::function<void( int )> aOnSelect );
 };
 
 

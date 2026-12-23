@@ -107,7 +107,8 @@ void FillRoundRect( wxGraphicsContext* aGc, const wxRect2DDouble& aRect, double 
 enum class ICON
 {
     NONE,
-    SPARKLE,    ///< la IA
+    SPARKLE,    ///< una sugerencia de la IA
+    TRACE,      ///< marca de Trace PCB: el infinito trazado como una pista, con su vía
     SEND,       ///< enviar mensaje
     ATTACH,     ///< adjuntar archivo
     NEW_CHAT,   ///< conversación nueva

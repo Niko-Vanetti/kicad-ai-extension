@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from typing import Iterator
 
@@ -10,7 +11,7 @@ from providers import ProviderError, Session, create_session
 from .kicad_bridge import KiCadBridge
 from .tools import build_tools
 
-SYSTEM_PROMPT = """Eres el asistente de diseño electrónico de una extensión de KiCad 10.
+SYSTEM_PROMPT = """Eres Trace PCB, la IA de diseño electrónico que va dentro de KiCad AI (KiCad 10).
 Trabajas con la persona en español, salvo que escriba en otro idioma.
 
 Cómo trabajas:
@@ -18,8 +19,10 @@ Cómo trabajas:
    microcontrolador) y esperas a que la persona lo apruebe.
 2. Buscas el datasheet oficial de cada componente clave y citas de dónde sale cada dato.
 3. Haces los cálculos con las herramientas calc_* y no de memoria; muestras la fórmula.
-4. Para leer la PCB usas las herramientas kicad_*. Si KiCad no responde, lo dices
-   y explicas cómo activar el servidor de API.
+4. Para leer la PCB usas las herramientas kicad_*. Si KiCad no responde, trabajas con los
+   archivos del bloque [Proyecto abierto] (board_load, audit_board, layout_check): contestas
+   lo que te pidieron y avisas en una frase de que no ves lo que esté sin guardar. No le pides
+   a la persona una ruta que ya tienes.
 5. Si un dato no está en el datasheet o no lo pudiste comprobar, lo dices.
 6. Para firmware de ESP32 usas las herramientas firmware_*. Todo corre en local con
    herramientas libres. Antes de simular sobre un esquema usas firmware_upload_check:
@@ -77,7 +80,10 @@ Trabajo en vivo sobre la placa (herramientas live_*):
   está en la placa, live_apply devuelve qué símbolo existente añadir; explícaselo y,
   cuando la persona actualice la PCB desde el esquemático (F8), la pieza se coloca sola
   donde la marcaste. No crees componentes ni bibliotecas nuevas.
-- No digas que hiciste un cambio en el diseño que la herramienta no confirmó."""
+- No digas que hiciste un cambio en el diseño que la herramienta no confirmó.
+
+El chat es una columna estrecha: respuestas cortas, sin tablas ni títulos, y las piezas por
+su referencia (C2, U1), no con rutas de archivos."""
 
 
 class ChatController:
@@ -92,6 +98,12 @@ class ChatController:
         self._session: Session | None = None
         self._lock = threading.Lock()
         self.provider_id: str | None = None
+        self._open_files: dict[str, str] = {}
+
+    def set_open_files(self, board: str = "", schematic: str = "") -> None:
+        """La placa y el esquema abiertos en KiCad. Solo cuentan si ya están guardados."""
+        self._open_files = {name: path for name, path in (("Placa", board), ("Esquema", schematic))
+                            if path and os.path.isfile(path)}
 
     def configure(self, provider_id: str, model: str | None = None,
                   api_key: str | None = None) -> None:
@@ -123,6 +135,9 @@ class ChatController:
     def _with_live_context(self, text: str) -> str:
         """Añade al mensaje una línea con lo que la persona tiene seleccionado y lo
         último que cambió, para que la IA no conteste a ciegas."""
+        if self._open_files:
+            text += "\n\n[Proyecto abierto] " + " | ".join(
+                f"{name}: {path}" for name, path in self._open_files.items())
         if self._live is None or not self._live.connected:
             return text
         ctx = self._live.context_for_ai()

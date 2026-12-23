@@ -27,6 +27,7 @@
 #define AI_DOCK_LOGIC_H
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1605,6 +1606,153 @@ inline std::string AskAboutModule( const std::string& aName,
                + " están sin unir en el esquema. ¿A qué redes las conecto?";
 
     return "Revisa cómo quedó el módulo " + aName + " en la placa.";
+}
+
+
+/// Quita las marcas de Markdown de un renglón: **negrita**, *cursiva*, `código` y enlaces.
+inline std::string PlainInline( const std::string& aLine )
+{
+    auto word = []( char c )
+    {
+        return std::isalnum( static_cast<unsigned char>( c ) ) || static_cast<unsigned char>( c ) >= 0x80;
+    };
+
+    std::string out;
+    size_t      i = 0;
+
+    while( i < aLine.size() )
+    {
+        const char c = aLine[i];
+
+        if( c == '`' )
+        {
+            size_t end = aLine.find( '`', i + 1 );
+
+            if( end != std::string::npos )
+            {
+                out += aLine.substr( i + 1, end - i - 1 );   // el código va tal cual
+                i = end + 1;
+                continue;
+            }
+        }
+        else if( c == '*' )
+        {
+            const size_t      n = aLine.compare( i, 2, "**" ) == 0 ? 2 : 1;
+            const std::string mark( n, '*' );
+            const size_t      from = i + n;
+            const size_t      end = aLine.find( mark, from + 1 );
+
+            // Solo si abre pegada a una palabra: «3 * 4» y «2*3*4» se quedan como están.
+            if( from < aLine.size() && aLine[from] != ' ' && ( i == 0 || !word( aLine[i - 1] ) )
+                && end != std::string::npos && aLine[end - 1] != ' ' )
+            {
+                out += PlainInline( aLine.substr( from, end - from ) );
+                i = end + n;
+                continue;
+            }
+        }
+        else if( c == '[' )
+        {
+            size_t close = aLine.find( "](", i + 1 );
+            size_t end = close == std::string::npos ? close : aLine.find( ')', close );
+
+            if( end != std::string::npos )
+            {
+                const std::string url = aLine.substr( close + 2, end - close - 2 );
+
+                if( url.rfind( "http", 0 ) == 0 || url.rfind( "file:", 0 ) == 0 )
+                {
+                    out += PlainInline( aLine.substr( i + 1, close - i - 1 ) );
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+
+        out += c;
+        ++i;
+    }
+
+    return out;
+}
+
+
+/**
+ * Texto de la IA listo para el chat, que no dibuja Markdown: sin marcas, con
+ * viñetas de verdad y las tablas en renglones separados por puntos.
+ */
+inline std::string PlainFromMarkdown( const std::string& aText )
+{
+    std::string out;
+    bool        code = false;
+    bool        first = true;
+    size_t      pos = 0;
+
+    while( pos <= aText.size() )
+    {
+        size_t      eol = std::min( aText.find( '\n', pos ), aText.size() );
+        std::string line = aText.substr( pos, eol - pos );
+        pos = eol + 1;
+
+        const size_t      indent = std::min( line.find_first_not_of( ' ' ), line.size() );
+        const std::string body = line.substr( indent );
+
+        if( body.rfind( "```", 0 ) == 0 )
+        {
+            code = !code;
+            continue;
+        }
+
+        if( !code )
+        {
+            const size_t hashes = std::min( body.find_first_not_of( '#' ), body.size() );
+
+            if( hashes > 0 && hashes <= 6 && hashes < body.size() && body[hashes] == ' ' )
+            {
+                line = PlainInline( body.substr( hashes + 1 ) );
+            }
+            else if( body.rfind( "- ", 0 ) == 0 || body.rfind( "* ", 0 ) == 0 )
+            {
+                line = line.substr( 0, indent ) + "• " + PlainInline( body.substr( 2 ) );
+            }
+            else if( body.size() > 2 && body.front() == '|' && body.find( '|', 1 ) != std::string::npos )
+            {
+                if( body.find_first_not_of( "|-: " ) == std::string::npos )
+                    continue;   // la raya que separa el encabezado
+
+                std::string row;
+                size_t      cell = 1;
+
+                while( cell < body.size() )
+                {
+                    size_t      bar = std::min( body.find( '|', cell ), body.size() );
+                    std::string text = body.substr( cell, bar - cell );
+                    size_t      a = text.find_first_not_of( ' ' );
+                    cell = bar + 1;
+
+                    if( a == std::string::npos )
+                        continue;
+
+                    text = text.substr( a, text.find_last_not_of( ' ' ) - a + 1 );
+                    row += ( row.empty() ? "" : " · " ) + PlainInline( text );
+                }
+
+                line = row;
+            }
+            else
+            {
+                line = PlainInline( line );
+            }
+        }
+
+        if( !first )
+            out += '\n';
+
+        out += line;
+        first = false;
+    }
+
+    return out;
 }
 
 

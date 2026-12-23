@@ -4,7 +4,8 @@ Esta carpeta convierte el KiCad oficial en **KiCad AI**: la misma versión
 estable, compilada desde su etiqueta, con dos paneles nativos más. No hay
 HTML ni ventanas aparte; los paneles se acoplan como el de Propiedades.
 
-- **Asistente de diseño** (izquierda): el chat con la IA.
+- **Trace PCB** (izquierda): la IA, con los problemas de la placa y el chat. Comparte columna
+  con Propiedades; se cambia con las pestañas de arriba o con el botón de Propiedades de KiCad.
 - **Herramientas** (abajo): Simulación, Componentes, Fabricación, Firmware y
   Módulos.
 - **Ver > Paneles** tiene una casilla para cada uno. KiCad AI recuerda si los

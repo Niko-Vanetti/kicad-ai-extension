@@ -136,6 +136,10 @@ void PROBLEM_LIST::contentChanged()
     relayout();
     InvalidateBestSize();
 
+    // La lista va dentro de su tarjeta: el alto lo reparte el asistente, que es el abuelo.
+    if( GetGrandParent() )
+        GetGrandParent()->Layout();
+
     if( GetParent() )
         GetParent()->Layout();
 
@@ -148,8 +152,8 @@ wxSize PROBLEM_LIST::DoGetBestClientSize() const
     // La lista no se come el chat: como mucho el 45 % del asistente.
     int cap = FromDIP( 140 );
 
-    if( GetParent() )
-        cap = std::max( cap, GetParent()->GetClientSize().y * 45 / 100 );
+    if( GetGrandParent() )
+        cap = std::max( cap, GetGrandParent()->GetClientSize().y * 45 / 100 );
 
     return wxSize( -1, std::min( m_contentHeight, cap ) );
 }

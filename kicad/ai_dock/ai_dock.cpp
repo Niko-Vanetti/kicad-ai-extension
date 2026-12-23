@@ -8,6 +8,7 @@
 
 #include "ai_chat_panel.h"
 #include "ai_canvas_link.h"
+#include "ai_dock_widgets.h"
 #include "ai_tools_panel.h"
 #include "ai_components_page.h"
 #include "ai_fab_page.h"
@@ -41,8 +42,8 @@ namespace AI_DOCK
 TOOL_ACTION AI_ACTIONS::showAssistant( TOOL_ACTION_ARGS()
         .Name( "kicadai.Panels.showAssistant" )
         .Scope( AS_GLOBAL )
-        .FriendlyName( "Asistente de IA" )
-        .Tooltip( "Mostrar u ocultar el asistente de IA" )
+        .FriendlyName( "Trace PCB" )
+        .Tooltip( "Mostrar u ocultar Trace PCB, la IA del editor" )
         .ToolbarState( TOOLBAR_STATE::TOGGLE ) );
 
 TOOL_ACTION AI_ACTIONS::showTools( TOOL_ACTION_ARGS()
@@ -82,6 +83,9 @@ struct FRAME_INFO
 
     /// Alto en que se dejó al encogerlo; si cambió, la persona lo movió y manda lo suyo.
     int toolsFitted = 0;
+
+    /// La pestaña activa de la columna es Propiedades (y no la IA).
+    bool propertiesTab = false;
 };
 
 
@@ -154,6 +158,41 @@ bool HiddenByWidth( const FRAME_INFO& aInfo, const wxString& aName )
     }
 
     return false;
+}
+
+
+/**
+ * ¿Es una de las dos pestañas de la columna de la IA? Propiedades solo lo es mientras esté
+ * acoplada en el mismo sitio; suelta o en otro lado vuelve a ser un panel aparte.
+ */
+bool IsSideTab( wxAuiManager& aMgr, const wxString& aName )
+{
+    if( aName == ASSISTANT_PANE_NAME )
+        return true;
+
+    if( aName != EDA_DRAW_FRAME::PropertiesPaneName() )
+        return false;
+
+    const wxAuiPaneInfo& ai = aMgr.GetPane( ASSISTANT_PANE_NAME );
+    const wxAuiPaneInfo& props = aMgr.GetPane( aName );
+
+    return ai.IsOk() && props.IsOk() && !ai.IsFloating() && !props.IsFloating()
+           && ai.dock_direction == props.dock_direction && ai.dock_layer == props.dock_layer
+           && ai.dock_row == props.dock_row;
+}
+
+
+/// Pone Propiedades en la columna de la IA y sin título: el nombre ya está en la pestaña.
+void ShareColumn( wxAuiManager& aMgr )
+{
+    const wxAuiPaneInfo& ai = aMgr.GetPane( ASSISTANT_PANE_NAME );
+    wxAuiPaneInfo&       props = aMgr.GetPane( EDA_DRAW_FRAME::PropertiesPaneName() );
+
+    if( !ai.IsOk() || !props.IsOk() || ai.IsFloating() || props.IsFloating() )
+        return;
+
+    props.Direction( ai.dock_direction ).Layer( ai.dock_layer ).Row( ai.dock_row )
+         .Position( ai.dock_pos ).CaptionVisible( false );
 }
 
 
@@ -273,7 +312,7 @@ void FitSidePanes( EDA_BASE_FRAME* aFrame )
         const auto dock = std::make_tuple( left ? pane.dock_layer : -1 - pane.dock_layer,
                                            pane.dock_row );
 
-        if( pane.name == ASSISTANT_PANE_NAME )
+        if( IsSideTab( mgr, pane.name ) )
         {
             assistant.names = { pane.name };
             assistant.width = width;
@@ -298,7 +337,7 @@ void FitSidePanes( EDA_BASE_FRAME* aFrame )
 
     for( const SIDE_GROUP& group : info.narrow )
     {
-        if( group.names.front() == ASSISTANT_PANE_NAME )
+        if( IsSideTab( mgr, group.names.front() ) )
             assistant = group;
         else
             groups.push_back( group );
@@ -385,25 +424,6 @@ void RestoreSidePanes( EDA_BASE_FRAME* aFrame )
 }
 
 
-/// Muestra el asistente si estaba oculto.
-void ShowAssistant( EDA_BASE_FRAME* aFrame )
-{
-    auto it = Frames().find( aFrame );
-
-    if( it == Frames().end() || !it->second.auiMgr )
-        return;
-
-    wxAuiPaneInfo& pane = it->second.auiMgr->GetPane( ASSISTANT_PANE_NAME );
-
-    if( !pane.IsOk() || pane.IsShown() )
-        return;
-
-    pane.Show( true );
-    it->second.auiMgr->Update();
-    FitSidePanes( aFrame );
-}
-
-
 /// Guarda si los paneles de este editor están abiertos, sin tocar los de otros editores.
 void RememberFrame( EDA_BASE_FRAME* aFrame )
 {
@@ -419,7 +439,93 @@ void RememberFrame( EDA_BASE_FRAME* aFrame )
     state[Key( it->second.editor, "asistente" )] = mgr.GetPane( ASSISTANT_PANE_NAME ).IsShown()
                                                    || HiddenByWidth( it->second, ASSISTANT_PANE_NAME );
     state[Key( it->second.editor, "herramientas" )] = mgr.GetPane( TOOLS_PANE_NAME ).IsShown();
+
+    const wxString props = EDA_DRAW_FRAME::PropertiesPaneName();
+    state[Key( it->second.editor, "propiedades" )] = mgr.GetPane( props ).IsShown()
+                                                     || HiddenByWidth( it->second, props );
     SaveState( state );
+}
+
+
+/// Muestra una de las dos pestañas de la columna y oculta la otra, con el mismo ancho.
+void SelectSideTab( EDA_BASE_FRAME* aFrame, const wxString& aName )
+{
+    auto it = Frames().find( aFrame );
+
+    if( it == Frames().end() || !it->second.auiMgr || aFrame->IsBeingDeleted() )
+        return;
+
+    FRAME_INFO&    info = it->second;
+    wxAuiManager&  mgr = *info.auiMgr;
+    const wxString otherName = aName == ASSISTANT_PANE_NAME ? EDA_DRAW_FRAME::PropertiesPaneName()
+                                                            : ASSISTANT_PANE_NAME;
+    wxAuiPaneInfo& pane = mgr.GetPane( aName );
+    wxAuiPaneInfo& other = mgr.GetPane( otherName );
+
+    if( !pane.IsOk() )
+        return;
+
+    // Si la columna estaba oculta por falta de sitio, abrirla a mano manda.
+    const bool wasNarrow = HiddenByWidth( info, aName ) || HiddenByWidth( info, otherName );
+
+    pane.Show( true );
+
+    if( other.IsOk() && IsSideTab( mgr, aName ) && IsSideTab( mgr, otherName ) )
+    {
+        other.Show( false );
+        std::erase_if( info.narrow,
+                       [&]( const SIDE_GROUP& aGroup )
+                       {
+                           return aGroup.names.front() == aName || aGroup.names.front() == otherName;
+                       } );
+    }
+
+    info.keepOpen = info.keepOpen || wasNarrow;
+    info.propertiesTab = aName != ASSISTANT_PANE_NAME;
+    mgr.Update();
+    FitSidePanes( aFrame );
+    RememberFrame( aFrame );
+}
+
+
+/// Muestra el asistente si estaba oculto.
+void ShowAssistant( EDA_BASE_FRAME* aFrame )
+{
+    auto it = Frames().find( aFrame );
+
+    if( it != Frames().end() && it->second.auiMgr
+            && !it->second.auiMgr->GetPane( ASSISTANT_PANE_NAME ).IsShown() )
+    {
+        SelectSideTab( aFrame, ASSISTANT_PANE_NAME );
+    }
+}
+
+
+/**
+ * KiCad también muestra y oculta Propiedades (su botón y Ver > Paneles). Si la abre, sustituye
+ * a la IA; si la cierra, vuelve la IA. Así ese botón también alterna entre las dos.
+ */
+void FollowProperties( EDA_BASE_FRAME* aFrame )
+{
+    auto it = Frames().find( aFrame );
+
+    if( it == Frames().end() || !it->second.auiMgr || aFrame->IsBeingDeleted() )
+        return;
+
+    wxAuiManager&  mgr = *it->second.auiMgr;
+    const wxString props = EDA_DRAW_FRAME::PropertiesPaneName();
+
+    if( !IsSideTab( mgr, props ) )
+        return;
+
+    const bool propsShown = mgr.GetPane( props ).IsShown();
+    const bool aiShown = mgr.GetPane( ASSISTANT_PANE_NAME ).IsShown();
+
+    if( propsShown && aiShown )
+        SelectSideTab( aFrame, props );
+    else if( it->second.propertiesTab && !propsShown && !aiShown && !HiddenByWidth( it->second, props )
+             && !HiddenByWidth( it->second, ASSISTANT_PANE_NAME ) )
+        SelectSideTab( aFrame, ASSISTANT_PANE_NAME );
 }
 
 
@@ -525,6 +631,12 @@ int PANELS_TOOL::toggle( const wxString& aPaneName )
     if( !pane.IsOk() )
         return 0;
 
+    if( aPaneName == ASSISTANT_PANE_NAME && !pane.IsShown() )
+    {
+        SelectSideTab( frame, aPaneName );
+        return 0;
+    }
+
     pane.Show( !pane.IsShown() );
     it->second.auiMgr->Update();
     FitSidePanes( frame );
@@ -547,8 +659,7 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
 
     Frames()[aFrame] = FRAME_INFO{ &aAuiMgr, aEditor };
 
-    // Herramientas justo fuera de la barra izquierda y dentro de Propiedades, para que
-    // Propiedades quede siempre al lado del asistente.
+    // Herramientas justo fuera de la barra izquierda y dentro de la columna de la IA.
     int propertiesLayer = 5;
 
     if( wxAuiPaneInfo& props = aAuiMgr.GetPane( EDA_DRAW_FRAME::PropertiesPaneName() ); props.IsOk() )
@@ -557,7 +668,7 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
     const int toolsLayer = std::max( 1, propertiesLayer - 1 );
 
     AI_CHAT_PANEL* chat = new AI_CHAT_PANEL( aFrame );
-    aAuiMgr.AddPane( chat, MakePaneInfo( ASSISTANT_PANE_NAME, T( "Asistente de diseño" ) )
+    aAuiMgr.AddPane( chat, MakePaneInfo( ASSISTANT_PANE_NAME, T( "Trace PCB" ) )
                                    .Left()
                                    .Layer( 6 )
                                    .TopDockable( false )
@@ -566,6 +677,36 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
                                    .BestSize( aFrame->FromDIP( wxSize( 340, 600 ) ) )
                                    .FloatingSize( aFrame->FromDIP( wxSize( 380, 640 ) ) )
                                    .Show( true ) );
+
+    // La misma columna para la IA y Propiedades, con dos pestañas para pasar de una a otra.
+    if( wxAuiPaneInfo& props = aAuiMgr.GetPane( EDA_DRAW_FRAME::PropertiesPaneName() );
+        props.IsOk() && props.window && props.window->GetSizer() )
+    {
+        const std::vector<wxString> labels = { T( "Trace PCB" ), T( "Propiedades" ) };
+        wxWindow*                   panel = props.window;
+
+        chat->GetSizer()->Insert( 0, new SIDE_TABS( chat, labels, 0,
+                                                    [aFrame]( int )
+                                                    {
+                                                        SelectSideTab( aFrame,
+                                                                EDA_DRAW_FRAME::PropertiesPaneName() );
+                                                    } ),
+                                  0, wxEXPAND );
+        panel->GetSizer()->Insert( 0, new SIDE_TABS( panel, labels, 1,
+                                                     [aFrame]( int )
+                                                     {
+                                                         SelectSideTab( aFrame, ASSISTANT_PANE_NAME );
+                                                     } ),
+                                   0, wxEXPAND );
+        panel->Layout();
+
+        panel->Bind( wxEVT_SHOW,
+                     [aFrame]( wxShowEvent& aEvent )
+                     {
+                         aEvent.Skip();
+                         aFrame->CallAfter( [aFrame]() { FollowProperties( aFrame ); } );
+                     } );
+    }
 
     // Lista de problemas y marcas sobre el lienzo de este editor.
     if( EDA_DRAW_FRAME* drawFrame = dynamic_cast<EDA_DRAW_FRAME*>( aFrame ) )
@@ -684,16 +825,9 @@ void AfterLayoutRestore( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
 
     if( firstRun )
     {
-        // Primera vez en este editor: todo a la vista, Propiedades incluida.
+        // Primera vez en este editor: la IA y las herramientas a la vista.
         assistant.Show( true );
         tools.Show( true );
-
-        if( wxAuiPaneInfo& props = aAuiMgr.GetPane( EDA_DRAW_FRAME::PropertiesPaneName() );
-            props.IsOk() )
-        {
-            props.Show( true );
-        }
-
         state[assistantKey] = true;
         state[toolsKey] = true;
         SaveState( state );
@@ -704,6 +838,22 @@ void AfterLayoutRestore( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
         // conoce; manda lo que guardó KiCad AI.
         assistant.Show( state[assistantKey] );
         tools.Show( state.count( toolsKey ) ? state[toolsKey] : true );
+    }
+
+    ShareColumn( aAuiMgr );
+
+    if( wxAuiPaneInfo& props = aAuiMgr.GetPane( EDA_DRAW_FRAME::PropertiesPaneName() );
+        IsSideTab( aAuiMgr, EDA_DRAW_FRAME::PropertiesPaneName() ) )
+    {
+        const std::string propsKey = Key( it->second.editor, "propiedades" );
+
+        // Solo una de las dos; con un diseño anterior, que abría ambas, gana la IA.
+        if( assistant.IsShown() )
+            props.Show( false );
+        else if( state.count( propsKey ) )
+            props.Show( state[propsKey] );
+
+        it->second.propertiesTab = props.IsShown();
     }
 
     aFrame->CallAfter( [aFrame]() { FitSidePanes( aFrame ); } );

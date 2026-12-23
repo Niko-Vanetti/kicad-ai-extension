@@ -6,7 +6,7 @@
 
 /**
  * @file ai_chat_panel.h
- * Panel izquierdo «Asistente de diseño»: solo la IA. Habla con el motor de IA
+ * Panel izquierdo «Trace PCB»: solo la IA. Habla con el motor de IA
  * en Python (AI_ENGINE), que usa el proveedor que la persona elija: API de
  * Anthropic, Claude Code, OpenAI, Gemini, Ollama y los demás del catálogo.
  */
@@ -116,8 +116,11 @@ struct PROVIDER_INFO
     bool NeedsKey() const { return auth == "api_key"; }
     bool AcceptsKey() const { return auth == "api_key" || auth == "console_login_or_api_key"; }
 
-    /// Proveedores con lista de modelos: sin modelo por defecto hay que elegir uno.
-    bool ChoosesModel() const { return kind == "openai_compat" || kind == "anthropic"; }
+    /// Programas oficiales (Claude Code, Antigravity): traen su propio modelo por defecto.
+    bool IsCli() const { return auth == "official_cli"; }
+
+    /// Proveedores con lista de modelos.
+    bool ChoosesModel() const { return kind == "openai_compat" || kind == "anthropic" || IsCli(); }
 };
 
 
@@ -192,7 +195,6 @@ private:
     wxString boardPath() const;
     void     showProblems();
     void     showReviewNote();
-    void     layoutHeader();
     void     onProblemsMenu( const wxPoint& aPos );
     void     onBoardTimer( wxTimerEvent& aEvent );
 
@@ -200,7 +202,6 @@ private:
     TEXT_BOX*    m_input;
     FLAT_BUTTON* m_send;
     FLAT_BUTTON* m_modelButton;
-    wxStaticText* m_title = nullptr;
 
     std::unique_ptr<AI_ENGINE> m_engine;
     std::vector<PROVIDER_INFO> m_providers;

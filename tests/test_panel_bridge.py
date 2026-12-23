@@ -31,6 +31,9 @@ class FakeController:
         self.provider_id = provider
         self.configured = (provider, model, api_key)
 
+    def set_open_files(self, board="", schematic=""):
+        self.open_files = (board, schematic)
+
     def send(self, text):
         if self.fail:
             raise self.fail
@@ -94,6 +97,24 @@ class PanelBridgeTests(unittest.TestCase):
         self.assertEqual([e["type"] for e in sent],
                          ["text", "tool_call", "tool_result", "text", "done"])
         self.assertEqual(sum(1 for e in sent if e["type"] == "done"), 1)
+
+    def test_the_ai_always_knows_which_files_are_open(self):
+        from kicad_ai.agent import ChatController
+
+        class Session:
+            def send(self, text):
+                self.text = text
+                yield {"type": "done"}
+
+        board = ROOT / "tests" / "test_panel_bridge.py"   # basta con que exista
+        controller = ChatController(bridge=object())
+        controller._session = session = Session()
+        run([{"id": 1, "cmd": "send", "text": "¿Voy bien?", "board_path": str(board),
+              "schematic_path": "no_existe.kicad_sch"}], controller)
+        self.assertIn(f"[Proyecto abierto] Placa: {board}", session.text)
+        self.assertNotIn("Esquema", session.text)
+        run([{"id": 2, "cmd": "send", "text": "Hola"}], controller)
+        self.assertEqual(session.text, "Hola")
 
     def test_provider_errors_reach_the_panel(self):
         events = run([{"id": 7, "cmd": "configure", "provider": "nadie"}])

@@ -799,9 +799,11 @@ wxStaticText* MakeLabel( wxWindow* aParent, const wxString& aText, const wxColou
 
 // -------------------------------------------------------------------- tarjetas
 
-CARD::CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth ) :
+CARD::CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth, int aPadding ) :
         wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                 wxBORDER_NONE | wxTAB_TRAVERSAL | wxFULL_REPAINT_ON_RESIZE )
+                 wxBORDER_NONE | wxTAB_TRAVERSAL | wxFULL_REPAINT_ON_RESIZE ),
+        m_padding( aPadding ),
+        m_titled( !aTitle.IsEmpty() )
 {
     const THEME& theme = THEME::Get();
 
@@ -809,18 +811,21 @@ CARD::CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth ) :
     SetBackgroundColour( theme.Bg0() );
     SetMinSize( wxSize( aMinWidth, -1 ) );
 
-    wxStaticText* title = MakeSectionLabel( this, aTitle );
-    title->SetForegroundColour( theme.Text() );
-
     m_head = new wxBoxSizer( wxHORIZONTAL );
-    m_head->Add( title, 1, wxALIGN_CENTER_VERTICAL );
     m_body = new wxBoxSizer( wxVERTICAL );
 
-    const int   side = Padding();
     wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->Add( m_head, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, side );
-    vs->AddSpacer( FromDIP( 13 ) ); // en medio va la línea
-    vs->Add( m_body, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, side );
+    vs->Add( m_head, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, m_titled ? FromDIP( 10 ) : Padding() );
+
+    if( m_titled )
+    {
+        wxStaticText* title = MakeSectionLabel( this, aTitle );
+        title->SetForegroundColour( theme.Text() );
+        m_head->Add( title, 1, wxALIGN_CENTER_VERTICAL );
+        vs->AddSpacer( FromDIP( 13 ) ); // en medio va la línea
+    }
+
+    vs->Add( m_body, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, Padding() );
     SetSizer( vs );
 
     Bind( wxEVT_PAINT,
@@ -840,10 +845,67 @@ CARD::CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth ) :
               FillRoundRect( gc.get(), wxRect2DDouble( 0, 0, size.x, size.y ), FromDIP( 8 ),
                              GetBackgroundColour(), colours.Line() );
 
+              if( !m_titled )
+                  return;
+
               const double y = m_head->GetPosition().y + m_head->GetSize().y + FromDIP( 6 ) + 0.5;
               gc->SetPen( wxPen( colours.Line(), 1 ) );
               gc->StrokeLine( 1, y, size.x - 1, y );
           } );
+}
+
+
+SIDE_TABS::SIDE_TABS( wxWindow* aParent, const std::vector<wxString>& aLabels, int aOwn,
+                      std::function<void( int )> aOnSelect ) :
+        wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                 wxBORDER_NONE | wxTAB_TRAVERSAL )
+{
+    const THEME& theme = THEME::Get();
+    SetBackgroundColour( theme.Bg1() );
+    SetFont( theme.Font() );
+
+    wxWindow* logo = new wxWindow( this, wxID_ANY, wxDefaultPosition, FromDIP( wxSize( 22, 22 ) ) );
+    logo->SetMinSize( FromDIP( wxSize( 22, 22 ) ) );
+    logo->SetBackgroundStyle( wxBG_STYLE_PAINT );
+    logo->Bind( wxEVT_PAINT,
+                [logo]( wxPaintEvent& )
+                {
+                    wxAutoBufferedPaintDC dc( logo );
+                    dc.SetBackground( wxBrush( logo->GetParent()->GetBackgroundColour() ) );
+                    dc.Clear();
+
+                    std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+                    const wxSize                       size = logo->GetClientSize();
+
+                    if( gc )
+                        DrawIcon( gc.get(), ICON::TRACE, wxRect2DDouble( 0, 0, size.x, size.y ),
+                                  THEME::Get().Text() );
+                } );
+
+    TAB_STRIP* tabs = new TAB_STRIP( this, wxID_ANY, aLabels, TAB_STRIP::STYLE::TABS );
+    tabs->SetSelection( aOwn );
+    tabs->Bind( wxEVT_CHOICE,
+                [tabs, aOwn, aOnSelect]( wxCommandEvent& aEvent )
+                {
+                    const int chosen = aEvent.GetInt();
+                    tabs->SetSelection( aOwn );   // esta fila siempre marca su propio panel
+
+                    if( chosen != aOwn && aOnSelect )
+                        aOnSelect( chosen );
+                } );
+
+    wxWindow* line = new wxWindow( this, wxID_ANY, wxDefaultPosition, wxSize( -1, 1 ) );
+    line->SetMinSize( wxSize( -1, 1 ) );
+    line->SetBackgroundColour( theme.Line() );
+
+    wxBoxSizer* row = new wxBoxSizer( wxHORIZONTAL );
+    row->Add( logo, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP( 8 ) );
+    row->Add( tabs, 0, wxALIGN_BOTTOM );
+
+    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
+    vs->Add( row, 0, wxEXPAND | wxTOP, FromDIP( 3 ) );
+    vs->Add( line, 0, wxEXPAND );
+    SetSizer( vs );
 }
 
 

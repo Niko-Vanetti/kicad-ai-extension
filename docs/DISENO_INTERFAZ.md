@@ -19,7 +19,7 @@ volver a abrir desde **Ver > Paneles**, y KiCad recuerda su tamaño y posición.
 
 | Zona | Qué hay |
 |---|---|
-| Izquierda, borde de la ventana | **Asistente de diseño**: solo la IA (chat, lista de problemas, modelo elegido). |
+| Izquierda, borde de la ventana | **Trace PCB**: la IA, con una tarjeta para Problemas y otra para el Chat. Comparte columna con **Propiedades**: dos pestañas arriba cambian de una a otra. |
 | Izquierda, junto al asistente | **Propiedades** de KiCad, siempre visible. Si falta espacio, se encogen los dos paneles, nunca se oculta uno. |
 | Centro | El lienzo de KiCad con tu esquema o tu placa. |
 | Abajo | **Herramientas**: Simulación, Componentes, Fabricación, Firmware y Módulos. Todo lo que no es la IA va aquí. |

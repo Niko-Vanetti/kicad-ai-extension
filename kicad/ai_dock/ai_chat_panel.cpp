@@ -34,50 +34,6 @@ namespace AI_DOCK
 namespace
 {
 
-/// Ícono fijo, sin interacción (el destello del título).
-class ICON_VIEW : public wxWindow
-{
-public:
-    ICON_VIEW( wxWindow* aParent, ICON aIcon, const wxColour& aColour, int aSide ) :
-            wxWindow( aParent, wxID_ANY, wxDefaultPosition, wxSize( aSide, aSide ), wxBORDER_NONE ),
-            m_icon( aIcon ),
-            m_colour( aColour )
-    {
-        SetBackgroundStyle( wxBG_STYLE_PAINT );
-        SetMinSize( wxSize( aSide, aSide ) );
-
-        Bind( wxEVT_PAINT,
-              [this]( wxPaintEvent& )
-              {
-                  wxAutoBufferedPaintDC dc( this );
-                  dc.SetBackground( wxBrush( GetParent()->GetBackgroundColour() ) );
-                  dc.Clear();
-
-                  std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
-
-                  if( gc )
-                  {
-                      wxSize s = GetClientSize();
-                      DrawIcon( gc.get(), m_icon, wxRect2DDouble( 0, 0, s.x, s.y ), m_colour );
-                  }
-              } );
-    }
-
-private:
-    ICON     m_icon;
-    wxColour m_colour;
-};
-
-
-wxWindow* MakeSeparator( wxWindow* aParent )
-{
-    wxWindow* line = new wxWindow( aParent, wxID_ANY, wxDefaultPosition, wxSize( -1, 1 ) );
-    line->SetMinSize( wxSize( -1, 1 ) );
-    line->SetBackgroundColour( THEME::Get().Line() );
-    return line;
-}
-
-
 std::vector<wxString> Wrap( wxDC& aDc, const wxString& aText, int aWidth )
 {
     auto measure = [&aDc]( const std::string& aLine )
@@ -249,7 +205,8 @@ void CHAT_VIEW::relayout()
         case CHAT_MESSAGE::ROLE::ASSISTANT:
         {
             int indent = FromDIP( 24 );
-            item.lines = Wrap( dc, msg.text, width - 2 * margin - indent );
+            wxString text = wxString::FromUTF8( PlainFromMarkdown( std::string( msg.text.ToUTF8() ) ) );
+            item.lines = Wrap( dc, text, width - 2 * margin - indent );
             int bh = static_cast<int>( item.lines.size() ) * lineH;
             item.bubble = wxRect( margin + indent, y, width - 2 * margin - indent, bh );
             break;
@@ -303,11 +260,11 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
     const int blockH = static_cast<int>( th ) + FromDIP( 6 ) + subtitleH + FromDIP( 14 ) + examplesH;
     int       top = std::max( margin, ( aSize.y - blockH ) / 2 );
 
-    int iconSide = FromDIP( 22 );
-    DrawIcon( aGc, ICON::SPARKLE,
+    int iconSide = FromDIP( 34 );
+    DrawIcon( aGc, ICON::TRACE,
               wxRect2DDouble( ( aSize.x - iconSide ) / 2.0, top - iconSide - FromDIP( 10 ), iconSide,
                               iconSide ),
-              theme.Accent() );
+              theme.Text() );
 
     aGc->DrawText( T( "¿Qué diseñamos hoy?" ), ( aSize.x - tw ) / 2.0, top );
     top += static_cast<int>( th ) + FromDIP( 6 );
@@ -406,9 +363,9 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
         case CHAT_MESSAGE::ROLE::ASSISTANT:
         {
             int side = FromDIP( 15 );
-            DrawIcon( gc.get(), ICON::SPARKLE,
+            DrawIcon( gc.get(), ICON::TRACE,
                       wxRect2DDouble( rc.x - FromDIP( 22 ), rc.y + FromDIP( 1 ), side, side ),
-                      theme.Accent() );
+                      theme.Text() );
             gc->SetFont( theme.Font(), theme.Text() );
             break;
         }
@@ -484,48 +441,33 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     SetForegroundColour( theme.Text() );
     SetFont( theme.Font() );
 
-    // Cabecera: título, modelo y conversación nueva.
-    wxPanel* header = new wxPanel( this );
-    header->SetBackgroundColour( theme.Bg1() );
+    // Problemas y chat van cada uno en su tarjeta, para que se vea dónde acaba cada cosa.
+    CARD* problems = new CARD( this, wxEmptyString, FromDIP( 200 ), 4 );
+    m_problemList = new PROBLEM_LIST( problems );
+    problems->Body()->Add( m_problemList, 1, wxEXPAND );
 
-    wxBoxSizer* hs = new wxBoxSizer( wxHORIZONTAL );
-    hs->Add( new ICON_VIEW( header, ICON::SPARKLE, theme.Accent(), FromDIP( 16 ) ), 0,
-             wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 12 ) );
-    m_title = MakeLabel( header, T( "Asistente de diseño" ), theme.Text(), theme.BoldFont() );
-    hs->Add( m_title, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 8 ) );
-    hs->AddStretchSpacer();
+    CARD* chat = new CARD( this, T( "Chat" ), FromDIP( 200 ), 3 );
 
     m_engine = std::make_unique<AI_ENGINE>();
     loadSettings();
 
-    m_modelButton = new FLAT_BUTTON( header, wxID_ANY, ChipLabel( wxString::FromUTF8( m_provider ),
+    m_modelButton = new FLAT_BUTTON( chat, wxID_ANY, ChipLabel( wxString::FromUTF8( m_provider ),
                                                             wxString::FromUTF8( m_model ) ),
                                FLAT_BUTTON::KIND::CHIP,
                                ICON::NONE, ICON::CHEVRON_DOWN );
     m_modelButton->SetToolTip( T( "Elegir con qué IA hablar y su modelo" ) );
-    hs->Add( m_modelButton, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
+    chat->Head()->Add( m_modelButton, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
 
-    FLAT_BUTTON* newChat = new FLAT_BUTTON( header, wxID_ANY, wxEmptyString,
+    FLAT_BUTTON* newChat = new FLAT_BUTTON( chat, wxID_ANY, wxEmptyString,
                                             FLAT_BUTTON::KIND::GHOST, ICON::NEW_CHAT );
     newChat->SetSquare( FromDIP( 28 ) );
     newChat->SetToolTip( T( "Conversación nueva" ) );
-    hs->Add( newChat, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
+    chat->Head()->Add( newChat, 0, wxALIGN_CENTER_VERTICAL );
 
-    wxBoxSizer* hv = new wxBoxSizer( wxVERTICAL );
-    hv->Add( hs, 1, wxEXPAND | wxTOP | wxBOTTOM, FromDIP( 8 ) );
-    header->SetSizer( hv );
-    header->Bind( wxEVT_SIZE,
-                  [this]( wxSizeEvent& aEvent )
-                  {
-                      aEvent.Skip();
-                      layoutHeader();
-                  } );
-
-    m_problemList = new PROBLEM_LIST( this );
-    m_view = new CHAT_VIEW( this );
+    m_view = new CHAT_VIEW( chat );
 
     // Caja de texto con el botón de enviar.
-    m_input = new TEXT_BOX( this, T( "Escribe a la IA…" ), true );
+    m_input = new TEXT_BOX( chat, T( "Escribe a Trace PCB…" ), true );
 
     m_send = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::PRIMARY,
                               ICON::SEND );
@@ -537,12 +479,10 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     footer->Add( m_send, 0, wxALIGN_CENTER_VERTICAL );
 
     wxBoxSizer* top = new wxBoxSizer( wxVERTICAL );
-    top->Add( header, 0, wxEXPAND );
-    top->Add( MakeSeparator( this ), 0, wxEXPAND );
-    top->Add( m_problemList, 0, wxEXPAND );
-    top->Add( MakeSeparator( this ), 0, wxEXPAND );
-    top->Add( m_view, 1, wxEXPAND );
-    top->Add( m_input, 0, wxEXPAND | wxALL, FromDIP( 10 ) );
+    top->Add( problems, 0, wxEXPAND | wxALL, FromDIP( CARD_GAP ) );
+    top->Add( chat, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( CARD_GAP ) );
+    chat->Body()->Add( m_view, 1, wxEXPAND );
+    chat->Body()->Add( m_input, 0, wxEXPAND | wxALL, FromDIP( 7 ) );
     SetSizer( top );
 
     newChat->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onNewChat, this );
@@ -674,36 +614,7 @@ void AI_CHAT_PANEL::updateChip()
     }
 
     m_modelButton->SetToolTip( tip );
-    layoutHeader();
-}
-
-
-void AI_CHAT_PANEL::layoutHeader()
-{
-    // Con el panel estrecho el título se acorta, y si aún no cabe se quita, antes de
-    // montarse sobre el botón de la IA.
-    if( !m_title || !m_modelButton )
-        return;
-
-    wxWindow* header = m_title->GetParent();
-    const int room = header->GetClientSize().x - m_modelButton->GetBestSize().x
-                     - FromDIP( 12 + 16 + 8 + 8 + 4 + 28 + 8 );
-
-    wxClientDC dc( m_title );
-    dc.SetFont( m_title->GetFont() );
-
-    wxString title;
-
-    for( const wxString& option : { T( "Asistente de diseño" ), T( "Asistente" ) } )
-    {
-        if( title.IsEmpty() && dc.GetTextExtent( option ).x <= room )
-            title = option;
-    }
-
-    if( m_title->GetLabel() != title )
-        m_title->SetLabel( title );
-
-    header->Layout();
+    m_modelButton->GetParent()->Layout();
 }
 
 
@@ -983,7 +894,7 @@ void AI_CHAT_PANEL::chooseProvider( const PROVIDER_INFO& aProvider )
     };
 
     // Sin modelo por defecto (Ollama, LM Studio, OpenRouter...) hay que elegir uno.
-    if( aProvider.defaultModel.empty() && aProvider.ChoosesModel() )
+    if( aProvider.defaultModel.empty() && aProvider.ChoosesModel() && !aProvider.IsCli() )
         pickModel( aProvider, announce );
     else
         configure( id, aProvider.defaultModel, announce );
@@ -1126,7 +1037,16 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
     m_hasAnswer = false;
     m_turnUsedTools = false;
 
-    m_engine->Request( { { "cmd", "send" }, { "text", std::string( aText.ToUTF8() ) } },
+    // La IA tiene que saber qué archivos están abiertos aunque KiCad no le conteste.
+    wxFileName schematic( m_frame ? m_frame->Prj().GetProjectFullName() : wxString() );
+
+    if( !schematic.GetName().IsEmpty() )
+        schematic.SetExt( wxS( "kicad_sch" ) );
+
+    m_engine->Request( { { "cmd", "send" },
+                         { "text", std::string( aText.ToUTF8() ) },
+                         { "board_path", std::string( boardPath().ToUTF8() ) },
+                         { "schematic_path", std::string( schematic.GetFullPath().ToUTF8() ) } },
             [this]( const nlohmann::json& aEvent )
             {
                 const std::string type = Str( aEvent, "type" );
