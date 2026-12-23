@@ -100,6 +100,7 @@ class LiveMcuTests(unittest.TestCase):
         self.assertGreater(len({round(v, 3) for v in ramp}), 40)  # rampa: muchos niveles
         self.assertAlmostEqual(mcu.output_voltage("GPIO2", 0.015), 3.3)
         self.assertAlmostEqual(mcu.output_voltage("GPIO2", 0.005), 0.0)
+        self.assertTrue(mcu.flush_serial())
         self.assertEqual([l for l in mcu.serial() if l.startswith("modo")], ["modo 0", "modo 1"])
 
     def test_dac_voltage_follows_the_espressif_formula(self):
@@ -186,6 +187,133 @@ class LiveMcuTests(unittest.TestCase):
         self.run_until(mcu, 0.010, inputs={"GPIO4": lambda t: 3.3 if t > 0.005 else 0.0},
                        probe="GPIO25")
         self.assertLess(time.perf_counter() - start, 1.0)
+
+    def high_fraction(self, mcu, pin, t0, period, n=200):
+        return sum(1 for i in range(n) if mcu.output_voltage(pin, t0 + i * period / n) > 1.6) / n
+
+    def test_ledc_hpoint_invert_pause_and_fade(self):
+        mcu = self.start("""
+            #include "driver/ledc.h"
+            #include "freertos/FreeRTOS.h"
+            #include "freertos/task.h"
+            void app_main(void) {
+                ledc_timer_config_t t = {.speed_mode = LEDC_LOW_SPEED_MODE, .timer_num = LEDC_TIMER_0,
+                                         .duty_resolution = LEDC_TIMER_10_BIT, .freq_hz = 1000};
+                ledc_timer_config(&t);
+                ledc_channel_config_t a = {.gpio_num = 18, .speed_mode = LEDC_LOW_SPEED_MODE,
+                                           .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0,
+                                           .duty = 256, .hpoint = 512};
+                ledc_channel_config(&a);
+                ledc_channel_config_t b = {.gpio_num = 19, .speed_mode = LEDC_LOW_SPEED_MODE,
+                                           .channel = LEDC_CHANNEL_1, .timer_sel = LEDC_TIMER_0,
+                                           .duty = 256, .flags.output_invert = 1};
+                ledc_channel_config(&b);
+                vTaskDelay(pdMS_TO_TICKS(10));
+                ledc_timer_pause(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0);
+                vTaskDelay(pdMS_TO_TICKS(10));
+                ledc_timer_resume(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0);
+                vTaskDelay(pdMS_TO_TICKS(10));
+                ledc_fade_func_install(0);
+                ledc_set_fade_time_and_start(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1024, 100,
+                                             LEDC_FADE_WAIT_DONE);
+                printf("fin del fundido %u\\n", (unsigned)ledc_get_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0));
+            }
+        """)
+        mcu.advance(0.005)
+        # hpoint a mitad de periodo: alto de 0,5 a 0,75 ms dentro de cada milisegundo.
+        self.assertGreater(mcu.output_voltage("GPIO18", 0.0046), 1.6)
+        self.assertLess(mcu.output_voltage("GPIO18", 0.0042), 1.6)
+        self.assertAlmostEqual(self.high_fraction(mcu, "GPIO18", 0.003, 1e-3), 0.25, delta=0.01)
+        self.assertAlmostEqual(self.high_fraction(mcu, "GPIO19", 0.003, 1e-3), 0.75, delta=0.01)
+        mcu.advance(0.015)
+        paused = {mcu.output_voltage("GPIO18", 0.012 + i * 1e-4) for i in range(60)}
+        self.assertEqual(len(paused), 1)                      # quieto mientras está en pausa
+        mcu.advance(0.025)
+        self.assertAlmostEqual(self.high_fraction(mcu, "GPIO18", 0.023, 1e-3), 0.25, delta=0.01)
+        mcu.advance(0.08)
+        middle = self.high_fraction(mcu, "GPIO18", 0.078, 1e-3)
+        self.assertGreater(middle, 0.4)
+        self.assertLess(middle, 0.9)
+        mcu.advance(0.2)
+        self.assertTrue(mcu.flush_serial())
+        self.assertIn("fin del fundido 1024", mcu.serial())
+        self.assertAlmostEqual(self.high_fraction(mcu, "GPIO18", 0.15, 1e-3), 1.0)
+
+    def test_arduino_note_and_fade_with_interrupt(self):
+        sketch = self.tmp / "nota"
+        sketch.mkdir()
+        (sketch / "nota.ino").write_text("""
+            volatile bool done;
+            void ARDUINO_ISR_ATTR finished() { done = true; }
+            void setup() {
+              Serial.begin(115200);
+              ledcAttach(21, 1000, 8);
+              Serial.printf("la4 %u\\n", ledcWriteNote(21, NOTE_A, 4));
+              ledcAttach(22, 5000, 8);
+              ledcFadeWithInterrupt(22, 0, 255, 50, finished);
+            }
+            void loop() { if (done) { Serial.println("fundido listo"); done = false; } delay(5); }
+        """, encoding="utf-8")
+        mcu = LiveMcu.start(sketch, "esp32", self.tmp / "wn")
+        self.addCleanup(mcu.stop)
+        mcu.advance(0.1)
+        self.assertTrue(mcu.flush_serial())
+        serial = mcu.serial()
+        self.assertIn("la4 440", serial)
+        self.assertIn("fundido listo", serial)
+        self.assertAlmostEqual(self.high_fraction(mcu, "GPIO21", 0.08, 1 / 440), 0.5, delta=0.02)
+        self.assertAlmostEqual(self.high_fraction(mcu, "GPIO22", 0.09, 2e-4), 1.0)
+
+    def test_serial_input_reaches_arduino_and_the_uart_driver(self):
+        sketch = self.tmp / "eco"
+        sketch.mkdir()
+        (sketch / "eco.ino").write_text("""
+            void setup() { Serial.begin(115200); Serial.setTimeout(50); }
+            void loop() {
+              if (Serial.available()) {
+                if (Serial.peek() == '#') { Serial.read(); Serial.printf("numero %ld\\n", Serial.parseInt()); }
+                else { char b[64]; size_t n = Serial.readBytesUntil('\\n', b, sizeof b - 1); b[n] = 0;
+                       Serial.printf("eco [%s]\\n", b); }
+              }
+              delay(1);
+            }
+        """, encoding="utf-8")
+        mcu = LiveMcu.start(sketch, "esp32", self.tmp / "we")
+        self.addCleanup(mcu.stop)
+        mcu.advance(0.01)
+        mcu.write_serial("hola mundo\n")
+        mcu.advance(0.02)
+        mcu.write_serial("#-42\n")
+        mcu.advance(0.2)
+        self.assertTrue(mcu.flush_serial())
+        serial = mcu.serial()
+        self.assertIn("eco [hola mundo]", serial)
+        self.assertIn("numero -42", serial)
+
+        idf = self.start("""
+            #include <stdio.h>
+            #include "driver/uart.h"
+            #include "freertos/FreeRTOS.h"
+            #include "freertos/task.h"
+            void app_main(void) {
+                uart_driver_install(UART_NUM_0, 256, 0, 0, NULL, 0);
+                printf("getchar %d\\n", getchar());     /* no se come las órdenes */
+                uint8_t buf[16];
+                int n = uart_read_bytes(UART_NUM_0, buf, 3, pdMS_TO_TICKS(500));
+                printf("leidos %d en %lld ms: %.*s\\n", n, (long long)(xTaskGetTickCount() * 10),
+                       n, buf);
+                n = uart_read_bytes(UART_NUM_0, buf, 3, pdMS_TO_TICKS(30));
+                printf("sin datos %d\\n", n);
+            }
+        """)
+        idf.advance(0.1)
+        idf.write_serial("abcdef")
+        idf.advance(0.5)
+        self.assertTrue(idf.flush_serial())
+        out = idf.serial()
+        self.assertIn("getchar -1", out)
+        self.assertIn("leidos 3 en 100 ms: abc", out)
+        self.assertIn("sin datos 3", out)          # quedaban "def" en el búfer
 
     def test_it_can_take_the_place_of_the_fake_mcu(self):
         for name in ("advance", "output_voltage", "on_input", "serial", "stop", "warnings"):

@@ -55,6 +55,36 @@ uint32_t ledc_get_duty(ledc_mode_t mode, ledc_channel_t channel);
 esp_err_t ledc_set_freq(ledc_mode_t mode, ledc_timer_t timer, uint32_t freq_hz);
 uint32_t ledc_get_freq(ledc_mode_t mode, ledc_timer_t timer);
 esp_err_t ledc_stop(ledc_mode_t mode, ledc_channel_t channel, uint32_t idle_level);
+esp_err_t ledc_set_duty_with_hpoint(ledc_mode_t mode, ledc_channel_t channel, uint32_t duty,
+                                    uint32_t hpoint);
+int ledc_get_hpoint(ledc_mode_t mode, ledc_channel_t channel);
+esp_err_t ledc_set_duty_and_update(ledc_mode_t mode, ledc_channel_t channel, uint32_t duty,
+                                   uint32_t hpoint);
+esp_err_t ledc_timer_pause(ledc_mode_t mode, ledc_timer_t timer);
+esp_err_t ledc_timer_resume(ledc_mode_t mode, ledc_timer_t timer);
+esp_err_t ledc_timer_rst(ledc_mode_t mode, ledc_timer_t timer);
+esp_err_t ledc_bind_channel_timer(ledc_mode_t mode, ledc_channel_t channel, ledc_timer_t timer);
+/* Fundidos (fade): el ciclo útil cambia solo, periodo a periodo. */
+typedef enum { LEDC_FADE_NO_WAIT = 0, LEDC_FADE_WAIT_DONE, LEDC_FADE_MAX } ledc_fade_mode_t;
+typedef enum { LEDC_FADE_END_EVT } ledc_cb_event_t;
+typedef struct { ledc_cb_event_t event; uint32_t speed_mode; uint32_t channel; uint32_t duty; } ledc_cb_param_t;
+typedef bool (*ledc_cb_t)(const ledc_cb_param_t *param, void *user_arg);
+typedef struct { ledc_cb_t fade_cb; } ledc_cbs_t;
+esp_err_t ledc_fade_func_install(int intr_alloc_flags);
+void ledc_fade_func_uninstall(void);
+esp_err_t ledc_set_fade_with_time(ledc_mode_t mode, ledc_channel_t channel, uint32_t target_duty,
+                                  int max_fade_time_ms);
+esp_err_t ledc_set_fade_with_step(ledc_mode_t mode, ledc_channel_t channel, uint32_t target_duty,
+                                  uint32_t scale, uint32_t cycle_num);
+esp_err_t ledc_fade_start(ledc_mode_t mode, ledc_channel_t channel, ledc_fade_mode_t fade_mode);
+esp_err_t ledc_set_fade_time_and_start(ledc_mode_t mode, ledc_channel_t channel,
+                                       uint32_t target_duty, uint32_t max_fade_time_ms,
+                                       ledc_fade_mode_t fade_mode);
+esp_err_t ledc_set_fade_step_and_start(ledc_mode_t mode, ledc_channel_t channel,
+                                       uint32_t target_duty, uint32_t scale, uint32_t cycle_num,
+                                       ledc_fade_mode_t fade_mode);
+esp_err_t ledc_fade_stop(ledc_mode_t mode, ledc_channel_t channel);
+esp_err_t ledc_cb_register(ledc_mode_t mode, ledc_channel_t channel, ledc_cbs_t *cbs, void *user_arg);
 #ifdef __cplusplus
 }
 #endif
