@@ -69,6 +69,45 @@ CHAT_VIEW::CHAT_VIEW( wxWindow* aParent ) :
     Bind( wxEVT_MOTION, &CHAT_VIEW::onMouse, this );
     Bind( wxEVT_LEFT_UP, &CHAT_VIEW::onMouse, this );
     Bind( wxEVT_LEAVE_WINDOW, &CHAT_VIEW::onMouse, this );
+
+    m_busyTimer.SetOwner( this );
+    Bind( wxEVT_TIMER,
+          [this]( wxTimerEvent& )
+          {
+              // Solo se repinta la marca, y nada si el chat no está a la vista.
+              if( IsShownOnScreen() )
+                  RefreshRect( wxRect( CalcScrolledPosition( m_busyRect.GetPosition() ),
+                                       m_busyRect.GetSize() ),
+                               false );
+          },
+          m_busyTimer.GetId() );
+}
+
+
+void CHAT_VIEW::SetBusy( bool aBusy )
+{
+    if( aBusy == m_busy )
+        return;
+
+    m_busy = aBusy;
+
+    if( aBusy )
+    {
+        m_busySince = wxGetUTCTimeMillis();
+        m_busyTimer.Start( 33 );
+    }
+    else
+    {
+        m_busyTimer.Stop();
+    }
+
+    const bool follow = atEnd();
+    relayout();
+
+    if( follow )
+        scrollToEnd();
+
+    Refresh();
 }
 
 
@@ -224,6 +263,12 @@ void CHAT_VIEW::relayout()
 
         y = item.bubble.GetBottom() + FromDIP( 14 );
         m_layout.push_back( std::move( item ) );
+    }
+
+    if( m_busy )
+    {
+        m_busyRect = wxRect( margin, y, FromDIP( 40 ), FromDIP( 40 ) );
+        y = m_busyRect.GetBottom() + FromDIP( 10 );
     }
 
     m_contentHeight = y;
@@ -389,6 +434,17 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
             gc->DrawText( line, tx, ty );
             ty += lineH;
         }
+    }
+
+    if( m_busy )
+    {
+        // Con margen arriba y a la derecha, para que la vía tenga sitio al despegar.
+        const double side = FromDIP( 28 );
+        const double seconds = ( wxGetUTCTimeMillis() - m_busySince ).ToDouble() / 1000.0;
+
+        DrawTraceMark( gc.get(),
+                       wxRect2DDouble( m_busyRect.x, m_busyRect.GetBottom() - side, side, side ),
+                       theme.Text(), TraceLoaderFrame( seconds ) );
     }
 }
 
@@ -621,6 +677,7 @@ void AI_CHAT_PANEL::updateChip()
 void AI_CHAT_PANEL::setBusy( bool aBusy )
 {
     m_busy = aBusy;
+    m_view->SetBusy( aBusy );
     m_send->Enable( !aBusy );
     m_modelButton->Enable( !aBusy );
 }

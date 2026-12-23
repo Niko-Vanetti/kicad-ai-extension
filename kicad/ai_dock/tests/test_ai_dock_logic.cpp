@@ -568,6 +568,27 @@ void TestPlainFromMarkdown()
 }
 
 
+void TestTraceLoader()
+{
+    TRACE_FRAME f = TraceLoaderFrame( 0 );
+    CHECK( f.from == 0 && f.to == 0 && f.via == 0 );
+    f = TraceLoaderFrame( 1.1 );
+    CHECK( std::fabs( f.to - 0.5 ) < 1e-9 && f.via == 0 );
+    f = TraceLoaderFrame( 2.4 );
+    CHECK( f.from == 0 && f.to == 1 && f.via == 1 && f.fly == 0 );
+    f = TraceLoaderFrame( 4.1 );
+    CHECK( f.from == 1 && f.via < 1e-9 && f.fly > 0.1 );
+    // La vuelta siguiente empieza igual, y nada se sale de rango.
+    CHECK( std::fabs( TraceLoaderFrame( TRACE_LOOP_SECONDS + 1.1 ).to - 0.5 ) < 1e-9 );
+
+    for( double t = 0; t < 9; t += 0.03 )
+    {
+        f = TraceLoaderFrame( t );
+        CHECK( f.from >= 0 && f.from <= 1 && f.to >= 0 && f.to <= 1 && f.via >= 0 && f.via <= 1 );
+    }
+}
+
+
 int main()
 {
     SIM_RESULT result;
@@ -610,6 +631,7 @@ int main()
     TestFirmware();
     TestModules();
     TestPlainFromMarkdown();
+    TestTraceLoader();
 
     if( g_failures )
     {

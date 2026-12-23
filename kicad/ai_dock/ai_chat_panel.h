@@ -25,6 +25,7 @@
 
 #include <wx/panel.h>
 #include <wx/scrolwin.h>
+#include <wx/time.h>
 #include <wx/timer.h>
 
 class EDA_DRAW_FRAME;
@@ -67,6 +68,9 @@ public:
 
     void ClearMessages();
 
+    /// Mientras la IA trabaja, la marca se dibuja y se borra al final de la conversación.
+    void SetBusy( bool aBusy );
+
     const std::vector<CHAT_MESSAGE>& Messages() const { return m_messages; }
 
     /// Ejemplos que se ven con la conversación vacía.
@@ -94,6 +98,10 @@ private:
     std::vector<wxRect>       m_exampleRects;
     int                       m_hoverExample = -1;
     int                       m_contentHeight = 0;
+    bool                      m_busy = false;
+    wxRect                    m_busyRect;      ///< sitio de la marca animada, sin desplazar
+    wxTimer                   m_busyTimer;
+    wxLongLong                m_busySince;
 };
 
 

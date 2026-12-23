@@ -126,6 +126,11 @@ enum class ICON
 void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
                const wxColour& aColor );
 
+
+/// La marca de Trace PCB en un instante de su animación; el ícono TRACE es la marca completa.
+void DrawTraceMark( wxGraphicsContext* aGc, const wxRect2DDouble& aBox, const wxColour& aColor,
+                    const TRACE_FRAME& aFrame = TRACE_FRAME() );
+
 } // namespace AI_DOCK
 
 #endif // AI_DOCK_THEME_H

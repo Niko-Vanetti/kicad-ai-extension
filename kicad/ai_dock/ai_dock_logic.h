@@ -1609,6 +1609,57 @@ inline std::string AskAboutModule( const std::string& aName,
 }
 
 
+/// Un instante de la marca de Trace PCB. from y to son fracciones del trazo ya dibujado.
+struct TRACE_FRAME
+{
+    double from = 0.0;
+    double to = 1.0;
+    double via = 1.0;  ///< opacidad de la vía
+    double fly = 0.0;  ///< cuánto se alejó la vía al despegar, en fracción del ancho
+};
+
+
+/// Segundos de una vuelta de la animación: dibujar, esperar, borrar y descansar.
+constexpr double TRACE_LOOP_SECONDS = 2.2 + 0.4 + 1.35 + 0.3;
+
+
+/**
+ * La marca mientras la IA trabaja. Mismos tiempos y curva que el «loader» de TraceGlyph
+ * (TraceAgent, licencia MIT); lo que allí es el cohete, aquí es la vía.
+ */
+inline TRACE_FRAME TraceLoaderFrame( double aSeconds )
+{
+    auto ease = []( double x )
+    {
+        return x < 0.5 ? 4 * x * x * x : 1 - std::pow( -2 * x + 2, 3 ) / 2;
+    };
+
+    constexpr double LAUNCH = 0.08;
+    double           t = std::fmod( std::max( 0.0, aSeconds ), TRACE_LOOP_SECONDS );
+    TRACE_FRAME      frame;
+
+    if( t < 2.2 )
+    {
+        frame.to = ease( t / 2.2 );
+        frame.via = std::clamp( ( frame.to - 0.95 ) / 0.05, 0.0, 1.0 );
+        return frame;
+    }
+
+    t -= 2.2 + 0.4;
+
+    if( t < 0 )
+        return frame;
+
+    const double front = ease( std::min( 1.0, t / 1.35 ) ) * ( 1 + LAUNCH );
+    const double k = std::max( 0.0, ( front - 0.94 ) / ( LAUNCH + 0.06 ) );
+
+    frame.from = std::min( 1.0, front );
+    frame.via = 1 - std::clamp( ( k - 0.75 ) / 0.25, 0.0, 1.0 );
+    frame.fly = k * k * 0.15;
+    return frame;
+}
+
+
 /// Quita las marcas de Markdown de un renglón: **negrita**, *cursiva*, `código` y enlaces.
 inline std::string PlainInline( const std::string& aLine )
 {

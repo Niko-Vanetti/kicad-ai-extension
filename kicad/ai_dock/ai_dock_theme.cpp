@@ -6,9 +6,10 @@
 
 #include "ai_dock_theme.h"
 
-#include <initializer_list>
+#include <cmath>
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include <wx/brush.h>
 #include <wx/pen.h>
@@ -119,6 +120,105 @@ void FillRoundRect( wxGraphicsContext* aGc, const wxRect2DDouble& aRect, double 
 }
 
 
+void DrawTraceMark( wxGraphicsContext* aGc, const wxRect2DDouble& aBox, const wxColour& aColor,
+                    const TRACE_FRAME& aFrame )
+{
+    if( !aGc )
+        return;
+
+    // Mismas coordenadas que recursos/trace-pcb-marca.svg, recortadas a la marca (370 de lado).
+    using POINTS = std::vector<std::pair<double, double>>;
+
+    static const POINTS right = { { 424, 262 }, { 424, 322 }, { 376, 370 }, { 340, 370 }, { 306, 336 } };
+    static const POINTS left = { { 206, 236 }, { 172, 202 }, { 136, 202 }, { 88, 250 }, { 88, 322 },
+                                 { 136, 370 }, { 172, 370 }, { 344, 198 } };
+    constexpr double    GAP = 41;   // hueco entre los dos trazos
+
+    const double s = std::min( aBox.m_width, aBox.m_height );
+    const double x = aBox.m_x + ( aBox.m_width - s ) / 2;
+    const double y = aBox.m_y + ( aBox.m_height - s ) / 2;
+
+    auto at = [&]( double px, double py )
+    {
+        return wxPoint2DDouble( x + ( px - 65 ) / 370.0 * s, y + ( py - 67 ) / 370.0 * s );
+    };
+
+    auto length = []( const POINTS& aPoints )
+    {
+        double total = 0;
+
+        for( size_t i = 1; i < aPoints.size(); ++i )
+            total += std::hypot( aPoints[i].first - aPoints[i - 1].first,
+                                 aPoints[i].second - aPoints[i - 1].second );
+
+        return total;
+    };
+
+    // Dibuja de aFrom a aTo, medido a lo largo de la línea.
+    auto stroke = [&]( const POINTS& aPoints, double aFrom, double aTo )
+    {
+        aFrom = std::max( 0.0, aFrom );
+        aTo = std::min( length( aPoints ), aTo );
+
+        if( aTo - aFrom < 0.5 )
+            return;
+
+        wxGraphicsPath path = aGc->CreatePath();
+        double         done = 0;
+        bool           started = false;
+
+        for( size_t i = 1; i < aPoints.size() && done < aTo; ++i )
+        {
+            const auto&  a = aPoints[i - 1];
+            const auto&  b = aPoints[i];
+            const double d = std::hypot( b.first - a.first, b.second - a.second );
+
+            auto mid = [&]( double aDistance )
+            {
+                const double k = std::clamp( ( aDistance - done ) / d, 0.0, 1.0 );
+                return at( a.first + ( b.first - a.first ) * k, a.second + ( b.second - a.second ) * k );
+            };
+
+            if( done + d > aFrom )
+            {
+                if( !started )
+                    path.MoveToPoint( mid( aFrom ) );
+
+                started = true;
+                path.AddLineToPoint( mid( aTo ) );
+            }
+
+            done += d;
+        }
+
+        aGc->StrokePath( path );
+    };
+
+    const double rightLength = length( right );
+    const double total = rightLength + GAP + length( left );
+    const double from = aFrame.from * total;
+    const double to = aFrame.to * total;
+
+    aGc->SetPen( aGc->CreatePen( wxGraphicsPenInfo( aColor ).Width( s * 50 / 370.0 )
+                                         .Cap( wxCAP_ROUND ).Join( wxJOIN_ROUND ) ) );
+    stroke( right, from, to );
+    stroke( left, from - rightLength - GAP, to - rightLength - GAP );
+
+    if( aFrame.via <= 0 )
+        return;
+
+    // La vía, en el ámbar de la familia Trace. Al despegar sigue la diagonal de la pista.
+    const double          fly = aFrame.fly * 370 * std::sqrt( 0.5 );
+    const wxPoint2DDouble via = at( 388 + fly, 154 - fly );
+    const double          r = s * 30 / 370.0;
+    const wxColour amber( 0xF2, 0xA9, 0x3B, static_cast<unsigned char>( std::lround( 255 * aFrame.via ) ) );
+
+    aGc->SetPen( aGc->CreatePen( wxGraphicsPenInfo( amber ).Width( s * 28 / 370.0 ) ) );
+    aGc->SetBrush( *wxTRANSPARENT_BRUSH );
+    aGc->DrawEllipse( via.m_x - r, via.m_y - r, r * 2, r * 2 );
+}
+
+
 void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
                const wxColour& aColor )
 {
@@ -167,45 +267,8 @@ void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
     }
 
     case ICON::TRACE:
-    {
-        // Mismas coordenadas que recursos/trace-pcb-marca.svg, recortadas a la marca.
-        auto at = [&]( double px, double py )
-        {
-            return P( ( px - 65 ) / 370.0, ( py - 67 ) / 370.0 );
-        };
-
-        auto line = [&]( std::initializer_list<std::pair<double, double>> aPoints )
-        {
-            wxGraphicsPath p = aGc->CreatePath();
-            bool           first = true;
-
-            for( const auto& [px, py] : aPoints )
-            {
-                if( first )
-                    p.MoveToPoint( at( px, py ) );
-                else
-                    p.AddLineToPoint( at( px, py ) );
-
-                first = false;
-            }
-
-            aGc->StrokePath( p );
-        };
-
-        aGc->SetPen( aGc->CreatePen( wxGraphicsPenInfo( aColor ).Width( s * 50 / 370.0 )
-                                             .Cap( wxCAP_ROUND ).Join( wxJOIN_ROUND ) ) );
-        line( { { 206, 236 }, { 172, 202 }, { 136, 202 }, { 88, 250 }, { 88, 322 }, { 136, 370 },
-                { 172, 370 }, { 344, 198 } } );
-        line( { { 306, 336 }, { 340, 370 }, { 376, 370 }, { 424, 322 }, { 424, 262 } } );
-
-        // La vía, en el ámbar de la familia Trace.
-        const wxPoint2DDouble via = at( 388, 154 );
-        const double          r = s * 30 / 370.0;
-        aGc->SetPen( aGc->CreatePen( wxGraphicsPenInfo( wxColour( 0xF2, 0xA9, 0x3B ) )
-                                             .Width( s * 28 / 370.0 ) ) );
-        aGc->DrawEllipse( via.m_x - r, via.m_y - r, r * 2, r * 2 );
+        DrawTraceMark( aGc, aBox, aColor );
         return;
-    }
 
     case ICON::SEND:
         path.MoveToPoint( P( 0.50, 0.82 ) );
