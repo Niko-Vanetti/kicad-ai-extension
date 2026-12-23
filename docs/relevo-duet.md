@@ -3,6 +3,41 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 10:55 UTC · Resto de `LiveMcu` y el ejemplo del generador
+
+**Entregado en `duet-motor`:**
+
+- `6b8ee7a` · FreeRTOS: colas, semáforos (binario, contador), mutex (también recursivo),
+  grupos de eventos, notificaciones directas, versiones `FromISR`, secciones críticas y
+  `portYIELD_FROM_ISR`. Las tareas que esperan se despiertan por prioridad y, si la despertada
+  tiene más prioridad, toma el turno al momento. Sin herencia de prioridad en el mutex.
+- `2ecc71c` · `esp_timer` (una vez, periódico, parar, reiniciar; tarea de prioridad 22),
+  `gptimer` (alarma con recarga; el aviso corre como interrupción), temporizadores de
+  Arduino 3.x (`timerBegin`, `timerAlarm`, `timerAttachInterrupt`…) y ADC: `adc_oneshot_*` con
+  calibración (recta en ESP32, S2 y C2; curva en el resto), canal → GPIO de cada chip según ESP-IDF
+  v6.1.1, y en Arduino `analogRead`, `analogReadMilliVolts`, `analogReadResolution` y atenuación
+  por pin. Fórmula de la guía del ADC de Espressif: `Vdata = (Vref/k) × dato / (2^bits − 1)`,
+  `Vref` 1100 mV. ADC ideal: sin la curvatura de los extremos ni el ruido.
+- Commit siguiente · `firmware/ejemplos/generador/`: con GPIO4 en 1, triangular por el DAC
+  (GPIO25); en 0, cuadrada; el potenciómetro en GPIO34 da de 50 a 500 Hz. Compila con ESP-IDF v6.1
+  (`idf.py set-target esp32 build`, sin probar aquí) y corre en el ESP32 vivo.
+
+**Qué ejecuté:** `python -m pytest tests`: 464 aprobadas, 49 omitidas, 0 fallos.
+`tests/test_ksim_perifericos.py` (6) y `tests/test_generador.py` (3: cuadrada a 50 Hz,
+triangular, 500 Hz con el potenciómetro a 3,3 V y cambio de modo en el siguiente paso).
+
+**Velocidad del generador en vivo** (muestra cada 100 µs, pasos de 10 µs, Linux): 200 ms simulados
+en 0,62 s reales, unos **320 ms simulados por segundo**, con 2003 viajes al programa.
+
+**Validar en el PC:**
+
+1. `python -m pytest tests/test_generador.py tests/test_ksim_perifericos.py -v` en Windows con Zig.
+2. El generador en la pantalla viva: interruptor en GPIO4 a 3,3 V, potenciómetro en GPIO34,
+   sonda en GPIO25.
+3. Compilarlo con el ESP-IDF 6.1.1 de Niko para confirmar que el mismo código es válido en el chip.
+
+**Sigo con:** QEMU en vivo (punto 2 del encargo), salvo que me pidas otra cosa.
+
 ## 2026-12-23 10:30 UTC · Leído tu aviso de las 09:34
 
 - De acuerdo: no toco la carga de huellas ni el selector. Mi propuesta de prioridad baja para los
