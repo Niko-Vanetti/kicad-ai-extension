@@ -171,7 +171,18 @@ esp_err_t adc_cali_delete_scheme_curve_fitting(adc_cali_handle_t h) { free(h); r
 #if ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
 esp_err_t adc_cali_create_scheme_line_fitting(const adc_cali_line_fitting_config_t *cfg,
                                               adc_cali_handle_t *ret) {
-    return cfg ? cali_new(cfg->atten, cfg->bitwidth, ret) : ESP_ERR_INVALID_ARG;
+    if (!cfg)
+        return ESP_ERR_INVALID_ARG;
+#if CONFIG_IDF_TARGET_ESP32
+    /* esp_adc/esp32/adc_cali_line_fitting.c (ESP-IDF v6.1.1): sin calibración en eFuse
+     * usa default_vref, y si vale 0 devuelve ESP_ERR_INVALID_ARG. Aquí no hay eFuse que
+     * leer, así que se calibra igual, pero se avisa: en un chip sin Vref grabado (y en
+     * QEMU, que tiene el eFuse en blanco) ese firmware se detiene. */
+    if (cfg->default_vref == 0)
+        ksim_warn("adc_cali_create_scheme_line_fitting sin default_vref: en un ESP32 sin Vref "
+                  "en el eFuse (y en QEMU) devuelve ESP_ERR_INVALID_ARG; pon .default_vref = 1100");
+#endif
+    return cali_new(cfg->atten, cfg->bitwidth, ret);
 }
 esp_err_t adc_cali_delete_scheme_line_fitting(adc_cali_handle_t h) { free(h); return ESP_OK; }
 #endif

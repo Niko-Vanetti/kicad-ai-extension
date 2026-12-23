@@ -50,3 +50,10 @@ class BoardAdapter(Protocol):
     def select(self, item_ids: list[str]) -> None: ...
 
     def capabilities(self) -> dict[str, Any]: ...
+
+    def copper(self) -> dict[str, dict[str, Any]]:
+        """Solo pistas, arcos y vías, en el mismo formato que la foto. Es lo que lee el
+        ruteo a la vista entre grupos: mucho menos que la foto entera."""
+
+    def items_by_id(self, ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Pistas, arcos y vías con esos ids, en el formato de la foto."""

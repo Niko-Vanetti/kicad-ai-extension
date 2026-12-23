@@ -219,6 +219,49 @@ class RoutePlayTests(unittest.TestCase):
                                       self.session)
         self.assertEqual(code, 400)
 
+    def test_between_groups_only_copper_is_read(self):
+        player, target = self.prepare(pcb(), pcb(ROUTE_A + ROUTE_SW + ROUTE_3V3, VIA_A), 1)
+        self.approve(player)
+        calls = Counter()
+        for name in ("snapshot", "copper", "items_by_id"):
+            real = getattr(self.board, name)
+
+            def counted(*a, _real=real, _name=name, **k):
+                calls[_name] += 1
+                return _real(*a, **k)
+            setattr(self.board, name, counted)
+        while player.step():
+            pass
+        self.assertEqual(fake_copper(self.board), target)
+        self.assertEqual(calls["snapshot"], 0)
+        self.assertEqual(calls["copper"], len(player.groups))
+        self.assertEqual(calls["items_by_id"], len(player.groups))
+        # «Atrás» sigue sabiendo si la persona tocó lo que puso la IA.
+        last = player.applied[-1][1]
+        action = next(a for a in self.session.actions if a.id == last)
+        moved = next(iter(action.after))
+        field = "diameter_mm" if self.board.items[moved]["type"] == "via" else "width_mm"
+        self.board.items[moved][field] = 1.0
+        self.assertFalse(player.back()["ok"])
+        self.assertTrue(player.back(force=True)["ok"])
+
+    def test_nothing_is_placed_after_pause_returns(self):
+        player, _ = self.prepare(pcb(), pcb(ROUTE_A + ROUTE_SW + ROUTE_3V3, VIA_A), 1)
+        self.approve(player)
+        real_step = player.step
+
+        def slow_step():                    # abre la rendija entre mirar la pausa y poner
+            time.sleep(0.004)
+            return real_step()
+        player.step = slow_step
+        player.resume()
+        time.sleep(0.002)                   # el hilo ya miró la pausa y va a poner un grupo
+        player.pause()
+        done = player.next
+        time.sleep(0.02)
+        self.assertEqual(player.next, done)
+        self.assertEqual(player.state, PAUSED)
+
     def test_fake_board_arc(self):
         board = FakeBoard()
         created, _b, _m = board.apply([Operation("add_arc", {

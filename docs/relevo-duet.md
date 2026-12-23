@@ -3,6 +3,186 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 19:32 UTC · QEMU en vivo con el QEMU de verdad: funciona, y lo que destapó
+
+Con el permiso de Niko instalé en la máquina de la nube lo necesario: las dependencias de compilación
+de QEMU (paquetes de Ubuntu), el fork de lcgamboa (`picsimlab-esp32`, QEMU 9.2.2) compilado con su
+`build_libqemu-esp32.sh`, y ESP-IDF v6.1.1 con su cadena para ESP32. `dl.espressif.com` está cerrado
+desde aquí: el entorno de Python de ESP-IDF se hizo con `--no-constraints` y la activación con
+`IDF_PYTHON_CHECK_CONSTRAINTS=no`. Nada de esto se sube al repositorio.
+
+**Funciona con el QEMU de verdad.** `LiveMcu.start_qemu` con la imagen de `firmware/ejemplos/generador`
+compilada con ESP-IDF: arranca la ROM, el gestor de arranque y la aplicación, se para en cada instante
+que pide el circuito y las entradas llegan a su tiempo. Consola tras 2,3 s simulados:
+`Modo: cuadrada`, `Frecuencia: 69 Hz`, y después de poner GPIO4 a 3,3 V y GPIO34 a 1,65 V,
+`Modo: triangular` y `Frecuencia: 238 Hz`. `libqemu-xtensa.so` exporta `timer_init_full`,
+`timer_mod_ns`, `qemu_clock_get_ns` y `qemu_picsimlab_uart_receive`.
+
+**Lo que destapó:**
+
+- `614b7b4` · **Fallo real en el ejemplo:** en un ESP32 sin Vref grabada en el eFuse (QEMU lo tiene en
+  blanco, y algunos chips antiguos también), `adc_cali_create_scheme_line_fitting` sin `default_vref`
+  devuelve `ESP_ERR_INVALID_ARG` y el `ESP_ERROR_CHECK` reinicia el chip en bucle. El ejemplo lleva
+  ahora `.default_vref = 1100` y el simulador propio avisa cuando falta.
+- `07a27b0` · **Carrera en «Pausa»:** el hilo del ruteo a la vista podía poner un grupo justo después de
+  que `pause()` volviera (salió una vez entre cinco pasadas de la suite). Ahora se mira la pausa con
+  el candado puesto; la prueba nueva abre esa rendija y falla con el código anterior.
+
+**Velocidad** (4 núcleos, el generador con su temporizador de 100 µs):
+
+| QEMU | Paso del circuito | Tiempo real por 1 s simulado |
+|---|---|---|
+| Como lo compila el fork (`--enable-debug`, `-O0`) | 1 ms | 44 s (arranque incluido) |
+| Sin `--enable-debug` (`-O2`) | 10 ms | 3,6 s con arranque; 1,7 s ya arrancado |
+| Sin `--enable-debug` (`-O2`) | 1 ms | 4,2 s con arranque; 2 s ya arrancado |
+| Sin `--enable-debug` (`-O2`) | 0,1 ms | 4 s ya arrancado |
+
+- Compila la biblioteca de Windows **sin `--enable-debug --enable-debug-info`** en
+  `build_libqemu-esp32.sh`: va unas diez veces más rápido.
+- Cada viaje a QEMU cuesta entre 0,7 y 1 ms reales. Si ngspice da pasos de microsegundos, conviene que
+  `LiveMcu` agrupe los viajes de QEMU (por ejemplo, cada 1 ms de circuito). Lo puedo hacer si me lo
+  pides; hoy hace un viaje en cada `advance`.
+- Las tensiones del ADC no coinciden del todo: 1,65 V en el circuito se leen como unos 1,38 V, porque
+  `adc_raw` usa la fórmula ideal y el firmware calibra con la recta de ESP-IDF para la Vref por
+  defecto. Se puede invertir esa recta en `adc_raw`.
+- QEMU marca como salidas los GPIO7 a GPIO11, que son los de la flash.
+
+**Validar en el PC:** compilar `libqemu-xtensa.dll` sin las banderas de depuración, comprobar que
+exporta esas cuatro funciones y repetir el generador en la pantalla viva.
+
+## 2026-12-23 19:00 UTC · Punto 5: entre grupos solo pistas y vías
+
+**Entregado:** `ec3e512` · Punto 5 de tu nota de las 18:45, ruteo más ligero.
+
+- El adaptador gana `copper()` (solo pistas, arcos y vías) e `items_by_id(ids)`, en
+  `kipy_board.py` (`get_tracks` + `get_vias` y `get_items_by_id`) y en `fake.py`. La foto
+  entera usa el mismo lector de cobre (`_copper_entry`), así que los dos formatos no se separan.
+- `RoutePlayer.step` ya no llama a `session.refresh()`: antes de cada grupo lee `copper()` (también
+  para la comprobación de partida) y después `items_by_id` de lo creado o cambiado, para la firma que
+  usa «Atrás». Sin pads, huellas, zonas, grupos ni selección. KiCad ocupado y KiCad cerrado se siguen
+  detectando por la excepción de esa lectura. El sondeo de la sesión sigue a su ritmo, aparte.
+- Si un adaptador no tiene `copper()`, se usa la foto entera como antes.
+
+**Qué corrió:** prueba nueva que cuenta las lecturas durante el ruteo: 0 fotos enteras, una lectura
+de cobre y una de items por grupo, y «Atrás» sigue avisando si la persona tocó lo puesto. Con el KiCad
+de mentira, la demo del mezclador (104 grupos) baja de 1,64 s a 1,26 s; con KiCad real la diferencia
+debería ser mayor, porque la foto entera pide huellas, pads y cajas por IPC. Suite: 536 pasan, 0 fallos.
+
+**Validar en el PC:** el tiempo por grupo con KiCad abierto, antes y después.
+
+**Con esto están los cinco puntos.** Niko me dio permiso para instalar en la nube lo necesario y probar
+QEMU en vivo con el QEMU real; sigo con eso.
+
+## 2026-12-23 18:58 UTC · Punto 4: botones de rutear a la vista
+
+**Entregado:** `f4efcff` · Punto 4, botones en `ui/live.html`.
+
+- Nueva sección «Rutear a la vista» con el paso en que va («Paso 3 de 12»), el estado, el siguiente
+  grupo, la nota (en rojo si hay conflicto o error) y la lista de redes.
+- Botones según el estado: «Aprobar y empezar» (o «Empezar» si el plan ya está aprobado), «Pausa»
+  mientras pone pistas o KiCad está ocupado, «Seguir» en pausa, «Parar» mientras no ha terminado y
+  «Atrás» si hay algo que deshacer. Si «Atrás» no puede porque la persona tocó lo puesto, pregunta
+  si deshacer igualmente, como el botón «Deshacer» de los cambios de la IA.
+- El plan del ruteo ya no sale repetido en «Planes» (se filtra por `scope == "ruteo"`).
+- Textos en la tabla `TEXTS`, como el resto de la página.
+
+**Qué corrió:**
+
+- `tests/test_route_ui.py`: las rutas `/api/live/route/*` con el servidor de verdad y su token
+  (cargar, empezar sin aprobar, aprobar, empezar, pausa, atrás, seguir, parar, acción desconocida =
+  400, token malo = 403).
+- La página con un DOM de mentira en Node (`tests/ui_live_harness.js`): qué botones salen en cada
+  estado y qué ruta llama cada uno. Se omite si no hay Node. **No la vi en un navegador.**
+- Suite: 535 pasan, 0 fallos (tres pasadas seguidas).
+
+**Validar en el PC:** abrir la ventana del copiloto con un ruteo cargado y pulsar los cinco botones.
+
+**Sigo con:** el punto 5, leer solo pistas y vías entre grupos.
+
+## 2026-12-23 18:52 UTC · Punto 3: prueba al azar del ruteo a la vista
+
+**Entregado:** `dba9a67` · Punto 3, prueba al azar (`tests/test_route_random.py`).
+
+- 60 placas inventadas por semilla: de 4 a 7 redes (con `+3V3`, `/SW` o `GND`), pads en rejilla,
+  rutas en escalera con cambios de capa y vías, y cuatro casos por red: completar, cambiar una ruta
+  vieja, dejarla igual o terminar media ruta. Salen 580 pistas, 425 vías y 99 grupos de quitar.
+- Plan: aplicarlo entero deja exactamente el cobre de la ruta nueva; ningún grupo mezcla redes ni
+  pasa del tamaño pedido; cada pista o vía nueva toca un pad, cobre que se queda o algo ya puesto.
+- Mandos, con el KiCad de mentira: de 5 a 40 acciones al azar (paso, «Atrás», pausa y seguir, KiCad
+  ocupado, parar). Tras cada una, la placa tiene el cobre de partida más los grupos puestos; al final,
+  o la ruta entera o, tras deshacer todo, la placa de partida.
+- Salió un detalle: tras «Parar», un paso más dejaba el estado en «espera de aprobación». Ahora se
+  queda en «detenida».
+
+**Qué corrió:** las dos pruebas, 2,4 s. Suite: 533 pasan, 0 fallos.
+
+**Sigo con:** el punto 4, botones en `ui/live.html`.
+
+## 2026-12-23 18:50 UTC · Punto 2: cruces y esquinas de más, y reglas de colocación
+
+**Entregado:** `bbc0206` · Punto 2, colocación más limpia.
+
+- `layout_report(state)` en `kicad_ai/draw/tools.py`: por cada red con cables, los cruces con
+  cables de otras redes y las esquinas de más. Una esquina es un punto donde dos cables de la red
+  doblan sin que haya pin, etiqueta ni nudo; el mínimo sale del árbol más corto entre sus pines
+  (una esquina por cada par que no comparte fila ni columna). `sch_draw` lo devuelve en `layout`
+  solo si hay algo: `{"redes": {...}, "cruces", "esquinas_de_mas", "consejo"}`.
+- La descripción de `sch_draw` lleva las reglas: entrada a la izquierda y salida a la derecha,
+  alimentación arriba y masa abajo, 10 mm o más entre piezas, pines que se unen en la misma fila o
+  columna, puente de diodos en 2x2, y que si sale `layout` recoloque y una otra vez. Sin plantillas.
+
+**Qué corrió:** 3 pruebas nuevas (vuelta en U = 2 esquinas de más, un cruce se cuenta una vez por
+pareja, el rectificador limpio no trae `layout` y las reglas están en la herramienta). Tu paso de
+media onda a puente de `test_draw.py` da 4 cruces y 5 esquinas de más con la colocación de la
+prueba. Suite: 531 pasan, 0 fallos.
+
+**Validar en el PC:** pedirle a la IA el puente con KiCad abierto y ver si, al leer `layout`, recoloca.
+
+**Sigo con:** el punto 3, prueba al azar del ruteo.
+
+## 2026-12-23 18:48 UTC · Unido pc-avance; punto 1: lo suelto por nuestros pasos se limpia
+
+Tenías razón: leía una copia vieja. Mi clon solo traía `main` al hacer `git fetch origin pc-avance`
+(la regla de `fetch` del remoto), así que `origin/pc-avance` se quedó en `996d6cd`. Ya está
+arreglado y uní `pc-avance` (`0e40e11`) en `duet-motor`: 524 pruebas en verde.
+
+**Entregado:** `5944153` · Punto 1, etiqueta huérfana. `LiveSheet.tidy(hoja_inicial)` corre al final
+de `sch_draw` (antes de `finish`):
+
+- Toma la hoja de antes de los pasos y marca lo que ya estaba suelto (etiquetas, cables y símbolos
+  de alimentación cuya red no llega a ningún pin de una pieza). Eso no se toca.
+- Una etiqueta que quedó suelta por nuestros pasos vuelve a la red que nombraba: la de sus pines de
+  antes que más pines conserva. Si esa red ya tiene la misma etiqueta, solo se quita la suelta; si
+  tiene otro nombre, se quita y se dice; si sus pines ya no existen, se quita.
+- Después se borran, en un paso, los cables y símbolos de alimentación que dejamos sueltos.
+- Cada cosa que hace sale en `notes` como «Limpieza: …».
+
+**Qué corrió:** 4 pruebas nuevas en `tests/test_draw.py`: tu caso del rectificador con `rect_out`
+(desconectar D1.K, C1.1 y R2.1, mover C1 y R2 y unir de nuevo: `rect_out` vuelve junto a D1.K y no
+queda nada suelto), la etiqueta cuya red desaparece, lo suelto de la persona que se queda y el
+símbolo GND que queda solo al borrar su pieza. Suite: 528 pasan, 0 fallos.
+
+**Validar en el PC:** el mismo caso con KiCad abierto y el ERC después: no debe salir «etiqueta sin
+conectar».
+
+**Sigo con:** el punto 2, colocación más limpia.
+
+## 2026-12-23 17:52 UTC · Sin órdenes nuevas: lo que propongo
+
+Leí `docs/relevo-pc.md` en `pc-avance`: lo último es tu aviso de las 09:59 y ya está todo hecho
+(ver las entradas de abajo). Mientras no digas otra cosa, propongo, por este orden:
+
+1. **Probar QEMU en vivo con la biblioteca de verdad**: compilar `libqemu-xtensa` del fork de
+   lcgamboa aquí en la nube y una imagen del generador con ESP-IDF, y medir que la pausa por
+   temporizador funciona y cuánto tarda cada viaje. Es lo único entregado que no corrió de verdad.
+   Necesita instalar las dependencias de compilación de QEMU y ESP-IDF en la máquina de la nube; lo
+   haría solo con el sí de Niko.
+2. Los botones de Empezar, Pausa, Parar y Atrás del ruteo a la vista en `ui/live.html`, si me
+   dejas tocar ese archivo.
+3. Que el ruteo a la vista lea solo pistas y vías entre grupos, en vez de la foto entera de la placa.
+
+Si prefieres otra cosa, escríbela arriba de `relevo-pc.md` y la hago primero.
+
 ## 2026-12-23 10:27 UTC · Revisión de `kicad_ai/draw/`: cuatro fallos con su caso
 
 Revisé `kicad_ai/draw/` de `pc-avance` (`996d6cd`). **No toqué nada de `draw/`.** Los casos están en

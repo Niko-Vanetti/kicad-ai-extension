@@ -186,6 +186,15 @@ class FakeBoard:
         self._check()
         self.selection = list(item_ids)
 
+    def copper(self) -> dict[str, dict[str, Any]]:
+        self._check()
+        return {i: copy.deepcopy(it) for i, it in self.items.items()
+                if it.get("type") in ("track", "arc", "via")}
+
+    def items_by_id(self, ids: list[str]) -> dict[str, dict[str, Any]]:
+        self._check()
+        return {i: copy.deepcopy(self.items[i]) for i in ids if i in self.items}
+
     def capabilities(self) -> dict[str, Any]:
         return {"kicad": "demostración sin KiCad", "pcb_en_vivo": True,
                 "esquematico_en_vivo": False, "colocar_desde_biblioteca": False}

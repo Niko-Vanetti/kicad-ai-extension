@@ -103,18 +103,8 @@ class KipyBoard:
                 entry["bbox_mm"] = [_mm(box.pos.x), _mm(box.pos.y),
                                     _mm(box.pos.x + box.size.x), _mm(box.pos.y + box.size.y)]
             items[fid] = entry
-        for t in self._call(board.get_tracks):
-            kind = "arc" if hasattr(t, "mid") else "track"
-            entry = {"type": kind, "net": t.net.name, "layer": canonical_name(t.layer),
-                     "start": [_mm(t.start.x), _mm(t.start.y)],
-                     "end": [_mm(t.end.x), _mm(t.end.y)], "width_mm": _mm(t.width)}
-            if kind == "arc":
-                entry["mid"] = [_mm(t.mid.x), _mm(t.mid.y)]
-            items[t.id.value] = entry
-        for v in self._call(board.get_vias):
-            items[v.id.value] = {"type": "via", "net": v.net.name, "x_mm": _mm(v.position.x),
-                                 "y_mm": _mm(v.position.y), "diameter_mm": _mm(v.diameter),
-                                 "drill_mm": _mm(v.drill_diameter)}
+        for item in [*self._call(board.get_tracks), *self._call(board.get_vias)]:
+            items[item.id.value] = self._copper_entry(item)
         for z in self._call(board.get_zones):
             net = getattr(getattr(z, "net", None), "name", "")
             items[z.id.value] = {"type": "zone", "net": net, "name": z.name,
@@ -128,6 +118,37 @@ class KipyBoard:
         return BoardSnapshot(items=items, selection=selection,
                              nets=[n.name for n in self._call(board.get_nets) if n.name],
                              board_name=board.name, outline_mm=self._outline(board))
+
+    @staticmethod
+    def _copper_entry(item) -> dict[str, Any]:
+        """Una pista, un arco o una vía en el formato de la foto."""
+        from kipy.util.board_layer import canonical_name
+        if hasattr(item, "drill_diameter"):
+            return {"type": "via", "net": item.net.name, "x_mm": _mm(item.position.x),
+                    "y_mm": _mm(item.position.y), "diameter_mm": _mm(item.diameter),
+                    "drill_mm": _mm(item.drill_diameter)}
+        kind = "arc" if hasattr(item, "mid") else "track"
+        entry = {"type": kind, "net": item.net.name, "layer": canonical_name(item.layer),
+                 "start": [_mm(item.start.x), _mm(item.start.y)],
+                 "end": [_mm(item.end.x), _mm(item.end.y)], "width_mm": _mm(item.width)}
+        if kind == "arc":
+            entry["mid"] = [_mm(item.mid.x), _mm(item.mid.y)]
+        return entry
+
+    def copper(self) -> dict[str, dict[str, Any]]:
+        board = self._board()
+        return {i.id.value: self._copper_entry(i)
+                for i in [*self._call(board.get_tracks), *self._call(board.get_vias)]}
+
+    def items_by_id(self, ids: list[str]) -> dict[str, dict[str, Any]]:
+        from kipy.board_types import ArcTrack, Track, Via
+        from kipy.proto.common.types import KIID
+        if not ids:
+            return {}
+        board = self._board()
+        found = self._call(board.get_items_by_id, [KIID(value=i) for i in ids])
+        return {i.id.value: self._copper_entry(i) for i in found
+                if isinstance(i, (Track, ArcTrack, Via))}
 
     def _outline(self, board) -> list[tuple[float, float]]:
         from kipy.proto.board.board_types_pb2 import BoardLayer

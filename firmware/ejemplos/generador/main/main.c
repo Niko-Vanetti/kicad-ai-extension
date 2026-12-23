@@ -64,7 +64,13 @@ static adc_cali_handle_t calibracion(adc_unit_t unidad, adc_channel_t canal) {
     ESP_ERROR_CHECK(adc_cali_create_scheme_curve_fitting(&c, &cal));
 #elif ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
     adc_cali_line_fitting_config_t c = {.unit_id = unidad, .atten = ADC_ATTEN_DB_12,
-                                        .bitwidth = ADC_BITWIDTH_DEFAULT};
+                                        .bitwidth = ADC_BITWIDTH_DEFAULT,
+#if CONFIG_IDF_TARGET_ESP32
+                                        /* Si el eFuse no trae la Vref medida (chips antiguos y
+                                         * QEMU), ESP-IDF usa esta; sin ella, la calibración falla. */
+                                        .default_vref = 1100,
+#endif
+                                        };
     ESP_ERROR_CHECK(adc_cali_create_scheme_line_fitting(&c, &cal));
 #endif
     return cal;
