@@ -1774,6 +1774,8 @@ void AI_TOOLS_PANEL::stopLive()
 
     if( m_result.traces.empty() )
         m_scope->SetMessage( T( "Pulsa Simular para ver las señales de tu esquemático." ) );
+    else
+        m_scope->SetTitle( T( "Detenida · " ) + m_liveTitle );
 }
 
 

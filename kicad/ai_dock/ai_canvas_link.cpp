@@ -262,8 +262,8 @@ private:
     void drawSwitch( KIGFX::GAL& aGal, const DRAW_SWITCH& aSwitch, const KIGFX::COLOR4D& aOutline,
                      double aPx ) const
     {
-        const wxColour       c = THEME::Get().Accent();
-        const KIGFX::COLOR4D colour( c.Red() / 255., c.Green() / 255., c.Blue() / 255., 1. );
+        // Un azul medio fijo: el lienzo puede ser claro u oscuro sin que el panel cambie.
+        const KIGFX::COLOR4D colour( 0.13, 0.48, 0.90, 1.0 );
         BOX2D                box = aSwitch.box;
         box.Inflate( 4 * aPx );
         const std::deque<VECTOR2D> pts = RoundRect( box, 7 * aPx );
@@ -274,8 +274,8 @@ private:
         aGal.SetFillColor( colour.WithAlpha( ( aSwitch.closed ? 0.22 : 0.06 )
                                              + ( aSwitch.hover ? 0.12 : 0.0 ) ) );
         aGal.DrawPolygon( pts );
-        stroke( aGal, pts, ( aSwitch.hover ? 2.2 : 1.4 ) * aPx,
-                colour.WithAlpha( aSwitch.closed || aSwitch.hover ? 1.0 : 0.55 ) );
+        stroke( aGal, pts, ( aSwitch.hover ? 2.4 : 1.8 ) * aPx,
+                colour.WithAlpha( aSwitch.closed || aSwitch.hover ? 1.0 : 0.8 ) );
 
         for( const auto& [from, to] : aSwitch.contacts )
         {
