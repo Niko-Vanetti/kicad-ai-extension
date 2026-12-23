@@ -116,6 +116,36 @@ def register_live_tools(tool: Callable, session_factory: Callable[[], LiveSessio
         return {"id": plan.id, "estado": plan.status,
                 "nota": "Espera a que la persona apruebe el plan en la ventana."}
 
+    @tool("live_route_load",
+          "Prepara el ruteo a la vista: toma la copia que dejó route_suggest (propuesta.archivo) "
+          "y la convierte en pasos pequeños que se ponen en la placa abierta, red a red, de lo "
+          "crítico a lo fácil. Propone un plan que la persona aprueba en la ventana; no pone "
+          "nada todavía.",
+          {"proposal": {"type": "string", "description": "propuesta.archivo de route_suggest"},
+           "group_size": {"type": "integer",
+                          "description": "Pistas o vías por paso de deshacer (4 por defecto)"}},
+          ["proposal"])
+    def _(args) -> Any:
+        try:
+            player = s().load_route(args["proposal"], None, int(args.get("group_size") or 4))
+        except ValueError as exc:
+            return {"ok": False, "motivo": str(exc)}
+        return {**player.status(),
+                "nota": "Espera a que la persona apruebe el plan en la ventana; luego "
+                        "live_route_control con start."}
+
+    @tool("live_route_control",
+          "Mandos del ruteo a la vista: start (empieza o sigue, solo con el plan aprobado), "
+          "pause, resume, stop (lo puesto se queda) y back (deshace el último paso y deja en "
+          "pausa).",
+          {"action": {"type": "string", "enum": ["start", "pause", "resume", "stop", "back"]}},
+          ["action"])
+    def _(args) -> Any:
+        try:
+            return s().route_control(args["action"])
+        except ValueError as exc:
+            return {"ok": False, "motivo": str(exc)}
+
     @tool("live_undo",
           "Deshace un cambio que hizo la IA (no los de la persona). Si la persona tocó después "
           "lo mismo, no lo deshace y avisa.",

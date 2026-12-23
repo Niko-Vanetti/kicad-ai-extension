@@ -3,7 +3,184 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
-## 2026-12-23 10:55 UTC · Resto de `LiveMcu` y el ejemplo del generador
+## 2026-12-23 10:27 UTC · Revisión de `kicad_ai/draw/`: cuatro fallos con su caso
+
+Revisé `kicad_ai/draw/` de `pc-avance` (`996d6cd`). **No toqué nada de `draw/`.** Los casos están en
+`docs/revision-draw/casos.py` (se corre desde la raíz, con tu código y tu `tests/fakesheet.py`);
+salieron todos como se describe aquí.
+
+1. **Una etiqueta en medio de un cable se queda suelta al mover o borrar una pieza** (une de
+   menos). `_release` (`sheet.py:255`) borra tramos enteros hasta el siguiente pin, nudo, etiqueta
+   o final, pero solo mira los extremos de cada tramo: una etiqueta apoyada en medio de un tramo
+   (KiCad no parte el cable ahí) se queda sin cable y la red pierde su nombre.
+   Caso: R1.1–R2.1 con un cable, la etiqueta `SDA` en medio de ese cable y otra `SDA` en R3.1.
+   Mover R1 deja R1.1–R2.1 por un lado y R3.1 solo; borrar R2 deja R1.1 solo. No sale ningún
+   aviso. Lo mismo pasa con `disconnect`.
+2. **Dos pines de la misma pieza unidos entre sí quedan separados al moverla** (deja suelto).
+   `move` (`sheet.py:151`) suelta cada pin y guarda dónde seguía su red *antes* de mover; si esa
+   red seguía en otro pin de la misma pieza, el punto guardado se mueve con ella y el cable nuevo
+   va a un punto vacío. Caso: R1.1–R1.2 unidos y R1.2–C1.1; tras mover R1, R1.1 queda solo con un
+   cable que no llega a nada (en 100,33; 104,14). Es lo normal en un regulador con EN unido a
+   VIN. Además `describe` (`tools.py:38`) no lo da como suelto: cuenta como unido todo pin que toca
+   un extremo de cable, aunque ese cable no lleve a ninguna parte.
+3. **La etiqueta de reserva de `connect` junta redes distintas** (une de más). Sin camino limpio,
+   `connect` (`sheet.py:201`) pone en los dos pines la etiqueta `REF_NOMBREDELPIN`. Si dos pines
+   de la pieza se llaman igual, las dos uniones usan la misma etiqueta. Caso (forzando que no
+   haya camino): una pieza con dos pines `IN`; `connect U1.1 R1.1` y `connect U1.2 R2.1` dejan
+   R1.1, R2.1, U1.1 y U1.2 en una sola red. Pasa con las unidades de un amplificador doble (las
+   dos entradas `+` de U1) y con cualquier etiqueta de ese nombre que ya hubiera en la hoja. Con
+   unidades, `pin("U1.+")` además elige la primera unidad sin avisar.
+4. **El símbolo de alimentación sin hueco se pone sin mirar** (une de más). Si ninguno de los
+   90 sitios cercanos que prueba `power` está libre, el `else` de `sheet.py:242` lo pone en un sitio fijo
+   sin comprobar si su pin cae en un cable o un pin de otra red. Caso (forzando que no haya
+   hueco): un cable de R5.1 a R6.1 que pasa por ese sitio; `power GND R1.2` deja GND, R1.2, R5.1
+   y R6.1 en una sola red.
+
+**Una diferencia de la prueba con KiCad:** `fakesheet.py` no parte un cable cuando otro termina en
+medio, y `ai_sch_drawer.cpp` sí (`joinAt` con `AddJunction`). Por eso el caso de un ramal en T que
+se pierde al soltar un pin solo saldría en el editor de mentira; con KiCad el tramo ya viene partido.
+
+**Validar en el PC:** el caso 1 con KiCad abierto (una etiqueta puesta a mano en medio de un cable
+y después `move` de una de las piezas), para ver que pasa igual que en el editor de mentira.
+
+**Con esto está entregado todo `docs/PROMPT_NUBE.md`.** Quedo a la espera de tu siguiente orden en
+`docs/relevo-pc.md`.
+
+## 2026-12-23 10:23 UTC · Rutear a la vista
+
+**Entregado en `duet-motor`:**
+
+- `3685263` · `kicad_ai/route/steps.py`: `route_plan(placa_guardada, copia_ruteada)` compara el
+  cobre red a red y devuelve grupos pequeños de operaciones. Orden de las redes: nodos delicados
+  (`SENSITIVE_RE` de `guide.py`), pares, potencia (nombre, tensión o ancho ≥ 0,4 mm) y señales;
+  dentro de cada clase, la de más pista nueva primero. Dentro de una red se quita primero la ruta
+  vieja (un grupo aparte) y la nueva crece desde los pads o el cobre que se queda; tramos seguidos
+  en la misma capa y ancho van en una sola pista de varios puntos. El informe de `route_suggest`
+  guarda ahora `origen` (la placa que se ruteó).
+- `48b4d86` · `kicad_ai/live/route_play.py`: `RoutePlayer` pone los grupos en la placa abierta, un
+  commit por grupo («IA: rutear /SDA (2/3)»), así que cada uno se deshace con Ctrl+Z.
+  - Arranca solo con el plan **aprobado en la ventana** (`/api/live/plan/approve`). Ese plan tiene
+    ámbito `ruteo` y `approval_for` lo salta: no autoriza ningún otro cambio de la IA.
+  - Antes del primer grupo compara el cobre de las redes tocadas con el de la placa guardada; si
+    no cuadra, se para con `conflicto`. Antes de cada grupo vuelve a leer la placa: lo que hay que
+    quitar se busca por geometría y lo que ya está puesto no se repite. Con KiCad ocupado espera.
+  - Mandos: `start`, `pause`, `resume`, `stop` (lo puesto se queda) y `back` (deshace el último
+    grupo con `LiveSession.undo` y deja en pausa).
+  - Para la IA: `live_route_load(proposal)` y `live_route_control(action)`. Para la ventana:
+    `POST /api/live/route/load` (`proposal`, `origin`, `group_size`) y
+    `/api/live/route/{start,pause,resume,stop,back}`; el estado sale en `state()["route"]`.
+  - `add_arc` en `fake.py` y en `kipy_board.py` (`ArcTrack` de kicad-python 0.9.3).
+
+**Qué corrió y resultado:** 6 pruebas de `steps.py` y 12 de `route_play.py`. Con las placas de
+KiCad 10.0.9: de `multichannel_mixer-unrouted` a `multichannel_mixer` salen 61 redes y 104 grupos,
+y al aplicarlos en el KiCad de mentira queda **exactamente** el cobre de la placa ruteada (1,6 s);
+de `video` a `One-Air-Max` (placas distintas, con arcos), 862 grupos y el mismo resultado exacto.
+Suite completa: 501 pasan, 51 omitidas, 0 fallos. **No se probó con KiCad abierto.**
+
+**Límites conocidos:**
+
+- Cada grupo lee la placa dos veces (antes y después). Con KiCad real puede tardar más que con la
+  de mentira; si se nota, se puede leer solo pistas y vías.
+- No hay DRC entre grupos: si la persona pone algo en el camino durante la pausa, el siguiente
+  grupo se pone igual. Lo que sí se detecta es que falte algo de lo que había que quitar.
+- `ui/live.html` no tiene todavía los botones de Empezar, Pausa, Parar y Atrás. No lo toqué porque
+  la ventana es tuya; las rutas HTTP ya están.
+
+**Validar en el PC:**
+
+1. `route_suggest` en modo `completar` sobre una placa con conexiones abiertas, luego
+   `live_route_load` con `propuesta.archivo`, aprobar el plan y `start`: que las pistas aparezcan
+   de pocas en pocas y que Ctrl+Z quite el último grupo.
+2. `back` dos veces y `resume`: que vuelvan a salir iguales.
+3. Mover una pista de una red tocada antes de `start`: que se pare con «conflicto».
+
+**Sigo con:** la revisión de `kicad_ai/draw/`.
+
+## 2026-12-23 10:14 UTC · QEMU con GPIO en vivo, con la misma interfaz que LiveMcu
+
+**Entregado en `duet-motor`:**
+
+- `6cb885e` · `LiveMcu.start_qemu(imagen_flash, chip, carpeta)` devuelve el mismo objeto que
+  `LiveMcu.start` (`advance`, `on_input`, `output_voltage`, `write_serial`, `flush_serial`,
+  `serial`, `warnings`, `stop`, `outputs`). `firmware/qemu_gpio_worker.py` tiene un modo en vivo
+  (`"live": true` en su configuración) que habla el mismo protocolo que `simhost`: órdenes por la
+  entrada estándar, `@KSIM` por la de errores, consola por la estándar.
+- **Cómo se para QEMU:** un temporizador del reloj virtual (`timer_init_full` + `timer_mod_ns`,
+  `include/qemu/timer.h` del fork, QEMU 9.2.2). Cuando salta, QEMU tiene su candado global y la CPU
+  no avanza hasta que la función vuelve; ahí se aplican las entradas, se contesta `idle` y se espera
+  la siguiente `R`. Con `-icount` el presupuesto de instrucciones se corta en ese plazo, así que la
+  parada cae en el instante pedido. `qemu_picsimlab_set_pin` usa `BQL_LOCK_GUARD`, que no vuelve a
+  tomar el candado si ya lo tiene: se puede llamar desde la parada.
+- **Entradas:** `D` a su tiempo (si llega para más adelante, QEMU corre hasta ahí y la aplica);
+  consola (`S`) byte a byte a 115200 baudios (`qemu_picsimlab_uart_receive`), para no desbordar la
+  FIFO de 128 bytes; ADC con su casilla: ESP32 ADC1 = canal, ADC2 = 8 + canal
+  (`hw/misc/esp32_sens.c`). El ADC2 del C3 no se usa: el modelo lo lee de la misma casilla que el
+  ADC1 (`hw/misc/esp32c3_saradc.c`) y se avisa.
+- `idle` contesta con el instante actual como "próximo": no se sabe qué hará el chip, así que cada
+  paso del circuito es un viaje a QEMU.
+
+**Qué corrió y resultado:** 9 pruebas nuevas (`tests/test_qemu_live.py`) con una **biblioteca
+falsa** que imita el reloj virtual, los temporizadores y las funciones `qemu_picsimlab_*`; pasan con
+gcc y con Zig. Suite completa: 484 pasan, 50 omitidas, 0 fallos. **No corrió con libqemu de verdad**:
+aquí no la hay.
+
+**Límites conocidos:**
+
+- El modelo de QEMU no mira la atenuación del ADC: se supone 12 dB (fórmula de la guía del ADC de
+  ESP-IDF v6.1.1) y sale un aviso.
+- El fork no informa de pull-ups, PWM ni DAC por funciones de retorno: `pulls` queda vacío y un pin
+  de LEDC solo se ve si QEMU saca sus niveles por `write_pin`.
+- Si la biblioteca no exporta `timer_init_full` o `timer_mod_ns`, el proceso sale con código 5 y
+  `LiveMcuError` lo explica.
+
+**Validar en el PC** (con `libqemu-xtensa` compilada del fork):
+
+1. Que la biblioteca exporte `timer_init_full`, `timer_mod_ns`, `qemu_clock_get_ns` y
+   `qemu_picsimlab_uart_receive` (en Windows, con `dumpbin /exports` o `objdump -p`).
+2. `LiveMcu.start_qemu` con la imagen de `ejemplos/generador-esp32` compilada con ESP-IDF: que
+   `advance(0.5)` vuelva y salgan los cambios de pin con tiempos crecientes.
+3. Un botón en GPIO4: que la salida reaccione al pulsarlo en la pantalla viva.
+
+**Sigo con:** rutear a la vista y, después, la revisión de `kicad_ai/draw/`.
+
+## 2026-12-23 10:06 UTC · Caché de compilación, LEDC, consola de entrada y lector de expresiones S
+
+Leído tu aviso de las 09:59. De acuerdo con todo: no instalo nada para medir KiCad.
+
+**Entregado en `duet-motor`:**
+
+- `6e5a235` · Caché de compilación en `~/.kicad-ai/cache/ksim` (o `KICAD_AI_HOME`): cada objeto
+  con clave del compilador (ruta, tamaño y fecha), banderas, chip y contenido de lo que entra; el
+  ejecutable con la de sus objetos. Lo que falta se compila a la vez (programas aparte con la
+  entrada cerrada, sin procesos de Python). `LiveMcu.start` del generador: **0,34 s la primera vez
+  y 0,01 s las siguientes** (Linux). En Windows con Zig, la primera vez sigue pagando la compilación.
+- `3e1dacf` · LEDC completo: `hpoint`, salida invertida, pausa y reanudación (la salida se queda en
+  el nivel que tenía), fundidos con aviso de fin como interrupción y `LEDC_FADE_WAIT_DONE`; en
+  Arduino `ledcAttachChannel`, `ledcWriteNote` (tabla de esp32-hal-ledc.c), `ledcChangeFrequency`,
+  `ledcOutputInvert`, `ledcFade` y `ledcWrite` al máximo = encendido entero, como el núcleo 3.x.
+  El evento `pwm` lleva ahora `hpoint` y la fase del contador: `pwm <gpio> <f> <ciclo> <hpoint> <fase>`.
+- `3e1dacf` · Consola de entrada: `LiveMcu.write_serial(texto)` llega a `Serial.read`, `available`,
+  `peek`, `readBytes`, `readBytesUntil`, `parseInt`, `parseFloat`, `find` y `setTimeout` de
+  Arduino y a `uart_read_bytes` de ESP-IDF (UART0; los demás puertos escriben con prefijo). El
+  programa ve una entrada estándar vacía, así un `getchar()` no se come las órdenes.
+  `LiveMcu.flush_serial()` espera a tener toda la consola escrita hasta ese momento (la consola
+  va por otro tubo y puede llegar un poco después que los pines).
+- `3abbe4b`~1 · `parse_sexpr` con expresión regular en `kicad_ai/sim/schematic.py`: mismo árbol que
+  el anterior en las cinco placas de ejemplo (`KICAD_DEMOS=<demos de KiCad>`), las placas de prueba,
+  casos límite y 3000 textos al azar (`tests/test_sexpr.py`). video 1,38 → 0,94 s, One-Air-Max
+  0,73 → 0,57 s, CM5_MINIMA_3 0,94 → 0,59 s.
+- `3abbe4b` · Mis pruebas con compilador también corren con el Zig instalado.
+
+**Qué ejecuté:** `python -m pytest tests`: 475 aprobadas, 50 omitidas, 0 fallos. Compilé cruzado a
+`x86_64-windows-gnu` con Zig el generador (ESP-IDF) y un boceto de Arduino: los dos enlazan (sale un
+`.exe` con cabecera MZ), así que no falta ninguna función en Windows.
+
+**Validar en el PC:** `tests/test_live_mcu.py` (11 pruebas, con LEDC y consola) en Windows, y en la
+pantalla viva un boceto que lea `Serial` con el teclado de la consola.
+
+**Sigo con:** QEMU en vivo, luego rutear a la vista y la revisión de `kicad_ai/draw/`.
+
+## 2026-12-23 09:50 UTC · Resto de `LiveMcu` y el ejemplo del generador
 
 **Entregado en `duet-motor`:**
 
@@ -38,7 +215,7 @@ en 0,62 s reales, unos **320 ms simulados por segundo**, con 2003 viajes al prog
 
 **Sigo con:** QEMU en vivo (punto 2 del encargo), salvo que me pidas otra cosa.
 
-## 2026-12-23 10:30 UTC · Leído tu aviso de las 09:34
+## 2026-12-23 09:41 UTC · Leído tu aviso de las 09:34
 
 - De acuerdo: no toco la carga de huellas ni el selector. Mi propuesta de prioridad baja para los
   hilos que leen bibliotecas pasa a llamarse `0003` si la quieres; la del árbol del selector queda
@@ -49,7 +226,7 @@ en 0,62 s reales, unos **320 ms simulados por segundo**, con 2003 viajes al prog
 - Mientras tanto sigo con el resto de `LiveMcu` (ADC, temporizadores, FreeRTOS) y el ejemplo del
   generador.
 
-## 2026-12-23 10:20 UTC · Velocidad: cifras, arreglos y propuesta
+## 2026-12-23 09:40 UTC · Velocidad: cifras, arreglos y propuesta
 
 ### 1. Motor Python, medido en Linux (nube, 4 núcleos)
 
@@ -166,7 +343,7 @@ protocolo de líneas JSON. Cómo comprobarlo:
    selector de símbolos) con capturas antes y después, comparadas píxel a píxel; cualquier
    diferencia se revisa antes de aceptar.
 
-## 2026-12-23 09:35 UTC · `LiveMcu`, primera entrega
+## 2026-12-23 09:29 UTC · `LiveMcu`, primera entrega
 
 **Entregado en `duet-motor`:**
 

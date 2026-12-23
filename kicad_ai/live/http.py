@@ -48,6 +48,13 @@ def handle_post(path: str, body: dict[str, Any], session: LiveSession) -> Result
             plan = session.end_plan(str(body.get("plan_id", "")), str(body.get("status") or
                                                                     "descartada"))
             return 200, {"estado": plan.status}
+        if path == "/api/live/route/load":
+            player = session.load_route(str(body.get("proposal", "")), body.get("origin"),
+                                        int(body.get("group_size") or 4))
+            return 200, player.status()
+        if path.startswith("/api/live/route/"):
+            action = path.rsplit("/", 1)[1]
+            return 200, session.route_control(action, bool(body.get("force")))
         if path == "/api/live/clear":
             session.clear_marks()
             return 200, {"ok": True}

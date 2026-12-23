@@ -121,6 +121,12 @@ class FakeBoard:
                                        "start": list(p0), "end": list(p1),
                                        "width_mm": a["width_mm"]}
                 created.append(item_id)
+        elif op.op == "add_arc":
+            item_id = _new_id()
+            self.items[item_id] = {"type": "arc", "net": a["net"], "layer": a["layer"],
+                                   "start": list(a["start"]), "mid": list(a["mid"]),
+                                   "end": list(a["end"]), "width_mm": a["width_mm"]}
+            created.append(item_id)
         elif op.op == "add_via":
             item_id = _new_id()
             self.items[item_id] = {"type": "via", "net": a.get("net"), "x_mm": a["x_mm"],
