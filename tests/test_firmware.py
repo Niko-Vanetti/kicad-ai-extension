@@ -568,8 +568,15 @@ class BackendTests(unittest.TestCase):
         tools.libqemu["libqemu-riscv32"] = "/lib.so"
         self.assertEqual(m.pick_backend(c3, want_pins=True).name, "qemu_gpio")
         bare = FirmwareManager(detect=lambda: ToolStatus())
-        with self.assertRaises(FirmwareError):
-            bare.pick_backend(get_target("esp32c2"), want_pins=False)
+        # Sin gcc ni clang, el simulador propio usa Zig (se descarga la primera vez).
+        with mock.patch("firmware.zigcc._platform_key", return_value=("win32", "amd64")):
+            self.assertEqual(bare.pick_backend(get_target("esp32c2"), want_pins=False).name,
+                             "host")
+        # Ni compilador ni Zig para este sistema: no hay con qué simular.
+        with mock.patch("firmware.zigcc._platform_key", return_value=("otro", "cpu")), \
+                mock.patch("firmware.zigcc.installed_zig", return_value=None):
+            with self.assertRaises(FirmwareError):
+                bare.pick_backend(get_target("esp32c2"), want_pins=False)
 
     def test_fake_qemu_run_stops_on_text(self):
         with tempfile.TemporaryDirectory() as tmp:

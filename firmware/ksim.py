@@ -46,6 +46,7 @@ def target_headers(target: Target, led_builtin: int | None = None) -> dict[str, 
         "#define CONFIG_LOG_DEFAULT_LEVEL 3",
         f"#define SOC_GPIO_PIN_COUNT {target.gpio_count}",
         "#define KSIM 1",
+        *(["#define SOC_DAC_SUPPORTED 1"] if target.dac_pins else []),
         "",
     ])
     lines = [
@@ -55,6 +56,8 @@ def target_headers(target: Target, led_builtin: int | None = None) -> dict[str, 
         f"#define KSIM_VALID_MASK 0x{target.valid_mask:x}ULL",
         f"#define KSIM_OUTPUT_MASK 0x{target.output_mask:x}ULL",
         f"#define KSIM_FLASH_MASK 0x{_mask(target.flash_pins):x}ULL",
+        f"#define KSIM_DAC_COUNT {len(target.dac_pins)}",
+        "#define KSIM_DAC_GPIOS {" + ", ".join(str(g) for g in target.dac_pins or [-1]) + "}",
     ]
     if led_builtin is not None:
         lines.append(f"#define KSIM_LED_BUILTIN {int(led_builtin)}")

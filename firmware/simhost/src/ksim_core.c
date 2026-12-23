@@ -4,6 +4,19 @@
  * la que el planificador elige. El tiempo solo avanza cuando todas las tareas
  * listas ceden (vTaskDelay, esp_rom_delay_us, taskYIELD), igual que en el
  * chip, y nunca depende de la velocidad de la PC.
+ *
+ * Modo en vivo (KSIM_LIVE=1): el programa corre a la par del simulador del
+ * circuito. Las órdenes llegan por stdin, una por línea:
+ *
+ *   R <t_ns>              corre todo lo que toca hasta t_ns (incluido)
+ *   D <t_ns> <gpio> <0|1> nivel digital que el circuito pone en una entrada
+ *   A <gpio> <mV>         tensión en un pin analógico (la lee el ADC)
+ *   Q                     termina
+ *
+ * Los eventos "@KSIM ..." salen por stderr (stdout queda para la consola
+ * serie). Tras cada R contesta "@KSIM idle <t_us> <próximo_ns|-1>": hasta ese
+ * instante el programa no hace nada, así que el circuito puede avanzar sin
+ * preguntar mientras sus entradas no cambien.
  */
 #include <errno.h>
 #include <pthread.h>
@@ -29,6 +42,10 @@ typedef struct ksim_task {
     ksim_task_fn fn;
     void *arg;
     uint64_t wake_ns, seq;
+    void *blocked_on;           /* objeto de FreeRTOS que espera (cola, semáforo...) */
+    int woken;                  /* lo despertó ese objeto y no el plazo */
+    uint32_t notify_value;      /* notificaciones directas a la tarea */
+    int notify_pending;
     pthread_t th;
     pthread_cond_t cv;
 } ksim_task_t;
@@ -43,9 +60,17 @@ static __thread ksim_task_t *self;
 static FILE *events;
 static stim_t *stim;
 static int nstim, stim_next;
+static int live;                   /* modo en vivo con el simulador del circuito */
+static uint64_t live_until;        /* el circuito dejó correr el programa hasta aquí */
+static unsigned long spins;        /* cambios de tarea seguidos sin que avance el tiempo */
+int ksim_in_isr;                   /* 1 mientras corre una interrupción */
+
+#define FOREVER UINT64_MAX
+#define MAX_SPINS 2000000UL
 
 extern void ksim_gpio_apply_input(int gpio, int level);   /* ksim_gpio.c */
 extern void ksim_gpio_set_analog(int gpio, int value);
+extern void ksim_gpio_set_mv(int gpio, int mv);
 void app_main(void);
 
 uint64_t ksim_now_ns(void) { return now_ns; }
@@ -116,6 +141,8 @@ static void apply_stim_upto(uint64_t t) {
         now_ns = s->t_ns > now_ns ? s->t_ns : now_ns;
         if (s->kind == 'A' || s->kind == 'a')
             ksim_gpio_set_analog(s->gpio, s->value);
+        else if (s->kind == 'V' || s->kind == 'v')
+            ksim_gpio_set_mv(s->gpio, s->value);
         else
             ksim_gpio_apply_input(s->gpio, s->value ? 1 : 0);
     }
@@ -137,12 +164,76 @@ static ksim_task_t *pick(void) {
     return best;
 }
 
+/* Modo en vivo, con M tomado: avisa hasta cuándo no hay nada que hacer y
+ * atiende las órdenes del circuito hasta la próxima R. */
+static void live_sync_locked(uint64_t next_ns) {
+    fflush(stdout);
+    if (next_ns == FOREVER)
+        fprintf(events, "@KSIM idle %llu.%03llu -1\n", (unsigned long long)(now_ns / 1000),
+                (unsigned long long)(now_ns % 1000));
+    else
+        fprintf(events, "@KSIM idle %llu.%03llu %llu\n", (unsigned long long)(now_ns / 1000),
+                (unsigned long long)(now_ns % 1000), (unsigned long long)next_ns);
+    fflush(events);
+    char line[160];
+    for (;;) {
+        if (!fgets(line, sizeof line, stdin)) finish();   /* el circuito se fue */
+        unsigned long long t;
+        int gpio, value;
+        switch (line[0]) {
+        case 'R':
+            if (sscanf(line + 1, "%llu", &t) == 1) {
+                live_until = t;
+                spins = 0;
+                return;
+            }
+            break;
+        case 'D':
+            if (sscanf(line + 1, "%llu %d %d", &t, &gpio, &value) == 3) {
+                /* Antes del próximo instante con trabajo no corre nada: el tiempo
+                 * puede saltar hasta la entrada sin saltarse código. */
+                if (t > now_ns) now_ns = t < next_ns ? t : next_ns;
+                ksim_gpio_apply_input(gpio, value ? 1 : 0);
+                /* Una interrupción pudo despertar tareas: se vuelve a planificar. */
+                if (pick() && pick()->wake_ns <= now_ns) next_ns = now_ns;
+            }
+            break;
+        case 'A':
+            if (sscanf(line + 1, "%d %d", &gpio, &value) == 2) ksim_gpio_set_mv(gpio, value);
+            break;
+        case 'Q':
+            finish();
+            break;
+        default:
+            break;
+        }
+    }
+}
+
 /* Con M tomado: elige la próxima tarea, avanza el tiempo y le da el turno. */
 static void run_next_locked(void) {
     for (;;) {
         ksim_task_t *next = pick();
-        if (!next) finish();
+        if (!next) {
+            if (!live) finish();
+            live_sync_locked(FOREVER);    /* sin tareas: solo las entradas despiertan */
+            continue;
+        }
         uint64_t target = next->wake_ns > now_ns ? next->wake_ns : now_ns;
+        if (live && target > live_until) {
+            live_sync_locked(target);
+            continue;
+        }
+        if (target == now_ns) {
+            if (++spins > MAX_SPINS) {
+                printf("ksim: el programa cambia de tarea sin dejar pasar el tiempo "
+                       "(taskYIELD o vTaskDelay(0) en un lazo sin fin)\n");
+                ksim_warn("lazo sin fin que no deja pasar el tiempo virtual");
+                finish_code(4);
+            }
+        } else {
+            spins = 0;
+        }
         if (stim_next < nstim && stim[stim_next].t_ns <= target) {
             if (stim[stim_next].t_ns > end_ns) { now_ns = end_ns; finish(); }
             apply_stim_upto(stim[stim_next].t_ns);  /* puede despertar ISR */
@@ -159,12 +250,65 @@ static void run_next_locked(void) {
 
 void ksim_yield_until(uint64_t wake_ns) {
     if (!self) return;
+    if (ksim_in_isr) {
+        ksim_warn("una interrupción intentó esperar: en el chip eso se cuelga");
+        return;
+    }
     pthread_mutex_lock(&M);
     self->wake_ns = wake_ns;
     run_next_locked();
     while (current != self) pthread_cond_wait(&self->cv, &M);
     pthread_mutex_unlock(&M);
 }
+
+/* ---- espera en objetos de FreeRTOS -------------------------------------- */
+
+/* Una sola tarea corre a la vez y las interrupciones corren dentro del
+ * planificador, así que las colas y semáforos no necesitan otro candado. */
+int ksim_block_on(void *obj, uint64_t deadline_ns) {
+    if (!self || ksim_in_isr) return 0;
+    self->blocked_on = obj;
+    self->woken = 0;
+    ksim_yield_until(deadline_ns);
+    self->blocked_on = NULL;
+    return self->woken;
+}
+
+uint64_t ksim_deadline(uint32_t ticks) {
+    if (ticks == 0xffffffffu) return FOREVER;
+    return now_ns + (uint64_t)ticks * (1000000000ULL / CONFIG_FREERTOS_HZ);
+}
+
+/* Despierta a la tarea de mayor prioridad que espera en obj (todas si all).
+ * Devuelve la prioridad más alta despertada, o -1. */
+int ksim_wake_waiters(void *obj, int all) {
+    int best_prio = -1;
+    for (;;) {
+        ksim_task_t *best = NULL;
+        for (int i = 0; i < MAX_TASKS; i++) {
+            ksim_task_t *t = &tasks[i];
+            if (t->used && !t->done && t->blocked_on == obj &&
+                (!best || t->prio > best->prio || (t->prio == best->prio && t->seq < best->seq)))
+                best = t;
+        }
+        if (!best) break;
+        best->blocked_on = NULL;
+        best->woken = 1;
+        best->wake_ns = now_ns;
+        if (best->prio > best_prio) best_prio = best->prio;
+        if (!all) break;
+    }
+    return best_prio;
+}
+
+/* Tras despertar a alguien desde una tarea: si tiene más prioridad, le cede
+ * el turno al momento, como hace FreeRTOS. */
+void ksim_preempt_if(int woken_prio) {
+    if (!ksim_in_isr && self && woken_prio > self->prio) ksim_yield_until(now_ns);
+}
+
+int ksim_current_prio(void) { return self ? self->prio : 0; }
+void *ksim_current_task(void) { return self; }
 
 void ksim_task_exit(void) {
     pthread_mutex_lock(&M);
@@ -293,8 +437,10 @@ static void main_task(void *arg) {
 
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    const char *lv = getenv("KSIM_LIVE");
+    live = lv && *lv && *lv != '0';
     const char *ev = getenv("KSIM_EVENTS");
-    events = ev && *ev ? fopen(ev, "w") : stderr;
+    events = !live && ev && *ev ? fopen(ev, "w") : stderr;
     if (!events) {
         fprintf(stderr, "ksim: no pude crear %s: %s\n", ev, strerror(errno));
         return 2;
@@ -302,6 +448,7 @@ int main(void) {
     setvbuf(events, NULL, _IOLBF, 0);
     const char *end = getenv("KSIM_END_US");
     if (end && *end) end_ns = (uint64_t)(atof(end) * 1000.0);
+    if (live) end_ns = FOREVER;
     const char *st = getenv("KSIM_STIMULUS");
     if (st && *st) load_stimulus(st);
     fprintf(events, "@KSIM start 0.000 %s\n", KSIM_TARGET_NAME);

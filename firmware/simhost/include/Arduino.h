@@ -1,5 +1,5 @@
 /* Subconjunto de Arduino-ESP32 3.x sobre el simulador propio.
- * Pines, delay/millis, Serial, analogRead/analogWrite, ledcAttach/ledcWrite
+ * Pines, delay/millis, Serial, analogRead/analogWrite, dacWrite, ledcAttach/ledcWrite
  * e interrupciones. Lo que falta da error de compilación con el nombre. */
 #ifndef KSIM_ARDUINO_H
 #define KSIM_ARDUINO_H
@@ -51,6 +51,10 @@ bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution);
 bool ledcWrite(uint8_t pin, uint32_t duty);
 uint32_t ledcWriteTone(uint8_t pin, uint32_t freq);
 bool ledcDetach(uint8_t pin);
+#ifdef SOC_DAC_SUPPORTED
+void dacWrite(uint8_t pin, uint8_t value);   /* solo ESP32 y ESP32-S2 tienen DAC */
+void dacDisable(uint8_t pin);
+#endif
 void delay(uint32_t ms);
 void delayMicroseconds(uint32_t us);
 unsigned long millis(void);
