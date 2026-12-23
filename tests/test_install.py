@@ -104,7 +104,7 @@ class EngineTests(unittest.TestCase):
     @needs_library
     def test_time_limit_keeps_what_was_simulated(self):
         self.assertFalse(simulate(RC, limit_s=30).partial)
-        long = RC.replace(".tran 10n 5u uic", ".tran 1n 1000 0 1n uic")
+        long = RC.replace(".tran 10n 5u uic", ".tran 1m 1000 0 1n uic")
         result = simulate(long, limit_s=0.3)
         self.assertTrue(result.partial)
         self.assertGreater(result.time[-1], 0)

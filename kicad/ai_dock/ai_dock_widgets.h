@@ -16,6 +16,7 @@
 
 #include "ai_dock_theme.h"
 
+#include <functional>
 #include <vector>
 
 #include <wx/control.h>
@@ -23,6 +24,7 @@
 #include <wx/panel.h>
 #include <wx/scrolwin.h>
 
+class wxBoxSizer;
 class wxStaticText;
 class wxTextCtrl;
 
@@ -143,7 +145,8 @@ private:
     void updateHeight();
 
     wxTextCtrl*   m_text;
-    wxStaticText* m_hint;
+    wxStaticText* m_hint = nullptr; ///< No se usa en Windows.
+    bool          m_hintShown = true;
     wxSizer*      m_footer;
     bool          m_focused = false;
     bool          m_multiline = false;
@@ -189,6 +192,112 @@ public:
 private:
     int m_count;
     int m_first;
+};
+
+/**
+ * Barra de desplazamiento fina, pintada encima del contenido, para las vistas dibujadas a
+ * mano. La barra del sistema ocupa sitio y tapa las cabeceras fijas.
+ */
+class SLIM_SCROLL
+{
+public:
+    /// Oculta la barra del sistema en la vista y prepara la propia.
+    void Attach( wxScrolledCanvas* aView );
+
+    /// Alto de la cabecera fija de la vista, donde la barra no entra.
+    void SetTop( int aTop ) { m_top = aTop; }
+
+    /// Atiende el arrastre; true si el ratón está con la barra y no con el contenido.
+    bool OnMouse( wxMouseEvent& aEvent );
+
+    void Paint( wxGraphicsContext* aGc );
+
+private:
+    int          position() const;
+    SCROLL_THUMB thumb() const;
+
+    wxScrolledCanvas* m_view = nullptr;
+    int               m_top = 0;
+    int               m_grab = -1;      ///< dónde se agarró el mando; -1 si no se arrastra
+    bool              m_hover = false;
+};
+
+
+/// Hueco entre tarjetas y alrededor de ellas, en DIP.
+constexpr int CARD_GAP = 10;
+
+
+/**
+ * Tarjeta con borde, título y una línea debajo. Cada función de un panel va en la suya,
+ * para que se vea dónde empieza y dónde termina.
+ */
+class CARD : public wxPanel
+{
+public:
+    /// Sin título queda solo el borde, para un contenido que ya trae su cabecera.
+    CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth, int aPadding = 10 );
+
+    /// Donde va el contenido.
+    wxBoxSizer* Body() const { return m_body; }
+
+    /// La fila del título; lo que se añada queda a la derecha.
+    wxBoxSizer* Head() const { return m_head; }
+
+    /// Espacio entre el borde y el contenido, a cada lado.
+    int Padding() const { return FromDIP( m_padding ); }
+
+private:
+    wxBoxSizer* m_head;
+    wxBoxSizer* m_body;
+    int         m_padding;
+    bool        m_titled;
+};
+
+
+/**
+ * Pestañas de la columna que comparten Trace PCB y Propiedades. Cada panel lleva una igual
+ * arriba, con la suya marcada, así que al cambiar parece la misma.
+ */
+class SIDE_TABS : public wxPanel
+{
+public:
+    /// aOwn es la pestaña del panel donde va; aOnSelect recibe la otra al pulsarla.
+    SIDE_TABS( wxWindow* aParent, const std::vector<wxString>& aLabels, int aOwn,
+               std::function<void( int )> aOnSelect );
+};
+
+
+/// Ancho para partir un texto dentro de una columna o de una tarjeta.
+int ColumnTextWidth( const wxWindow* aColumn );
+
+
+/**
+ * Columnas de una página. Si no caben, la última baja a otra fila en vez de quedar
+ * aplastada; si sobra ancho, las tarjetas apiladas se ponen lado a lado.
+ */
+class COLUMN_FLOW
+{
+public:
+    struct COLUMN
+    {
+        wxWindow*   window;
+        int         weight;
+        int         wideWeight = 0;         ///< peso con las tarjetas lado a lado (0 = igual)
+        wxBoxSizer* stack = nullptr;        ///< tarjetas apiladas dentro de la columna
+    };
+
+    /// Crea el sizer de la página.
+    void Init( wxWindow* aPage, const std::vector<COLUMN>& aColumns );
+
+    /// Reparte de nuevo según el ancho de la página.
+    void Fit();
+
+private:
+    wxWindow*           m_page = nullptr;
+    std::vector<COLUMN> m_columns;
+    wxBoxSizer*         m_rows[2] = { nullptr, nullptr };
+    bool                m_below = false;
+    bool                m_wide = false;
 };
 
 } // namespace AI_DOCK

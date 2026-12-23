@@ -81,8 +81,8 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
 
 /**
  * Aplica el estado guardado de los paneles después de que KiCad restaure su
- * diseño y antes del último Update(). La primera vez abre el asistente, las
- * herramientas y Propiedades.
+ * diseño y antes del último Update(). La primera vez abre el asistente y las
+ * herramientas; Propiedades queda en la pestaña de al lado.
  */
 void AfterLayoutRestore( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr );
 

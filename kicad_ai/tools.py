@@ -19,9 +19,12 @@ def _num(desc: str) -> dict:
 
 
 def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
-                firmware: FirmwareManager | None = None
+                firmware: FirmwareManager | None = None, editor=None,
+                project: Callable[[], str] = lambda: ""
                 ) -> tuple[list[ToolSpec], Callable[[str, dict], Any]]:
-    """live: función que devuelve la sesión en vivo (ver kicad_ai/live)."""
+    """live: función que devuelve la sesión en vivo (ver kicad_ai/live).
+    editor: canal con el esquema abierto (ver kicad_ai/draw).
+    project: ruta del esquema o la placa abiertos y guardados, o ""."""
     firmware = firmware or FirmwareManager()
     handlers: dict[str, Callable[[dict], Any]] = {}
     specs: list[ToolSpec] = []
@@ -39,7 +42,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
 
     # Simulador de circuito (kicad_ai/sim): instrumentos, longitudes por net y ESD.
     from .sim.tools import register_sim_tools
-    register_sim_tools(tool, bridge)
+    register_sim_tools(tool, bridge, editor, project)
+    from .firmware_code import register_firmware_code_tools
+    register_firmware_code_tools(tool, project, editor)
     # Componentes simulados desde datasheets (kicad_ai/components)
     register_component_tools(tool)
     # Reglas de diseño propias de la persona, leídas de su computadora (kicad_ai/user_rules)
@@ -300,6 +305,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
           {"id": {"type": "string"}})
     def _(args):
         return {"stopped": firmware.stop_live(args.get("id"))}
+    if editor is not None:
+        from .draw.tools import register_draw_tools
+        register_draw_tools(tool, editor)
     if live is not None:
         from .live.tools import register_live_tools
         register_live_tools(tool, live)

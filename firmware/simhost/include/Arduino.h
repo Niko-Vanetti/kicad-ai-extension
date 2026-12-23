@@ -1,5 +1,5 @@
 /* Subconjunto de Arduino-ESP32 3.x sobre el simulador propio.
- * Pines, delay/millis, Serial, analogRead/analogWrite, ledcAttach/ledcWrite
+ * Pines, delay/millis, Serial, analogRead/analogWrite, dacWrite, ledcAttach/ledcWrite
  * e interrupciones. Lo que falta da error de compilación con el nombre. */
 #ifndef KSIM_ARDUINO_H
 #define KSIM_ARDUINO_H
@@ -14,6 +14,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#define ARDUINO_ISR_ATTR IRAM_ATTR     /* esp32-hal.h */
+#define ARDUINO_ISR_FLAG 0
 #define HIGH 1
 #define LOW 0
 #define INPUT 0x01
@@ -45,12 +47,52 @@ void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t val);
 int digitalRead(uint8_t pin);
 uint16_t analogRead(uint8_t pin);
+uint32_t analogReadMilliVolts(uint8_t pin);
+typedef enum { ADC_0db, ADC_2_5db, ADC_6db, ADC_11db, ADC_ATTENDB_MAX } adc_attenuation_t;
+void analogSetAttenuation(adc_attenuation_t attenuation);
+void analogSetPinAttenuation(uint8_t pin, adc_attenuation_t attenuation);
+/* Temporizadores de Arduino-ESP32 3.x (sobre gptimer). */
+typedef struct ksim_hw_timer hw_timer_t;
+hw_timer_t *timerBegin(uint32_t frequency);
+void timerEnd(hw_timer_t *timer);
+void timerStart(hw_timer_t *timer);
+void timerStop(hw_timer_t *timer);
+void timerRestart(hw_timer_t *timer);
+void timerWrite(hw_timer_t *timer, uint64_t val);
+uint64_t timerRead(hw_timer_t *timer);
+uint64_t timerReadMicros(hw_timer_t *timer);
+uint64_t timerReadMillis(hw_timer_t *timer);
+uint64_t timerReadMilis(hw_timer_t *timer);     /* así se llama en Arduino-ESP32 3.x */
+double timerReadSeconds(hw_timer_t *timer);
+uint32_t timerGetFrequency(hw_timer_t *timer);
+void timerAttachInterrupt(hw_timer_t *timer, void (*userFunc)(void));
+void timerAttachInterruptArg(hw_timer_t *timer, void (*userFunc)(void *), void *arg);
+void timerDetachInterrupt(hw_timer_t *timer);
+void timerAlarm(hw_timer_t *timer, uint64_t alarm_value, bool autoreload, uint64_t reload_count);
 void analogWrite(uint8_t pin, int value);
 void analogReadResolution(uint8_t bits);
 bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution);
 bool ledcWrite(uint8_t pin, uint32_t duty);
 uint32_t ledcWriteTone(uint8_t pin, uint32_t freq);
 bool ledcDetach(uint8_t pin);
+bool ledcAttachChannel(uint8_t pin, uint32_t freq, uint8_t resolution, int8_t channel);
+bool ledcWriteChannel(uint8_t channel, uint32_t duty);
+uint32_t ledcRead(uint8_t pin);
+uint32_t ledcReadFreq(uint8_t pin);
+typedef enum { NOTE_C, NOTE_Cs, NOTE_D, NOTE_Eb, NOTE_E, NOTE_F, NOTE_Fs, NOTE_G, NOTE_Gs, NOTE_A,
+               NOTE_Bb, NOTE_B, NOTE_MAX } note_t;
+uint32_t ledcWriteNote(uint8_t pin, note_t note, uint8_t octave);
+uint32_t ledcChangeFrequency(uint8_t pin, uint32_t freq, uint8_t resolution);
+bool ledcOutputInvert(uint8_t pin, bool out_invert);
+bool ledcFade(uint8_t pin, uint32_t start_duty, uint32_t target_duty, int max_fade_time_ms);
+bool ledcFadeWithInterrupt(uint8_t pin, uint32_t start_duty, uint32_t target_duty,
+                           int max_fade_time_ms, void (*userFunc)(void));
+bool ledcFadeWithInterruptArg(uint8_t pin, uint32_t start_duty, uint32_t target_duty,
+                              int max_fade_time_ms, void (*userFunc)(void *), void *arg);
+#ifdef SOC_DAC_SUPPORTED
+void dacWrite(uint8_t pin, uint8_t value);   /* solo ESP32 y ESP32-S2 tienen DAC */
+void dacDisable(uint8_t pin);
+#endif
 void delay(uint32_t ms);
 void delayMicroseconds(uint32_t us);
 unsigned long millis(void);
@@ -71,13 +113,25 @@ template <class T> static inline T constrain(T x, T lo, T hi) { return x < lo ? 
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #endif
 
+extern "C" int ksim_uart_available(int port);
+extern "C" int ksim_uart_read(int port);
+extern "C" int ksim_uart_peek(int port);
 class HardwareSerial {
 public:
     void begin(unsigned long baud, uint32_t config = 0, int8_t rx = -1, int8_t tx = -1);
     void end() {}
-    int available() { return 0; }
-    int read() { return -1; }
-    int peek() { return -1; }
+    /* Entrada: lo que la persona teclea en la consola de KiCad AI (UART0). */
+    int available() { return ksim_uart_available(0); }
+    int read() { return ksim_uart_read(0); }
+    int peek() { return ksim_uart_peek(0); }
+    void setTimeout(unsigned long ms) { timeout_ms_ = ms; }
+    unsigned long getTimeout() { return timeout_ms_; }
+    size_t readBytes(char *buf, size_t len);
+    size_t readBytes(uint8_t *buf, size_t len) { return readBytes((char *)buf, len); }
+    size_t readBytesUntil(char end, char *buf, size_t len);
+    long parseInt();
+    float parseFloat();
+    bool find(const char *target);
     void flush() { fflush(stdout); }
     size_t write(uint8_t c) { putchar(c); return 1; }
     size_t write(const char *s) { return print(s); }
@@ -93,6 +147,10 @@ public:
     size_t println() { return (size_t)printf("\r\n"); }
     size_t printf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
     operator bool() const { return true; }
+private:
+    int timedRead();
+    int timedPeek();
+    unsigned long timeout_ms_ = 1000;
 };
 extern HardwareSerial Serial;
 extern HardwareSerial Serial0;

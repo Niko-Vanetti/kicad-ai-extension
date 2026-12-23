@@ -11,9 +11,11 @@ biblioteca se vuelve a leer solo si cambió.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import threading
 import unicodedata
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -21,7 +23,7 @@ from typing import Iterable
 
 from ..modules.kicad_libs import LibIndex, config_dir
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 # Propiedades que se guardan de cada símbolo.
 _WANTED = {
@@ -95,6 +97,8 @@ SPANISH = {
 
 def fold(text: str) -> str:
     """Minúsculas y sin acentos, para que «diodo» encuentre «Díodo»."""
+    if text.isascii():
+        return text.lower()
     norm = unicodedata.normalize("NFKD", text.lower())
     return "".join(c for c in norm if not unicodedata.combining(c))
 
@@ -191,6 +195,16 @@ def default_cache_dir() -> Path:
     return Path(os.environ.get("KICAD_AI_HOME", Path.home() / ".kicad-ai")) / "cache"
 
 
+# Índices ya leídos por este proceso, para no repetirlos al cambiar de proyecto.
+_memory: dict[Path, dict] = {}
+_memory_lock = threading.Lock()
+
+
+def folder_cache(cache_dir: Path, folder: Path) -> Path:
+    """Archivo del índice de una carpeta de bibliotecas."""
+    return cache_dir / f"simbolos-{hashlib.sha256(str(folder).encode('utf-8')).hexdigest()[:16]}.json"
+
+
 @dataclass
 class SearchHit:
     entry: SymbolEntry
@@ -219,33 +233,53 @@ class SymbolCatalog:
         if self.index is None:
             self.index = LibIndex(self.project_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        cache_path = self.cache_dir / "simbolos.json"
-        try:
-            cache = json.loads(cache_path.read_text(encoding="utf-8"))
-            if cache.get("version") != CACHE_VERSION:
-                cache = {}
-        except (OSError, ValueError):
-            cache = {}
-        libs: dict = cache.get("libs", {})
-        changed = False
         self.entries, self.sources = [], {}
+        by_folder: dict[Path, list[tuple[str, Path]]] = {}
         for nick, path in sorted(self.index.sym.items()):
-            key = str(path)
-            stamp = _stamp(path)
-            cached = libs.get(key)
-            if not cached or cached.get("stamp") != stamp:
-                cached = {"stamp": stamp, "symbols": _read_lib(path) if stamp != "missing" else []}
-                libs[key] = cached
-                changed = True
+            by_folder.setdefault(path.parent, []).append((nick, path))
+        found: dict[str, list[dict]] = {}
+        for folder, items in by_folder.items():
+            found.update(self._load_folder(folder, items))
+        for nick, path in sorted(self.index.sym.items()):
             self.sources[nick] = self._source_of(nick, path)
-            for sym in cached["symbols"]:
+            for sym in found[nick]:
                 self.entries.append(SymbolEntry(lib=nick, **sym))
-        if changed:
-            tmp = cache_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"version": CACHE_VERSION, "libs": libs}), encoding="utf-8")
-            tmp.replace(cache_path)
+        # Versiones anteriores juntaban aquí las bibliotecas de todas las
+        # instalaciones y nunca borraban ninguna.
+        (self.cache_dir / "simbolos.json").unlink(missing_ok=True)
         self._texts = [e.search_text() for e in self.entries]
         return self
+
+    def _load_folder(self, folder: Path, items: list[tuple[str, Path]]) -> dict[str, list[dict]]:
+        """Símbolos de las bibliotecas de una carpeta. Cada carpeta tiene su
+        propio índice en disco: solo se lee el que hace falta."""
+        cache_path = folder_cache(self.cache_dir, folder)
+        with _memory_lock:
+            libs = _memory.get(cache_path)
+            if libs is None:
+                try:
+                    cache = json.loads(cache_path.read_text(encoding="utf-8"))
+                    libs = cache["libs"] if cache.get("version") == CACHE_VERSION else {}
+                except (OSError, ValueError, KeyError, AttributeError):
+                    libs = {}
+                _memory[cache_path] = libs
+            stamps = {path: _stamp(path) for _nick, path in items}
+            stale = [path for path, stamp in stamps.items()
+                     if (libs.get(path.name) or {}).get("stamp") != stamp]
+            # Sin repartir entre procesos: en Windows los hijos se cuelgan con la
+            # entrada estándar que el motor usa para hablar con el panel.
+            for path in stale:
+                libs[path.name] = {"stamp": stamps[path],
+                                   "symbols": [] if stamps[path] == "missing" else _read_lib(path)}
+            if stale:
+                tmp = cache_path.with_suffix(f".{os.getpid()}.tmp")
+                try:
+                    tmp.write_text(json.dumps({"version": CACHE_VERSION, "folder": str(folder),
+                                               "libs": libs}), encoding="utf-8")
+                    tmp.replace(cache_path)
+                except OSError:  # otro editor lo está leyendo: se guardará la próxima vez
+                    tmp.unlink(missing_ok=True)
+            return {nick: libs[path.name]["symbols"] for nick, path in items}
 
     def _source_of(self, nick: str, path: Path) -> str:
         assert self.index is not None

@@ -123,7 +123,8 @@ def propose(board_path: str, intents: list[dict] | None = None, mode: str = "avi
         before = _stats(src, drc, found)
         guide = build_guide(original, found["problems"], project, rules, wishes, mode,
                             layout_rules)
-        out = {"modo": mode, "antes": before, "redes_ruteadas": sorted(guide.reroute),
+        out = {"modo": mode, "origen": str(src), "antes": before,
+               "redes_ruteadas": sorted(guide.reroute),
                "redes_protegidas": guide.protected, "a_mano": guide.manual,
                "notas": guide.notes, "propuesta": None}
         if misplaced:

@@ -27,6 +27,7 @@
 #define AI_DOCK_LOGIC_H
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -141,6 +142,7 @@ struct PALETTE
 {
     bool dark = true;
 
+    COLOR_RGB well;       ///< fondo de página, detrás de las tarjetas
     COLOR_RGB bg0;        ///< fondo del panel (igual al de KiCad)
     COLOR_RGB bg1;        ///< cabeceras y barras
     COLOR_RGB bg2;        ///< tarjetas y burbujas de la IA
@@ -180,6 +182,7 @@ inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
 
     if( p.dark )
     {
+        p.well       = Mix( p.bg0, black, 0.300 );
         p.bg1        = Mix( p.bg0, white, 0.020 );
         p.bg2        = Mix( p.bg0, white, 0.045 );
         p.bg3        = Mix( p.bg0, white, 0.075 );
@@ -198,6 +201,7 @@ inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
     }
     else
     {
+        p.well       = Mix( p.bg0, black, 0.070 );
         p.bg1        = Mix( p.bg0, black, 0.025 );
         p.bg2        = RelativeLuminance( p.bg0 ) > 0.85 ? Mix( p.bg0, black, 0.030 )
                                                              : Mix( p.bg0, white, 0.60 );
@@ -218,7 +222,7 @@ inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
 
     // Los grises de texto se ajustan al fondo real: en un tema muy claro o
     // poco común siguen siendo legibles.
-    const std::vector<COLOR_RGB> panels{ p.bg0, p.bg1, p.bg2, p.bg3 };
+    const std::vector<COLOR_RGB> panels{ p.well, p.bg0, p.bg1, p.bg2, p.bg3 };
     const bool             towardWhite = p.dark;
 
     p.text  = EnsureContrast( p.text, panels, 7.0, towardWhite );
@@ -230,6 +234,77 @@ inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
         *status = EnsureContrast( *status, panels, 3.0, towardWhite );
 
     return p;
+}
+
+
+/// Lo que lleva un paso de la IA: «4 s», «1 min 05 s». Vacío si fue tan corto que no aporta.
+inline std::string StepTime( double aSeconds )
+{
+    if( !( aSeconds >= 1.0 ) )
+        return "";
+
+    const long total = static_cast<long>( aSeconds );
+
+    if( total < 60 )
+        return std::to_string( total ) + " s";
+
+    const std::string rest = std::to_string( total % 60 );
+    return std::to_string( total / 60 ) + " min " + ( rest.size() < 2 ? "0" : "" ) + rest + " s";
+}
+
+
+/// Nombre de una red como lo escribe KiCad: el simulador cambia «Net-(D1-A)» por «Net-_D1-A_».
+inline std::string NetLabel( const std::string& aNet )
+{
+    const size_t start = aNet.find( "Net-_" );
+
+    if( start == std::string::npos || aNet.back() != '_' || aNet.size() < start + 7 )
+        return aNet;
+
+    std::string net = aNet;
+    net[start + 4] = '(';
+    net.back() = ')';
+    return net;
+}
+
+
+/// Mando de una barra de desplazamiento; alto 0 si todo el contenido cabe.
+struct SCROLL_THUMB
+{
+    int y = 0;
+    int height = 0;
+};
+
+
+/// Sitio del mando en una pista que empieza en aTop y mide aTrack.
+inline SCROLL_THUMB ScrollThumb( int aTop, int aTrack, int aView, int aContent, int aPos,
+                                 int aMinHeight )
+{
+    SCROLL_THUMB thumb;
+
+    if( aTrack <= 0 || aView <= 0 || aContent <= aView )
+        return thumb;
+
+    const double share = static_cast<double>( aView ) / aContent;
+    thumb.height = std::min( aTrack, std::max( aMinHeight, static_cast<int>( aTrack * share ) ) );
+
+    const double done = std::clamp( static_cast<double>( aPos ) / ( aContent - aView ), 0.0, 1.0 );
+    thumb.y = aTop + static_cast<int>( std::lround( done * ( aTrack - thumb.height ) ) );
+    return thumb;
+}
+
+
+/// Al revés: desplazamiento que deja el mando en aThumbY.
+inline int ScrollFromThumb( int aThumbY, int aTop, int aTrack, int aThumbHeight, int aView,
+                            int aContent )
+{
+    const int room = aTrack - aThumbHeight;
+
+    if( room <= 0 || aContent <= aView )
+        return 0;
+
+    const double done = std::clamp( static_cast<double>( aThumbY - aTop ) / room, 0.0, 1.0 );
+    return static_cast<int>( std::lround( done * ( aContent - aView ) ) );
 }
 
 
@@ -766,6 +841,19 @@ inline int CountItemsToHide( int aAvailable, int aRequired, const std::vector<in
 }
 
 /**
+ * Alto del panel inferior para que el lienzo no quede en una rendija.
+ *
+ * @param aTotal alto que se reparten el lienzo y el panel.
+ * @param aMinCanvas alto que se le deja al lienzo mientras se pueda.
+ * @param aMinPanel alto mínimo del panel.
+ * @param aWanted alto que tenía el panel con sitio de sobra.
+ */
+inline int FitPanelHeight( int aTotal, int aMinCanvas, int aMinPanel, int aWanted )
+{
+    return std::max( std::min( aMinPanel, aWanted ), std::min( aWanted, aTotal - aMinCanvas ) );
+}
+
+/**
  * Junta en líneas completas lo que llega del motor de IA por la tubería, que
  * puede cortar una línea en cualquier punto (incluso en medio de una letra
  * UTF-8). Devuelve solo las líneas terminadas en «\n», sin el «\r» final.
@@ -926,6 +1014,54 @@ struct SIM_PROBE
 };
 
 
+/// Un interruptor o pulsador de la simulación viva, para accionarlo desde el esquema.
+struct SIM_SWITCH
+{
+    std::string ref;
+    bool        closed = false;
+    bool        momentary = false; ///< pulsador
+};
+
+
+/**
+ * El dedo sobre un interruptor. Un clic lo cambia y así se queda. Un pulsador que se
+ * mantiene apretado vuelve a su sitio al soltarlo, como el de verdad.
+ */
+class SWITCH_FINGER
+{
+public:
+    static constexpr double HOLD_S = 0.35; ///< desde aquí ya no es un clic
+
+    /// Aprieta; devuelve cómo queda el contacto.
+    bool Press( const SIM_SWITCH& aSwitch, double aWall )
+    {
+        m_ref = aSwitch.ref;
+        m_momentary = aSwitch.momentary;
+        m_before = aSwitch.closed;
+        m_wall = aWall;
+        return !aSwitch.closed;
+    }
+
+    /// Suelta; true si hay que devolver el contacto a Before().
+    bool Release( double aWall )
+    {
+        const bool back = !m_ref.empty() && m_momentary && aWall - m_wall >= HOLD_S;
+        m_ref.clear();
+        return back;
+    }
+
+    bool               Down() const { return !m_ref.empty(); }
+    bool               Before() const { return m_before; }
+    const std::string& Ref() const { return m_ref; }
+
+private:
+    std::string m_ref;
+    bool        m_momentary = false;
+    bool        m_before = false;
+    double      m_wall = 0.0;
+};
+
+
 /// Lo que devuelve la orden «simulate» del motor.
 struct SIM_RESULT
 {
@@ -984,7 +1120,7 @@ struct SIM_RESULT
 /// Análisis del desplegable, en el orden del menú.
 inline const std::vector<std::string>& SimAnalysisIds()
 {
-    static const std::vector<std::string> ids = { "auto", "tran", "op", "ac" };
+    static const std::vector<std::string> ids = { "live", "auto", "tran", "op", "ac" };
     return ids;
 }
 
@@ -1143,6 +1279,223 @@ inline double InterpolateAt( const std::vector<double>& aX, const std::vector<do
     double t = x1 > x0 ? ( aAt - x0 ) / ( x1 - x0 ) : 0.0;
     return aY[i - 1] + ( aY[i] - aY[i - 1] ) * t;
 }
+
+
+/// Una medida escrita por la persona: «2,2k», «10 kHz», «500m», «3.3 V». NaN si no se entiende.
+inline double ParseEng( const std::string& aText )
+{
+    std::string text;
+
+    for( char c : aText )
+    {
+        if( c != ' ' )
+            text += c == ',' ? '.' : c;
+    }
+
+    // El prefijo mega se escribe M; en SPICE «m» es mili y aquí también.
+    static const std::pair<const char*, double> prefixes[] = {
+        { "meg", 1e6 }, { "Meg", 1e6 }, { "MEG", 1e6 }, { "\xC2\xB5", 1e-6 }, { "\xCE\xBC", 1e-6 },
+        { "p", 1e-12 }, { "n", 1e-9 },  { "u", 1e-6 },  { "m", 1e-3 },         { "k", 1e3 },
+        { "K", 1e3 },   { "M", 1e6 },   { "G", 1e9 },
+    };
+
+    size_t i = 0;
+    bool   negative = false;
+    double value = 0.0;
+    double place = 0.0;
+    int    digits = 0;
+
+    if( i < text.size() && ( text[i] == '-' || text[i] == '+' ) )
+        negative = text[i++] == '-';
+
+    // A mano: strtod depende del idioma del sistema.
+    for( ; i < text.size() && ( ( text[i] >= '0' && text[i] <= '9' ) || text[i] == '.' ); ++i )
+    {
+        if( text[i] == '.' )
+        {
+            if( place > 0.0 )
+                return std::nan( "" );
+
+            place = 1.0;
+            continue;
+        }
+
+        ++digits;
+        value = value * 10.0 + ( text[i] - '0' );
+        place *= 10.0;
+    }
+
+    if( !digits )
+        return std::nan( "" );
+
+    if( place > 0.0 )
+        value /= place;
+
+    std::string rest = text.substr( i );
+
+    for( const auto& [name, factor] : prefixes )
+    {
+        if( rest.rfind( name, 0 ) == 0 )
+        {
+            value *= factor;
+            rest.erase( 0, std::string( name ).size() );
+            break;
+        }
+    }
+
+    if( !rest.empty() && rest != "Hz" && rest != "hz" && rest != "V" && rest != "v" && rest != "s"
+        && rest != "A" )
+    {
+        return std::nan( "" );
+    }
+
+    return negative ? -value : value;
+}
+
+
+/// Los puntos que hace falta dibujar en aColumns columnas: de cada una, el mínimo y el máximo.
+inline std::vector<size_t> PlotPoints( const std::vector<double>& aX, const std::vector<double>& aY,
+                                       double aFrom, double aTo, int aColumns )
+{
+    std::vector<size_t> out;
+    const size_t        n = std::min( aX.size(), aY.size() );
+
+    if( n == 0 || !( aTo > aFrom ) || aColumns < 1 )
+        return out;
+
+    // Un punto de más por cada lado para que la línea llegue al borde.
+    size_t first = std::lower_bound( aX.begin(), aX.begin() + n, aFrom ) - aX.begin();
+    size_t last = std::upper_bound( aX.begin(), aX.begin() + n, aTo ) - aX.begin();
+    first = first > 0 ? first - 1 : 0;
+    last = std::min( n, last + 1 );
+
+    if( last - first <= static_cast<size_t>( 2 * aColumns ) )
+    {
+        for( size_t i = first; i < last; ++i )
+            out.push_back( i );
+
+        return out;
+    }
+
+    for( size_t i = first; i < last; )
+    {
+        const double column = std::floor( ( aX[i] - aFrom ) / ( aTo - aFrom ) * aColumns );
+        size_t       lo = i, hi = i;
+
+        for( ; i < last && std::floor( ( aX[i] - aFrom ) / ( aTo - aFrom ) * aColumns ) == column; ++i )
+        {
+            if( aY[i] < aY[lo] )
+                lo = i;
+
+            if( aY[i] > aY[hi] )
+                hi = i;
+        }
+
+        out.push_back( std::min( lo, hi ) );
+
+        if( lo != hi )
+            out.push_back( std::max( lo, hi ) );
+    }
+
+    return out;
+}
+
+
+/**
+ * El rango vertical de una señal que se mueve: crece en cuanto hace falta y solo encoge si la
+ * señal se queda muy por debajo, para que la pantalla no tiemble.
+ */
+inline PLOT_RANGE SteadyRange( const PLOT_RANGE& aBefore, double aMin, double aMax )
+{
+    const bool   fits = aMin >= aBefore.lo && aMax <= aBefore.hi;
+    const double span = aBefore.hi - aBefore.lo;
+
+    if( fits && aMax - aMin >= 0.5 * span )
+        return aBefore;
+
+    return PadRange( aMin, aMax );
+}
+
+
+/**
+ * El presente de la pantalla viva. Los datos llegan a tandas; este reloj avanza sin saltos
+ * entre una y otra, un poco por detrás de lo último, al ritmo al que de verdad se calcula.
+ */
+class LIVE_CLOCK
+{
+public:
+    /// Ritmo que se pide: segundos de señal por segundo de reloj.
+    void SetRate( double aRate )
+    {
+        if( aRate == m_asked )
+            return;
+
+        m_asked = m_rate = aRate;
+        m_markWall = -1.0;
+    }
+
+    void SetPaused( bool aPaused )
+    {
+        m_paused = aPaused;
+        m_markWall = -1.0;
+    }
+
+    /// Llegó señal hasta aLatest.
+    void Push( double aLatest, double aWall )
+    {
+        if( aLatest < m_latest )
+            m_shown = aLatest; // empezó otra simulación
+
+        m_latest = aLatest;
+
+        if( m_markWall < 0.0 || aLatest < m_mark )
+        {
+            m_markWall = aWall;
+            m_mark = aLatest;
+        }
+        else if( aWall - m_markWall >= 0.3 )
+        {
+            const double measured = ( aLatest - m_mark ) / ( aWall - m_markWall );
+
+            if( measured > 0.0 )
+                m_rate = 0.5 * m_rate + 0.5 * measured;
+
+            m_markWall = aWall;
+            m_mark = aLatest;
+        }
+    }
+
+    /// Hasta dónde se enseña la señal en este instante; nunca retrocede ni adelanta a los datos.
+    double At( double aWall )
+    {
+        const double dt = m_wall < 0.0 ? 0.0 : std::clamp( aWall - m_wall, 0.0, 0.1 );
+        m_wall = aWall;
+
+        if( m_paused || m_rate <= 0.0 )
+            return m_shown = m_latest;
+
+        const double behind = m_latest - DELAY_S * m_rate - m_shown;
+
+        if( behind > 0.6 * m_rate )
+            m_shown = m_latest - DELAY_S * m_rate; // muy atrás: al presente
+        else
+            m_shown += m_rate * dt * ( 1.0 + std::clamp( behind / m_rate * 2.0, -0.4, 0.4 ) );
+
+        return m_shown = std::min( m_shown, m_latest );
+    }
+
+private:
+    static constexpr double DELAY_S = 0.15; ///< margen para que nunca falte señal
+
+    double m_asked = 0.0;
+    double m_rate = 0.0;
+    double m_latest = 0.0;
+    double m_shown = 0.0;
+    double m_wall = -1.0;
+    double m_mark = 0.0;
+    double m_markWall = -1.0;
+    bool   m_paused = false;
+};
 
 
 /// Lecturas de una curva: lo que mostraría un multímetro y un frecuencímetro.
@@ -1592,6 +1945,204 @@ inline std::string AskAboutModule( const std::string& aName,
                + " están sin unir en el esquema. ¿A qué redes las conecto?";
 
     return "Revisa cómo quedó el módulo " + aName + " en la placa.";
+}
+
+
+/// Un instante de la marca de Trace PCB. from y to son fracciones del trazo ya dibujado.
+struct TRACE_FRAME
+{
+    double from = 0.0;
+    double to = 1.0;
+    double via = 1.0;  ///< opacidad de la vía
+    double fly = 0.0;  ///< cuánto se alejó la vía al despegar, en fracción del ancho
+};
+
+
+/// Segundos de una vuelta de la animación: dibujar, esperar, borrar y descansar.
+constexpr double TRACE_LOOP_SECONDS = 2.2 + 0.4 + 1.35 + 0.3;
+
+
+/**
+ * La marca mientras la IA trabaja. Mismos tiempos y curva que el «loader» de TraceGlyph
+ * (TraceAgent, licencia MIT); lo que allí es el cohete, aquí es la vía.
+ */
+inline TRACE_FRAME TraceLoaderFrame( double aSeconds )
+{
+    auto ease = []( double x )
+    {
+        return x < 0.5 ? 4 * x * x * x : 1 - std::pow( -2 * x + 2, 3 ) / 2;
+    };
+
+    constexpr double LAUNCH = 0.08;
+    double           t = std::fmod( std::max( 0.0, aSeconds ), TRACE_LOOP_SECONDS );
+    TRACE_FRAME      frame;
+
+    if( t < 2.2 )
+    {
+        frame.to = ease( t / 2.2 );
+        frame.via = std::clamp( ( frame.to - 0.95 ) / 0.05, 0.0, 1.0 );
+        return frame;
+    }
+
+    t -= 2.2 + 0.4;
+
+    if( t < 0 )
+        return frame;
+
+    const double front = ease( std::min( 1.0, t / 1.35 ) ) * ( 1 + LAUNCH );
+    const double k = std::max( 0.0, ( front - 0.94 ) / ( LAUNCH + 0.06 ) );
+
+    frame.from = std::min( 1.0, front );
+    frame.via = 1 - std::clamp( ( k - 0.75 ) / 0.25, 0.0, 1.0 );
+    frame.fly = k * k * 0.15;
+    return frame;
+}
+
+
+/// Quita las marcas de Markdown de un renglón: **negrita**, *cursiva*, `código` y enlaces.
+inline std::string PlainInline( const std::string& aLine )
+{
+    auto word = []( char c )
+    {
+        return std::isalnum( static_cast<unsigned char>( c ) ) || static_cast<unsigned char>( c ) >= 0x80;
+    };
+
+    std::string out;
+    size_t      i = 0;
+
+    while( i < aLine.size() )
+    {
+        const char c = aLine[i];
+
+        if( c == '`' )
+        {
+            size_t end = aLine.find( '`', i + 1 );
+
+            if( end != std::string::npos )
+            {
+                out += aLine.substr( i + 1, end - i - 1 );   // el código va tal cual
+                i = end + 1;
+                continue;
+            }
+        }
+        else if( c == '*' )
+        {
+            const size_t      n = aLine.compare( i, 2, "**" ) == 0 ? 2 : 1;
+            const std::string mark( n, '*' );
+            const size_t      from = i + n;
+            const size_t      end = aLine.find( mark, from + 1 );
+
+            // Solo si abre pegada a una palabra: «3 * 4» y «2*3*4» se quedan como están.
+            if( from < aLine.size() && aLine[from] != ' ' && ( i == 0 || !word( aLine[i - 1] ) )
+                && end != std::string::npos && aLine[end - 1] != ' ' )
+            {
+                out += PlainInline( aLine.substr( from, end - from ) );
+                i = end + n;
+                continue;
+            }
+        }
+        else if( c == '[' )
+        {
+            size_t close = aLine.find( "](", i + 1 );
+            size_t end = close == std::string::npos ? close : aLine.find( ')', close );
+
+            if( end != std::string::npos )
+            {
+                const std::string url = aLine.substr( close + 2, end - close - 2 );
+
+                if( url.rfind( "http", 0 ) == 0 || url.rfind( "file:", 0 ) == 0 )
+                {
+                    out += PlainInline( aLine.substr( i + 1, close - i - 1 ) );
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+
+        out += c;
+        ++i;
+    }
+
+    return out;
+}
+
+
+/**
+ * Texto de la IA listo para el chat, que no dibuja Markdown: sin marcas, con
+ * viñetas de verdad y las tablas en renglones separados por puntos.
+ */
+inline std::string PlainFromMarkdown( const std::string& aText )
+{
+    std::string out;
+    bool        code = false;
+    bool        first = true;
+    size_t      pos = 0;
+
+    while( pos <= aText.size() )
+    {
+        size_t      eol = std::min( aText.find( '\n', pos ), aText.size() );
+        std::string line = aText.substr( pos, eol - pos );
+        pos = eol + 1;
+
+        const size_t      indent = std::min( line.find_first_not_of( ' ' ), line.size() );
+        const std::string body = line.substr( indent );
+
+        if( body.rfind( "```", 0 ) == 0 )
+        {
+            code = !code;
+            continue;
+        }
+
+        if( !code )
+        {
+            const size_t hashes = std::min( body.find_first_not_of( '#' ), body.size() );
+
+            if( hashes > 0 && hashes <= 6 && hashes < body.size() && body[hashes] == ' ' )
+            {
+                line = PlainInline( body.substr( hashes + 1 ) );
+            }
+            else if( body.rfind( "- ", 0 ) == 0 || body.rfind( "* ", 0 ) == 0 )
+            {
+                line = line.substr( 0, indent ) + "• " + PlainInline( body.substr( 2 ) );
+            }
+            else if( body.size() > 2 && body.front() == '|' && body.find( '|', 1 ) != std::string::npos )
+            {
+                if( body.find_first_not_of( "|-: " ) == std::string::npos )
+                    continue;   // la raya que separa el encabezado
+
+                std::string row;
+                size_t      cell = 1;
+
+                while( cell < body.size() )
+                {
+                    size_t      bar = std::min( body.find( '|', cell ), body.size() );
+                    std::string text = body.substr( cell, bar - cell );
+                    size_t      a = text.find_first_not_of( ' ' );
+                    cell = bar + 1;
+
+                    if( a == std::string::npos )
+                        continue;
+
+                    text = text.substr( a, text.find_last_not_of( ' ' ) - a + 1 );
+                    row += ( row.empty() ? "" : " · " ) + PlainInline( text );
+                }
+
+                line = row;
+            }
+            else
+            {
+                line = PlainInline( line );
+            }
+        }
+
+        if( !first )
+            out += '\n';
+
+        out += line;
+        first = false;
+    }
+
+    return out;
 }
 
 

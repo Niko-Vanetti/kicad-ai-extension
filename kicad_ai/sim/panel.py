@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..install import own_cli
@@ -28,6 +29,7 @@ from .circuit import Circuit
 from .engine import SimResult, SimulationError
 from .instruments import fmt_si
 from .session import SimSession
+from .stimulus import fill_stimulus
 
 # Análisis que ofrece el panel. "auto" usa el del esquemático (o el del banco).
 KINDS = ("auto", "tran", "op", "ac")
@@ -239,10 +241,20 @@ def _is_ground(net: str) -> bool:
     return net.lower() in ("0", "gnd", "/gnd", "gnda", "gndd")
 
 
+# Nodos de dentro de un subcircuito («xu1.10», «d.xu1.d1») o de un dispositivo («q1#base»).
+_INNER_RE = re.compile(r"^(?:[a-z]\.)?x\w*\.|#|_mando(?:_\w+)?$", re.I)
+
+
 def default_probes(result: SimResult) -> list[str]:
-    """Voltajes de las redes con nombre primero, luego las demás; sin tierra."""
+    """Voltajes de las redes con nombre primero, luego las demás; sin tierra.
+
+    Los nodos internos de los modelos no están en el esquemático, y en alterna una red
+    sin señal sale a -600 dB y aplasta la escala: ninguno de los dos se enseña de entrada."""
     volts = [k for k in result.vectors if k.startswith("v(")
              and not _is_ground(k[2:-1])]
+    volts = [k for k in volts if not _INNER_RE.search(k[2:-1])] or volts
+    if "frequency" in result.vectors:
+        volts = [k for k in volts if max(map(abs, result.vectors[k]), default=0) > 1e-9] or volts
     named = [k for k in volts if not k[2:].lower().startswith("net-")]
     others = [k for k in volts if k not in named]
     return (sorted(named) + sorted(others))[:MAX_TRACES]
@@ -313,18 +325,60 @@ def panel_result(result: SimResult, analysis: str, probes: list[str] | None = No
 # ---------------------------------------------------------------------------
 # Entrada del panel
 
-def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | None = None,
-                       kicad_cli: str | None = None, prefer: str = "auto") -> dict:
-    path = Path(schematic)
-    if not schematic or not path.is_file():
+# KiCad exporta «U8 __U8», sin nodos, cuando el símbolo no tiene modelo de simulación.
+NO_MODEL_RE = re.compile(r"^[ \t]*(\S+)[ \t]+__\1[ \t]*$", re.M)
+
+
+_MECHANICAL = re.compile(r"(?:TP|MH|H|FID|J|P|CN)\d+")
+
+
+def parts_without_model(netlist: str) -> list[str]:
+    """Piezas del esquemático que ngspice no puede simular, sin contar puntos de prueba."""
+    refs = {m.group(1) for m in NO_MODEL_RE.finditer(netlist)}
+    refs = {ref for ref in refs if not re.fullmatch(r"(TP|MH|H|FID)\d+", ref)}
+    # Integrados y transistores primero: dicen más que un conector.
+    return sorted(refs, key=lambda ref: (ref[0] not in "UQ", ref[0] in "JP", ref[0],
+                                         int(re.sub(r"\D", "", ref) or 0)))
+
+
+def no_model_message(refs: list[str]) -> str:
+    some = ", ".join(refs[:4]) + (f" y {len(refs) - 4} más" if len(refs) > 4 else "")
+    lead = ("Falta el modelo de simulación de 1 pieza: " if len(refs) == 1 else
+            f"Faltan los modelos de simulación de {len(refs)} piezas: ")
+    return lead + some + ". Pide a la IA que simule solo el bloque que te interesa."
+
+
+@dataclass
+class Ready:
+    """El esquemático leído y listo para simular."""
+    session: SimSession
+    netlist: str
+    analysis: str | None      # el que pide el esquemático o su banco
+    from_bench: str | None
+    assumed: list[str]        # lo que se puso para poder simular
+    probes: list[str]
+    bench: str
+    switches: list
+
+
+def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | None = None,
+            source: str | None = None) -> Ready:
+    """Lee el esquemático con su banco. `source` es el original cuando `schematic` es una
+    copia de lo que hay en pantalla: de su carpeta salen el proyecto y los modelos."""
+    if not schematic or not Path(schematic).is_file():
         raise PanelSimError("No hay esquemático que simular: guarda el proyecto primero.")
-    netlist = export_netlist(path, kicad_cli)
+    path = Path(source or schematic)
+    if source:
+        copy_companions(path, Path(schematic))
+    netlist = export_netlist(Path(schematic), kicad_cli)
     circuit = Circuit.from_spice(netlist)
     if not circuit.parts:
         raise PanelSimError("El esquemático no tiene piezas que se puedan simular.")
+    switches = add_switches(circuit, netlist, schematic, kicad_cli)
 
     bench_path = path.with_suffix(".sim.json")
     from_bench = None
+    assumed: list[str] = []
     if bench_path.is_file():
         from .bench import Bench, BenchError, analysis_line
         try:
@@ -338,29 +392,83 @@ def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | N
             probes = [p if isinstance(p, str) else str(p.get("net", ""))
                       for p in bench.probes]
     else:
+        # Sin banco propio, lo que falte por alimentar o excitar se deduce del dibujo.
+        assumed = fill_stimulus(circuit)
         session = SimSession(circuit=circuit)
     session.limit_s = LIMIT_S
     session.compat = model_mode(path)
     session.folder = str(path.parent)
+    return Ready(session, netlist, workbook_analysis(path) or analysis_in(netlist), from_bench,
+                 assumed, [p for p in probes or [] if p],
+                 bench_path.name if bench_path.is_file() else "", switches)
+
+
+def copy_companions(source: Path, copy: Path) -> None:
+    """Lleva junto a la copia del esquemático lo que kicad-cli lee a su lado."""
+    pairs = [(source.with_suffix(ext), copy.with_suffix(ext)) for ext in (".kicad_pro", ".wbk")]
+    pairs += [(source.parent / name, copy.parent / name)
+              for name in ("sym-lib-table", "fp-lib-table")]
+    for old, new in pairs:
+        if old.is_file() and old.resolve() != new.resolve():
+            shutil.copyfile(old, new)
+
+
+def add_switches(circuit: Circuit, netlist: str, schematic: str, kicad_cli: str | None) -> list:
+    """Quita lo que no conduce (puntos de prueba, conectores al aire) y pone los
+    interruptores y pulsadores, que KiCad exporta sin modelo."""
+    empty = {m.group(1) for m in NO_MODEL_RE.finditer(netlist)}
+    if not empty:
+        return []
+    from .controls import SWITCH_REF, Switch
+    circuit.parts = [p for p in circuit.parts
+                     if p.ref not in empty or not (_MECHANICAL.fullmatch(p.ref)
+                                                   or SWITCH_REF.fullmatch(p.ref))]
+    refs = [ref for ref in empty if SWITCH_REF.fullmatch(ref)]
+    if not refs:
+        return []
+    from .schematic import Schematic
+    sch = Schematic.from_file(schematic, find_kicad_cli(kicad_cli) or "kicad-cli")
+    return [Switch.from_component(sch.components[ref]) for ref in sorted(refs)
+            if ref in sch.components]
+
+
+def explain(err: Exception, netlist: str) -> PanelSimError:
+    without = parts_without_model(netlist)
+    if without:
+        return PanelSimError(no_model_message(without))
+    lines = [line for line in str(err).splitlines() if line.strip()]
+    return PanelSimError("ngspice no pudo simular el circuito. " + (lines[-1] if lines else ""))
+
+
+def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | None = None,
+                       kicad_cli: str | None = None, prefer: str = "auto",
+                       source: str | None = None) -> dict:
+    ready = prepare(schematic, probes, kicad_cli, source)
+    session, circuit, assumed = ready.session, ready.session.circuit, ready.assumed
+    from_bench, from_schematic = ready.from_bench, ready.analysis
+    for switch in ready.switches:
+        switch.add_to(circuit, live=False)
     if prefer != "auto":
         session.prefer = prefer
-
-    from_schematic = workbook_analysis(path) or analysis_in(netlist)
     session.analysis = choose_analysis(kind, from_schematic, from_bench, circuit)
     try:
         result = session.run()
     except SimulationError as err:
-        lines = [line for line in str(err).splitlines() if line.strip()]
-        raise PanelSimError("ngspice no pudo simular el circuito. " +
-                            (lines[-1] if lines else "")) from err
+        raise explain(err, ready.netlist) from err
     shown = session.analysis.splitlines()[0]
-    out = panel_result(result, shown, [p for p in (probes or []) if p],
-                       node_names(circuit))
-    out["title"] = path.stem
+    out = panel_result(result, shown, ready.probes, node_names(circuit))
+    out["title"] = Path(source or schematic).stem
+    out["assumed"] = assumed
+    if not (from_bench or from_schematic) and shown.startswith(".tran"):
+        shown = fmt_si(spice_number(shown.split()[2]) or 0.0, "s")
+    if assumed:
+        more = f" y {len(assumed) - 3} más" if len(assumed) > 3 else ""
+        shown = f"{shown} · puse {', '.join(assumed[:3])}{more}"
+    out["analysis"] = shown
     if result.partial:
         out["partial"] = True
         reached = result.time[-1] if result.time else 0.0
         out["analysis"] = (f"{shown} · detenido a los {LIMIT_S} s de cálculo; "
                            f"llegó a {fmt_si(reached, 's')}")
-    out["bench"] = bench_path.name if bench_path.is_file() else ""
+    out["bench"] = ready.bench
     return out

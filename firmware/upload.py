@@ -37,6 +37,7 @@ from .targets import Target, all_targets, get_target
 _BOARD_RE = re.compile(r"DEVKIT|DEV_KIT|NODEMCU|XIAO|FEATHER|LOLIN|WEMOS|SUPERMINI|_BOARD\b|\bBOARD\b",
                        re.IGNORECASE)
 _MODULE_RE = re.compile(r"WROOM|WROVER|MINI-\d|SOLO|-MINI\b|MODULE", re.IGNORECASE)
+_CONNECTOR_RE = re.compile(r"CONN|PIN_?(HEADER|SOCKET)|JST|MOLEX|TERMINAL", re.IGNORECASE)
 _SIP_RE = re.compile(r"PICO", re.IGNORECASE)
 _TARGET_RE = re.compile(r"ESP32[-_ ]?(S31|S3|S2|C61|C6|C5|C3|C2|H21|H2|H4|P4)?", re.IGNORECASE)
 _BRIDGE_RE = re.compile(r"CH34\d|CH910\d|CP21\d\d|FT23\d|FT2232|FT231|PL2303", re.IGNORECASE)
@@ -561,13 +562,22 @@ def classify(comp: dict) -> str:
     return "chip"
 
 
+def _is_connector(ref: str, comp: dict) -> bool:
+    text = " ".join((comp.get("lib", ""), comp.get("part", ""), comp.get("footprint", "")))
+    return bool(re.match(r"(J|P|CN|CON|X)\d", ref) and _CONNECTOR_RE.search(text))
+
+
 def find_mcus(board: Board) -> list[str]:
+    """Los ESP32 de la placa. Un conector rotulado «ESP32-CAM (UART)» lleva a otro
+    equipo: solo cuenta si es el zócalo de una placa de desarrollo."""
     refs = []
     for ref, comp in board.comps.items():
         text = " ".join((comp.get("part", ""), comp.get("value", "")))
         if re.search(r"ESP32", text, re.IGNORECASE):
+            if _is_connector(ref, comp) and classify(comp) != "board":
+                continue
             refs.append(ref)
-    return sorted(refs)
+    return sorted(refs, key=lambda ref: (_is_connector(ref, board.comps[ref]), ref))
 
 
 def check_board(board: Board, target_id: str | None = None, mcu_ref: str | None = None,

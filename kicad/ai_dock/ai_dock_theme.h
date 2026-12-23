@@ -58,6 +58,7 @@ public:
 
     const PALETTE& Palette() const { return m_palette; }
 
+    wxColour Well() const { return ToWx( m_palette.well ); }
     wxColour Bg0() const { return ToWx( m_palette.bg0 ); }
     wxColour Bg1() const { return ToWx( m_palette.bg1 ); }
     wxColour Bg2() const { return ToWx( m_palette.bg2 ); }
@@ -107,7 +108,8 @@ void FillRoundRect( wxGraphicsContext* aGc, const wxRect2DDouble& aRect, double 
 enum class ICON
 {
     NONE,
-    SPARKLE,    ///< la IA
+    SPARKLE,    ///< una sugerencia de la IA
+    TRACE,      ///< marca de Trace PCB: el infinito trazado como una pista, con su vía
     SEND,       ///< enviar mensaje
     ATTACH,     ///< adjuntar archivo
     NEW_CHAT,   ///< conversación nueva
@@ -118,12 +120,24 @@ enum class ICON
     CHEVRON_DOWN,
     PROBE_PLUS,  ///< punta + del multímetro
     PROBE_MINUS, ///< punta − del multímetro
-    CLOSE
+    CLOSE,
+    STOP,
+    WAVE_SINE,
+    WAVE_TRIANGLE,
+    WAVE_SQUARE,
+    LEVEL,         ///< tensión continua
+    SWITCH_OPEN,
+    SWITCH_CLOSED
 };
 
 
 void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
                const wxColour& aColor );
+
+
+/// La marca de Trace PCB en un instante de su animación; el ícono TRACE es la marca completa.
+void DrawTraceMark( wxGraphicsContext* aGc, const wxRect2DDouble& aBox, const wxColour& aColor,
+                    const TRACE_FRAME& aFrame = TRACE_FRAME() );
 
 } // namespace AI_DOCK
 

@@ -1,4 +1,4 @@
-"""Puente entre el panel nativo «Asistente de diseño» de KiCad AI y el motor.
+"""Puente entre el panel nativo «Trace PCB» de KiCad AI y el motor.
 
 KiCad AI arranca este módulo como proceso hijo (python -m kicad_ai.panel_bridge)
 y le habla por la entrada y la salida estándar: un objeto JSON por línea, en
@@ -8,11 +8,14 @@ Peticiones (entrada):
     {"id": 1, "cmd": "hello"}
     {"id": 2, "cmd": "configure", "provider": "openai", "model": "...", "api_key": "..."}
     {"id": 3, "cmd": "models", "provider": "openai", "api_key": "..."}
-    {"id": 4, "cmd": "send", "text": "Revisa la placa"}
+    {"id": 4, "cmd": "send", "text": "Revisa la placa", "board_path": "proyecto.kicad_pcb",
+     "schematic_path": "proyecto.kicad_sch"}
     {"id": 5, "cmd": "reset"}
     {"id": 6, "cmd": "problems", "board_path": "proyecto.kicad_pcb"}
     {"id": 7, "cmd": "simulate", "schematic": "proyecto.kicad_sch", "analysis": "auto",
-     "probes": ["/salida"], "kicad_cli": "ruta/a/kicad-cli"}
+     "probes": ["/salida"], "kicad_cli": "ruta/a/kicad-cli", "source": "original.kicad_sch"}
+    {"id": 16, "cmd": "sim_live", "action": "start", "schematic": "...", "window": 0.005}
+    {"id": 17, "cmd": "sim_live", "action": "set", "control": "V1", "change": {"freq": 500}}
     {"id": 8, "cmd": "components", "query": "diodo tvs", "project_dir": "carpeta"}
     {"id": 9, "cmd": "component", "lib_id": "Device:D_TVS", "project_dir": "carpeta"}
     {"id": 10, "cmd": "shares"}
@@ -23,17 +26,25 @@ Peticiones (entrada):
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew"}
     {"id": 15, "cmd": "modules", "action": "overview", "board_path": "proyecto.kicad_pcb",
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew", "instance": "..."}
+    {"cmd": "canvas_result", "call": 3, "result": {"ok": true}}
     {"cmd": "quit"}
 
 Respuestas (salida): cada línea lleva el "id" de la petición a la que
 responde. "send" devuelve los eventos del proveedor (text, tool_call,
-tool_result, notice, error) y termina siempre con {"type": "done"}; las demás
+tool_progress, tool_result, notice, error) y termina siempre con {"type": "done"}; las demás
 devuelven un solo evento (hello, configured, models, problems, simulation, ok
-o error).
+o error). Cada paso lleva "step", y al empezar "activity" (el tipo de trabajo, que el panel
+anima), "label" y "detail"; al acabar, "summary" (ver kicad_ai/activity.py). Mientras responde, la IA puede pedir cambios en el lienzo: llega un
+evento {"type": "canvas", "call": 3, "order": {...}} y el panel lo hace y contesta
+con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
 "problems" revisa la placa abierta en KiCad (o el archivo si KiCad no la
 tiene abierta) en otro hilo, así que puede llegar mientras el chat responde.
 "simulate" corre el esquemático con ngspice, también en otro hilo, y devuelve
-las curvas ya reducidas (ver kicad_ai/sim/panel.py).
+las curvas ya reducidas (ver kicad_ai/sim/panel.py). "source" es el esquemático original
+cuando "schematic" es una copia de lo que hay en pantalla.
+"sim_live" lleva la simulación viva (ver kicad_ai/sim/live.py): "start" devuelve sim_start,
+sim_state, sim_data y sim_serial sin parar y termina con {"type": "done"}; pause, resume, step,
+speed (value), set (control, change), probes y stop contestan "ok". Solo hay una a la vez.
 "components" busca piezas en las bibliotecas que ya tiene el usuario y
 "component" da la ficha de una (ver kicad_ai/components/panel.py); las dos
 corren en otro hilo. "shares", "share_decide" y "share_policy" llevan la cola
@@ -64,6 +75,7 @@ import threading
 from typing import Any, Callable, Iterable, TextIO
 
 PROTOCOL_VERSION = 1
+WARM_DELAY_S = 4.0
 
 
 class PanelBridge:
@@ -78,6 +90,9 @@ class PanelBridge:
         self._worker: threading.Thread | None = None
         self._checker: threading.Thread | None = None
         self._simulator: threading.Thread | None = None
+        self._live = None                       # la simulación viva en marcha
+        self._live_thread: threading.Thread | None = None
+        self._live_token: object | None = None
         self._lookups: list[threading.Thread] = []
         self._preparer: threading.Thread | None = None
         self._flasher: threading.Thread | None = None
@@ -106,6 +121,7 @@ class PanelBridge:
         rid = request.get("id")
 
         if cmd == "quit":
+            self._stop_live()
             return False
 
         try:
@@ -127,11 +143,17 @@ class PanelBridge:
             elif cmd == "models":
                 self._models(rid, request)
             elif cmd == "send":
-                self._send(rid, str(request.get("text", "")).strip())
+                self._send(rid, str(request.get("text", "")).strip(), request)
+            elif cmd == "canvas_result":
+                editor = getattr(self.controller(), "editor", None)
+                if editor is not None:
+                    editor.answer(int(request.get("call") or 0), dict(request.get("result") or {}))
             elif cmd == "problems":
                 self._problems(rid, request)
             elif cmd == "simulate":
                 self._simulate(rid, request)
+            elif cmd == "sim_live":
+                self._sim_live(rid, request)
             elif cmd == "fab":
                 self._fab(rid, request)
             elif cmd == "firmware":
@@ -181,11 +203,22 @@ class PanelBridge:
         models = list_models(str(request.get("provider", "")), request.get("api_key") or None)
         self._reply(rid, {"type": "models", "models": list(models)})
 
-    def _send(self, rid, text: str) -> None:
+    def _send(self, rid, text: str, request: dict) -> None:
         if not text:
             raise ValueError("Mensaje vacío")
         if self.busy():
             raise RuntimeError("Espera a que termine la respuesta anterior.")
+        self.controller().set_open_files(str(request.get("board_path") or ""),
+                                         str(request.get("schematic_path") or ""))
+        editor = getattr(self.controller(), "editor", None)
+        if editor is not None:
+            editor.attach((lambda call, order: self._reply(
+                rid, {"type": "canvas", "call": call, "order": order}))
+                if request.get("canvas") else None)
+            narrator = getattr(self.controller(), "narrator", None)
+            editor.on_progress = lambda detail: self._reply(
+                rid, {"type": "tool_progress", "detail": detail,
+                      "step": getattr(narrator, "current", None) or 0})
 
         def run() -> None:
             try:
@@ -227,6 +260,7 @@ class PanelBridge:
             "kind": str(request.get("analysis") or "auto"),
             "probes": [str(p) for p in request.get("probes") or []],
             "kicad_cli": request.get("kicad_cli") or None,
+            "source": request.get("source") or None,
         }
 
         def run() -> None:
@@ -240,6 +274,67 @@ class PanelBridge:
         self._simulator = threading.Thread(target=run, name="kicad-ai-simulador",
                                            daemon=True)
         self._simulator.start()
+
+    def _sim_live(self, rid, request: dict) -> None:
+        action = str(request.get("action") or "start")
+        if action == "stop":
+            self._stop_live()
+            self._reply(rid, {"type": "ok"})
+            return
+        if action != "start":
+            if self._live is None:
+                raise RuntimeError("No hay ninguna simulación en marcha.")
+            self._live.command(action, request)
+            self._reply(rid, {"type": "ok"})
+            return
+
+        before = self._stop_live()
+        token = object()
+        self._live_token = token
+
+        def run() -> None:
+            program = None
+            try:
+                if before is not None:
+                    before.join(10)
+                from pathlib import Path
+                from .sim.live import LiveSim
+                from .sim.live_firmware import start_program
+                from .sim.panel import prepare
+                schematic = str(request.get("schematic") or "")
+                source = request.get("source") or None
+                ready = prepare(schematic, [str(p) for p in request.get("probes") or []],
+                                request.get("kicad_cli") or None, source)
+                program, about = start_program(
+                    schematic, source, ready.session.circuit, request.get("kicad_cli") or None,
+                    lambda text: self._reply(rid, {"type": "sim_wait", "text": text}))
+                live = LiveSim(ready, lambda event: self._reply(rid, event),
+                               float(request["window"]) if request.get("window") else None,
+                               Path(source or schematic).stem, program and program[:2], about)
+                if self._live_token is not token:    # se paró mientras se preparaba
+                    return
+                self._live = live
+                live.run()
+            except Exception as exc:
+                self._reply(rid, {"type": "error", "text": _message(exc)})
+            finally:
+                if program is not None:
+                    import shutil
+                    program.mcu.stop()
+                    shutil.rmtree(program.folder, ignore_errors=True)
+                if self._live_token is token:
+                    self._live = None
+                self._reply(rid, {"type": "done"})
+
+        self._live_thread = threading.Thread(target=run, name="kicad-ai-sim-viva", daemon=True)
+        self._live_thread.start()
+
+    def _stop_live(self) -> threading.Thread | None:
+        self._live_token = None
+        live, self._live = self._live, None
+        if live is not None:
+            live.stop()
+        return self._live_thread
 
     def _components(self, rid, cmd: str, request: dict) -> None:
         from .components import panel
@@ -491,12 +586,23 @@ def serve(lines: Iterable[str], out: TextIO, bridge_factory=PanelBridge) -> None
 
 
 def main() -> None:
+    from .quiet import no_windows
+    no_windows()
     # El protocolo usa la salida estándar real; cualquier print del motor va a
     # la salida de errores para no romper las líneas JSON.
     protocol_out = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n",
                                     line_buffering=True)
     sys.stdout = sys.stderr
     stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8")
+
+    def warm() -> None:
+        from .components import panel
+        panel.warm()
+
+    # Cuando el editor ya terminó de abrir: la primera búsqueda sale al momento.
+    timer = threading.Timer(WARM_DELAY_S, warm)
+    timer.daemon = True
+    timer.start()
     serve(stdin, protocol_out)
 
 

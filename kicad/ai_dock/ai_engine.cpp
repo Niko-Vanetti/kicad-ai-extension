@@ -211,7 +211,9 @@ bool AI_ENGINE::start( wxString& aError )
 
 void AI_ENGINE::Request( nlohmann::json aRequest, LISTENER aListener )
 {
-    const bool streaming = aRequest.value( "cmd", "" ) == "send";
+    const std::string cmd = aRequest.value( "cmd", "" );
+    const bool        streaming = cmd == "send"
+                           || ( cmd == "sim_live" && aRequest.value( "action", "" ) == "start" );
 
     auto fail = [&]( const wxString& aMessage )
     {

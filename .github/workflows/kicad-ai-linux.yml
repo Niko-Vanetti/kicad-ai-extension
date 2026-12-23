@@ -58,6 +58,17 @@ jobs:
         run: "\"$RUNNER_TEMP/build/ai_dock/ai_dock_logic_tests\""
       - name: Instalar
         run: cmake --install "$RUNNER_TEMP/build"
+      # Linux deja enlazar aunque falte una función; Windows no, y allí se sabe una hora después.
+      - name: Funciones sin definir
+        run: |
+          export LD_LIBRARY_PATH="$(find "$RUNNER_TEMP/kicad-ai" -name 'libki*.so*' -printf '%h\n' | sort -u | paste -sd:)"
+          faltan=0
+          for m in $(find "$RUNNER_TEMP/kicad-ai" -name '_eeschema.kiface' -o -name '_pcbnew.kiface'); do
+            echo "== $m"
+            sin="$(ldd -r "$m" 2>&1 | grep 'undefined symbol' | c++filt || true)"
+            if [ -n "$sin" ]; then echo "$sin"; faltan=1; fi
+          done
+          exit $faltan
       - name: Prueba de humo (abrir los editores)
         run: kicad/prueba_humo.sh "$RUNNER_TEMP/kicad-ai" capturas
       - uses: actions/upload-artifact@v4

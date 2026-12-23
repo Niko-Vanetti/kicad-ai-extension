@@ -109,6 +109,14 @@ class ResultTests(unittest.TestCase):
         self.assertIn(-3.0, ry)
         self.assertEqual(rx, sorted(rx))
 
+    def test_default_probes_skip_model_nodes_and_dead_nets(self):
+        res = SimResult("ac", {"frequency": [1, 10], "v(/out)": [1.0, 0.1], "v(+3.3v)": [0.0, 0.0],
+                               "v(xu1.10)": [1.0, 1.0], "v(d.xu1.d1)": [1.0, 1.0],
+                               "v(q1#base)": [1.0, 1.0]})
+        self.assertEqual(panel.default_probes(res), ["v(/out)"])
+        res = SimResult("tran", {"time": [0, 1], "v(+3.3v)": [0.0, 3.3], "v(x1.a)": [1, 1]})
+        self.assertEqual(panel.default_probes(res), ["v(+3.3v)"])
+
     def test_transient_traces_named_nets_first_without_ground(self):
         result = SimResult("tran", {"time": [0, 1, 2], "v(/out)": [0, 1, 2],
                                     "v(net-_r1-pad1_)": [3, 3, 3], "v(gnd)": [0, 0, 0],
@@ -179,6 +187,16 @@ class RealSimulationTests(unittest.TestCase):
         # La fuente tiene AC 1: 0 dB en todo el barrido.
         self.assertAlmostEqual(signal["y"][0], 0.0, places=3)
 
+    def test_a_clean_schematic_simulates_and_says_what_it_assumed(self):
+        clean = "\n".join("V1 /signal_in GND SIN( )" if line.startswith("V1") else line
+                          for line in RECTIFIER.splitlines() if not line.startswith((".tran", ".ac")))
+        out = panel.simulate_schematic(str(self.sch), "auto",
+                                       kicad_cli=fake_kicad_cli(self.folder, clean))
+        self.assertEqual(out["kind"], "tran")
+        self.assertEqual(out["analysis"], "5 ms · puse V1: seno de 1 V a 1 kHz")
+        traces = {t["name"]: t for t in out["traces"]}
+        self.assertGreater(max(traces["/rect_out"]["y"]), 0.2)
+
     def test_a_bench_next_to_the_schematic_sets_the_analysis_and_probes(self):
         bench = {"format": "kicad-ai-sim", "version": 1,
                  "analysis": {"type": "tran", "step": "10u", "stop": "2m"},
@@ -206,6 +224,14 @@ class ErrorTests(unittest.TestCase):
         with self.assertRaises(panel.PanelSimError) as ctx:
             panel.simulate_schematic("", "auto")
         self.assertIn("guarda el proyecto", str(ctx.exception))
+
+    def test_parts_without_a_model_are_named(self):
+        netlist = "* t\nR1 a b 1k\nJ1 __J1\nTP1 __TP1\nD2 __D2\nU8 __U8\nX1 a b __X1\n.end\n"
+        refs = panel.parts_without_model(netlist)
+        self.assertEqual(refs, ["U8", "D2", "J1"])
+        text = panel.no_model_message(refs * 2)
+        self.assertIn("6 piezas: U8, D2, J1, U8 y 2 más", text)
+        self.assertIn("1 pieza: U8.", panel.no_model_message(["U8"]))
 
     def test_the_bridge_reports_errors_as_events(self):
         events = []

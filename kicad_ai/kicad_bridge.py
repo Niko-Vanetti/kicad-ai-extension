@@ -32,7 +32,7 @@ class KiCadBridge:
             return self._kicad
         try:
             from kipy import KiCad
-            from kipy.errors import ConnectionError as KiConnectionError
+            from kipy.errors import ApiError, ConnectionError as KiConnectionError
         except ImportError as exc:  # pragma: no cover - depende del entorno
             raise KiCadUnavailable(
                 "Falta el paquete kicad-python en el entorno del plugin."
@@ -45,6 +45,9 @@ class KiCadBridge:
                 "No pude hablar con KiCad. Abre el editor de PCB y activa "
                 "Preferencias > Plugins > Habilitar servidor de API."
             ) from exc
+        except ApiError as exc:          # solo el esquemático abierto: nadie atiende la placa
+            raise KiCadUnavailable("No hay ninguna placa abierta en KiCad: abre el editor "
+                                   "de PCB.") from exc
         self._kicad = kicad
         return kicad
 

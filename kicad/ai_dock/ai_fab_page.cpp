@@ -81,16 +81,9 @@ long long Int( const nlohmann::json& aJson, const char* aKey, long long aDefault
 }
 
 
-wxPanel* MakeColumn( wxWindow* aParent, const wxString& aTitle, int aMinWidth )
+CARD* MakeColumn( wxWindow* aParent, const wxString& aTitle, int aMinWidth )
 {
-    wxPanel* col = new wxPanel( aParent );
-    col->SetBackgroundColour( THEME::Get().Bg0() );
-    col->SetMinSize( wxSize( aMinWidth, -1 ) );
-
-    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->Add( MakeSectionLabel( col, aTitle ), 0, wxBOTTOM, col->FromDIP( 6 ) );
-    col->SetSizer( vs );
-    return col;
+    return new CARD( aParent, aTitle, aMinWidth );
 }
 
 
@@ -121,7 +114,7 @@ FAB_PAGE::FAB_PAGE( wxWindow* aParent ) :
                           wxBORDER_NONE | wxTAB_TRAVERSAL ),
         m_alive( std::make_shared<bool>( true ) )
 {
-    SetBackgroundColour( THEME::Get().Bg0() );
+    SetBackgroundColour( THEME::Get().Well() );
 
     // Con el panel bajo, lo que no cabe se desplaza.
     SetScrollRate( 0, FromDIP( 12 ) );
@@ -130,15 +123,7 @@ FAB_PAGE::FAB_PAGE( wxWindow* aParent ) :
     m_bomCol = buildBomColumn();
     m_lineCol = buildLineColumn();
 
-    const int   gap = FromDIP( 16 );
-    wxBoxSizer* hs = new wxBoxSizer( wxHORIZONTAL );
-    hs->Add( m_orderCol, 3, wxEXPAND | wxRIGHT, gap );
-    hs->Add( m_bomCol, 4, wxEXPAND | wxRIGHT, gap );
-    hs->Add( m_lineCol, 4, wxEXPAND );
-
-    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->Add( hs, 1, wxEXPAND | wxALL, FromDIP( 12 ) );
-    SetSizer( vs );
+    m_flow.Init( this, { { m_orderCol, 3 }, { m_bomCol, 4 }, { m_lineCol, 4 } } );
 
     // Los textos largos se vuelven a partir cuando cambia el ancho.
     Bind( wxEVT_SIZE,
@@ -148,6 +133,9 @@ FAB_PAGE::FAB_PAGE( wxWindow* aParent ) :
               CallAfter(
                       [this]()
                       {
+                          m_flow.Fit();
+                          FitPageHeight( this );
+
                           for( auto& [label, text] : m_wrapped )
                               wrap( label, text.first, text.second );
                       } );
@@ -166,7 +154,7 @@ FAB_PAGE::~FAB_PAGE()
 wxWindow* FAB_PAGE::buildOrderColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeColumn( this, T( "Pedido" ), FromDIP( 230 ) );
+    CARD*        col = MakeColumn( this, T( "Pedido" ), FromDIP( 230 ) );
 
     m_fabName = MakeLabel( col, wxEmptyString, theme.Text(), theme.BoldFont().Scaled( 1.15f ) );
     m_boardLine = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
@@ -186,7 +174,7 @@ wxWindow* FAB_PAGE::buildOrderColumn()
     buttons->Add( m_prepare, 0, wxRIGHT, FromDIP( 8 ) );
     buttons->Add( m_folder, 0 );
 
-    wxSizer* vs = col->GetSizer();
+    wxSizer* vs = col->Body();
     vs->Add( m_fabName, 0, wxEXPAND );
     vs->Add( m_boardLine, 0, wxEXPAND | wxTOP, FromDIP( 2 ) );
     vs->Add( m_options, 1, wxEXPAND | wxTOP, FromDIP( 8 ) );
@@ -208,7 +196,7 @@ wxWindow* FAB_PAGE::buildOrderColumn()
 wxWindow* FAB_PAGE::buildBomColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeColumn( this, T( "Lista de materiales" ), FromDIP( 260 ) );
+    CARD*        col = MakeColumn( this, T( "Lista de materiales" ), FromDIP( 260 ) );
 
     m_bomCount = MakeLabel( col, wxEmptyString, theme.Dim(), theme.SmallFont() );
     m_stockButton = new FLAT_BUTTON( col, wxID_ANY, T( "Revisar stock" ),
@@ -218,7 +206,7 @@ wxWindow* FAB_PAGE::buildBomColumn()
     m_bomList = new ROW_LIST( col, T( "La placa no tiene piezas para montar." ) );
     m_bomList->SetMinSize( FromDIP( wxSize( 120, 44 ) ) );
 
-    wxSizer* vs = col->GetSizer();
+    wxSizer* vs = col->Body();
     vs->Add( m_bomCount, 0, wxEXPAND );
     vs->Add( m_stockButton, 0, wxTOP, FromDIP( 6 ) );
     vs->Add( m_bomList, 1, wxEXPAND | wxTOP, FromDIP( 8 ) );
@@ -232,7 +220,7 @@ wxWindow* FAB_PAGE::buildBomColumn()
 wxWindow* FAB_PAGE::buildLineColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeColumn( this, T( "Pieza de la lista" ), FromDIP( 270 ) );
+    CARD*        col = MakeColumn( this, T( "Pieza de la lista" ), FromDIP( 270 ) );
 
     m_lineTitle = MakeLabel( col, wxEmptyString, theme.Text(), theme.BoldFont().Scaled( 1.15f ) );
     m_lineSub = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
@@ -265,7 +253,7 @@ wxWindow* FAB_PAGE::buildLineColumn()
     buttons->Add( m_askAi, 0, wxRIGHT | wxBOTTOM, FromDIP( 6 ) );
     buttons->Add( m_revert, 0, wxBOTTOM, FromDIP( 6 ) );
 
-    wxSizer* vs = col->GetSizer();
+    wxSizer* vs = col->Body();
     vs->Add( m_lineTitle, 0, wxEXPAND );
     vs->Add( m_lineSub, 0, wxEXPAND | wxTOP, FromDIP( 2 ) );
     vs->Add( m_lineFacts, 3, wxEXPAND | wxTOP, FromDIP( 8 ) );
@@ -511,8 +499,9 @@ void FAB_PAGE::showOverview( const nlohmann::json& aEvent )
         m_boardLine->SetLabel( error.empty() ? T( "Leyendo la placa…" ) : W( error ) );
         m_boardLine->SetForegroundColour( error.empty() ? theme.Muted() : theme.Warn() );
         m_options->SetRows( {} );
-        m_options->SetEmptyText( T( "Guarda la placa para elegir las opciones del pedido." ) );
+        m_options->SetEmptyText( T( "Aquí eliges el fabricante, el grosor, el color y la cantidad." ) );
         m_bomList->SetRows( {} );
+        m_bomList->SetEmptyText( T( "Aquí sale cada pieza con su código y su stock." ) );
         m_bomCount->SetLabel( wxEmptyString );
         m_prepare->Enable( false );
         m_folder->Enable( false );
@@ -527,6 +516,7 @@ void FAB_PAGE::showOverview( const nlohmann::json& aEvent )
     m_boardLine->SetForegroundColour( theme.Muted() );
     m_prepare->Enable( !m_preparing );
     m_stockButton->Enable( true );
+    m_bomList->SetEmptyText( T( "La placa no tiene piezas para montar." ) );
     showOrder();
     showBom();
     showLine();
@@ -1238,12 +1228,13 @@ void FAB_PAGE::wrap( wxStaticText* aLabel, const wxString& aText, wxWindow* aCol
 {
     m_wrapped[aLabel] = { aText, aColumn };
 
-    const int width = std::max( FromDIP( 120 ), aColumn->GetClientSize().x - FromDIP( 4 ) );
-    SetWrappedLabel( aLabel, aText, width );
+    SetWrappedLabel( aLabel, aText, ColumnTextWidth( aLabel->GetParent() ) );
     aLabel->Show( !aText.IsEmpty() );
+    aLabel->InvalidateBestSize();
     aLabel->Refresh();
     aColumn->Layout();
     FitPageHeight( this );
+    aLabel->GetParent()->Layout();
 }
 
 } // namespace AI_DOCK

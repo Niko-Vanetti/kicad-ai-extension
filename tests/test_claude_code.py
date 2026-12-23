@@ -142,6 +142,69 @@ class Sesion(unittest.TestCase):
         self.assertEqual([e for e in events if e["type"] == "error"],
                          [{"type": "error", "text": "Límite"}])
 
+    def test_el_limite_de_uso_sale_una_vez_y_en_espanol(self):
+        texto = "You've hit your 5-hour limit · resets 4:30am (America/Santo_Domingo)"
+        events = self.run_with([
+            INIT,
+            {"type": "assistant", "message": {"model": "<synthetic>", "content": [
+                {"type": "text", "text": texto}]}},
+            {"type": "result", "is_error": True, "result": texto}], code=1)
+        self.assertEqual([e["type"] for e in events], ["error", "done"])
+        self.assertIn("límite de uso de tu plan de Claude Code. Se renueva: 4:30am "
+                      "(America/Santo_Domingo). Mientras tanto", events[0]["text"])
+
+
+class Antigravity(unittest.TestCase):
+    def step(self, index, state, kind="tool", **more):
+        return {"event": "step_update", "step_update": {
+            "step_index": index, "state": state, "step_type": kind, **more}}
+
+    def run_with(self, items, code=0):
+        def runner(cmd, **kw):
+            self.cmd, self.proc = cmd, FakeProc([json.dumps(i) for i in items], code)
+            self.files = {p.name: p.read_text(encoding="utf-8")
+                          for p in Path(kw["cwd"]).rglob("*") if p.is_file()}
+            return self.proc
+        if not hasattr(self, "s"):
+            self.s = C.AntigravitySession("Eres…", [SPEC], executor, binary="agy", runner=runner)
+            self.addCleanup(self.s.close)
+        self.s._runner = runner
+        return list(self.s.send("¿señal?"))
+
+    def test_conversacion_con_herramienta(self):
+        call = {"tool_name": "call_mcp_tool", "tool_info": {"parameters": {
+            "ServerName": "kicad", "ToolName": "medir", "Arguments": {"n": 1}}}}
+        events = self.run_with([
+            {"event": "init", "init": {}},
+            self.step(1, "DONE", tool_name="read_file"),
+            self.step(2, "ACTIVE", **call), self.step(2, "DONE", **call),
+            self.step(3, "ERROR", tool_name="run_command"),
+            self.step(4, "ACTIVE", "agent_response", text_delta="Listo"),
+            {"event": "result", "result": {"status": "SUCCESS", "conversation_id": "abc"}}])
+        self.assertEqual(events, [
+            {"type": "tool_call", "name": "medir", "input": {"n": 1}},
+            {"type": "tool_result", "ok": True, "name": "medir"},
+            {"type": "tool_call", "name": "run_command", "input": {}},
+            {"type": "tool_result", "ok": False, "name": "run_command"},
+            {"type": "text", "text": "Listo"}, {"type": "done"}])
+        self.assertEqual(json.loads(self.proc.stdin.sent)["message"]["content"], "¿señal?")
+        self.assertEqual(self.files["AGENTS.md"], "Eres…")
+        self.assertNotIn(self.s._mcp.token, " ".join(self.cmd))
+        rules = json.loads(self.cmd[self.cmd.index("--settings") + 1])["permissions"]
+        self.assertEqual(rules["allow"], ["mcp(kicad/*)"])
+        self.assertTrue({"command(*)", "write_file(*)"} <= set(rules["deny"]))
+        self.assertNotIn("--conversation", self.cmd)
+        self.run_with([])
+        self.assertEqual(self.cmd[-2:], ["--conversation", "abc"])
+        self.s.reset()
+        self.run_with([])
+        self.assertNotIn("--conversation", self.cmd)
+
+    def test_un_fallo_se_cuenta_una_vez(self):
+        events = self.run_with([{"event": "result", "result": {"status": "ERROR",
+                                                               "error": "Límite"}}], code=1)
+        self.assertEqual(events, [{"type": "error", "text": "Límite"}, {"type": "done"}])
+
 
 class Buscar(unittest.TestCase):
     def test_el_mas_nuevo_de_vs_code(self):

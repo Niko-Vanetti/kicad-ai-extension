@@ -1,0 +1,154 @@
+"""Editor de esquemas de mentira: contesta las mismas órdenes que ai_sch_drawer.cpp."""
+
+from __future__ import annotations
+
+import math
+
+from kicad_ai.draw.link import EditorLink
+
+# cuerpo (x0, y0, x1, y1) y pines {número: (nombre, x, y)} en rotación 0
+LIBS = {
+    "Device:R": ((-1.02, -2.54, 1.02, 2.54), {"1": ("", 0, -3.81), "2": ("", 0, 3.81)}, "R"),
+    "Device:C": ((-2.03, -0.76, 2.03, 0.76), {"1": ("", 0, -3.81), "2": ("", 0, 3.81)}, "C"),
+    "Device:D": ((-1.27, -1.27, 1.27, 1.27), {"1": ("K", -3.81, 0), "2": ("A", 3.81, 0)}, "D"),
+    "Simulation_SPICE:VSIN": ((-2.54, -2.54, 2.54, 2.54),
+                              {"1": ("", 0, -5.08), "2": ("", 0, 5.08)}, "V"),
+    "power:GND": ((-1.27, 0, 1.27, 2.54), {"1": ("", 0, 0)}, "#PWR"),
+    "power:+5V": ((-1.27, -2.54, 1.27, 0), {"1": ("", 0, 0)}, "#PWR"),
+}
+
+
+def _turn(x, y, rot):
+    a = math.radians(-rot)          # en pantalla la Y crece hacia abajo
+    return (round(x * math.cos(a) - y * math.sin(a), 4), round(x * math.sin(a) + y * math.cos(a), 4))
+
+
+class FakeEditor:
+    def __init__(self) -> None:
+        self.items: dict[str, dict] = {}
+        self.wires: dict[str, dict] = {}
+        self.labels: dict[str, dict] = {}
+        self.others: list[dict] = []
+        self.log: list[dict] = []
+        self.busy = 0
+        self.texts: list | None = None      # caja de los textos respecto a la pieza
+        self.n = 0
+        self.link = EditorLink()
+        self.link.attach(self._order)
+
+    def _order(self, call: int, order: dict) -> None:
+        self.log.append(order)
+        self.link.answer(call, self.do(order))
+
+    def _id(self) -> str:
+        self.n += 1
+        return f"id{self.n}"
+
+    def do(self, o: dict) -> dict:
+        op = o["op"]
+        if op != "state" and self.busy:
+            self.busy -= 1
+            return {"ok": False, "busy": True, "error": "La persona está usando una herramienta."}
+        if op == "state":
+            return {"ok": True, **self.state()}
+        if op == "symbol":
+            if o["lib"] not in LIBS:
+                return {"ok": False, "error": f"No está el símbolo «{o['lib']}» en las bibliotecas."}
+            prefix = LIBS[o["lib"]][2]
+            used = {i["ref"] for i in self.items.values()}
+            ref = o.get("ref") if o.get("ref") and o["ref"] not in used else next(
+                f"{prefix}{k}" for k in range(1, 999) if f"{prefix}{k}" not in used)
+            key = self._id()
+            self.items[key] = {"id": key, "ref": ref, "lib": o["lib"], "x": o["x"], "y": o["y"],
+                               "rot": o.get("rot") or 0, "value": o.get("value") or "",
+                               "fields": dict(o.get("fields") or {})}
+            return {"ok": True, **self._symbol(self.items[key])}
+        if op == "edit":
+            item = self.items[o["id"]]
+            for k in ("x", "y", "rot", "value"):
+                if k in o:
+                    item[k] = o[k]
+            item["fields"].update(o.get("fields") or {})
+            item["ref"] = o.get("new_ref") or item["ref"]
+            return {"ok": True, **self._symbol(item)}
+        if op == "wire":
+            for a, b in zip(o["points"], o["points"][1:]):
+                self.wires[self._id()] = {"a": list(a), "b": list(b)}
+        elif op == "label":
+            self.labels[self._id()] = {"text": o["text"], "kind": o["kind"], "at": [o["x"], o["y"]],
+                                       "box": [o["x"], o["y"] - 1, o["x"] + 5, o["y"]]}
+        elif op == "delete":
+            for key in o.get("ids", []):
+                for bag in (self.items, self.wires, self.labels):
+                    bag.pop(key, None)
+        return {"ok": True}
+
+    # ---- lo que vería KiCad ----
+
+    def _symbol(self, i: dict) -> dict:
+        body, pins, _prefix = LIBS[i["lib"]]
+        cs = [_turn(x, y, i["rot"]) for x in (body[0], body[2]) for y in (body[1], body[3])]
+        placed = []
+        for num, (name, x, y) in pins.items():
+            px, py = _turn(x, y, i["rot"])
+            placed.append({"num": num, "name": name or num, "net": "",
+                           "at": [round(i["x"] + px, 4), round(i["y"] + py, 4)]})
+        return {"id": i["id"], "ref": i["ref"], "value": i["value"], "lib": i["lib"], "unit": 1,
+                "units": 1, "power": i["lib"].startswith("power:"), "at": [i["x"], i["y"]],
+                "rot": i["rot"], "mirror": "", "texts": [[i["x"] + t[0], i["y"] + t[1], i["x"] + t[2], i["y"] + t[3]]
+                                                    for t in [self.texts] if t], "pins": placed,
+                "fields": dict(i["fields"]),
+                "body": [round(v, 4) for v in (i["x"] + min(c[0] for c in cs), i["y"] + min(c[1] for c in cs),
+                                               i["x"] + max(c[0] for c in cs), i["y"] + max(c[1] for c in cs))]}
+
+    def nets(self) -> dict[str, frozenset]:
+        """Qué pines une KiCad: extremos que coinciden o se apoyan en un cable."""
+        parent: dict = {}
+
+        def root(p):
+            parent.setdefault(p, p)
+            while parent[p] != p:
+                p = parent[p]
+            return p
+
+        def on(p, w):
+            (ax, ay), (bx, by) = w["a"], w["b"]
+            return abs((bx - ax) * (p[1] - ay) - (by - ay) * (p[0] - ax)) < 1e-6 \
+                and min(ax, bx) - 1e-6 <= p[0] <= max(ax, bx) + 1e-6 \
+                and min(ay, by) - 1e-6 <= p[1] <= max(ay, by) + 1e-6
+
+        pins = {f"{s['ref']}.{p['num']}": (tuple(p["at"]), s) for i in self.items.values()
+                for s in [self._symbol(i)] for p in s["pins"]}
+        points = [at for at, _s in pins.values()] + [tuple(la["at"]) for la in self.labels.values()]
+        for w in self.wires.values():
+            points += [tuple(w["a"]), tuple(w["b"])]
+        for w in self.wires.values():
+            for p in points:
+                if on(p, w):
+                    parent[root(p)] = root(tuple(w["a"]))
+        names = [(la["text"], tuple(la["at"])) for la in self.labels.values()] \
+            + [(s["lib"], at) for at, s in pins.values() if s["power"]]
+        for name, at in names:
+            parent[root(at)] = root(("nombre", name))
+        groups: dict = {}
+        for name, (at, _s) in pins.items():
+            groups.setdefault(root(at), set()).add(name)
+        return {name: frozenset(groups[root(at)]) for name, (at, _s) in pins.items()}
+
+    def state(self) -> dict:
+        nets = self.nets()
+        symbols = [self._symbol(i) for i in self.items.values()]
+        for s in symbols:
+            for p in s["pins"]:
+                p["net"] = "Net-" + min(nets[f"{s['ref']}.{p['num']}"])
+        ends: dict = {}
+        for w in self.wires.values():
+            for p in (tuple(w["a"]), tuple(w["b"])):
+                ends[p] = ends.get(p, 0) + 1
+        return {"file": "C:/p/demo.kicad_sch", "sheet": "/", "page": [297, 210], "modified": True,
+                "symbols": symbols, "others": self.others,
+                "wires": [{"id": k, "net": "", **w} for k, w in self.wires.items()],
+                "labels": [{"id": k, **la} for k, la in self.labels.items()],
+                "junctions": [{"id": f"j{i}", "at": list(p)} for i, (p, n) in enumerate(ends.items())
+                              if n > 2],
+                "refs": [s["ref"] for s in symbols]}

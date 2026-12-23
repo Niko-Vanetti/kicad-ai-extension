@@ -19,7 +19,7 @@ volver a abrir desde **Ver > Paneles**, y KiCad recuerda su tamaño y posición.
 
 | Zona | Qué hay |
 |---|---|
-| Izquierda, borde de la ventana | **Asistente de diseño**: solo la IA (chat, lista de problemas, modelo elegido). |
+| Izquierda, borde de la ventana | **Trace PCB**: la IA, con una tarjeta para Problemas y otra para el Chat. Comparte columna con **Propiedades**: dos pestañas arriba cambian de una a otra. |
 | Izquierda, junto al asistente | **Propiedades** de KiCad, siempre visible. Si falta espacio, se encogen los dos paneles, nunca se oculta uno. |
 | Centro | El lienzo de KiCad con tu esquema o tu placa. |
 | Abajo | **Herramientas**: Simulación, Componentes, Fabricación, Firmware y Módulos. Todo lo que no es la IA va aquí. |
@@ -237,6 +237,23 @@ eligen qué se mide y vuelven a simular.
 En una ventana estrecha se ocultan primero los paneles de la izquierda
 (Propiedades, Jerarquía) y después el asistente, para dejar al menos 320 px al
 lienzo. Vuelven solos al ensancharla.
+
+### La simulación viva
+
+Al abrir, el análisis es «En vivo»: la señal corre sin parar y la persona pausa, avanza un paso, cambia
+la velocidad o el tiempo en pantalla. Bajo la pantalla salen los mandos del circuito: fuentes,
+interruptores y botones, que cambian la señal en marcha. Se simula lo que hay en pantalla, aunque no
+esté guardado.
+
+Si el esquema tiene un ESP32 y el proyecto trae su código, el programa se compila para la PC y corre a
+la vez que el circuito; su consola sale en una línea bajo los mandos, y entera al pasar el ratón. Sin
+código, el chip queda apagado y se dice. Ejemplo: `ejemplos/generador-esp32`.
+
+### El chat por pasos
+
+Cada trabajo de la IA es un paso con icono animado según lo que hace (buscar en internet, buscar
+componentes, leer un datasheet, calcular, simular, enrutar, dibujar), lo que está mirando, cuánto tardó
+y qué encontró. En el esquema dibuja pieza a pieza a la vista; cada paso se deshace con Ctrl+Z.
 
 ## Así se ve la fase 7: Componentes
 

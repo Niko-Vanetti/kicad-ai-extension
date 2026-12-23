@@ -6,7 +6,7 @@
 
 /**
  * @file ai_chat_panel.h
- * Panel izquierdo «Asistente de diseño»: solo la IA. Habla con el motor de IA
+ * Panel izquierdo «Trace PCB»: solo la IA. Habla con el motor de IA
  * en Python (AI_ENGINE), que usa el proveedor que la persona elija: API de
  * Anthropic, Claude Code, OpenAI, Gemini, Ollama y los demás del catálogo.
  */
@@ -14,6 +14,7 @@
 #ifndef AI_CHAT_PANEL_H
 #define AI_CHAT_PANEL_H
 
+#include "ai_canvas_ops.h"
 #include "ai_dock_widgets.h"
 
 #include <functional>
@@ -25,6 +26,7 @@
 
 #include <wx/panel.h>
 #include <wx/scrolwin.h>
+#include <wx/time.h>
 #include <wx/timer.h>
 
 class EDA_DRAW_FRAME;
@@ -45,6 +47,22 @@ struct CHAT_MESSAGE
 
     ROLE     role;
     wxString text;
+
+    /// Solo en TOOL: qué trabajo es (se anima), con qué datos y cómo terminó.
+    enum class STATE
+    {
+        RUNNING,
+        DONE,
+        FAILED
+    };
+
+    int         step = 0;
+    std::string activity;
+    wxString    detail;
+    wxString    summary;
+    STATE       state = STATE::DONE;
+    wxLongLong  since = 0;
+    wxLongLong  until = 0;
 };
 
 
@@ -65,7 +83,17 @@ public:
     /// Añade texto al final de un mensaje (las respuestas llegan a trozos).
     void AppendText( size_t aIndex, const wxString& aText );
 
+    /// Un paso en marcha cambia su detalle, o termina con su resultado.
+    void SetStepDetail( int aStep, const wxString& aDetail );
+    void EndStep( int aStep, bool aOk, const wxString& aSummary );
+
+    /// Los que quedaran en marcha se dan por acabados.
+    void EndAllSteps();
+
     void ClearMessages();
+
+    /// Mientras la IA trabaja, la marca se dibuja y se borra al final de la conversación.
+    void SetBusy( bool aBusy );
 
     const std::vector<CHAT_MESSAGE>& Messages() const { return m_messages; }
 
@@ -78,11 +106,18 @@ private:
         size_t                messageIndex;
         wxRect                bubble;
         std::vector<wxString> lines;
+        std::vector<wxString> detail;    ///< solo en los pasos de la IA
+        std::vector<wxString> summary;
     };
 
     void onPaint( wxPaintEvent& aEvent );
     void onSize( wxSizeEvent& aEvent );
     void onMouse( wxMouseEvent& aEvent );
+
+    CHAT_MESSAGE* findStep( int aStep );
+    bool          stepRunning() const;
+    void          paintStep( wxGraphicsContext* aGc, const LAYOUT_ITEM& aItem, bool aLast );
+    void          changed();
 
     void relayout();
     void scrollToEnd();
@@ -94,6 +129,13 @@ private:
     std::vector<wxRect>       m_exampleRects;
     int                       m_hoverExample = -1;
     int                       m_contentHeight = 0;
+    bool                      m_busy = false;
+    bool                      m_dirty = false;      ///< hay texto nuevo sin colocar
+    wxRect                    m_busyRect;      ///< sitio de la marca animada, sin desplazar
+    wxTimer                   m_busyTimer;
+    wxLongLong                m_busySince;
+    wxLongLong                m_quietSince;    ///< desde cuándo no llega nada: la IA piensa
+    SLIM_SCROLL               m_scroll;
 };
 
 
@@ -116,8 +158,11 @@ struct PROVIDER_INFO
     bool NeedsKey() const { return auth == "api_key"; }
     bool AcceptsKey() const { return auth == "api_key" || auth == "console_login_or_api_key"; }
 
-    /// Proveedores con lista de modelos: sin modelo por defecto hay que elegir uno.
-    bool ChoosesModel() const { return kind == "openai_compat" || kind == "anthropic"; }
+    /// Programas oficiales (Claude Code, Antigravity): traen su propio modelo por defecto.
+    bool IsCli() const { return auth == "official_cli"; }
+
+    /// Proveedores con lista de modelos.
+    bool ChoosesModel() const { return kind == "openai_compat" || kind == "anthropic" || IsCli(); }
 };
 
 
@@ -160,6 +205,9 @@ public:
     /// Algo dejó texto en el chat: si el asistente está oculto, hay que mostrarlo.
     std::function<void()> OnNeedVisible;
 
+    /// La IA pide encender la simulación viva con estas redes a la vista.
+    std::function<void( const std::vector<std::string>& )> OnShowSimulation;
+
 private:
     void onNewChat( wxCommandEvent& aEvent );
     void onModelMenu( wxCommandEvent& aEvent );
@@ -180,6 +228,9 @@ private:
     bool ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey );
     void forgetKey();
     void sendToEngine( const wxString& aText );
+
+    /// La IA pide un cambio en el lienzo: se hace y se le contesta.
+    void onCanvasOrder( const nlohmann::json& aEvent );
     void setBusy( bool aBusy );
     void updateChip();
 
@@ -192,7 +243,6 @@ private:
     wxString boardPath() const;
     void     showProblems();
     void     showReviewNote();
-    void     layoutHeader();
     void     onProblemsMenu( const wxPoint& aPos );
     void     onBoardTimer( wxTimerEvent& aEvent );
 
@@ -200,7 +250,6 @@ private:
     TEXT_BOX*    m_input;
     FLAT_BUTTON* m_send;
     FLAT_BUTTON* m_modelButton;
-    wxStaticText* m_title = nullptr;
 
     std::unique_ptr<AI_ENGINE> m_engine;
     std::vector<PROVIDER_INFO> m_providers;
@@ -217,6 +266,7 @@ private:
     PROBLEM_LIST*                m_problemList = nullptr;
     std::unique_ptr<CANVAS_LINK> m_canvas;
     EDA_DRAW_FRAME*              m_frame = nullptr;
+    DRAWER                       m_drawer;    ///< las manos de la IA en este editor
     wxString                     m_editor;
     std::vector<PROBLEM>         m_allProblems;
     std::vector<PROBLEM>         m_visibleProblems;

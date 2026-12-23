@@ -18,6 +18,8 @@
 
 #include <ai_canvas_link.h>
 
+#include <algorithm>
+
 #include <sch_connection.h>
 #include <sch_edit_frame.h>
 #include <schematic.h>
@@ -321,7 +323,56 @@ LOCATOR ProbeLocator( EDA_DRAW_FRAME* aFrame )
 }
 
 
-const bool g_registered = RegisterLocator( wxS( "eeschema-probe" ), &ProbeLocator )
+/// La caja y los pines de una pieza de la hoja que se ve, para accionarla con un clic.
+LOCATOR PartLocator( EDA_DRAW_FRAME* aFrame )
+{
+    auto* frame = dynamic_cast<SCH_EDIT_FRAME*>( aFrame );
+    return [frame]( const PROBLEM& query )
+    {
+        std::vector<MARK_SPOT> spots;
+
+        if( !frame || !frame->GetScreen() )
+            return spots;
+
+        const SCH_SHEET_PATH sheet = frame->GetCurrentSheet();
+        const wxString       ref = wxString::FromUTF8( query.nearRef );
+
+        for( SCH_ITEM* item : frame->GetScreen()->Items().OfType( SCH_SYMBOL_T ) )
+        {
+            SCH_SYMBOL* symbol = static_cast<SCH_SYMBOL*>( item );
+
+            if( symbol->GetRef( &sheet ) != ref )
+                continue;
+
+            const BOX2I box = symbol->GetBodyAndPinsBoundingBox();
+            MARK_SPOT   spot;
+            spot.box = BOX2D( VECTOR2D( box.GetOrigin() ), VECTOR2D( box.GetSize() ) );
+            spot.box.Normalize();
+            spot.center = spot.box.GetCenter();
+            spot.hasBox = true;
+
+            std::vector<SCH_PIN*> pins = symbol->GetPins( &sheet );
+            std::sort( pins.begin(), pins.end(),
+                       []( const SCH_PIN* a, const SCH_PIN* b )
+                       {
+                           const wxString& x = a->GetNumber();
+                           const wxString& y = b->GetNumber();
+                           return x.length() != y.length() ? x.length() < y.length() : x < y;
+                       } );
+
+            for( const SCH_PIN* pin : pins )
+                spot.pins.push_back( VECTOR2D( pin->GetPosition() ) );
+
+            spots.push_back( spot );
+        }
+
+        return spots;
+    };
+}
+
+
+const bool g_registered = RegisterLocator( wxS( "eeschema-part" ), &PartLocator )
+                          && RegisterLocator( wxS( "eeschema-probe" ), &ProbeLocator )
                           && RegisterLocator( wxS( "eeschema" ), &MakeLocator )
                           && RegisterRevealer( wxS( "eeschema" ), &MakeRevealer );
 

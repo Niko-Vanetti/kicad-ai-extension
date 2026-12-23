@@ -2,6 +2,7 @@
 #define KSIM_ESP_ERR_H
 #include <stdio.h>
 #include <stdlib.h>
+#include "esp_attr.h"     /* en ESP-IDF IRAM_ATTR llega por los encabezados de siempre */
 #ifdef __cplusplus
 extern "C" {
 #endif

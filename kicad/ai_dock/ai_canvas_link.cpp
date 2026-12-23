@@ -5,6 +5,7 @@
  */
 
 #include "ai_canvas_link.h"
+#include "ai_canvas_ops.h"
 #include "ai_tools_panel.h"
 
 #include "ai_dock_theme.h"
@@ -99,6 +100,32 @@ bool RegisterLocator( const wxString& aEditor, LOCATOR_FACTORY aFactory )
 }
 
 
+namespace
+{
+
+std::map<wxString, DRAWER_FACTORY>& Drawers()
+{
+    static std::map<wxString, DRAWER_FACTORY> drawers;
+    return drawers;
+}
+
+} // namespace
+
+
+bool RegisterDrawer( const wxString& aEditor, DRAWER_FACTORY aFactory )
+{
+    Drawers()[aEditor] = std::move( aFactory );
+    return true;
+}
+
+
+DRAWER MakeDrawer( const wxString& aEditor, EDA_BASE_FRAME* aFrame )
+{
+    auto it = Drawers().find( aEditor );
+    return it != Drawers().end() && aFrame ? it->second( aFrame ) : nullptr;
+}
+
+
 bool RegisterRevealer( const wxString& aEditor, REVEALER_FACTORY aFactory )
 {
     Revealers()[aEditor] = std::move( aFactory );
@@ -119,6 +146,16 @@ struct DRAW_MARK
 };
 
 
+/// Un interruptor de la simulación viva: su caja y, si conduce, el contacto entre pines.
+struct DRAW_SWITCH
+{
+    BOX2D                                      box;
+    bool                                       closed = false;
+    bool                                       hover = false;
+    std::vector<std::pair<VECTOR2D, VECTOR2D>> contacts;
+};
+
+
 /**
  * Las marcas en la capa de superposición. Los grosores se calculan en píxeles
  * en cada dibujo, así se ven igual con cualquier zoom.
@@ -127,6 +164,7 @@ class MARKS_ITEM : public KIGFX::VIEW_ITEM
 {
 public:
     std::vector<DRAW_MARK>  marks;
+    std::vector<DRAW_SWITCH> switches;
     std::vector<MARK_POINT> points;       ///< círculos de los avisos; se juntan al dibujar
     int                     selected = -1;
     int                     hover = -1;
@@ -156,7 +194,11 @@ public:
         // (en KiCad, menos profundidad es más arriba).
         const std::vector<MARK_CLUSTER> clusters = ClusterMarks( points, CLUSTER_PX * px );
 
-        m_depth = gal.GetMinDepth() + 0.01 * ( 8.0 * marks.size() + 10.0 * clusters.size() + 2.0 );
+        m_depth = gal.GetMinDepth() + 0.01 * ( 8.0 * marks.size() + 10.0 * clusters.size()
+                                                 + 16.0 * switches.size() + 2.0 );
+
+        for( const DRAW_SWITCH& s : switches )
+            drawSwitch( gal, s, outline, px );
 
         // Primero las no elegidas, para que la elegida quede encima.
         for( int pass = 0; pass < 2; ++pass )
@@ -215,6 +257,35 @@ private:
 
         for( size_t i = 0; i < aPts.size(); ++i )
             aGal.DrawSegment( aPts[i], aPts[( i + 1 ) % aPts.size()], aWidth );
+    }
+
+    void drawSwitch( KIGFX::GAL& aGal, const DRAW_SWITCH& aSwitch, const KIGFX::COLOR4D& aOutline,
+                     double aPx ) const
+    {
+        // Un azul medio fijo: el lienzo puede ser claro u oscuro sin que el panel cambie.
+        const KIGFX::COLOR4D colour( 0.13, 0.48, 0.90, 1.0 );
+        BOX2D                box = aSwitch.box;
+        box.Inflate( 4 * aPx );
+        const std::deque<VECTOR2D> pts = RoundRect( box, 7 * aPx );
+
+        above( aGal );
+        aGal.SetIsFill( true );
+        aGal.SetIsStroke( false );
+        aGal.SetFillColor( colour.WithAlpha( ( aSwitch.closed ? 0.22 : 0.06 )
+                                             + ( aSwitch.hover ? 0.12 : 0.0 ) ) );
+        aGal.DrawPolygon( pts );
+        stroke( aGal, pts, ( aSwitch.hover ? 2.4 : 1.8 ) * aPx,
+                colour.WithAlpha( aSwitch.closed || aSwitch.hover ? 1.0 : 0.8 ) );
+
+        for( const auto& [from, to] : aSwitch.contacts )
+        {
+            for( const auto& [width, fill] : { std::pair( 6.0, aOutline ), std::pair( 3.6, colour ) } )
+            {
+                above( aGal );
+                aGal.SetFillColor( fill );
+                aGal.DrawSegment( from, to, width * aPx );
+            }
+        }
     }
 
     void drawZone( KIGFX::GAL& aGal, const DRAW_MARK& aMark, const KIGFX::COLOR4D& aColour,
@@ -516,6 +587,9 @@ CANVAS_LINK::CANVAS_LINK( EDA_DRAW_FRAME* aFrame, const wxString& aEditor ) :
         };
     }
 
+    if( auto it = Locators().find( aEditor + wxS( "-part" ) ); it != Locators().end() )
+        m_partLocator = it->second( aFrame );
+
     if( auto it = Revealers().find( aEditor ); it != Revealers().end() )
         m_revealer = it->second( aFrame );
 
@@ -541,9 +615,11 @@ void CANVAS_LINK::attach()
     EDA_DRAW_PANEL_GAL* canvas = m_frame->GetCanvas();
 
     // Los manejadores añadidos con Bind() después de los de KiCad se llaman antes;
-    // salvo el clic con la tecla elegida sobre una marca, todo sigue hacia KiCad.
+    // salvo el clic con la tecla elegida sobre una marca y el clic sobre un interruptor
+    // de la simulación viva, todo sigue hacia KiCad.
     canvas->Bind( wxEVT_MOTION, &CANVAS_LINK::onMotion, this );
     canvas->Bind( wxEVT_LEFT_DOWN, &CANVAS_LINK::onLeftDown, this );
+    canvas->Bind( wxEVT_LEFT_DCLICK, &CANVAS_LINK::onLeftDown, this );
     canvas->Bind( wxEVT_LEFT_UP, &CANVAS_LINK::onLeftUp, this );
     canvas->Bind( wxEVT_MOUSEWHEEL, &CANVAS_LINK::onWheel, this );
     canvas->Bind( wxEVT_LEAVE_WINDOW, &CANVAS_LINK::onLeave, this );
@@ -564,6 +640,7 @@ void CANVAS_LINK::Detach()
     {
         canvas->Unbind( wxEVT_MOTION, &CANVAS_LINK::onMotion, this );
         canvas->Unbind( wxEVT_LEFT_DOWN, &CANVAS_LINK::onLeftDown, this );
+        canvas->Unbind( wxEVT_LEFT_DCLICK, &CANVAS_LINK::onLeftDown, this );
         canvas->Unbind( wxEVT_LEFT_UP, &CANVAS_LINK::onLeftUp, this );
         canvas->Unbind( wxEVT_MOUSEWHEEL, &CANVAS_LINK::onWheel, this );
         canvas->Unbind( wxEVT_LEAVE_WINDOW, &CANVAS_LINK::onLeave, this );
@@ -606,8 +683,83 @@ void CANVAS_LINK::SetProbes( const std::vector<SIM_PROBE>& aProbes )
 }
 
 
+void CANVAS_LINK::SetSwitches( const std::vector<SIM_SWITCH>& aSwitches )
+{
+    if( aSwitches.empty() && m_switches.empty() )
+        return;
+
+    m_switches = aSwitches;
+    relocate();
+}
+
+
+/// Dónde está cada interruptor ahora mismo: la persona puede haberlo movido.
+int CANVAS_LINK::switchAt( const wxPoint& aScreenPos )
+{
+    if( m_switches.empty() || !m_partLocator || !m_frame || !m_frame->GetCanvas() )
+        return -1;
+
+    KIGFX::VIEW*   view = m_frame->GetCanvas()->GetView();
+    const VECTOR2D world = view->ToWorld( VECTOR2D( aScreenPos.x, aScreenPos.y ) );
+    const double   slack = 4 * view->ToWorld( 1.0 );
+
+    for( size_t i = 0; i < m_switches.size(); ++i )
+    {
+        PROBLEM query;
+        query.nearRef = m_switches[i].ref;
+
+        for( const MARK_SPOT& spot : m_partLocator( query ) )
+        {
+            PROBLEM_AREA area{ spot.box.GetLeft(), spot.box.GetTop(), spot.box.GetRight(),
+                               spot.box.GetBottom() };
+
+            if( area.Contains( world.x, world.y, slack ) )
+                return static_cast<int>( i );
+        }
+    }
+
+    return -1;
+}
+
+
+void CANVAS_LINK::turnSwitch( const std::string& aRef, bool aClosed )
+{
+    for( SIM_SWITCH& s : m_switches )
+    {
+        if( s.ref == aRef )
+            s.closed = aClosed; // se ve al instante, sin esperar al motor
+    }
+
+    relocate();
+
+    if( OnSwitch )
+        OnSwitch( aRef, aClosed );
+}
+
+
+void CANVAS_LINK::releaseSwitch()
+{
+    if( !m_finger.Down() )
+        return;
+
+    const std::string ref = m_finger.Ref();
+
+    if( m_finger.Release( wxGetUTCTimeMillis().ToDouble() / 1000.0 ) )
+        turnSwitch( ref, m_finger.Before() );
+}
+
+
 void CANVAS_LINK::relocate()
 {
+    m_switchSpots.assign( m_switches.size(), {} );
+
+    for( size_t i = 0; i < m_switches.size() && m_partLocator; ++i )
+    {
+        PROBLEM query;
+        query.nearRef = m_switches[i].ref;
+        m_switchSpots[i] = m_partLocator( query );
+    }
+
     m_probeSpots.clear();
     if( m_probeLocator )
     {
@@ -647,10 +799,30 @@ void CANVAS_LINK::redraw()
 
     m_item->marks.clear();
     m_item->points.clear();
+    m_item->switches.clear();
     m_item->selected = m_selected;
 
     // Con la ventanita abierta se ilumina el aviso que muestra, también al pasar de uno a otro.
     m_item->hover = m_popup ? m_popupProblem : m_hover.empty() ? -1 : m_hover.front();
+
+    for( size_t i = 0; i < m_switchSpots.size(); ++i )
+    {
+        for( const MARK_SPOT& spot : m_switchSpots[i] )
+        {
+            DRAW_SWITCH s;
+            s.box = spot.box;
+            s.closed = m_switches[i].closed;
+            s.hover = static_cast<int>( i ) == m_overSwitch;
+
+            // Con tres pines el común es el 2 y siempre conduce hacia un lado.
+            if( spot.pins.size() == 2 && s.closed )
+                s.contacts.emplace_back( spot.pins[0], spot.pins[1] );
+            else if( spot.pins.size() == 3 )
+                s.contacts.emplace_back( spot.pins[1], spot.pins[s.closed ? 2 : 0] );
+
+            m_item->switches.push_back( s );
+        }
+    }
 
     for( const auto& [spot, probe] : m_probeSpots )
         m_item->marks.push_back( { ISSUE_KIND::SIGNAL, spot, true, false, probe.tip, probe.channel } );
@@ -792,7 +964,23 @@ bool CANVAS_LINK::keyDown( const wxMouseEvent& aEvent ) const
 
 void CANVAS_LINK::onMotion( wxMouseEvent& aEvent )
 {
+    if( m_finger.Down() )
+    {
+        if( aEvent.LeftIsDown() )
+            return; // con el dedo puesto no se arrastra nada
+
+        releaseSwitch();
+        m_eatLeftUp = false;
+    }
+
     aEvent.Skip();
+
+    if( const int over = aEvent.Dragging() ? -1 : switchAt( aEvent.GetPosition() );
+        over != m_overSwitch )
+    {
+        m_overSwitch = over;
+        redraw();
+    }
 
     std::vector<int> hit;
 
@@ -815,6 +1003,27 @@ void CANVAS_LINK::onMotion( wxMouseEvent& aEvent )
 
 void CANVAS_LINK::onLeftDown( wxMouseEvent& aEvent )
 {
+    if( !aEvent.HasAnyModifiers() )
+    {
+        if( const int i = switchAt( aEvent.GetPosition() ); i >= 0 )
+        {
+            // Con la simulación en marcha el interruptor se acciona, no se edita.
+            const SIM_SWITCH target = m_switches[i];
+            m_eatLeftUp = true;
+            hidePopup();
+            turnSwitch( target.ref,
+                        m_finger.Press( target, wxGetUTCTimeMillis().ToDouble() / 1000.0 ) );
+            return;
+        }
+    }
+
+    // El segundo clic de un doble clic solo se atiende aquí si es de un interruptor.
+    if( aEvent.LeftDClick() )
+    {
+        aEvent.Skip();
+        return;
+    }
+
     std::vector<int> hit;
 
     if( keyDown( aEvent ) )
@@ -842,6 +1051,8 @@ void CANVAS_LINK::onLeftDown( wxMouseEvent& aEvent )
 
 void CANVAS_LINK::onLeftUp( wxMouseEvent& aEvent )
 {
+    releaseSwitch();
+
     if( m_eatLeftUp )
     {
         m_eatLeftUp = false;
@@ -863,10 +1074,12 @@ void CANVAS_LINK::onWheel( wxMouseEvent& aEvent )
 void CANVAS_LINK::onLeave( wxMouseEvent& aEvent )
 {
     m_hoverTimer.Stop();
+    releaseSwitch();
 
-    if( !m_hover.empty() )
+    if( !m_hover.empty() || m_overSwitch >= 0 )
     {
         m_hover.clear();
+        m_overSwitch = -1;
         redraw();
     }
 

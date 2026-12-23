@@ -11,9 +11,14 @@
 #include <memory>
 
 #include <wx/dcbuffer.h>
+#include <wx/dcclient.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
+
+#ifdef __WXMSW__
+#include <wx/msw/private.h>
+#endif
 
 namespace AI_DOCK
 {
@@ -556,6 +561,61 @@ void TAB_STRIP::onKey( wxKeyEvent& aEvent )
 
 // --------------------------------------------------------------------- TEXT_BOX
 
+#ifdef __WXMSW__
+/**
+ * La caja de Windows. Sin barra de desplazamiento, wxWidgets también quita el
+ * desplazamiento y Windows deja de aceptar letras cuando la caja se llena: aquí se
+ * devuelve. El texto de ayuda se dibuja dentro, porque encima otro control no se ve.
+ */
+class INPUT_EDIT : public wxTextCtrl
+{
+public:
+    INPUT_EDIT( wxWindow* aParent, const wxString& aHint, long aStyle, bool aMultiline ) :
+            m_hint( aHint ),
+            m_multiline( aMultiline )
+    {
+        Create( aParent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, aStyle );
+    }
+
+    WXDWORD MSWGetStyle( long aStyle, WXDWORD* aExStyle ) const override
+    {
+        return wxTextCtrl::MSWGetStyle( aStyle, aExStyle )
+               | ( m_multiline ? ES_AUTOVSCROLL : ES_AUTOHSCROLL );
+    }
+
+    WXLRESULT MSWWindowProc( WXUINT aMessage, WXWPARAM aWParam, WXLPARAM aLParam ) override
+    {
+        const WXLRESULT result = wxTextCtrl::MSWWindowProc( aMessage, aWParam, aLParam );
+
+        if( aMessage == WM_PAINT && IsEmpty() )
+        {
+            ::HideCaret( GetHwndOf( this ) );
+
+            {
+                const THEME& theme = THEME::Get();
+                wxClientDC   dc( this );
+                dc.SetFont( GetFont() );
+                dc.SetTextForeground( theme.Dim() );
+                dc.SetTextBackground( theme.Bg3() );
+                dc.SetBackgroundMode( wxBRUSHSTYLE_SOLID );
+                dc.DrawText( wxControl::Ellipsize( m_hint, dc, wxELLIPSIZE_END,
+                                                   GetClientSize().x - FromDIP( 4 ) ),
+                             FromDIP( 2 ), 0 );
+            }
+
+            ::ShowCaret( GetHwndOf( this ) );
+        }
+
+        return result;
+    }
+
+private:
+    wxString m_hint;
+    bool     m_multiline;
+};
+#endif
+
+
 TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) :
         wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                  wxBORDER_NONE | wxTAB_TRAVERSAL | wxFULL_REPAINT_ON_RESIZE )
@@ -571,8 +631,12 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
     // línea de GTK dibuja su propio marco aunque no lleve borde.
     long style = wxBORDER_NONE | wxTE_MULTILINE | wxTE_NO_VSCROLL | wxTE_PROCESS_ENTER;
 
+#ifdef __WXMSW__
+    m_text = new INPUT_EDIT( this, aHint, style, aMultiline );
+#else
     m_text = new wxTextCtrl( this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
                              style );
+#endif
     m_text->SetBackgroundColour( theme.Bg3() );
     m_text->SetForegroundColour( theme.Text() );
     m_text->SetFont( theme.Font() );
@@ -604,6 +668,7 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
                       } );
     }
 
+#ifndef __WXMSW__
     m_hint = new wxStaticText( this, wxID_ANY, aHint );
     m_hint->SetBackgroundColour( theme.Bg3() );
     m_hint->SetForegroundColour( theme.Dim() );
@@ -611,6 +676,7 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
 
     // Clic en el texto de ayuda: el foco va a la caja.
     m_hint->Bind( wxEVT_LEFT_DOWN, [this]( wxMouseEvent& ) { m_text->SetFocus(); } );
+#endif
 
     m_footer = new wxBoxSizer( wxHORIZONTAL );
 
@@ -704,7 +770,17 @@ void TEXT_BOX::updateHeight()
 
 void TEXT_BOX::updateHint()
 {
-    bool show = m_text->GetValue().IsEmpty();
+    const bool show = m_text->IsEmpty();
+
+    if( !m_hint )
+    {
+        // Windows: lo dibuja la propia caja; aquí solo se borra o vuelve a salir.
+        if( show != m_hintShown )
+            m_text->Refresh();
+
+        m_hintShown = show;
+        return;
+    }
 
     if( show )
     {
@@ -794,6 +870,325 @@ wxStaticText* MakeLabel( wxWindow* aParent, const wxString& aText, const wxColou
     label->SetBackgroundColour( aParent->GetBackgroundColour() );
     label->SetFont( aFont );
     return label;
+}
+
+
+// ------------------------------------------------------------- barra de desplazamiento
+
+void SLIM_SCROLL::Attach( wxScrolledCanvas* aView )
+{
+    m_view = aView;
+    m_view->ShowScrollbars( wxSHOW_SB_NEVER, wxSHOW_SB_NEVER );
+
+    // Al desplazar se repinta todo: copiar píxeles arrastraría la barra y la cabecera fija.
+    m_view->EnableScrolling( false, false );
+
+    m_view->Bind( wxEVT_MOUSE_CAPTURE_LOST,
+                  [this]( wxMouseCaptureLostEvent& )
+                  {
+                      m_grab = -1;
+                      m_view->Refresh();
+                  } );
+}
+
+
+int SLIM_SCROLL::position() const
+{
+    int y = 0;
+    m_view->CalcUnscrolledPosition( 0, 0, nullptr, &y );
+    return y;
+}
+
+
+SCROLL_THUMB SLIM_SCROLL::thumb() const
+{
+    const int view = m_view->GetClientSize().y;
+    return ScrollThumb( m_top, view - m_top, view, m_view->GetVirtualSize().y, position(),
+                        m_view->FromDIP( 24 ) );
+}
+
+
+bool SLIM_SCROLL::OnMouse( wxMouseEvent& aEvent )
+{
+    const wxSize       size = m_view->GetClientSize();
+    const SCROLL_THUMB now = thumb();
+    const wxPoint      pos = aEvent.GetPosition();
+
+    if( m_grab >= 0 )
+    {
+        if( aEvent.Dragging() )
+        {
+            int unit = 0;
+            m_view->GetScrollPixelsPerUnit( nullptr, &unit );
+
+            const int target = ScrollFromThumb( pos.y - m_grab, m_top, size.y - m_top, now.height,
+                                                size.y, m_view->GetVirtualSize().y );
+
+            if( unit > 0 )
+                m_view->Scroll( 0, ( target + unit / 2 ) / unit );
+        }
+        else if( aEvent.LeftUp() )
+        {
+            m_grab = -1;
+
+            if( m_view->HasCapture() )
+                m_view->ReleaseMouse();
+
+            m_view->Refresh();
+        }
+
+        return true;
+    }
+
+    const bool over = !aEvent.Leaving() && now.height > 0 && pos.y >= m_top
+                      && pos.x >= size.x - m_view->FromDIP( 9 );
+
+    if( over != m_hover )
+    {
+        m_hover = over;
+
+        if( over )
+            m_view->SetCursor( wxNullCursor );
+
+        m_view->Refresh();
+    }
+
+    if( over && aEvent.LeftDown() )
+    {
+        // Fuera del mando, este salta hasta el ratón.
+        const bool inside = pos.y >= now.y && pos.y < now.y + now.height;
+        m_grab = inside ? pos.y - now.y : now.height / 2;
+        m_view->CaptureMouse();
+
+        if( !inside )
+        {
+            int unit = 0;
+            m_view->GetScrollPixelsPerUnit( nullptr, &unit );
+
+            if( unit > 0 )
+                m_view->Scroll( 0, ScrollFromThumb( pos.y - m_grab, m_top, size.y - m_top,
+                                                    now.height, size.y,
+                                                    m_view->GetVirtualSize().y ) / unit );
+        }
+
+        m_view->Refresh();
+    }
+
+    return over;
+}
+
+
+void SLIM_SCROLL::Paint( wxGraphicsContext* aGc )
+{
+    const SCROLL_THUMB now = thumb();
+
+    if( now.height <= 0 )
+        return;
+
+    const THEME& theme = THEME::Get();
+    const bool   active = m_hover || m_grab >= 0;
+    const double width = m_view->FromDIP( active ? 6 : 4 );
+
+    FillRoundRect( aGc,
+                   wxRect2DDouble( m_view->GetClientSize().x - width - 1, now.y + 1, width,
+                                   now.height - 2 ),
+                   width / 2, active ? theme.Muted() : theme.Line() );
+}
+
+
+// -------------------------------------------------------------------- tarjetas
+
+CARD::CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth, int aPadding ) :
+        wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                 wxBORDER_NONE | wxTAB_TRAVERSAL | wxFULL_REPAINT_ON_RESIZE ),
+        m_padding( aPadding ),
+        m_titled( !aTitle.IsEmpty() )
+{
+    const THEME& theme = THEME::Get();
+
+    SetBackgroundStyle( wxBG_STYLE_PAINT );
+    SetBackgroundColour( theme.Bg0() );
+    SetMinSize( wxSize( aMinWidth, -1 ) );
+
+    m_head = new wxBoxSizer( wxHORIZONTAL );
+    m_body = new wxBoxSizer( wxVERTICAL );
+
+    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
+    vs->Add( m_head, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, m_titled ? FromDIP( 10 ) : 0 );
+
+    if( m_titled )
+    {
+        wxStaticText* title = MakeSectionLabel( this, aTitle );
+        title->SetForegroundColour( theme.Text() );
+        m_head->Add( title, 1, wxALIGN_CENTER_VERTICAL );
+        vs->AddSpacer( FromDIP( 13 ) ); // en medio va la línea
+    }
+    else
+    {
+        // Una fila vacía no guarda su margen, y el contenido taparía el borde de arriba.
+        vs->AddSpacer( Padding() );
+    }
+
+    vs->Add( m_body, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, Padding() );
+    SetSizer( vs );
+
+    Bind( wxEVT_PAINT,
+          [this]( wxPaintEvent& )
+          {
+              const THEME&          colours = THEME::Get();
+              wxAutoBufferedPaintDC dc( this );
+              dc.SetBackground( wxBrush( GetParent()->GetBackgroundColour() ) );
+              dc.Clear();
+
+              std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+
+              if( !gc )
+                  return;
+
+              const wxSize size = GetClientSize();
+              FillRoundRect( gc.get(), wxRect2DDouble( 0, 0, size.x, size.y ), FromDIP( 8 ),
+                             GetBackgroundColour(), colours.Line() );
+
+              if( !m_titled )
+                  return;
+
+              const double y = m_head->GetPosition().y + m_head->GetSize().y + FromDIP( 6 ) + 0.5;
+              gc->SetPen( wxPen( colours.Line(), 1 ) );
+              gc->StrokeLine( 1, y, size.x - 1, y );
+          } );
+}
+
+
+SIDE_TABS::SIDE_TABS( wxWindow* aParent, const std::vector<wxString>& aLabels, int aOwn,
+                      std::function<void( int )> aOnSelect ) :
+        wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                 wxBORDER_NONE | wxTAB_TRAVERSAL )
+{
+    const THEME& theme = THEME::Get();
+    SetBackgroundColour( theme.Bg1() );
+    SetFont( theme.Font() );
+
+    wxWindow* logo = new wxWindow( this, wxID_ANY, wxDefaultPosition, FromDIP( wxSize( 22, 22 ) ) );
+    logo->SetMinSize( FromDIP( wxSize( 22, 22 ) ) );
+    logo->SetBackgroundStyle( wxBG_STYLE_PAINT );
+    logo->Bind( wxEVT_PAINT,
+                [logo]( wxPaintEvent& )
+                {
+                    wxAutoBufferedPaintDC dc( logo );
+                    dc.SetBackground( wxBrush( logo->GetParent()->GetBackgroundColour() ) );
+                    dc.Clear();
+
+                    std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+                    const wxSize                       size = logo->GetClientSize();
+
+                    if( gc )
+                        DrawIcon( gc.get(), ICON::TRACE, wxRect2DDouble( 0, 0, size.x, size.y ),
+                                  THEME::Get().Text() );
+                } );
+
+    TAB_STRIP* tabs = new TAB_STRIP( this, wxID_ANY, aLabels, TAB_STRIP::STYLE::TABS );
+    tabs->SetSelection( aOwn );
+    tabs->Bind( wxEVT_CHOICE,
+                [tabs, aOwn, aOnSelect]( wxCommandEvent& aEvent )
+                {
+                    const int chosen = aEvent.GetInt();
+                    tabs->SetSelection( aOwn );   // esta fila siempre marca su propio panel
+
+                    if( chosen != aOwn && aOnSelect )
+                        aOnSelect( chosen );
+                } );
+
+    wxWindow* line = new wxWindow( this, wxID_ANY, wxDefaultPosition, wxSize( -1, 1 ) );
+    line->SetMinSize( wxSize( -1, 1 ) );
+    line->SetBackgroundColour( theme.Line() );
+
+    wxBoxSizer* row = new wxBoxSizer( wxHORIZONTAL );
+    row->Add( logo, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP( 8 ) );
+    row->Add( tabs, 0, wxALIGN_BOTTOM );
+
+    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
+    vs->Add( row, 0, wxEXPAND | wxTOP, FromDIP( 3 ) );
+    vs->Add( line, 0, wxEXPAND );
+    SetSizer( vs );
+}
+
+
+int ColumnTextWidth( const wxWindow* aColumn )
+{
+    int width = aColumn->GetClientSize().x - aColumn->FromDIP( 4 );
+
+    if( const CARD* card = dynamic_cast<const CARD*>( aColumn ) )
+        width -= 2 * card->Padding();
+
+    return std::max( aColumn->FromDIP( 120 ), width );
+}
+
+
+void COLUMN_FLOW::Init( wxWindow* aPage, const std::vector<COLUMN>& aColumns )
+{
+    m_page = aPage;
+    m_columns = aColumns;
+
+    const int   gap = aPage->FromDIP( CARD_GAP );
+    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
+
+    m_rows[0] = new wxBoxSizer( wxHORIZONTAL );
+    m_rows[1] = new wxBoxSizer( wxHORIZONTAL );
+    vs->Add( m_rows[0], 1, wxEXPAND | wxALL, gap );
+    vs->Add( m_rows[1], 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap );
+
+    for( size_t i = 0; i < m_columns.size(); ++i )
+        m_rows[0]->Add( m_columns[i].window, m_columns[i].weight, wxEXPAND | wxLEFT, i ? gap : 0 );
+
+    aPage->SetSizer( vs );
+}
+
+
+void COLUMN_FLOW::Fit()
+{
+    if( !m_page || m_columns.size() < 2 )
+        return;
+
+    const int gap = m_page->FromDIP( CARD_GAP );
+    const int width = m_page->GetClientSize().x;
+    int       required = gap;
+    int       wideRequired = gap;
+
+    for( const COLUMN& column : m_columns )
+    {
+        const int minimum = column.window->GetMinSize().x;
+        required += minimum + gap;
+        wideRequired += ( column.stack ? 2 * minimum + gap : minimum ) + gap;
+    }
+
+    const bool below = width < required;
+    const bool wide = width >= wideRequired;
+
+    if( below != m_below )
+    {
+        m_below = below;
+        m_rows[below ? 0 : 1]->Detach( m_columns.back().window );
+        m_rows[below ? 1 : 0]->Add( m_columns.back().window, m_columns.back().weight,
+                                    wxEXPAND | wxLEFT, below ? 0 : gap );
+    }
+
+    if( wide != m_wide )
+    {
+        m_wide = wide;
+
+        for( const COLUMN& column : m_columns )
+        {
+            if( column.stack )
+                column.stack->SetOrientation( wide ? wxHORIZONTAL : wxVERTICAL );
+
+            if( wxSizerItem* item = m_page->GetSizer()->GetItem( column.window, true ) )
+                item->SetProportion( wide && column.wideWeight ? column.wideWeight
+                                                               : column.weight );
+        }
+    }
+
+    for( const COLUMN& column : m_columns )
+        column.window->Layout();
 }
 
 } // namespace AI_DOCK

@@ -62,6 +62,7 @@ class LiveSession:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._version = 0                           # sube con cada cambio, para la ventana
+        self.route = None                           # RoutePlayer del ruteo a la vista
 
     # ---- sondeo ----------------------------------------------------------
 
@@ -188,9 +189,9 @@ class LiveSession:
     # ---- planes (encargos grandes) ---------------------------------------
 
     def propose_plan(self, goal: str, steps: list[str], allowed_ops: list[str],
-                     allowed_refs: list[str] | None = None) -> Plan:
+                     allowed_refs: list[str] | None = None, scope: str = "") -> Plan:
         plan = Plan(goal=goal, steps=steps, allowed_ops=allowed_ops,
-                    allowed_refs=allowed_refs or [])
+                    allowed_refs=allowed_refs or [], scope=scope)
         self.plans[plan.id] = plan
         self._version += 1
         return plan
@@ -214,6 +215,8 @@ class LiveSession:
         if rec.status == APPROVED:
             return EACH_CHANGE
         for plan in self.plans.values():
+            if plan.scope:                  # p. ej. el del ruteo a la vista: solo para él
+                continue
             if operations and all(plan.covers(op) for op in operations):
                 return plan.id
         return None
@@ -290,6 +293,35 @@ class LiveSession:
             self._version += 1
             self.refresh()
             return {"ok": True}
+
+    # ---- ruteo a la vista ----------------------------------------------------
+
+    def load_route(self, proposal: str, origin: str | None = None, group_size: int = 4,
+                   delay_s: float = 0.4):
+        """Prepara la ruta de una copia de route_suggest y propone su plan. Empieza
+        solo cuando la persona aprueba el plan en la ventana y se pulsa «Empezar»."""
+        from .route_play import DONE, STOPPED, load_route
+        with self._lock:
+            if self.route is not None and self.route.state not in (DONE, STOPPED):
+                raise ValueError("Ya hay un ruteo a la vista sin terminar: páralo antes.")
+            if self.snapshot is None:
+                self.refresh()
+            self.route = load_route(self, proposal, origin, group_size, delay_s)
+            self._version += 1
+            return self.route
+
+    def route_control(self, action: str, force: bool = False) -> dict[str, Any]:
+        """Empezar, pausar, seguir, parar o volver atrás un grupo."""
+        player = self.route
+        if player is None:
+            return {"ok": False, "motivo": "No hay ningún ruteo a la vista preparado."}
+        handlers = {"start": player.start, "pause": player.pause, "resume": player.resume,
+                    "stop": player.stop, "back": lambda: player.back(force)}
+        if action not in handlers:
+            raise ValueError(f"Acción de ruteo desconocida: {action}")
+        result = handlers[action]()
+        result["ruteo"] = player.status()
+        return result
 
     # ---- marcas ------------------------------------------------------------
 
@@ -370,6 +402,7 @@ class LiveSession:
             "cambios_de_la_ia": [{"id": a.id, "titulo": a.title, "estado": a.status,
                                   "error": a.error} for a in self.actions[-10:]],
             "capacidades": self.board.capabilities(),
+            "ruteo_a_la_vista": self.route.status() if self.route else None,
         }
 
     def state(self) -> dict[str, Any]:
@@ -398,5 +431,6 @@ class LiveSession:
             "marks": [asdict(m) for m in self.marks],
             "events": summarize_events(list(self.events), limit=20),
             "capabilities": self.board.capabilities(),
+            "route": self.route.status() if self.route else None,
             "at": time.time(),
         }

@@ -26,6 +26,8 @@
 #ifndef AI_MODULES_PAGE_H
 #define AI_MODULES_PAGE_H
 
+#include "ai_dock_widgets.h"
+
 #include <functional>
 #include <map>
 #include <memory>
@@ -87,6 +89,8 @@ private:
     bool     isPcb() const;
 
     // Módulos del proyecto
+    COLUMN_FLOW   m_flow;
+    wxBoxSizer*   m_placeStack = nullptr; ///< «Colocar» y «Señales»
     wxWindow*     m_listCol;
     ROW_LIST*     m_list;
     FLAT_BUTTON*  m_add;

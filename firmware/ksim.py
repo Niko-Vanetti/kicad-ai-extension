@@ -46,6 +46,11 @@ def target_headers(target: Target, led_builtin: int | None = None) -> dict[str, 
         "#define CONFIG_LOG_DEFAULT_LEVEL 3",
         f"#define SOC_GPIO_PIN_COUNT {target.gpio_count}",
         "#define KSIM 1",
+        *(["#define SOC_DAC_SUPPORTED 1"] if target.dac_pins else []),
+        *(["#define SOC_ADC_SUPPORTED 1",
+           f"#define SOC_ADC_RTC_MAX_BITWIDTH {target.adc['bits']}",
+           "#define ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED 1" if target.adc["cali"] == "line"
+           else "#define ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED 1"] if target.adc else []),
         "",
     ])
     lines = [
@@ -55,6 +60,13 @@ def target_headers(target: Target, led_builtin: int | None = None) -> dict[str, 
         f"#define KSIM_VALID_MASK 0x{target.valid_mask:x}ULL",
         f"#define KSIM_OUTPUT_MASK 0x{target.output_mask:x}ULL",
         f"#define KSIM_FLASH_MASK 0x{_mask(target.flash_pins):x}ULL",
+        f"#define KSIM_DAC_COUNT {len(target.dac_pins)}",
+        "#define KSIM_DAC_GPIOS {" + ", ".join(str(g) for g in target.dac_pins or [-1]) + "}",
+        f"#define KSIM_ADC_BITS {(target.adc or {}).get('bits', 12)}",
+        f"#define KSIM_ADC1_COUNT {len((target.adc or {}).get('adc1') or [])}",
+        "#define KSIM_ADC1_GPIOS {" + ", ".join(str(g) for g in (target.adc or {}).get('adc1') or [-1]) + "}",
+        f"#define KSIM_ADC2_COUNT {len((target.adc or {}).get('adc2') or [])}",
+        "#define KSIM_ADC2_GPIOS {" + ", ".join(str(g) for g in (target.adc or {}).get('adc2') or [-1]) + "}",
     ]
     if led_builtin is not None:
         lines.append(f"#define KSIM_LED_BUILTIN {int(led_builtin)}")
@@ -101,7 +113,7 @@ def parse_events(text: str, probes: list[PinProbe] | None = None) -> KsimReport:
                 # La salida se suelta: el pin queda en alta impedancia para el circuito.
                 trace.edges.append(PinEdge(t_ns, gpio, None))
                 last[gpio] = None
-        elif kind == "pwm" and len(args) == 3:
+        elif kind == "pwm" and len(args) >= 3:     # también "hpoint fase" al final
             trace.pwm.append(PinPwm(t_ns, int(args[0]), float(args[1]), float(args[2])))
         elif kind == "warn":
             warnings.append(rest)

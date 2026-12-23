@@ -14,20 +14,25 @@
 #ifndef AI_TOOLS_PANEL_H
 #define AI_TOOLS_PANEL_H
 
+#include "ai_canvas_ops.h"
 #include "ai_dock_logic.h"
 #include "ai_dock_widgets.h"
 
 #include <cmath>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <wx/panel.h>
+#include <wx/stopwatch.h>
 #include <wx/timer.h>
 
 class EDA_BASE_FRAME;
+class wxStaticText;
 class wxSimplebook;
+class wxWrapSizer;
 
 namespace AI_DOCK
 {
@@ -59,6 +64,22 @@ public:
     /// El resultado lo guarda el panel; nullptr vuelve al aviso.
     void SetResult( const SIM_RESULT* aResult );
 
+    /// Pantalla de la simulación viva: aSpan segundos que terminan en aNow. Los tiempos del
+    /// eje se cuentan hacia atrás desde el presente, como en un osciloscopio.
+    void SetLive( const SIM_RESULT* aResult, double aNow, double aSpan );
+
+    /// Ritmo de la señal viva; la pantalla fluye sola entre una tanda de datos y la siguiente.
+    void SetFlow( double aRate, bool aPaused );
+
+    /// La simulación viva terminó: la pantalla se queda quieta.
+    void StopFlow();
+
+    /// El presente que se está enseñando, en segundos de señal.
+    double Now() const { return m_xMax; }
+
+    /// Se llama al pintarse, así que la pantalla está a la vista.
+    std::function<void()> OnShown;
+
     const wxString& Message() const { return m_message; }
     const wxString& Title() const { return m_title; }
 
@@ -74,6 +95,8 @@ public:
 private:
     void onPaint( wxPaintEvent& aEvent );
     void onMouse( wxMouseEvent& aEvent );
+    void flow();
+    double wall() const { return m_watch.TimeInMicro().ToDouble() / 1e6; }
 
     wxRect plotArea() const;
     double xToScreen( double aX, const wxRect& aPlot ) const;
@@ -86,6 +109,15 @@ private:
     double            m_xMax = 1.0;
     double            m_cursorX = std::nan( "" );
     double            m_playX = std::nan( "" );
+    bool              m_live = false;
+    double            m_cursorBack = 0.0;   ///< en vivo, el cursor se queda quieto en la pantalla
+    std::map<std::string, PLOT_RANGE> m_liveRanges;
+    LIVE_CLOCK        m_clock;
+    double            m_span = 1.0;         ///< segundos que caben en la pantalla viva
+    double            m_paintS = 0.0;       ///< lo que cuesta pintar, para no acaparar el procesador
+    double            m_flowed = 0.0;
+    wxStopWatch       m_watch;
+    wxTimer           m_flowTimer;
 };
 
 
@@ -172,7 +204,16 @@ public:
     /// Corre la simulación del esquemático del proyecto.
     void Simulate();
 
+    /// La IA enciende la simulación viva con estas redes a la vista (vacío: las de siempre).
+    void ShowLive( const std::vector<std::string>& aProbes );
+
     std::function<void( const std::vector<SIM_PROBE>& )> OnProbes;
+
+    /// Los interruptores de la simulación viva y cómo están (vacío al detenerla).
+    std::function<void( const std::vector<SIM_SWITCH>& )> OnSwitches;
+
+    /// Cierra o abre un interruptor de la simulación viva.
+    void TurnSwitch( const std::string& aRef, bool aClosed );
 
     const SIM_RESULT& Result() const { return m_result; }
 
@@ -185,6 +226,23 @@ private:
     void onAnalysisMenu( wxCommandEvent& aEvent );
     void onProbeMenu();
     void showResult();
+
+    /// Simulación viva: arrancar, atender lo que llega y mandar órdenes.
+    void startLive();
+    void stopLive();
+    void onLiveEvent( const nlohmann::json& aEvent );
+    void onLiveState( const nlohmann::json& aEvent );
+    void sendLive( nlohmann::json aRequest );
+    void updateLiveButtons();
+    void onSpeedMenu();
+    void onControlMenu( size_t aControl );
+    void showControls( const nlohmann::json& aControls );
+    wxString askValue( const wxString& aTitle, const wxString& aNow );
+
+    /// La petición con el esquemático como está en pantalla, guardado o no.
+    nlohmann::json schematicRequest( const wxString& aSchematic );
+    void dropSnapshot();
+    std::vector<ROW_LIST::ROW> traceRows() const;
     void updateReadings();
 
     /// Recorrido de la señal: Reproducir/Pausar, un paso y volver al principio.
@@ -193,6 +251,8 @@ private:
 
     /// Voltaje o Corriente: cambia lo que se mide y vuelve a simular.
     void applyView();
+    /// Enseña bajo la pantalla lo último que escribió el programa. Vacío: se oculta.
+    void showProgram( const wxString& aText, bool aError = false );
     void probeCurrents();
     wxString schematicPath() const;
     wxString kicadCliPath() const;
@@ -210,6 +270,12 @@ private:
     FLAT_BUTTON*  m_playButton = nullptr;
     FLAT_BUTTON*  m_stepButton = nullptr;
     FLAT_BUTTON*  m_resetButton = nullptr;
+    FLAT_BUTTON*  m_speedButton = nullptr;
+    wxPanel*      m_controlBar = nullptr;
+    wxWrapSizer*  m_controlSizer = nullptr;
+    std::vector<FLAT_BUTTON*> m_controlButtons;
+    wxStaticText* m_program = nullptr;            ///< consola del programa del ESP32
+    std::vector<wxString> m_serial;
     SCOPE_VIEW*   m_scope;
     COMPONENTS_PAGE* m_components = nullptr;
     FAB_PAGE*        m_fab = nullptr;
@@ -232,6 +298,22 @@ private:
     size_t                   m_analysisIndex = 0;
     bool                     m_running = false;
     wxTimer                  m_playTimer;
+
+    DRAWER                   m_drawer;            ///< da la copia de lo no guardado
+    wxString                 m_snapshotDir;
+    bool                     m_unsaved = false;   ///< se simuló lo guardado, no lo de pantalla
+    int                      m_liveId = 0;        ///< cambia en cada arranque: lo viejo se ignora
+    bool                     m_live = false;
+    bool                     m_livePaused = false;
+    bool                     m_hiddenPause = false;
+    double                   m_liveNow = 0.0;
+    double                   m_liveWindow = 0.0;  ///< segundos que caben en la pantalla
+    double                   m_wantedWindow = 0.0;///< el que eligió la persona; 0: automático
+    double                   m_liveSpeed = 1.0;
+    double                   m_liveRate = 0.0;
+    int                      m_liveTicks = 0;
+    wxString                 m_liveTitle;
+    nlohmann::json           m_controls = nlohmann::json::array();
     double                   m_playPos = -1.0; ///< fracción del eje X; negativo: sin recorrido
 };
 

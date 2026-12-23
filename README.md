@@ -81,7 +81,7 @@ Convive con el KiCad oficial y usa la misma configuración.
 |---|---|
 | Claude (API) | `ant auth login`, o la variable `ANTHROPIC_API_KEY` |
 | Claude Code | Tu suscripción de Claude, iniciando sesión en el propio Claude Code. Vale el del PATH o el que trae su extensión de VS Code |
-| Google Antigravity | Próximamente, a través de su CLI oficial |
+| Google Antigravity | Tu cuenta de Google, a través de su CLI oficial (`agy`) |
 | OpenCode y demás APIs | Clave de API en la ventana del chat o en su variable de entorno |
 
 La extensión nunca pide ni guarda la contraseña o la sesión de claude.ai ni de

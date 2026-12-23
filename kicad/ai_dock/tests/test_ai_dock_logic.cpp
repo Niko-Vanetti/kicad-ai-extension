@@ -18,10 +18,12 @@
 #define NEAR
 #define FAR
 
+#include "ai_fp_pack.h"
 #include "ai_dock_logic.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <string>
 
 using namespace AI_DOCK;
@@ -83,6 +85,7 @@ static void TestPaletteReadable()
         CHECK( ContrastRatio( p.text, p.bg0 ) >= 7.0 );
         CHECK( ContrastRatio( p.text, p.bg2 ) >= 7.0 );
         CHECK( ContrastRatio( p.text, p.bg3 ) >= 7.0 );
+        CHECK( ContrastRatio( p.muted, p.well ) >= 4.5 );
 
         // Texto secundario y de ayuda: AA (4.5:1).
         CHECK( ContrastRatio( p.muted, p.bg0 ) >= 4.5 );
@@ -230,6 +233,15 @@ static void TestItemsToHide()
     CHECK( CountItemsToHide( 100, 800, { 100, 50 } ) == 2 );
     CHECK( CountItemsToHide( 700, 800, { 100, 50 } ) == 1 );
     CHECK( CountItemsToHide( 10, 800, {} ) == 0 );
+}
+
+
+static void TestFitPanelHeight()
+{
+    CHECK( FitPanelHeight( 1200, 240, 160, 490 ) == 490 ); // cabe todo
+    CHECK( FitPanelHeight( 620, 240, 160, 490 ) == 380 );  // cede lo justo al lienzo
+    CHECK( FitPanelHeight( 300, 240, 160, 490 ) == 160 );  // nunca bajo su mínimo
+    CHECK( FitPanelHeight( 300, 240, 160, 120 ) == 120 );  // ni crece por encogerse la ventana
 }
 
 
@@ -444,7 +456,7 @@ static void TestStats()
     CHECK( InterpolateAt( { 0, 1 }, { 4, 6 }, 9 ) == 6.0 );
     CHECK( std::isnan( InterpolateAt( {}, {}, 0 ) ) );
 
-    CHECK( SimAnalysisIds().front() == "auto" );
+    CHECK( SimAnalysisIds().front() == "live" );
 }
 
 
@@ -544,6 +556,282 @@ static void TestComponents()
 }
 
 
+void TestPlainFromMarkdown()
+{
+    CHECK( PlainFromMarkdown( "Falta `kipy` y **C2** está *lejos*." ) == "Falta kipy y C2 está lejos." );
+    CHECK( PlainFromMarkdown( "### Resumen\n- **U1**: bien\n  * `C1`" ) == "Resumen\n• U1: bien\n  • C1" );
+    CHECK( PlainFromMarkdown( "Ver [DRV8424](file:///C:/a%20b.pdf), pág. 42" ) == "Ver DRV8424, pág. 42" );
+    CHECK( PlainFromMarkdown( "| Pieza | mm |\n|---|---:|\n| C2 | 7,0 |" ) == "Pieza · mm\nC2 · 7,0" );
+    CHECK( PlainFromMarkdown( "```c\nint *p = &a[0];\n```\nlisto" ) == "int *p = &a[0];\nlisto" );
+    // Lo que no es Markdown no se toca.
+    CHECK( PlainFromMarkdown( "3 * 4 * 5 y 2*3*4" ) == "3 * 4 * 5 y 2*3*4" );
+    CHECK( PlainFromMarkdown( "`a*b*` D[0](x) #12 **a medias" ) == "a*b* D[0](x) #12 **a medias" );
+    CHECK( PlainFromMarkdown( "" ).empty() );
+    CHECK( PlainFromMarkdown( "uno\n\ndos\n" ) == "uno\n\ndos\n" );
+}
+
+
+void TestTraceLoader()
+{
+    TRACE_FRAME f = TraceLoaderFrame( 0 );
+    CHECK( f.from == 0 && f.to == 0 && f.via == 0 );
+    f = TraceLoaderFrame( 1.1 );
+    CHECK( std::fabs( f.to - 0.5 ) < 1e-9 && f.via == 0 );
+    f = TraceLoaderFrame( 2.4 );
+    CHECK( f.from == 0 && f.to == 1 && f.via == 1 && f.fly == 0 );
+    f = TraceLoaderFrame( 4.1 );
+    CHECK( f.from == 1 && f.via < 1e-9 && f.fly > 0.1 );
+    // La vuelta siguiente empieza igual, y nada se sale de rango.
+    CHECK( std::fabs( TraceLoaderFrame( TRACE_LOOP_SECONDS + 1.1 ).to - 0.5 ) < 1e-9 );
+
+    for( double t = 0; t < 9; t += 0.03 )
+    {
+        f = TraceLoaderFrame( t );
+        CHECK( f.from >= 0 && f.from <= 1 && f.to >= 0 && f.to <= 1 && f.via >= 0 && f.via <= 1 );
+    }
+}
+
+
+static void TestLabels()
+{
+    CHECK( StepTime( 0.4 ).empty() );
+    CHECK( StepTime( 4.9 ) == "4 s" );
+    CHECK( StepTime( 65 ) == "1 min 05 s" );
+    CHECK( NetLabel( "Net-_D1-A_" ) == "Net-(D1-A)" );
+    CHECK( NetLabel( "/hoja/Net-_D1-A_" ) == "/hoja/Net-(D1-A)" );
+    CHECK( NetLabel( "/rect_out" ) == "/rect_out" );
+    CHECK( NetLabel( "Net-_" ) == "Net-_" );
+}
+
+
+static void TestScrollThumb()
+{
+    CHECK( ScrollThumb( 30, 200, 230, 200, 0, 24 ).height == 0 );   // cabe entero
+
+    SCROLL_THUMB first = ScrollThumb( 30, 200, 200, 1000, 0, 24 );
+    SCROLL_THUMB last = ScrollThumb( 30, 200, 200, 1000, 800, 24 );
+    CHECK( first.y == 30 && first.height == 40 );
+    CHECK( last.y + last.height == 230 );
+    CHECK( ScrollThumb( 0, 200, 200, 100000, 0, 24 ).height == 24 );
+
+    for( int pos : { 0, 200, 400, 800 } )
+        CHECK( ScrollFromThumb( ScrollThumb( 30, 200, 200, 1000, pos, 24 ).y, 30, 200, 40, 200,
+                                1000 ) == pos );
+
+    CHECK( ScrollFromThumb( -500, 30, 200, 40, 200, 1000 ) == 0 );
+    CHECK( ScrollFromThumb( 5000, 30, 200, 40, 200, 1000 ) == 800 );
+}
+
+
+static void TestLiveScope()
+{
+    CHECK( std::abs( ParseEng( "2,2k" ) - 2200 ) < 1e-9 );
+    CHECK( std::abs( ParseEng( "10 kHz" ) - 10000 ) < 1e-9 );
+    CHECK( std::abs( ParseEng( "500m" ) - 0.5 ) < 1e-12 );
+    CHECK( std::abs( ParseEng( "-3.3 V" ) + 3.3 ) < 1e-12 );
+    CHECK( std::abs( ParseEng( "1 MHz" ) - 1e6 ) < 1e-3 );
+    CHECK( std::isnan( ParseEng( "hola" ) ) );
+    CHECK( std::isnan( ParseEng( "1.2.3" ) ) );
+    CHECK( std::isnan( ParseEng( "" ) ) );
+
+    std::vector<double> x, y;
+
+    for( int i = 0; i < 10000; ++i )
+    {
+        x.push_back( i * 1e-3 );
+        y.push_back( i == 7777 ? 9.0 : 0.0 );
+    }
+
+    const std::vector<size_t> points = PlotPoints( x, y, 5.0, 10.0, 200 );
+    CHECK( points.size() <= 404 );
+    CHECK( std::find( points.begin(), points.end(), size_t( 7777 ) ) != points.end() );
+    CHECK( std::is_sorted( points.begin(), points.end() ) );
+    CHECK( points.front() >= 4999 );
+    CHECK( PlotPoints( x, y, 0.0, 0.05, 200 ).size() <= 52 );
+    CHECK( PlotPoints( {}, {}, 0.0, 1.0, 200 ).empty() );
+
+    PLOT_RANGE range = PadRange( -1, 1 );
+    CHECK( SteadyRange( range, -0.9, 0.9 ).hi == range.hi );
+    CHECK( SteadyRange( range, -0.9, 3 ).hi > 3 );
+    CHECK( SteadyRange( range, -0.1, 0.1 ).hi < 0.2 );
+}
+
+
+static void TestSwitchFinger()
+{
+    SWITCH_FINGER finger;
+
+    // Un clic cambia el contacto y se queda, sea pulsador o interruptor.
+    CHECK( finger.Press( { "SW1", false, true }, 1.0 ) );
+    CHECK( finger.Down() && finger.Ref() == "SW1" );
+    CHECK( !finger.Release( 1.1 ) );
+    CHECK( !finger.Down() );
+    CHECK( !finger.Press( { "SW1", true, true }, 2.0 ) );
+    CHECK( !finger.Release( 2.1 ) );
+
+    // Un pulsador mantenido vuelve a como estaba; un interruptor no.
+    CHECK( finger.Press( { "SW1", false, true }, 3.0 ) );
+    CHECK( finger.Release( 4.0 ) && !finger.Before() );
+    CHECK( finger.Press( { "SW2", false, false }, 5.0 ) );
+    CHECK( !finger.Release( 6.0 ) );
+    CHECK( !finger.Release( 9.0 ) );
+}
+
+
+static void TestLiveClock()
+{
+    // Datos cada 40 ms (a veces 80) y pantalla cada 16 ms: el avance no da saltos ni para.
+    LIVE_CLOCK clock;
+    clock.SetRate( 2.5e-3 );
+    double latest = 0.0, before = 0.0, slowest = 1.0, fastest = 0.0;
+
+    for( int ms = 0; ms < 6000; ms += 8 )
+    {
+        const double wall = ms / 1000.0;
+
+        if( ms % 120 == 0 || ms % 120 == 40 )
+            clock.Push( latest = wall * 2.5e-3, wall );
+
+        if( ms % 16 )
+            continue;
+
+        const double at = clock.At( wall );
+        CHECK( at <= latest && at >= before );
+
+        if( ms > 1500 )
+        {
+            slowest = std::min( slowest, at - before );
+            fastest = std::max( fastest, at - before );
+        }
+
+        before = at;
+    }
+
+    CHECK( slowest > 0.016 * 2.5e-3 * 0.55 );
+    CHECK( fastest < 0.016 * 2.5e-3 * 1.45 );
+    CHECK( latest - before < 0.3 * 2.5e-3 );
+
+    // Si el cálculo no da abasto (a la mitad), también fluye.
+    slowest = 1.0;
+
+    for( int ms = 6000; ms < 12000; ms += 8 )
+    {
+        const double wall = ms / 1000.0;
+
+        if( ms % 40 == 0 )
+            clock.Push( latest += 0.04 * 1.25e-3, wall );
+
+        if( ms % 16 )
+            continue;
+
+        const double at = clock.At( wall );
+
+        if( ms > 9000 )
+            slowest = std::min( slowest, at - before );
+
+        before = at;
+    }
+
+    CHECK( slowest > 0.016 * 1.25e-3 * 0.5 );
+
+    // En pausa se ve lo último, y otra simulación empieza de cero.
+    clock.SetPaused( true );
+    CHECK( clock.At( 12.1 ) == latest );
+    clock.SetPaused( false );
+    clock.Push( 0.0, 12.2 );
+    CHECK( clock.At( 12.3 ) == 0.0 );
+}
+
+
+static void TestFootprintPack()
+{
+    namespace fs = std::filesystem;
+    using namespace AI_FP_PACK;
+
+    fs::path root = fs::temp_directory_path()
+                    / ( "ai_fp_pack_" + std::to_string( Ticks( fs::file_time_type::clock::now() ) ) );
+    fs::path lib = root / "footprints" / "Mía.pretty";
+    fs::path cache = root / "cache";
+    fs::create_directories( lib );
+
+    auto write = []( const fs::path& aFile, const std::string& aText )
+    {
+        std::ofstream( aFile, std::ios::binary ) << aText;
+    };
+
+    for( int i = 0; i < 10; ++i )
+        write( lib / ( "R " + std::to_string( i ) + ".kicad_mod" ), "(footprint\r\n" + std::to_string( i ) + ")\n" );
+
+    write( lib / "leeme.txt", "no" );
+
+    std::vector<ITEM>        items;
+    std::vector<std::string> texts;
+    CHECK( List( lib, items ) );
+    CHECK( items.size() == 10 );
+
+    for( const ITEM& item : items )
+    {
+        texts.emplace_back();
+        CHECK( ReadAll( lib / item.name, item.size, texts.back() ) );
+    }
+
+    fs::path file = UserPath( cache, lib );
+    PACK     pack;
+    CHECK( file != UserPath( cache, root / "Otra.pretty" ) );
+    CHECK( !pack.Load( file, items ) );
+    CHECK( Save( file, items, texts ) );
+    CHECK( pack.Load( file, items ) );
+    CHECK( pack.Text( 3 ) == texts[3] );
+    CHECK( Unix( pack.Text( 3 ) ) == "(footprint\n3)\n" );
+    CHECK( std::distance( fs::directory_iterator( cache ), fs::directory_iterator() ) == 1 );
+
+    // Misma medida y otra fecha, otro tamaño, un archivo menos: no vale.
+    std::vector<ITEM> other = items;
+    other[2].time += 1;
+    CHECK( !pack.Load( file, other ) );
+    other = items;
+    other[2].size += 1;
+    CHECK( !pack.Load( file, other ) );
+    other = items;
+    other.pop_back();
+    CHECK( !pack.Load( file, other ) );
+    other = items;
+    other[9].name = "R 99.kicad_mod";
+    CHECK( !pack.Load( file, other ) );
+
+    // Cortado a medias o con basura.
+    fs::path broken = cache / "roto.pack";
+    fs::copy_file( file, broken );
+    fs::resize_file( broken, fs::file_size( broken ) - 1 );
+    CHECK( !pack.Load( broken, items ) );
+    write( broken, std::string( 5000, 'x' ) );
+    CHECK( !pack.Load( broken, items ) );
+
+    // El que viene con el programa no lleva fechas: vale si nada es más nuevo.
+    fs::path    shipped = ShippedPath( lib );
+    std::string head = "KAIFP1 1 10\n", body;
+    CHECK( shipped == root / "footprints-pack" / "Mía.pretty.pack" );
+
+    for( size_t i = 0; i < items.size(); ++i )
+    {
+        head += std::to_string( items[i].size ) + " 0 " + Utf8( items[i].name ) + "\n";
+        body += texts[i];
+    }
+
+    fs::create_directories( shipped.parent_path() );
+    write( shipped, head + body );
+    fs::last_write_time( shipped, fs::file_time_type::clock::now() + std::chrono::seconds( 5 ) );
+    CHECK( pack.Load( shipped, items ) );
+    CHECK( pack.Text( 9 ) == texts[9] );
+    other = items;
+    other[0].time = Ticks( fs::file_time_type::clock::now() + std::chrono::hours( 1 ) );
+    CHECK( !pack.Load( shipped, other ) );
+
+    CHECK( !List( root / "no existe", items ) );
+    fs::remove_all( root );
+}
+
+
 int main()
 {
     SIM_RESULT result;
@@ -571,6 +859,7 @@ int main()
     TestIssueColours();
     TestPaneState();
     TestItemsToHide();
+    TestFitPanelHeight();
     TestLineBuffer();
     TestKeyValues();
     TestProblems();
@@ -584,6 +873,14 @@ int main()
     TestFabrication();
     TestFirmware();
     TestModules();
+    TestPlainFromMarkdown();
+    TestTraceLoader();
+    TestScrollThumb();
+    TestLabels();
+    TestLiveScope();
+    TestLiveClock();
+    TestSwitchFinger();
+    TestFootprintPack();
 
     if( g_failures )
     {

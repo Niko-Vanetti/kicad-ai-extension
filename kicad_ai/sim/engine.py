@@ -192,6 +192,7 @@ class NgspiceShared:
 
     _lock = threading.Lock()
     _instance: "NgspiceShared | None" = None
+    _release: Callable[[], None] | None = None   # detiene la simulación viva que lo ocupa
 
     def __init__(self, path: str) -> None:
         self.path = path
@@ -203,7 +204,7 @@ class NgspiceShared:
         self.on_step: StepObserver | None = None
         self._keep = [
             _SendChar(self._on_char), _SendStat(lambda *_: 0), _Exit(self._on_exit),
-            _SendData(self._on_data), _SendInit(0), _BGRun(self._on_thread),
+            _SendData(self._on_data), _SendInit(lambda *_: 0), _BGRun(self._on_thread),
             _GetSrc(self._on_vsrc), _GetSrc(self._on_isrc), _GetSync(0),
         ]
         lib = self._lib
@@ -308,26 +309,55 @@ class NgspiceShared:
             self._finished.set()
         return 0
 
+    def _load(self, deck: str, external: ExternalSource | None, on_step: StepObserver | None,
+              compat: str, folder: str | None) -> None:
+        self._log = []
+        self._cmd(f"set ngbehavior={compat}" if compat else "unset ngbehavior")
+        # los modelos digitales leen sus archivos (d_state, d_source) de aquí
+        if hasattr(self._lib, "ngCM_Input_Path"):
+            self._lib.ngCM_Input_Path(str(folder or ".").encode())
+        self.external = external
+        self.on_step = on_step
+        self._cmd("destroy all")
+        self._cmd("reset")
+        lines = [line.encode() for line in deck.splitlines()] + [None]
+        array = (ctypes.c_char_p * len(lines))(*lines)
+        if self._lib.ngSpice_Circ(array) or self._dead:
+            raise SimulationError("\n".join(self._log[-15:]))
+        if any("error" in line.lower() and "warning" not in line.lower()
+               for line in self._log):
+            raise SimulationError("\n".join(self._log[-15:]))
+
+    def run_live(self, deck: str, external: ExternalSource, on_step: StepObserver,
+                 stop: threading.Event, compat: str = "", folder: str | None = None) -> None:
+        """Corre sin fin hasta que se active `stop`. El ritmo lo pone `on_step`: puede
+        esperar, pero tiene que volver en cuanto se active `stop`. No guarda resultado."""
+        with self._lock:
+            NgspiceShared._release = stop.set
+            try:
+                self._load(deck, external, on_step, compat, folder)
+                self._finished.clear()
+                self._cmd("bg_run")
+                while not self._finished.wait(0.02) and not self._dead:
+                    if stop.is_set():
+                        self._cmd("bg_halt")
+                        break
+                if self._dead or not stop.is_set():
+                    raise SimulationError("\n".join(self._log[-15:]))
+            finally:
+                NgspiceShared._release = None
+                self.external = self.on_step = None
+                if not self._dead:
+                    self._cmd("destroy all")
+
     def run(self, deck: str, external: ExternalSource | None = None,
             on_step: StepObserver | None = None, compat: str = "",
             folder: str | None = None, limit_s: float | None = None) -> SimResult:
+        release = NgspiceShared._release
+        if release is not None:
+            release()
         with self._lock:
-            self._log = []
-            self._cmd(f"set ngbehavior={compat}" if compat else "unset ngbehavior")
-            # los modelos digitales leen sus archivos (d_state, d_source) de aquí
-            if hasattr(self._lib, "ngCM_Input_Path"):
-                self._lib.ngCM_Input_Path(str(folder or ".").encode())
-            self.external = external
-            self.on_step = on_step
-            self._cmd("destroy all")
-            self._cmd("reset")
-            lines = [line.encode() for line in deck.splitlines()] + [None]
-            array = (ctypes.c_char_p * len(lines))(*lines)
-            if self._lib.ngSpice_Circ(array) or self._dead:
-                raise SimulationError("\n".join(self._log[-15:]))
-            if any("error" in line.lower() and "warning" not in line.lower()
-                   for line in self._log):
-                raise SimulationError("\n".join(self._log[-15:]))
+            self._load(deck, external, on_step, compat, folder)
             partial = self._run_limited(limit_s) if limit_s else self._cmd("run")
             if self._dead:
                 raise SimulationError("\n".join(self._log[-15:]))

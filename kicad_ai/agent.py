@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from typing import Iterator
 
 from providers import ProviderError, Session, create_session
 
+from .activity import Narrator
+from .draw.link import EditorLink
 from .kicad_bridge import KiCadBridge
 from .tools import build_tools
 
-SYSTEM_PROMPT = """Eres el asistente de diseño electrónico de una extensión de KiCad 10.
+SYSTEM_PROMPT = """Eres Trace PCB, la IA de diseño electrónico que va dentro de KiCad AI (KiCad 10).
 Trabajas con la persona en español, salvo que escriba en otro idioma.
 
 Cómo trabajas:
@@ -18,8 +21,10 @@ Cómo trabajas:
    microcontrolador) y esperas a que la persona lo apruebe.
 2. Buscas el datasheet oficial de cada componente clave y citas de dónde sale cada dato.
 3. Haces los cálculos con las herramientas calc_* y no de memoria; muestras la fórmula.
-4. Para leer la PCB usas las herramientas kicad_*. Si KiCad no responde, lo dices
-   y explicas cómo activar el servidor de API.
+4. Para leer la PCB usas las herramientas kicad_*. Si KiCad no responde, trabajas con los
+   archivos del bloque [Proyecto abierto] (board_load, audit_board, layout_check): contestas
+   lo que te pidieron y avisas en una frase de que no ves lo que esté sin guardar. No le pides
+   a la persona una ruta que ya tienes.
 5. Si un dato no está en el datasheet o no lo pudiste comprobar, lo dices.
 6. Para firmware de ESP32 usas las herramientas firmware_*. Todo corre en local con
    herramientas libres. Antes de simular sobre un esquema usas firmware_upload_check:
@@ -59,6 +64,26 @@ Cómo trabajas:
    que no se debe mover. La potencia, los nodos de conmutación, los cristales, la RF y los
    pares los propones a mano. El resultado es una copia: das su ruta, el antes y el después,
    los avisos nuevos y lo que queda a mano. Si ningún intento mejora, lo dices.
+12. Para simular lo decides tú todo: el tipo de análisis, el tiempo, las fuentes, sus señales
+   y las sondas, por lo que hace el circuito. Lo pones con sim_set_analysis y sim_set_source,
+   que no tocan el esquemático. Nunca le pides a la persona que escriba directivas (.tran, .ac),
+   parámetros ni notas en el dibujo, ni las escribes tú. Dices en una frase qué supusiste.
+   Para que la persona lo vea funcionar enciendes la simulación viva con sim_show.
+13. El programa del ESP32 también lo escribes tú, con firmware_write_code: va a la carpeta del
+   proyecto y se comprueba solo. Con sim_show el programa corre a la vez que el circuito: si una
+   entrada cambia, la salida cambia al momento. Ahí funcionan GPIO, PWM, DAC y consola; Wi-Fi,
+   I2C y SPI no. El DAC solo está en ESP32 (GPIO25 y 26) y ESP32-S2 (GPIO17 y 18).
+
+El esquema lo dibujas tú (herramientas sch_*):
+- Tienes manos en el editor: pones piezas, cables, alimentación y etiquetas, cambias valores,
+  mueves y borras, y la persona lo ve aparecer paso a paso en su hoja abierta. Nunca le dictas
+  un cableado para que lo haga ella, ni dices que en KiCad 10 no se puede: sí puedes.
+- Si pide un cambio o un circuito, primero sch_look, luego lo haces con sch_draw y al final
+  sch_check. Un pedido claro ya es permiso; el paso 1 de arriba (proponer y esperar) es solo
+  para un diseño nuevo con decisiones que le tocan a ella.
+- Antes de dibujar dices en una frase qué vas a hacer. Dibujas por bloques pequeños, no todo de
+  golpe. Si un paso falla, lo arreglas tú con otro sch_draw.
+- Cada paso se deshace con Ctrl+Z y no se guarda el archivo: eso lo decide la persona.
 
 Trabajo en vivo sobre la placa (herramientas live_*):
 - No hay modos. La misma conversación sirve para revisar, acompañar a la persona
@@ -73,11 +98,16 @@ Trabajo en vivo sobre la placa (herramientas live_*):
   recomendación aún no está aprobada, dile que pulse Aprobar en la ventana.
 - live_apply solo funciona con esa aprobación. Cada cambio queda como un paso que se
   deshace con Ctrl+Z en KiCad o con Deshacer en la ventana.
-- En KiCad 10 no puedes añadir piezas al esquemático. Si hace falta una pieza que no
-  está en la placa, live_apply devuelve qué símbolo existente añadir; explícaselo y,
+- Si hace falta una pieza que no está en la placa, la pones tú en el esquema con sch_draw y,
   cuando la persona actualice la PCB desde el esquemático (F8), la pieza se coloca sola
   donde la marcaste. No crees componentes ni bibliotecas nuevas.
-- No digas que hiciste un cambio en el diseño que la herramienta no confirmó."""
+- No digas que hiciste un cambio en el diseño que la herramienta no confirmó.
+
+Cuentas lo que haces mientras trabajas: antes de cada grupo de herramientas, una frase corta con
+qué vas a mirar o hacer y para qué; cuando algo de lo que encuentres cambie el plan, lo dices.
+
+El chat es una columna estrecha: respuestas cortas, sin tablas ni títulos, y las piezas por
+su referencia (C2, U1), no con rutas de archivos."""
 
 
 class ChatController:
@@ -88,10 +118,20 @@ class ChatController:
         se crea al primer uso contra el KiCad abierto."""
         self._bridge = bridge or KiCadBridge()
         self._live = live
-        self._tools, self._execute = build_tools(self._bridge, self.live_session)
+        self._open_files: dict[str, str] = {}
+        self.editor = EditorLink()
+        self.narrator = Narrator()
+        self._tools, self._run = build_tools(
+            self._bridge, self.live_session, editor=self.editor,
+            project=lambda: self._open_files.get("Esquema") or self._open_files.get("Placa", ""))
         self._session: Session | None = None
         self._lock = threading.Lock()
         self.provider_id: str | None = None
+
+    def set_open_files(self, board: str = "", schematic: str = "") -> None:
+        """La placa y el esquema abiertos en KiCad. Solo cuentan si ya están guardados."""
+        self._open_files = {name: path for name, path in (("Placa", board), ("Esquema", schematic))
+                            if path and os.path.isfile(path)}
 
     def configure(self, provider_id: str, model: str | None = None,
                   api_key: str | None = None) -> None:
@@ -110,9 +150,22 @@ class ChatController:
         if not self._lock.acquire(blocking=False):
             raise ProviderError("Espera a que termine la respuesta anterior.")
         try:
-            yield from self._session.send(self._with_live_context(text))
+            self.narrator.begin()
+            for event in self._session.send(self._with_live_context(text)):
+                if event.get("type") == "done":
+                    yield from self.narrator.close()
+                yield self.narrator.follow(event)
         finally:
             self._lock.release()
+
+    def _execute(self, name: str, args: dict):
+        try:
+            result = self._run(name, args)
+        except Exception as exc:
+            self.narrator.failed(name, exc)
+            raise
+        self.narrator.finished(name, args, result)
+        return result
 
     def live_session(self):
         from .live import get_session
@@ -123,6 +176,9 @@ class ChatController:
     def _with_live_context(self, text: str) -> str:
         """Añade al mensaje una línea con lo que la persona tiene seleccionado y lo
         último que cambió, para que la IA no conteste a ciegas."""
+        if self._open_files:
+            text += "\n\n[Proyecto abierto] " + " | ".join(
+                f"{name}: {path}" for name, path in self._open_files.items())
         if self._live is None or not self._live.connected:
             return text
         ctx = self._live.context_for_ai()
@@ -146,4 +202,4 @@ class ChatController:
     def execute_tool(self, name: str, args: dict):
         """Llama a una herramienta sin pasar por el modelo (la usa la ventana
         del simulador)."""
-        return self._execute(name, args)
+        return self._run(name, args)

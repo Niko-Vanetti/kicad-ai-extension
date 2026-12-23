@@ -16,6 +16,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,14 +36,15 @@ from firmware.project import create_idf_project  # noqa: E402
 from firmware.toolchain import (IdfEnvironment, ToolStatus, detect_tools,  # noqa: E402
                                 install_plan, parse_eim_list, run_streaming)
 from firmware.pcb import read_pcb  # noqa: E402
-from firmware.upload import check_upload, check_upload_nodes  # noqa: E402
+from firmware.upload import check_upload, check_upload_nodes, find_mcus  # noqa: E402
+from firmware.zigcc import installed_zig  # noqa: E402
 from firmware.vcd import parse_vcd, write_vcd  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "tests"))
 from netlist_fixtures import c3_board, c3_devkit, c6_module  # noqa: E402
 from pcb_fixtures import pcb_from_netlist, pcb_from_parts  # noqa: E402
 
-HAS_CC = bool((shutil.which("gcc") or shutil.which("clang")) and
+HAS_CC = installed_zig() is not None or bool((shutil.which("gcc") or shutil.which("clang")) and
               (shutil.which("g++") or shutil.which("clang++")))
 
 NETLIST = """(export (version "E")
@@ -502,6 +504,15 @@ class UploadCheckTests(unittest.TestCase):
         board = check_upload(c3_devkit())
         self.assertEqual((board.ok, board.kind), (True, "board"))
 
+    def test_un_conector_rotulado_esp32_no_es_el_microcontrolador(self):
+        header = {"lib": "Connector_Generic", "part": "Conn_01x04", "value": "ESP32-S3-CAM (UART)"}
+        kit = {"lib": "Propia", "part": "ESP32_S3_DevKit_44P", "value": "ESP32-S3 DevKit 44P"}
+        socket = {**header, "value": "ESP32 DevKit"}
+        find = lambda comps: find_mcus(mock.Mock(comps=comps))  # noqa: E731
+        self.assertEqual(find({"J4": header, "U1": kit}), ["U1"])
+        self.assertEqual(find({"J4": header}), [])
+        self.assertEqual(find({"J1": socket, "U1": kit}), ["U1", "J1"])
+
     def test_wrong_variant(self):
         report = check_upload(c3_board(), "esp32s3")
         self.assertFalse(report.ok)
@@ -558,8 +569,15 @@ class BackendTests(unittest.TestCase):
         tools.libqemu["libqemu-riscv32"] = "/lib.so"
         self.assertEqual(m.pick_backend(c3, want_pins=True).name, "qemu_gpio")
         bare = FirmwareManager(detect=lambda: ToolStatus())
-        with self.assertRaises(FirmwareError):
-            bare.pick_backend(get_target("esp32c2"), want_pins=False)
+        # Sin gcc ni clang, el simulador propio usa Zig (se descarga la primera vez).
+        with mock.patch("firmware.zigcc._platform_key", return_value=("win32", "amd64")):
+            self.assertEqual(bare.pick_backend(get_target("esp32c2"), want_pins=False).name,
+                             "host")
+        # Ni compilador ni Zig para este sistema: no hay con qué simular.
+        with mock.patch("firmware.zigcc._platform_key", return_value=("otro", "cpu")), \
+                mock.patch("firmware.zigcc.installed_zig", return_value=None):
+            with self.assertRaises(FirmwareError):
+                bare.pick_backend(get_target("esp32c2"), want_pins=False)
 
     def test_fake_qemu_run_stops_on_text(self):
         with tempfile.TemporaryDirectory() as tmp:

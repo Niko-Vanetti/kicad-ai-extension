@@ -3,6 +3,7 @@
 import json
 import os
 
+from kicad_ai.components import catalog as catalog_module
 from kicad_ai.components.catalog import SymbolCatalog, parse_symbols
 from kicad_ai.modules.kicad_libs import LibIndex
 
@@ -141,12 +142,13 @@ def test_to_dict_has_lib_id_and_source(tmp_path):
 def test_cache_is_reused_and_refreshed(tmp_path):
     stock = _libs(tmp_path)
     _catalog(tmp_path, stock)
-    cache = tmp_path / "cache" / "simbolos.json"
+    cache = catalog_module.folder_cache(tmp_path / "cache", stock)
     data = json.loads(cache.read_text(encoding="utf-8"))
     # Si el archivo no cambia, el catálogo usa lo que ya leyó.
-    key = str(stock / "Device.kicad_sym")
+    key = "Device.kicad_sym"
     data["libs"][key]["symbols"].append({"name": "SOLO_EN_CACHE"})
     cache.write_text(json.dumps(data), encoding="utf-8")
+    catalog_module._memory.clear()
     assert _catalog(tmp_path, stock).get("Device:SOLO_EN_CACHE") is not None
     # Si cambia, se vuelve a leer.
     path = stock / "Device.kicad_sym"
@@ -156,6 +158,16 @@ def test_cache_is_reused_and_refreshed(tmp_path):
     cat = _catalog(tmp_path, stock)
     assert cat.get("Device:SOLO_EN_CACHE") is None
     assert cat.get("Device:R").entry.description == "Resistor fijo"
+
+
+def test_each_folder_has_its_own_index(tmp_path):
+    old = tmp_path / "cache" / "simbolos.json"
+    old.parent.mkdir()
+    old.write_text("{}", encoding="utf-8")
+    first = _libs(tmp_path)
+    _catalog(tmp_path, first)
+    assert not old.exists()
+    assert [p.name for p in old.parent.iterdir()] == [catalog_module.folder_cache(old.parent, first).name]
 
 
 def test_project_library_source(tmp_path):
