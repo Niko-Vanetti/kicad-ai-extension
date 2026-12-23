@@ -21,8 +21,10 @@ from kicad_ai.sim.controls import Level, Switch, take_controls, take_source  # n
 from kicad_ai.sim.firmware_link import LiveWires  # noqa: E402
 from kicad_ai.sim.live_firmware import start_program  # noqa: E402
 from kicad_ai.sim.session import SimSession  # noqa: E402
-from test_sim import needs_ngspice  # noqa: E402
+from kicad_ai.sim.engine import find_library  # noqa: E402
 from test_sim_panel import RECTIFIER, fake_kicad_cli  # noqa: E402
+
+needs_library = unittest.skipUnless(find_library(), "falta la biblioteca de ngspice")
 
 
 def wait_for(check, seconds: float = 15.0) -> bool:
@@ -109,7 +111,7 @@ class FakeMcu:
         self.stopped = True
 
 
-@needs_ngspice
+@needs_library
 class LiveTests(unittest.TestCase):
     def start(self, sim):
         self.errors = []
@@ -229,7 +231,7 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "ejemplos" / "generador-esp32"
 HAS_CC = installed_zig() is not None or bool(shutil.which("gcc") and shutil.which("g++"))
 
 
-@needs_ngspice
+@needs_library
 @unittest.skipUnless(HAS_CC and panel.find_kicad_cli(), "hacen falta un compilador y kicad-cli")
 class GeneratorTests(unittest.TestCase):
     """El encargo: el ESP32 cambia de onda cuando le llega un 1, con todo en marcha."""
