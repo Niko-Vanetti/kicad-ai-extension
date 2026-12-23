@@ -226,6 +226,14 @@ class CycleTests(unittest.TestCase):
 
 
 class SwitchTests(unittest.TestCase):
+    def test_push_buttons_are_momentary_and_some_rest_closed(self):
+        found = {}
+        for part in ("SW_Push", "SW_SPST", "SW_Push_Open"):
+            state = Switch("SW1", ["/a", "/b"], part=part).add_to(Circuit(), live=True)
+            found[part] = (state.info()["momentary"], state.info()["value"])
+        self.assertEqual(found, {"SW_Push": (True, 0.0), "SW_SPST": (False, 0.0),
+                                 "SW_Push_Open": (True, 1.0)})
+
     def test_connectors_are_dropped_and_a_two_way_switch_has_two_contacts(self):
         circuit = Circuit()
         Switch("SW2", ["/a", "/com", "/b"]).add_to(circuit, live=True)

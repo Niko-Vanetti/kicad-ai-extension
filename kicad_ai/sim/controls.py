@@ -92,6 +92,7 @@ class Level:
     old: float = 0.0
     since: float = -math.inf
     label: str = ""
+    momentary: bool = False          # pulsador: vuelve solo al soltarlo
 
     def __post_init__(self):
         if math.isnan(self.value):
@@ -112,7 +113,7 @@ class Level:
 
     def info(self) -> dict:
         return {"id": self.ref, "kind": self.kind, "value": self.value, "nominal": self.nominal,
-                "label": self.label or self.ref}
+                "label": self.label or self.ref, "momentary": self.momentary}
 
 
 def take_source(part: Part) -> Wave | Level | None:
@@ -157,6 +158,7 @@ class Switch:
     nets: list[str]
     label: str = ""
     levels: list[Level] = field(default_factory=list)
+    part: str = ""                   # nombre del símbolo: SW_Push, SW_SPST...
 
     @classmethod
     def from_component(cls, component) -> "Switch":
@@ -165,16 +167,20 @@ class Switch:
             from .panel import PanelSimError
             raise PanelSimError(f"{component.ref} tiene {len(pins)} pines y solo sé simular "
                                 "interruptores de 2 y conmutadores de 3.")
-        return cls(component.ref, [p.net for p in pins], component.value)
+        return cls(component.ref, [p.net for p in pins], component.value,
+                   part=component.part)
 
     def add_to(self, circuit: Circuit, live: bool) -> Level:
-        """Añade el contacto al circuito, abierto (un conmutador empieza en el pin 1)."""
-        state = Level(self.ref, 1.0, "switch", value=0.0)
+        """Añade el contacto al circuito en reposo: abierto, salvo los pulsadores normalmente
+        cerrados. Un conmutador empieza en el pin 1."""
+        push = bool(re.search(r"push|button|tact", self.part, re.I))
+        rest = 1.0 if re.search(r"push_open|opener|_nc$", self.part, re.I) else 0.0
+        state = Level(self.ref, 1.0, "switch", value=rest, momentary=push)
         control = f"{self.ref}_mando".lower()
         if SWITCH_MODEL not in circuit.directives:
             circuit.directives.append(SWITCH_MODEL)
         circuit.parts.append(Part(f"V{self.ref}", [control, "0"],
-                                  "dc 0 external" if live else "dc 0", owner=self.ref))
+                                  "dc 0 external" if live else f"dc {rest:g}", owner=self.ref))
         nets = [spice_node(n) for n in self.nets]
         if len(nets) == 2:
             circuit.parts.append(Part(f"S{self.ref}", [nets[0], nets[1], control, "0"],

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <wx/panel.h>
+#include <wx/stopwatch.h>
 #include <wx/timer.h>
 
 class EDA_BASE_FRAME;
@@ -207,6 +208,12 @@ public:
     void ShowLive( const std::vector<std::string>& aProbes );
 
     std::function<void( const std::vector<SIM_PROBE>& )> OnProbes;
+
+    /// Los interruptores de la simulación viva y cómo están (vacío al detenerla).
+    std::function<void( const std::vector<SIM_SWITCH>& )> OnSwitches;
+
+    /// Cierra o abre un interruptor de la simulación viva.
+    void TurnSwitch( const std::string& aRef, bool aClosed );
 
     const SIM_RESULT& Result() const { return m_result; }
 

@@ -657,6 +657,27 @@ static void TestLiveScope()
 }
 
 
+static void TestSwitchFinger()
+{
+    SWITCH_FINGER finger;
+
+    // Un clic cambia el contacto y se queda, sea pulsador o interruptor.
+    CHECK( finger.Press( { "SW1", false, true }, 1.0 ) );
+    CHECK( finger.Down() && finger.Ref() == "SW1" );
+    CHECK( !finger.Release( 1.1 ) );
+    CHECK( !finger.Down() );
+    CHECK( !finger.Press( { "SW1", true, true }, 2.0 ) );
+    CHECK( !finger.Release( 2.1 ) );
+
+    // Un pulsador mantenido vuelve a como estaba; un interruptor no.
+    CHECK( finger.Press( { "SW1", false, true }, 3.0 ) );
+    CHECK( finger.Release( 4.0 ) && !finger.Before() );
+    CHECK( finger.Press( { "SW2", false, false }, 5.0 ) );
+    CHECK( !finger.Release( 6.0 ) );
+    CHECK( !finger.Release( 9.0 ) );
+}
+
+
 static void TestLiveClock()
 {
     // Datos cada 40 ms (a veces 80) y pantalla cada 16 ms: el avance no da saltos ni para.
@@ -858,6 +879,7 @@ int main()
     TestLabels();
     TestLiveScope();
     TestLiveClock();
+    TestSwitchFinger();
     TestFootprintPack();
 
     if( g_failures )

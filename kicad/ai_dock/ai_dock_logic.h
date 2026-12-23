@@ -1014,6 +1014,54 @@ struct SIM_PROBE
 };
 
 
+/// Un interruptor o pulsador de la simulación viva, para accionarlo desde el esquema.
+struct SIM_SWITCH
+{
+    std::string ref;
+    bool        closed = false;
+    bool        momentary = false; ///< pulsador
+};
+
+
+/**
+ * El dedo sobre un interruptor. Un clic lo cambia y así se queda. Un pulsador que se
+ * mantiene apretado vuelve a su sitio al soltarlo, como el de verdad.
+ */
+class SWITCH_FINGER
+{
+public:
+    static constexpr double HOLD_S = 0.35; ///< desde aquí ya no es un clic
+
+    /// Aprieta; devuelve cómo queda el contacto.
+    bool Press( const SIM_SWITCH& aSwitch, double aWall )
+    {
+        m_ref = aSwitch.ref;
+        m_momentary = aSwitch.momentary;
+        m_before = aSwitch.closed;
+        m_wall = aWall;
+        return !aSwitch.closed;
+    }
+
+    /// Suelta; true si hay que devolver el contacto a Before().
+    bool Release( double aWall )
+    {
+        const bool back = !m_ref.empty() && m_momentary && aWall - m_wall >= HOLD_S;
+        m_ref.clear();
+        return back;
+    }
+
+    bool               Down() const { return !m_ref.empty(); }
+    bool               Before() const { return m_before; }
+    const std::string& Ref() const { return m_ref; }
+
+private:
+    std::string m_ref;
+    bool        m_momentary = false;
+    bool        m_before = false;
+    double      m_wall = 0.0;
+};
+
+
 /// Lo que devuelve la orden «simulate» del motor.
 struct SIM_RESULT
 {

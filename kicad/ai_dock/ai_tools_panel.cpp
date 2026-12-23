@@ -1705,6 +1705,13 @@ void AI_TOOLS_PANEL::sendLive( nlohmann::json aRequest )
 }
 
 
+void AI_TOOLS_PANEL::TurnSwitch( const std::string& aRef, bool aClosed )
+{
+    sendLive( { { "action", "set" }, { "control", aRef },
+                { "change", { { "value", aClosed ? 1.0 : 0.0 } } } } );
+}
+
+
 void AI_TOOLS_PANEL::startLive()
 {
     const wxString schematic = schematicPath();
@@ -2009,6 +2016,20 @@ void AI_TOOLS_PANEL::showControls( const nlohmann::json& aControls )
     const bool same = aControls.size() == m_controlButtons.size();
     m_controls = aControls;
 
+    if( OnSwitches )
+    {
+        std::vector<SIM_SWITCH> switches;
+
+        for( const nlohmann::json& c : aControls )
+        {
+            if( c.value( "kind", "" ) == "switch" )
+                switches.push_back( { c.value( "id", "" ), c.value( "value", 0.0 ) != 0.0,
+                                      c.value( "momentary", false ) } );
+        }
+
+        OnSwitches( switches );
+    }
+
     if( !same )
     {
         m_controlSizer->Clear( true );
@@ -2060,7 +2081,7 @@ void AI_TOOLS_PANEL::showControls( const nlohmann::json& aControls )
             if( kind == "switch" )
             {
                 button->SetIcon( on ? ICON::SWITCH_CLOSED : ICON::SWITCH_OPEN );
-                button->SetToolTip( T( "Tocar para cerrar o abrir" ) );
+                button->SetToolTip( T( "Tocar para cerrar o abrir, aquí o en el esquema" ) );
             }
             else
             {
