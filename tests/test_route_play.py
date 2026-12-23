@@ -245,6 +245,23 @@ class RoutePlayTests(unittest.TestCase):
         self.assertFalse(player.back()["ok"])
         self.assertTrue(player.back(force=True)["ok"])
 
+    def test_nothing_is_placed_after_pause_returns(self):
+        player, _ = self.prepare(pcb(), pcb(ROUTE_A + ROUTE_SW + ROUTE_3V3, VIA_A), 1)
+        self.approve(player)
+        real_step = player.step
+
+        def slow_step():                    # abre la rendija entre mirar la pausa y poner
+            time.sleep(0.004)
+            return real_step()
+        player.step = slow_step
+        player.resume()
+        time.sleep(0.002)                   # el hilo ya miró la pausa y va a poner un grupo
+        player.pause()
+        done = player.next
+        time.sleep(0.02)
+        self.assertEqual(player.next, done)
+        self.assertEqual(player.state, PAUSED)
+
     def test_fake_board_arc(self):
         board = FakeBoard()
         created, _b, _m = board.apply([Operation("add_arc", {

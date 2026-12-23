@@ -275,9 +275,15 @@ class RoutePlayer:
                 with self._run_lock, self.session._lock:
                     self._finish()
                 return
-            if self.state != RUNNING:
-                self._set(RUNNING)
-            if self.step():
+            with self._run_lock:
+                # Se mira otra vez con el candado: una pausa que llegó mientras tanto gana,
+                # y después de «Pausa» no se cuela ningún grupo más.
+                if self._pause.is_set() or self._stop.is_set():
+                    continue
+                if self.state != RUNNING:
+                    self._set(RUNNING)
+                placed = self.step()
+            if placed:
                 self._stop.wait(self.delay_s)
                 continue
             if self.state == BUSY:
