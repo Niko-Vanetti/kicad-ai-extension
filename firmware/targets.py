@@ -45,6 +45,11 @@ class Target:
         return list(self.gpio.get("flash_pins") or [])
 
     @property
+    def adc(self) -> dict | None:
+        """{"bits", "adc1": [gpio por canal], "adc2": [...], "cali"} o None sin ADC."""
+        return self.gpio.get("adc")
+
+    @property
     def dac_pins(self) -> list[int]:
         """GPIO de cada canal del DAC, en orden (DAC_CHAN_0, DAC_CHAN_1)."""
         return list(self.gpio.get("dac") or [])

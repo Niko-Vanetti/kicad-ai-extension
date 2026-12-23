@@ -308,6 +308,77 @@ void ksim_preempt_if(int woken_prio) {
 }
 
 int ksim_current_prio(void) { return self ? self->prio : 0; }
+
+/* ---- notificaciones directas a la tarea ---------------------------------- */
+
+static BaseType_t do_notify(TaskHandle_t task, uint32_t value, eNotifyAction action,
+                            uint32_t *previous, int *woken_prio) {
+    ksim_task_t *t = task;
+    if (!t || !t->used || t->done) return pdFAIL;
+    if (previous) *previous = t->notify_value;
+    switch (action) {
+    case eSetBits: t->notify_value |= value; break;
+    case eIncrement: t->notify_value++; break;
+    case eSetValueWithOverwrite: t->notify_value = value; break;
+    case eSetValueWithoutOverwrite:
+        if (t->notify_pending) return pdFAIL;
+        t->notify_value = value;
+        break;
+    default: break;
+    }
+    t->notify_pending = 1;
+    *woken_prio = -1;
+    if (t->blocked_on == &t->notify_pending) {
+        t->blocked_on = NULL;
+        t->woken = 1;
+        t->wake_ns = now_ns;
+        *woken_prio = t->prio;
+    }
+    return pdPASS;
+}
+
+BaseType_t xTaskGenericNotify(TaskHandle_t task, uint32_t value, eNotifyAction action,
+                              uint32_t *previous) {
+    int prio;
+    BaseType_t r = do_notify(task, value, action, previous, &prio);
+    ksim_preempt_if(prio);
+    return r;
+}
+
+BaseType_t xTaskGenericNotifyFromISR(TaskHandle_t task, uint32_t value, eNotifyAction action,
+                                     uint32_t *previous, BaseType_t *woken) {
+    int prio;
+    BaseType_t r = do_notify(task, value, action, previous, &prio);
+    if (woken && prio > ksim_current_prio()) *woken = pdTRUE;
+    return r;
+}
+
+uint32_t ulTaskNotifyTake(BaseType_t clear_on_exit, TickType_t wait) {
+    if (!self) return 0;
+    uint64_t deadline = ksim_deadline(wait);
+    while (self->notify_value == 0 && wait != 0) {
+        if (!ksim_block_on(&self->notify_pending, deadline) && self->notify_value == 0) break;
+    }
+    uint32_t v = self->notify_value;
+    if (v) self->notify_value = clear_on_exit ? 0 : v - 1;
+    self->notify_pending = 0;
+    return v;
+}
+
+BaseType_t xTaskNotifyWait(uint32_t clear_on_entry, uint32_t clear_on_exit, uint32_t *value,
+                           TickType_t wait) {
+    if (!self) return pdFAIL;
+    if (!self->notify_pending) self->notify_value &= ~clear_on_entry;
+    uint64_t deadline = ksim_deadline(wait);
+    while (!self->notify_pending && wait != 0) {
+        if (!ksim_block_on(&self->notify_pending, deadline) && !self->notify_pending) break;
+    }
+    if (value) *value = self->notify_value;
+    if (!self->notify_pending) return pdFALSE;
+    self->notify_pending = 0;
+    self->notify_value &= ~clear_on_exit;
+    return pdTRUE;
+}
 void *ksim_current_task(void) { return self; }
 
 void ksim_task_exit(void) {
