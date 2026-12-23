@@ -29,6 +29,9 @@ NUMBER = {"near": "max_mm", "far": "min_mm", "min_width": "min_mm", "clearance":
 EDGE_TOL_MM = 0.5     # criterio propio: tolerancia al comparar con el borde dibujado
 ANTENNA_TOL_MM = 1.0  # criterio propio: Espressif pide «lo más cerca posible», sin número
 
+AIM_MM = 0.5          # criterio propio: descentrado mínimo para saber hacia dónde mira la boca
+BLOCKED_MM = 2.0      # criterio propio: a partir de aquí la placa estorba al enchufe
+
 ESPRESSIF = ("Espressif, ESP32-S3 Hardware Design Guidelines, PCB Layout Design: «the module "
              "should not be placed in the center of the board»; la antena va fuera de la placa "
              "o con su punto de alimentación lo más cerca posible del borde")
@@ -99,12 +102,15 @@ def check_rule(rule: dict) -> dict:
     out = {k: v for k, v in rule.items() if k != "verified"}
     if kind in NUMBER:
         value = rule.get("value")
-        if value is None:
+        if value is None and kind == "near":   # «as close as possible»: se mide, no se juzga
+            out.pop("value", None)
+        elif value is None:
             raise ValueError(f"«{kind}» necesita «value». Si el datasheet no da un número, no "
                              "guardes la regla: díselo a la persona como recomendación.")
-        out["value"] = float(value)
-        if out["value"] < 0:
-            raise ValueError("«value» no puede ser negativo.")
+        else:
+            out["value"] = float(value)
+            if out["value"] < 0:
+                raise ValueError("«value» no puede ser negativo.")
     src = rule.get("source") or {}
     if not src.get("document") or not src.get("quote"):
         raise ValueError("Cada regla necesita su fuente: «document» y la cita literal «quote».")
@@ -145,7 +151,7 @@ class Shape:
         self.ref, self.lib, self.pads = ref, lib, pads
         self.x, self.y, self.angle = _num(at), _num(at, 2), _num(at, 3)
         self.layer = (_kid(node, "layer") or ["", "F.Cu"])[1]
-        self.body = self._drawn(node, (".Fab",)) or [(p["x"], p["y"]) for p in pads]
+        self.body = self._outline(node)
         self.courtyard = self._drawn(node, (".CrtYd", ".Courtyard")) or self.body
         self.edge = self._edge_line(node)
         self.keepout = self._keepout(node)
@@ -153,6 +159,15 @@ class Shape:
     def place(self, x: float, y: float) -> tuple[float, float]:
         dx, dy = _rot(x, y, self.angle)
         return self.x + dx, self.y + dy
+
+    def _outline(self, node) -> list[tuple[float, float]]:
+        """Contorno del cuerpo. Las huellas de EasyEDA traen en Fab solo la marca del pin 1 y
+        otras no traen nada: ahí vale la serigrafía junto con los pads."""
+        at_pads = [(p["x"], p["y"]) for p in self.pads]
+        fab = self._drawn(node, (".Fab",))
+        if fab and not (at_pads and max(_size(fab)) < max(_size(at_pads)) / 2):
+            return fab
+        return self._drawn(node, (".SilkS",)) + at_pads or [(self.x, self.y)]
 
     def _drawn(self, node, suffixes) -> list[tuple[float, float]]:
         pts = []
@@ -228,6 +243,11 @@ def _box(pts):
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def _size(pts):
+    x0, y0, x1, y1 = _box(pts)
+    return x1 - x0, y1 - y0
+
+
 def _centre(pts):
     x0, y0, x1, y1 = _box(pts)
     return (x0 + x1) / 2, (y0 + y1) / 2
@@ -242,9 +262,12 @@ def _hits(board: Board, p, u) -> list[float]:
         if abs(den) < 1e-9:
             continue
         ax, ay = a[0] - p[0], a[1] - p[1]
-        t, s = (ax * ey - ay * ex) / den, (ax * u[1] - ay * u[0]) / den
-        if 0 <= s < 1:
-            out.append(t)
+        # Un extremo sobre el rayo cuenta siempre del mismo lado. Así un vértice se cuenta una
+        # vez aunque los dos tramos que se unen en él estén dibujados en sentidos opuestos.
+        side_a = ax * u[1] - ay * u[0]
+        side_b = (b[0] - p[0]) * u[1] - (b[1] - p[1]) * u[0]
+        if (side_a > 1e-9) != (side_b > 1e-9):
+            out.append((ax * ey - ay * ex) / den)
     return sorted(out)
 
 
@@ -318,23 +341,36 @@ def _from_footprints(board: Board, found: dict[str, Shape]) -> list[Finding]:
         name = f"{s.lib} {value}"
         if s.edge or (USB_RE.search(s.lib) and "vertical" not in s.lib.lower() and s.pads
                       and re.search(r"connector|usb", s.lib, re.I) and re.match(r"J|P|CN|USB|X", ref)):
+            aimed = True
             if s.edge:
                 p = ((s.edge[0][0] + s.edge[1][0]) / 2, (s.edge[0][1] + s.edge[1][1]) / 2)
                 u = s.axis_to(p)
                 source = f"Línea «PCB Edge» de la huella {s.lib}, del plano del fabricante"
                 limit = "la línea «PCB Edge» coincide con el borde"
             else:
-                contacts = sorted(s.pads, key=lambda q: q["w"] * q["h"])[:max(2, len(s.pads) // 2)]
+                named = [q for q in s.pads if q["pad"] != ""] or s.pads
+                small = min(q["w"] * q["h"] for q in named)
+                contacts = [q for q in named if q["w"] * q["h"] <= 2 * small]
                 cx, cy = _centre([(q["x"], q["y"]) for q in contacts])
                 bx, by = _centre(s.body)
                 axes = [_rot(ax, ay, s.angle) for ax, ay in ((1, 0), (-1, 0), (0, 1), (0, -1))]
                 u = max(axes, key=lambda a: a[0] * (bx - cx) + a[1] * (by - cy))
+                # Contactos centrados: enchufe vertical, o huella que no dice dónde está la boca.
+                aimed = u[0] * (bx - cx) + u[1] * (by - cy) >= AIM_MM
                 p = s.front(u)
                 source = ("El enchufe tiene que poder entrar. La huella no marca el borde: "
                           "confírmalo con el plano del conector")
                 limit = "la boca llega al borde de la placa"
             off, hollow = edge_offset(board, p, u)
-            if off is None:
+            if s.edge:
+                # Los conectores embutidos llevan un recorte en el centro de esa línea: ahí el
+                # borde de la placa se ve en los extremos.
+                seen = [(off, hollow), *(edge_offset(board, q, u) for q in s.edge)]
+                off, hollow = min((o for o in seen if o[0] is not None),
+                                  key=lambda o: (o[1], abs(o[0])), default=(None, False))
+            if not aimed:
+                ok, measured = None, "la huella no deja claro hacia dónde mira la boca"
+            elif off is None:
                 ok, measured = None, "no se ve el contorno de la placa"
             else:
                 ok = not hollow and (abs(off) <= EDGE_TOL_MM if s.edge else off <= EDGE_TOL_MM)
@@ -343,7 +379,8 @@ def _from_footprints(board: Board, found: dict[str, Shape]) -> list[Finding]:
                             f"sobresale {-off:.1f} mm" if off < -EDGE_TOL_MM else "en el borde")
             out.append(Finding(
                 f"ds-borde-{ref}", ref, "colocacion", ok, "Conector fuera del borde de la placa",
-                f"{ref}: {measured}", limit, source, severity="error", x=s.x, y=s.y, layer=s.layer,
+                f"{ref}: {measured}", limit, source,
+                severity="error" if hollow or (off or 0) > BLOCKED_MM else "senal", x=s.x, y=s.y, layer=s.layer,
                 suggestion=_suggest_edge(board, found, s, p, u) if ok is False else None))
         if s.keepout and re.search(r"ESP32|ESP8266|ESP-\d", name, re.I) and s.pads:
             u = s.axis_to(_centre(s.keepout))
@@ -398,7 +435,7 @@ def _saved(board: Board, found: dict[str, Shape], rule: dict, i: int) -> Finding
     kind, ref, s = rule["kind"], rule["ref"], found.get(rule["ref"])
     src = rule["source"]
     source = src["document"] + (f", pág. {src['page']}" if src.get("page") else "") + \
-        f": «{src['quote']}»"
+        f": «{src['quote']}»" + (" (valor contado en la figura)" if src.get("figure") else "")
     stage = "colocacion" if kind in PLACEMENT else "ruteo"
     value = rule.get("value", 0.0)
     fid = "ds-" + re.sub(r"[^\w+-]+", "_", "-".join(
@@ -416,8 +453,10 @@ def _saved(board: Board, found: dict[str, Shape], rule: dict, i: int) -> Finding
     if kind == "thermal_vias":
         return _thermal(board, s, str(rule["pad"]), value, fid, source, bool(rule.get("verified")))
     if kind == "edge":
-        u = max(((1, 0), (-1, 0), (0, 1), (0, -1)),
-                key=lambda a: -(edge_offset(board, s.front(a), a)[0] or 1e9))
+        def gap(a):
+            off = edge_offset(board, s.front(a), a)[0]
+            return 1e9 if off is None else off
+        u = min(((1, 0), (-1, 0), (0, 1), (0, -1)), key=gap)
         p = s.front(u)
         off, hollow = edge_offset(board, p, u)
         limit = float(rule.get("value", EDGE_TOL_MM))
@@ -442,6 +481,10 @@ def _saved(board: Board, found: dict[str, Shape], rule: dict, i: int) -> Finding
                        for a, b in (shared if kind == "near" and shared else pairs)),
                       key=lambda t: t[0])
         where = f"{o.ref}.{b['pad']}"
+        if kind == "near" and "value" not in rule:
+            return result(None, "Pieza que va lo más cerca posible", f"{ref} a {d:.1f} mm de {where}",
+                          "lo más cerca posible; el datasheet no da un número",
+                          nets=[b["net"]] if b["net"] else ())
         if kind == "near":
             return result(d <= value, "Pieza lejos de su pin", f"{ref} a {d:.1f} mm de {where}",
                           f"≤ {value:g} mm entre centros de pad", nets=[b["net"]] if b["net"] else (),

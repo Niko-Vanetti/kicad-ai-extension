@@ -9,7 +9,7 @@ nuevas.
 
 ```
 datasheet (PDF)
-   │  datasheet_read: texto de las páginas (pypdf); las curvas se leen como imagen
+   │  datasheet_read: texto de las páginas (pypdf); las curvas, con datasheet_page_image
    ▼
 valores con su página          ← component_family_schema dice qué pedir
    │  component_build

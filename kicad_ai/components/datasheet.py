@@ -46,6 +46,6 @@ def read_pdf_text(path: str | Path, first_page: int = 1, last_page: int | None =
         "page_count": total,
         "pages": pages,
         "truncated": truncated,
-        "hint": ("Si una página sale vacía o las curvas importan, pide al usuario el PDF "
-                 "como adjunto para leerlo como imagen."),
+        "hint": ("Si una página sale vacía o importan las curvas o los dibujos, mírala con "
+                 "datasheet_page_image."),
     }

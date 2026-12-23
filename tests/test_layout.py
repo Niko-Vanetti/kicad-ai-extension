@@ -45,6 +45,101 @@ def one(board, rule):
                 if not f.id.startswith(("ds-borde", "ds-antena")))
 
 
+def draw(x0, y0, x1, y1, layer):
+    return f'(fp_line (start {x0} {y0}) (end {x1} {y1}) (layer "{layer}"))'
+
+
+def usb(x, y, *extra):
+    """USB-C como los de EasyEDA: en Fab solo la marca del pin 1. La boca mira a +Y."""
+    pads = [pad(i, i - 2.5, -3, f"N{i}", "0.3 1") for i in range(1, 5)]
+    pads += [pad(f"S{i}", sx, sy, "GND", "1 2", "thru_hole", "(drill 0.6)")
+             for i, (sx, sy) in enumerate(((-4, -2), (4, -2), (-4, 2), (4, 2)))]
+    return fp("J1", x, y, pads + [draw(-4, -3, -3.94, -3, "F.Fab"), *extra],
+              "EasyEDA:USB-C-SMD_TYPE-C")
+
+
+class PlacasReales(unittest.TestCase):
+    """Falsas alarmas que salieron con placas ya fabricadas."""
+
+    def usb_check(self, *extra, y=36):
+        return next(f for f in evaluate(pcb(usb(25, y, *extra))) if f.id == "ds-borde-J1")
+
+    def test_marca_del_pin_1_no_es_el_cuerpo(self):
+        silk = draw(-4, 4, 4, 4, "F.SilkS")
+        self.assertTrue(self.usb_check(silk).ok)
+        middle = self.usb_check(silk, y=20)
+        self.assertIs(middle.ok, False)
+        self.assertEqual(middle.severity, "error")
+        self.assertIn("16.0 mm", middle.measured)
+
+    def test_poco_retranqueo_es_aviso_y_no_error(self):
+        got = self.usb_check(draw(-4, 3.2, 4, 3.2, "F.SilkS"))
+        self.assertEqual((got.ok, got.severity), (False, "senal"))
+
+    def test_boca_sin_direccion_clara_queda_sin_comprobar(self):
+        pads = [pad(i, i - 2.5, 0, f"N{i}") for i in range(1, 5)]
+        got = evaluate(pcb(fp("J1", 25, 20, pads, "Connector_USB:USB_A_traces")))
+        self.assertEqual([f.ok for f in got], [None])
+
+    def test_antena_se_mide_desde_la_serigrafia_si_no_hay_fab(self):
+        zone = ('(zone (net 0) (layer "F.Cu") (keepout (copperpour not_allowed)) (polygon (pts '
+                "(xy 20 0.5) (xy 30 0.5) (xy 30 6) (xy 20 6))))")
+        pads = [pad(i, sx, sy, f"N{i}") for i, (sx, sy) in
+                enumerate(((-5, -4), (5, -4), (-5, 8), (5, 8)))]
+        got = evaluate(pcb(fp("U1", 25, 12, [*pads, draw(-5, -11.5, 5, -11.5, "F.SilkS"), zone],
+                              "RF_Module:ESP32-S3-WROOM-1")))
+        self.assertEqual([(f.id, f.ok) for f in got], [("ds-antena-U1", True)])
+
+    def test_vertice_del_contorno_cuenta_una_vez(self):
+        """Dos tramos que se unen justo delante, dibujados en cualquier sentido."""
+        for flip in (False, True):
+            b = pcb()
+            top = ((0.0, 0.0), (25.0, 0.0))
+            b.edges = [top[::-1] if flip else top, ((25.0, 0.0), (50.0, 0.0)),
+                       ((50.0, 0.0), (50.0, 40.0)), ((50.0, 40.0), (0.0, 40.0)),
+                       ((0.0, 40.0), (0.0, 0.0))]
+            self.assertEqual(R.edge_offset(b, (25.0, 10.0), (0, -1)), (10.0, False))
+            self.assertEqual(R.edge_offset(b, (25.0, -3.0), (0, -1)), (-3.0, False))
+
+    def test_contorno_dibujado_dentro_de_una_huella(self):
+        b = Board.from_pcb_text(
+            '(kicad_pcb (layers (0 "F.Cu" signal)) '
+            + " ".join(f'(gr_line (start {a}) (end {c}) (layer "Edge.Cuts"))' for a, c in
+                       (("0 0", "20 0"), ("30 0", "50 0"), ("50 0", "50 40"), ("50 40", "0 40"),
+                        ("0 40", "0 0")))
+            + fp("J1", 25, 2, [draw(5, 2, -5, 2, "Edge.Cuts")], angle=180) + ")")
+        self.assertEqual(R.edge_offset(b, (25.0, 10.0), (0, -1)), (10.0, False))
+
+    def test_conector_embutido_en_un_recorte(self):
+        cut = [draw(-4, 0, -4, 6, "Edge.Cuts"), draw(-4, 6, 4, 6, "Edge.Cuts"),
+               draw(4, 6, 4, 0, "Edge.Cuts")]
+        mark = '(fp_text user "PCB Edge" (at 0 -1) (layer "Dwgs.User"))'
+        pads = [pad(i, i - 2.5, 8, f"N{i}") for i in range(1, 5)]
+        b = Board.from_pcb_text(
+            '(kicad_pcb (layers (0 "F.Cu" signal)) '
+            + " ".join(f'(gr_line (start {a}) (end {c}) (layer "Edge.Cuts"))' for a, c in
+                       (("0 0", "21 0"), ("29 0", "50 0"), ("50 0", "50 40"), ("50 40", "0 40"),
+                        ("0 40", "0 0")))
+            + fp("J1", 25, 0, [*pads, *cut, mark, draw(-6, 0, 6, 0, "Dwgs.User")],
+                 "Connector_USB:USB_C_Mid") + ")")
+        self.assertEqual([(f.id, f.ok) for f in evaluate(b)], [("ds-borde-J1", True)])
+
+    def test_lo_mas_cerca_posible_se_mide_sin_juzgar(self):
+        rule = R.check_rule({"ref": "C1", "kind": "near", "to": "U1", "source": {
+            "document": "DS", "quote": "as close to the VM pin as possible", "figure": True}, "value": None})
+        got = one(pcb(fp("C1", 10, 10, [pad(1, 0, 0, "VM")]), fp("U1", 15, 10, [pad(2, 0, 0, "VM")])),
+                  rule)
+        self.assertIsNone(got.ok)
+        self.assertIn("5.0 mm de U1.2", got.measured)
+        self.assertIn("contado en la figura", got.source)
+        with self.assertRaises(ValueError):
+            R.check_rule({**rule, "kind": "far"})
+
+    def test_pieza_justo_en_el_borde(self):
+        got = one(pcb(fp("J9", 0, 20, [pad(1, 0, 0, "A")])), {"ref": "J9", "kind": "edge"})
+        self.assertTrue(got.ok, got.measured)
+
+
 class HuellasOficiales(unittest.TestCase):
     def check(self, name):
         return {f.id: f for f in evaluate(Board.from_pcb_file(str(FIX / f"{name}.kicad_pcb")))}
@@ -155,7 +250,7 @@ class Fuentes(unittest.TestCase):
     RULE = {"ref": "C1", "kind": "near", "to": "U1", "value": 2, "source": SRC}
 
     def test_sin_numero_o_sin_cita_se_rechaza(self):
-        for change in ({"value": None}, {"source": {}}, {"kind": "bonito"}, {"to": ""}):
+        for change in ({"value": None, "kind": "far"}, {"source": {}}, {"kind": "bonito"}, {"to": ""}):
             with self.subTest(change), self.assertRaises(ValueError):
                 R.check_rule({**self.RULE, **change})
 

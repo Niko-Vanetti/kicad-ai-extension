@@ -87,7 +87,7 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
 
     @tool("datasheet_read",
           "Extrae el texto de un datasheet en PDF por páginas, con su huella SHA-256. "
-          "Lee las tablas de características; las curvas necesitan el PDF como imagen.",
+          "Lee las tablas de características; las curvas y los dibujos se miran con datasheet_page_image.",
           {"path": {"type": "string", "description": "Ruta del PDF en el equipo"},
            "first_page": {"type": "integer", "description": "Primera página (1 por defecto)"},
            "last_page": {"type": "integer", "description": "Última página"}},
@@ -95,6 +95,19 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
     def _(args):
         return read_pdf_text(args["path"], int(args.get("first_page", 1)),
                              args.get("last_page"))
+
+    @tool("datasheet_page_image",
+          "Te enseña una página de un datasheet (PDF) como imagen, para mirar un ejemplo de "
+          "layout, un patrón de vías, un plano o una curva. Con region amplías una parte. Usa "
+          "antes datasheet_read o datasheet_layout_pages para saber qué página pedir.",
+          {"path": {"type": "string", "description": "Ruta del PDF en el equipo"},
+           "page": {"type": "integer", "description": "Número de página"},
+           "region": {"type": "array", "items": {"type": "number"},
+                      "description": "[x0, y0, x1, y1] de 0 a 1, desde arriba a la izquierda"}},
+          ["path", "page"])
+    def _(args):
+        from .pdf_image import page_image
+        return page_image(args["path"], args["page"], args.get("region"))
 
     @tool("component_search",
           "Busca un componente simulado antes de crearlo: primero en la biblioteca local, "

@@ -63,13 +63,31 @@ class OpenAICompatSession(Session):
     def reset(self) -> None:
         self._messages = [{"role": "system", "content": self._system}]
 
+    def _drop_images(self) -> bool:
+        """Cambia las imágenes del historial por un aviso. Devuelve si había alguna."""
+        found = False
+        for message in self._messages:
+            if message.get("role") == "user" and isinstance(message.get("content"), list):
+                message["content"] = ("[La imagen no se pudo entregar: este modelo no ve imágenes. "
+                                      "No describas la figura ni saques reglas de ella.]")
+                found = True
+        return found
+
     def send(self, user_text: str) -> Iterator[Event]:
         self._messages.append({"role": "user", "content": user_text})
         for _ in range(MAX_STEPS):
             payload = {"model": self._model, "messages": self._messages}
             if self._tools:
                 payload["tools"] = self._tools
-            data = self._transport(self._url, self._key, payload)
+            try:
+                data = self._transport(self._url, self._key, payload)
+            except ProviderError:
+                # Un modelo sin visión rechaza la petición entera: se sigue sin las imágenes.
+                if not self._drop_images():
+                    raise
+                yield {"type": "notice", "text": "Este modelo no acepta imágenes; sigo con el "
+                                                 "texto del datasheet."}
+                data = self._transport(self._url, self._key, payload)
             choice = (data.get("choices") or [{}])[0]
             message = choice.get("message") or {}
             self._messages.append(message)
@@ -78,6 +96,7 @@ class OpenAICompatSession(Session):
             calls = message.get("tool_calls") or []
             if not calls:
                 break
+            pictures: list[dict] = []
             for call in calls:
                 fn = call.get("function", {})
                 name = fn.get("name", "")
@@ -88,14 +107,20 @@ class OpenAICompatSession(Session):
                 yield {"type": "tool_call", "name": name, "input": args}
                 spec = self._specs.get(name)
                 if spec is None:
-                    ok, text = False, '{"error": "UNKNOWN_TOOL"}'
+                    ok, text, images = False, '{"error": "UNKNOWN_TOOL"}', []
                 elif args is None:
-                    ok, text = False, '{"error": "INVALID_JSON"}'
+                    ok, text, images = False, '{"error": "INVALID_JSON"}', []
                 else:
-                    ok, text = run_tool(spec, args, self._executor)
+                    ok, text, images = run_tool(spec, args, self._executor)
                 yield {"type": "tool_result", "name": name, "ok": ok}
                 self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                                        "content": text})
+                pictures += images
+            if pictures:  # el papel «tool» solo admite texto
+                self._messages.append({"role": "user", "content": [
+                    {"type": "text", "text": "Imagen que devolvió la herramienta:"},
+                    *({"type": "image_url", "image_url": {
+                        "url": f"data:{i['media_type']};base64,{i['data']}"}} for i in pictures)]})
         else:
             yield {"type": "notice", "text": "Paré tras demasiados pasos seguidos."}
         yield {"type": "done"}

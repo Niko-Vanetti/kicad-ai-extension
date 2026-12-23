@@ -73,12 +73,15 @@ class AnthropicSession(Session):
                     spec = self._specs.get(block.name)
                     yield {"type": "tool_call", "name": block.name, "input": block.input}
                     if spec is None:
-                        ok, text = False, '{"error": "UNKNOWN_TOOL"}'
+                        ok, text, images = False, '{"error": "UNKNOWN_TOOL"}', []
                     else:
-                        ok, text = run_tool(spec, block.input, self._executor)
+                        ok, text, images = run_tool(spec, block.input, self._executor)
                     yield {"type": "tool_result", "name": block.name, "ok": ok}
+                    content = text if not images else [
+                        {"type": "text", "text": text},
+                        *({"type": "image", "source": {"type": "base64", **i}} for i in images)]
                     results.append({"type": "tool_result", "tool_use_id": block.id,
-                                    "content": text, "is_error": not ok})
+                                    "content": content, "is_error": not ok})
                 # todos los resultados van juntos en un solo mensaje del usuario
                 self._messages.append({"role": "user", "content": results})
                 continue
