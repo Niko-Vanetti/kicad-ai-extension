@@ -765,6 +765,19 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
 
     chat->OnNeedVisible = [aFrame]() { ShowAssistant( aFrame ); };
 
+    // Cuando la IA termina un circuito puede encender la simulación viva.
+    chat->OnShowSimulation = [aFrame, tools, &aAuiMgr]( const std::vector<std::string>& aProbes )
+    {
+        if( wxAuiPaneInfo& pane = aAuiMgr.GetPane( TOOLS_PANE_NAME ); !pane.IsShown() )
+        {
+            pane.Show( true );
+            aAuiMgr.Update();
+            RememberFrame( aFrame );
+        }
+
+        tools->ShowLive( aProbes );
+    };
+
     aFrame->Bind( wxEVT_SIZE,
                   [aFrame]( wxSizeEvent& aEvent )
                   {

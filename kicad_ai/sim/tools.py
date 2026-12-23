@@ -8,6 +8,8 @@ ventana del simulador, así lo que hace el chat se ve en la ventana.
 from __future__ import annotations
 
 import re
+import tempfile
+from pathlib import Path
 from typing import Any, Callable
 
 from .circuit import Circuit
@@ -64,7 +66,17 @@ def pcb_branches(bridge, net: str, driver: str) -> tuple[dict[str, float], float
     return branches, ps_mm, poly
 
 
-def register_sim_tools(tool: Callable, bridge) -> None:
+def on_screen(path: str, editor, project: Callable[[], str], folder: str) -> str:
+    """El esquema tal como se ve: si `path` es el que está abierto, una copia con lo no guardado."""
+    opened = project()
+    if editor is None or not opened or Path(opened).resolve() != Path(path).resolve():
+        return path
+    from ..draw.tools import snapshot
+    return snapshot(editor, folder) or path
+
+
+def register_sim_tools(tool: Callable, bridge, editor=None,
+                       project: Callable[[], str] = lambda: "") -> None:
     @tool("sim_demo",
           "Carga y corre una demostración del simulador. desfase_reloj: el ESP32 manda "
           "reloj y dato a un biestable por pistas de distinta longitud. led_pwm: un pin "
@@ -86,9 +98,12 @@ def register_sim_tools(tool: Callable, bridge) -> None:
           "simulación todavía.",
           {"path": _str("Ruta del .kicad_sch raíz del proyecto")}, ["path"])
     def _(args):
-        sch = Schematic.from_file(args["path"])
+        with tempfile.TemporaryDirectory(prefix="kicad_ai_", ignore_cleanup_errors=True) as tmp:
+            path = on_screen(args["path"], editor, project, tmp)
+            sch = Schematic.from_file(path)
+            circuit = Circuit.from_schematic(path)
         SCHEMATIC["current"] = sch
-        SESSION.circuit = Circuit.from_schematic(args["path"])
+        SESSION.circuit = circuit
         assumed = fill_stimulus(SESSION.circuit)
         SESSION.lines.clear()
         SESSION.result = None

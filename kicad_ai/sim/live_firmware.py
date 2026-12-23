@@ -9,6 +9,7 @@ Usa lo mismo que la pestaña Firmware: el chip y la carpeta del código guardado
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -41,6 +42,21 @@ def _mentions_esp32(schematic: Path) -> bool:
         for piece in text.split('(property "Sheetfile" "')[1:]:
             pending.append(schematic.parent / piece.split('"', 1)[0])
     return False
+
+
+def chip_in(schematic: Path) -> str | None:
+    """Variante de ESP32 que nombra el esquema («ESP32-S3-WROOM-1» → esp32s3), si hay una."""
+    from firmware.targets import all_targets
+    from firmware.upload import target_from_part
+    if not schematic.is_file():
+        return None
+    known = {t.id for t in all_targets()}
+    for name in re.findall(r'"([^"]*ESP32[^"]*)"',
+                           schematic.read_text(encoding="utf-8", errors="replace"), re.I):
+        target = target_from_part(name, name)
+        if target in known:
+            return target
+    return None
 
 
 def _export(cli: str, schematic: Path, out: Path) -> str:

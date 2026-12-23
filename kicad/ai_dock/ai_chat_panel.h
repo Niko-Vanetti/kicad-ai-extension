@@ -205,6 +205,9 @@ public:
     /// Algo dejó texto en el chat: si el asistente está oculto, hay que mostrarlo.
     std::function<void()> OnNeedVisible;
 
+    /// La IA pide encender la simulación viva con estas redes a la vista.
+    std::function<void( const std::vector<std::string>& )> OnShowSimulation;
+
 private:
     void onNewChat( wxCommandEvent& aEvent );
     void onModelMenu( wxCommandEvent& aEvent );

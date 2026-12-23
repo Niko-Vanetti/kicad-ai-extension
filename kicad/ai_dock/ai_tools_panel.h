@@ -186,6 +186,9 @@ public:
     /// Corre la simulación del esquemático del proyecto.
     void Simulate();
 
+    /// La IA enciende la simulación viva con estas redes a la vista (vacío: las de siempre).
+    void ShowLive( const std::vector<std::string>& aProbes );
+
     std::function<void( const std::vector<SIM_PROBE>& )> OnProbes;
 
     const SIM_RESULT& Result() const { return m_result; }

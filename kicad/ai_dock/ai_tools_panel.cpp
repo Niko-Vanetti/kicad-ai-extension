@@ -1387,6 +1387,21 @@ wxString AI_TOOLS_PANEL::kicadCliPath() const
 }
 
 
+void AI_TOOLS_PANEL::ShowLive( const std::vector<std::string>& aProbes )
+{
+    const auto& ids = SimAnalysisIds();
+    m_analysisIndex = std::find( ids.begin(), ids.end(), "live" ) - ids.begin();
+    m_analysis->SetLabel( Analyses()[m_analysisIndex] );
+
+    if( !aProbes.empty() )
+        m_probes = aProbes;
+
+    SetPage( SIMULATION );
+    fitToolbar();
+    startLive();
+}
+
+
 void AI_TOOLS_PANEL::Simulate()
 {
     if( m_running )

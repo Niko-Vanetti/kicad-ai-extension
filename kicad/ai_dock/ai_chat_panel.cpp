@@ -1417,7 +1417,25 @@ void AI_CHAT_PANEL::onCanvasOrder( const nlohmann::json& aEvent )
     nlohmann::json result = { { "ok", false }, { "error", "Este editor no se puede dibujar." } };
 
     if( auto it = aEvent.find( "order" ); m_drawer && it != aEvent.end() && it->is_object() )
-        result = m_drawer( *it );
+    {
+        if( it->value( "op", "" ) == "simulate" && OnShowSimulation )
+        {
+            std::vector<std::string> probes;
+
+            for( const nlohmann::json& probe : it->value( "probes", nlohmann::json::array() ) )
+            {
+                if( probe.is_string() )
+                    probes.push_back( probe.get<std::string>() );
+            }
+
+            OnShowSimulation( probes );
+            result = { { "ok", true } };
+        }
+        else
+        {
+            result = m_drawer( *it );
+        }
+    }
 
     m_engine->Request( { { "cmd", "canvas_result" },
                          { "call", aEvent.value( "call", 0 ) },
