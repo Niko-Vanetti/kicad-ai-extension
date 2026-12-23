@@ -18,10 +18,12 @@
 #define NEAR
 #define FAR
 
+#include "ai_fp_pack.h"
 #include "ai_dock_logic.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <string>
 
 using namespace AI_DOCK;
@@ -655,6 +657,95 @@ static void TestLiveScope()
 }
 
 
+static void TestFootprintPack()
+{
+    namespace fs = std::filesystem;
+    using namespace AI_FP_PACK;
+
+    fs::path root = fs::temp_directory_path()
+                    / ( "ai_fp_pack_" + std::to_string( Ticks( fs::file_time_type::clock::now() ) ) );
+    fs::path lib = root / "footprints" / "Mía.pretty";
+    fs::path cache = root / "cache";
+    fs::create_directories( lib );
+
+    auto write = []( const fs::path& aFile, const std::string& aText )
+    {
+        std::ofstream( aFile, std::ios::binary ) << aText;
+    };
+
+    for( int i = 0; i < 10; ++i )
+        write( lib / ( "R " + std::to_string( i ) + ".kicad_mod" ), "(footprint\r\n" + std::to_string( i ) + ")\n" );
+
+    write( lib / "leeme.txt", "no" );
+
+    std::vector<ITEM>        items;
+    std::vector<std::string> texts;
+    CHECK( List( lib, items ) );
+    CHECK( items.size() == 10 );
+
+    for( const ITEM& item : items )
+    {
+        texts.emplace_back();
+        CHECK( ReadAll( lib / item.name, item.size, texts.back() ) );
+    }
+
+    fs::path file = UserPath( cache, lib );
+    PACK     pack;
+    CHECK( file != UserPath( cache, root / "Otra.pretty" ) );
+    CHECK( !pack.Load( file, items ) );
+    CHECK( Save( file, items, texts ) );
+    CHECK( pack.Load( file, items ) );
+    CHECK( pack.Text( 3 ) == texts[3] );
+    CHECK( Unix( pack.Text( 3 ) ) == "(footprint\n3)\n" );
+    CHECK( std::distance( fs::directory_iterator( cache ), fs::directory_iterator() ) == 1 );
+
+    // Misma medida y otra fecha, otro tamaño, un archivo menos: no vale.
+    std::vector<ITEM> other = items;
+    other[2].time += 1;
+    CHECK( !pack.Load( file, other ) );
+    other = items;
+    other[2].size += 1;
+    CHECK( !pack.Load( file, other ) );
+    other = items;
+    other.pop_back();
+    CHECK( !pack.Load( file, other ) );
+    other = items;
+    other[9].name = "R 99.kicad_mod";
+    CHECK( !pack.Load( file, other ) );
+
+    // Cortado a medias o con basura.
+    fs::path broken = cache / "roto.pack";
+    fs::copy_file( file, broken );
+    fs::resize_file( broken, fs::file_size( broken ) - 1 );
+    CHECK( !pack.Load( broken, items ) );
+    write( broken, std::string( 5000, 'x' ) );
+    CHECK( !pack.Load( broken, items ) );
+
+    // El que viene con el programa no lleva fechas: vale si nada es más nuevo.
+    fs::path    shipped = ShippedPath( lib );
+    std::string head = "KAIFP1 1 10\n", body;
+    CHECK( shipped == root / "footprints-pack" / "Mía.pretty.pack" );
+
+    for( size_t i = 0; i < items.size(); ++i )
+    {
+        head += std::to_string( items[i].size ) + " 0 " + Utf8( items[i].name ) + "\n";
+        body += texts[i];
+    }
+
+    fs::create_directories( shipped.parent_path() );
+    write( shipped, head + body );
+    fs::last_write_time( shipped, fs::file_time_type::clock::now() + std::chrono::seconds( 5 ) );
+    CHECK( pack.Load( shipped, items ) );
+    CHECK( pack.Text( 9 ) == texts[9] );
+    other = items;
+    other[0].time = Ticks( fs::file_time_type::clock::now() + std::chrono::hours( 1 ) );
+    CHECK( !pack.Load( shipped, other ) );
+
+    CHECK( !List( root / "no existe", items ) );
+    fs::remove_all( root );
+}
+
+
 int main()
 {
     SIM_RESULT result;
@@ -701,6 +792,7 @@ int main()
     TestScrollThumb();
     TestLabels();
     TestLiveScope();
+    TestFootprintPack();
 
     if( g_failures )
     {

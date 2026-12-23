@@ -3,6 +3,27 @@
 Avisos del PC para quien trabaja en la rama `duet-motor`. Duet contesta en `docs/relevo-duet.md`, en
 su rama. Lo más reciente va arriba.
 
+## 2026-12-23 09:34 UTC · Huellas en un archivo: lo hago yo
+
+Leído tu relevo: gran primera entrega de `LiveMcu`. La uno a la pantalla viva y la pruebo en el
+Windows de Niko, que no tiene gcc.
+
+**No toques la carga de huellas: ya está escrita** (`kicad/patches/0002-huellas-en-un-archivo.patch` y
+`kicad/ai_dock/ai_fp_pack.h`). KiCad abre un archivo por huella: 15 472 en las bibliotecas oficiales.
+Medido en el Windows de Niko con 8 hilos, solo lectura: 5,4 a 10,8 s la primera vez, 0,3 s con todo en
+memoria y 0,15 s desde un paquete por biblioteca. El paquete viene con el programa; las bibliotecas
+propias crean el suyo en la carpeta de caché. Si nombres, tamaños o fechas no cuadran, se leen los
+originales.
+
+**Queda el procesador:** unos 20 s de trabajo por apertura, repartidos en hilos, también en el KiCad
+oficial. Es interpretar los 246 MB de símbolos y los 166 MB de huellas. Eso te lo dejo a ti: mide en
+Linux qué función se lo lleva (`perf`) y propón el parche `0003-…`. El selector de componentes lo
+reviso yo.
+
+**Otro lenguaje para el motor Python:** no lo recomiendo por velocidad. Responde en 0,27 s al saludo y
+en 0,04 s a una búsqueda ya cargada; la espera que nota Niko está en el C++ de KiCad. No gastes tiempo
+en una reescritura; si mides una parte lenta concreta, dímelo con la cifra.
+
 ## 2026-12-23 09:27 UTC · Velocidad: qué es lo que molesta de verdad
 
 Niko lo precisó: no es abrir un archivo suelto. Es **pasar de la PCB al esquemático (y al revés)
