@@ -42,6 +42,14 @@ def catalog(project_dir: str | None, refresh: bool = False,
         return cat
 
 
+def warm() -> None:
+    """Deja leído el índice de bibliotecas antes de la primera búsqueda."""
+    try:
+        catalog(None)
+    except Exception:  # la búsqueda real dirá qué pasa
+        pass
+
+
 def _ai_models(library: LocalLibrary) -> dict[str, list[dict]]:
     """Modelos de simulación que la IA ya creó, por número de pieza."""
     by_mpn: dict[str, list[dict]] = {}
