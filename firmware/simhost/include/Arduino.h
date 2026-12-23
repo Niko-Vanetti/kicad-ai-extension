@@ -45,6 +45,28 @@ void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t val);
 int digitalRead(uint8_t pin);
 uint16_t analogRead(uint8_t pin);
+uint32_t analogReadMilliVolts(uint8_t pin);
+typedef enum { ADC_0db, ADC_2_5db, ADC_6db, ADC_11db, ADC_ATTENDB_MAX } adc_attenuation_t;
+void analogSetAttenuation(adc_attenuation_t attenuation);
+void analogSetPinAttenuation(uint8_t pin, adc_attenuation_t attenuation);
+/* Temporizadores de Arduino-ESP32 3.x (sobre gptimer). */
+typedef struct ksim_hw_timer hw_timer_t;
+hw_timer_t *timerBegin(uint32_t frequency);
+void timerEnd(hw_timer_t *timer);
+void timerStart(hw_timer_t *timer);
+void timerStop(hw_timer_t *timer);
+void timerRestart(hw_timer_t *timer);
+void timerWrite(hw_timer_t *timer, uint64_t val);
+uint64_t timerRead(hw_timer_t *timer);
+uint64_t timerReadMicros(hw_timer_t *timer);
+uint64_t timerReadMillis(hw_timer_t *timer);
+uint64_t timerReadMilis(hw_timer_t *timer);     /* así se llama en Arduino-ESP32 3.x */
+double timerReadSeconds(hw_timer_t *timer);
+uint32_t timerGetFrequency(hw_timer_t *timer);
+void timerAttachInterrupt(hw_timer_t *timer, void (*userFunc)(void));
+void timerAttachInterruptArg(hw_timer_t *timer, void (*userFunc)(void *), void *arg);
+void timerDetachInterrupt(hw_timer_t *timer);
+void timerAlarm(hw_timer_t *timer, uint64_t alarm_value, bool autoreload, uint64_t reload_count);
 void analogWrite(uint8_t pin, int value);
 void analogReadResolution(uint8_t bits);
 bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution);

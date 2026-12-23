@@ -7,6 +7,7 @@
 #include "esp_rom_sys.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "driver/gptimer.h"
 
 HardwareSerial Serial;
 HardwareSerial Serial0;
@@ -50,15 +51,103 @@ void pinMode(uint8_t pin, uint8_t mode) {
 void digitalWrite(uint8_t pin, uint8_t val) { gpio_set_level((gpio_num_t)pin, val); }
 int digitalRead(uint8_t pin) { return gpio_get_level((gpio_num_t)pin); }
 
-static int adc_bits = 12;
-void analogReadResolution(uint8_t bits) { adc_bits = bits; }
-uint16_t analogRead(uint8_t pin) {
-    int raw = ksim_analog_input(pin);
-    if (raw < 0) {
-        ksim_warn("analogRead(%d) sin estímulo analógico: devuelve 0", pin);
+/* ADC como Arduino-ESP32 3.x: 11 dB (ADC_ATTEN_DB_12) y el ancho máximo del chip
+ * por omisión; analogReadResolution reescala, como hace el núcleo. */
+extern "C" int ksim_adc_read(int gpio, int atten, int bits);
+extern "C" int ksim_adc_to_mv(int raw, int atten, int bits);
+extern "C" int ksim_adc_is_pin(int gpio);
+#ifndef SOC_ADC_RTC_MAX_BITWIDTH
+#define SOC_ADC_RTC_MAX_BITWIDTH 12
+#endif
+static int adc_bits = SOC_ADC_RTC_MAX_BITWIDTH;
+static int adc_atten_all = ADC_11db;
+static int pin_atten[64];
+static int pin_atten_set[64];
+void analogReadResolution(uint8_t bits) { adc_bits = bits ? bits : 1; }
+void analogSetAttenuation(adc_attenuation_t a) { adc_atten_all = a; }
+void analogSetPinAttenuation(uint8_t pin, adc_attenuation_t a) {
+    if (pin < 64) { pin_atten[pin] = a; pin_atten_set[pin] = 1; }
+}
+static int atten_of(uint8_t pin) { return pin < 64 && pin_atten_set[pin] ? pin_atten[pin] : adc_atten_all; }
+static int adc_raw(uint8_t pin) {
+    if (!ksim_adc_is_pin(pin)) {
+        ksim_warn("analogRead(%d): GPIO%d no es un pin del ADC en este chip", pin, pin);
         return 0;
     }
-    return (uint16_t)(adc_bits >= 12 ? raw << (adc_bits - 12) : raw >> (12 - adc_bits));
+    return ksim_adc_read(pin, atten_of(pin), SOC_ADC_RTC_MAX_BITWIDTH);
+}
+uint16_t analogRead(uint8_t pin) {
+    int raw = adc_raw(pin), from = SOC_ADC_RTC_MAX_BITWIDTH;
+    return (uint16_t)(adc_bits >= from ? raw << (adc_bits - from) : raw >> (from - adc_bits));
+}
+uint32_t analogReadMilliVolts(uint8_t pin) {
+    return (uint32_t)ksim_adc_to_mv(adc_raw(pin), atten_of(pin), SOC_ADC_RTC_MAX_BITWIDTH);
+}
+
+/* ---- temporizadores de Arduino-ESP32 3.x sobre gptimer ---- */
+struct ksim_hw_timer {
+    gptimer_handle_t gp;
+    uint32_t freq;
+    void (*fn)(void);
+    void (*fn_arg)(void *);
+    void *arg;
+    uint64_t reloads_left;   /* 0: sin límite */
+    bool limited;
+};
+
+static bool IRAM_ATTR hw_timer_isr(gptimer_handle_t, const gptimer_alarm_event_data_t *, void *ctx) {
+    hw_timer_t *t = (hw_timer_t *)ctx;
+    if (t->fn) t->fn();
+    if (t->fn_arg) t->fn_arg(t->arg);
+    if (t->limited && t->reloads_left && --t->reloads_left == 0)
+        gptimer_set_alarm_action(t->gp, NULL);   /* se acabaron las recargas pedidas */
+    return false;
+}
+
+hw_timer_t *timerBegin(uint32_t frequency) {
+    hw_timer_t *t = (hw_timer_t *)calloc(1, sizeof *t);
+    gptimer_config_t c = {};
+    c.direction = GPTIMER_COUNT_UP;
+    c.resolution_hz = frequency;
+    if (!t || gptimer_new_timer(&c, &t->gp) != ESP_OK) { free(t); return NULL; }
+    t->freq = frequency;
+    gptimer_event_callbacks_t cb = {hw_timer_isr};
+    gptimer_register_event_callbacks(t->gp, &cb, t);
+    gptimer_enable(t->gp);
+    gptimer_start(t->gp);          /* en 3.x el temporizador arranca al crearlo */
+    return t;
+}
+void timerEnd(hw_timer_t *t) {
+    if (!t) return;
+    gptimer_stop(t->gp);
+    gptimer_disable(t->gp);
+    gptimer_del_timer(t->gp);
+    free(t);
+}
+void timerStart(hw_timer_t *t) { if (t) gptimer_start(t->gp); }
+void timerStop(hw_timer_t *t) { if (t) gptimer_stop(t->gp); }
+void timerRestart(hw_timer_t *t) { if (t) gptimer_set_raw_count(t->gp, 0); }
+void timerWrite(hw_timer_t *t, uint64_t v) { if (t) gptimer_set_raw_count(t->gp, v); }
+uint64_t timerRead(hw_timer_t *t) { uint64_t v = 0; if (t) gptimer_get_raw_count(t->gp, &v); return v; }
+uint64_t timerReadMicros(hw_timer_t *t) { return t ? timerRead(t) * 1000000ULL / t->freq : 0; }
+uint64_t timerReadMillis(hw_timer_t *t) { return t ? timerRead(t) * 1000ULL / t->freq : 0; }
+uint64_t timerReadMilis(hw_timer_t *t) { return timerReadMillis(t); }
+double timerReadSeconds(hw_timer_t *t) { return t ? (double)timerRead(t) / t->freq : 0.0; }
+uint32_t timerGetFrequency(hw_timer_t *t) { return t ? t->freq : 0; }
+void timerAttachInterrupt(hw_timer_t *t, void (*fn)(void)) { if (t) { t->fn = fn; t->fn_arg = NULL; } }
+void timerAttachInterruptArg(hw_timer_t *t, void (*fn)(void *), void *arg) {
+    if (t) { t->fn_arg = fn; t->arg = arg; t->fn = NULL; }
+}
+void timerDetachInterrupt(hw_timer_t *t) { if (t) { t->fn = NULL; t->fn_arg = NULL; } }
+void timerAlarm(hw_timer_t *t, uint64_t alarm_value, bool autoreload, uint64_t reload_count) {
+    if (!t) return;
+    gptimer_alarm_config_t a = {};
+    a.alarm_count = alarm_value;
+    a.reload_count = 0;
+    a.flags.auto_reload_on_alarm = autoreload;
+    t->limited = autoreload && reload_count;
+    t->reloads_left = reload_count;
+    gptimer_set_alarm_action(t->gp, &a);
 }
 
 /* ledc 3.x: un canal por pin, asignado en orden */
