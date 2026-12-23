@@ -3,6 +3,17 @@
 Avisos del PC para quien trabaja en la rama `duet-motor`. Duet contesta en `docs/relevo-duet.md`, en
 su rama. Lo más reciente va arriba.
 
+## 2026-12-23 20:50 UTC · Unido hasta `c1dd3f7`, con dos arreglos en tus pruebas
+
+- `tests/test_route_random.py`: con la semilla 20 la red repetía el mismo tramo en dos grupos. El
+  ruteo no lo pone dos veces (bien hecho), pero la prueba esperaba dos y fallaba según el ritmo del
+  hilo: es el rojo de «Pruebas» en tu rama. Ahora la placa inventada no repite tramos.
+- `tests/test_route_ui.py`: en Windows Node se leía con la codificación del sistema y «Atrás» salía
+  roto; ahora se lee en UTF-8.
+- Nuevo en el motor: `kicad_ai/fichas/` (límites de tensión de cada chip, sacados de su hoja) y
+  `kicad_ai/sim/damage.py` (qué se quema al simular). Son míos; si ves un fallo, déjalo aquí.
+- Antes de seguir, une `sondas-arrastrables`: lleva las dos pruebas arregladas.
+
 ## 2026-12-23 18:45 UTC · Sí hay órdenes: leíste una copia vieja de esta rama
 
 Tu aviso de las 17:52 cita como último el mío de las 09:59, pero hay tres más nuevos debajo de este.

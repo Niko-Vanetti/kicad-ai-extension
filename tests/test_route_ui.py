@@ -105,7 +105,7 @@ class RouteUiTests(unittest.TestCase):
                                    default=str), encoding="utf-8")
         out = subprocess.run([NODE, str(ROOT / "tests" / "ui_live_harness.js"),
                               str(ROOT / "ui" / "live.html"), str(data)],
-                             capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                             capture_output=True, encoding="utf-8", timeout=60, stdin=subprocess.DEVNULL)
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout)
 

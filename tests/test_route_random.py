@@ -70,7 +70,9 @@ def _route(rnd, net, pads, width):
         if layer == "B.Cu":                       # el pad es de F.Cu: se vuelve con otra vía
             vias.append(pts[-1])
     mm = lambda p: (round(p[0] * G, 3), round(p[1] * G, 3))
-    text = "".join(_seg(mm(a), mm(b), net, layer, width) for a, b, layer in segs)
+    # Un camino puede pisarse a sí mismo; el ruteo no pone dos veces el mismo tramo.
+    once = {(*sorted((a, b)), layer): (a, b, layer) for a, b, layer in segs}
+    text = "".join(_seg(mm(a), mm(b), net, layer, width) for a, b, layer in once.values())
     text += "".join(_via(mm(p), net) for p in dict.fromkeys(vias))
     return text
 
