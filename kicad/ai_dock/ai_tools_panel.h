@@ -29,6 +29,7 @@
 #include <wx/timer.h>
 
 class EDA_BASE_FRAME;
+class wxStaticText;
 class wxSimplebook;
 class wxWrapSizer;
 
@@ -223,6 +224,8 @@ private:
 
     /// Voltaje o Corriente: cambia lo que se mide y vuelve a simular.
     void applyView();
+    /// Enseña bajo la pantalla lo último que escribió el programa. Vacío: se oculta.
+    void showProgram( const wxString& aText, bool aError = false );
     void probeCurrents();
     wxString schematicPath() const;
     wxString kicadCliPath() const;
@@ -244,6 +247,8 @@ private:
     wxPanel*      m_controlBar = nullptr;
     wxWrapSizer*  m_controlSizer = nullptr;
     std::vector<FLAT_BUTTON*> m_controlButtons;
+    wxStaticText* m_program = nullptr;            ///< consola del programa del ESP32
+    std::vector<wxString> m_serial;
     SCOPE_VIEW*   m_scope;
     COMPONENTS_PAGE* m_components = nullptr;
     FAB_PAGE*        m_fab = nullptr;

@@ -66,11 +66,13 @@ class LiveSim:
     """Una simulación en marcha. `emit` recibe los eventos del panel desde el hilo de cálculo."""
 
     def __init__(self, ready: Ready, emit: Callable[[dict], None], window: float | None = None,
-                 title: str = "", mcu=None) -> None:
+                 title: str = "", mcu=None, program: str = "") -> None:
         self.ready = ready
         self.emit = emit
         self.title = title
         self.mcu = mcu                      # (unión con el circuito, LiveMcu) o None
+        self.program = program              # qué programa corre, para la pantalla
+        self._mcu_error = ""
         circuit = ready.session.circuit
         self.names = node_names(circuit)
         self.nets = {n.lower() for n in circuit.nets() if not _is_ground(n)}
@@ -84,6 +86,8 @@ class LiveSim:
         self.controls = take_controls(circuit, ready.switches, 2 * self.step)
         if mcu:
             mcu[0].add_to(circuit)
+            # Los flancos de un programa son saltos: con trapecios la salida oscila en falso.
+            circuit.directives.append(".options method=gear")
         start = " uic" if re.search(r"\buic\b", ready.analysis or "", re.I) else ""
         # ngspice reserva memoria según el primer número (paso de impresión); el que manda en
         # el cálculo es el último. Con 1 s la reserva es mínima.
@@ -168,7 +172,7 @@ class LiveSim:
                    "nets": [_label(k, self.names)[0] for k in shown],
                    "currents": [_label(k, self.names)[0] for k in shown if k.startswith("i(")],
                    "assumed": self.ready.assumed, "bench": self.ready.bench,
-                   "note": self.mcu[1].note if self.mcu else ""})
+                   "program": self.program, "note": self.mcu[1].note if self.mcu else ""})
         self._state()
 
     def _state(self) -> None:
@@ -178,8 +182,12 @@ class LiveSim:
 
     def _flush(self, force: bool = False) -> None:
         clock = time.monotonic()
-        if self.mcu and (lines := self.mcu[1].serial()):
+        if self.mcu and (lines := [line for line in self.mcu[1].serial()
+                                   if line.strip() and not line.startswith("ksim:")]):
             self.emit({"type": "sim_serial", "lines": lines})
+        if self.mcu and (error := getattr(self.mcu[1], "error", None)) and error != self._mcu_error:
+            self._mcu_error = error
+            self.emit({"type": "sim_serial", "lines": [], "error": error})
         if not self._pending or (not force and clock - self._sent < SEND_S):
             return
         self._sent = clock
@@ -247,7 +255,7 @@ class LiveSim:
                 raise explain(err, self.ready.netlist) from err
             lines = [line for line in str(err).splitlines() if line.strip()]
             raise PanelSimError("ngspice no pudo seguir: "
-                                + (lines[-1] if lines else "se detuvo sin dar motivo.")) from err
+                                + (" · ".join(lines[-6:]) if lines else "se detuvo sin dar motivo.")) from err
         finally:
             self.stop()
             if self.mcu:

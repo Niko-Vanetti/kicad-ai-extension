@@ -1198,6 +1198,11 @@ wxWindow* AI_TOOLS_PANEL::buildSimulationPage( wxWindow* aParent )
     m_controlBar->SetSizer( m_controlSizer );
     m_controlBar->Hide();
 
+    // Lo que escribe el programa del microcontrolador mientras corre con el circuito.
+    m_program = new wxStaticText( page, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
+                                  wxST_NO_AUTORESIZE | wxST_ELLIPSIZE_END );
+    m_program->Hide();
+
     wxPanel* readings = MakeColumn( page, T( "Lecturas" ),
                                     T( "Sin lecturas todavía. Aquí salen el mínimo, el máximo, la "
                                        "media, el valor eficaz y la frecuencia de cada sonda." ),
@@ -1208,6 +1213,7 @@ wxWindow* AI_TOOLS_PANEL::buildSimulationPage( wxWindow* aParent )
     wxBoxSizer* middle = new wxBoxSizer( wxVERTICAL );
     middle->Add( m_scope, 1, wxEXPAND );
     middle->Add( m_controlBar, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
+    middle->Add( m_program, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
     hs->Add( middle, 1, wxEXPAND | wxRIGHT, FromDIP( 12 ) );
     hs->Add( readings, 0, wxEXPAND );
 
@@ -1626,6 +1632,8 @@ void AI_TOOLS_PANEL::startLive()
     m_liveNow = 0.0;
     m_liveSpeed = 1.0;
     m_scope->SetMessage( T( "Preparando el circuito…" ) );
+    m_serial.clear();
+    showProgram( wxEmptyString );
     updateLiveButtons();
 
     std::weak_ptr<bool> alive = m_alive;
@@ -1652,6 +1660,28 @@ void AI_TOOLS_PANEL::stopLive()
 
     if( m_result.traces.empty() )
         m_scope->SetMessage( T( "Pulsa Simular para ver las señales de tu esquemático." ) );
+}
+
+
+void AI_TOOLS_PANEL::showProgram( const wxString& aText, bool aError )
+{
+    const bool show = !aText.IsEmpty();
+    wxString   tip;
+
+    for( const wxString& line : m_serial )
+        tip << ( tip.IsEmpty() ? wxS( "" ) : wxS( "\n" ) ) << line;
+
+    m_program->SetForegroundColour( aError ? THEME::Get().Error() : THEME::Get().Dim() );
+    m_program->SetLabel( wxControl::EscapeMnemonics( aText ) );
+    m_program->SetToolTip( tip.IsEmpty() ? aText : tip );
+
+    if( m_program->IsShown() != show )
+    {
+        m_program->Show( show );
+        m_program->GetParent()->Layout();
+    }
+
+    m_program->Refresh();
 }
 
 
@@ -1744,6 +1774,9 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
         if( m_unsaved )
             m_liveTitle << T( " · se simuló lo guardado" );
 
+        if( m_serial.empty() )
+            showProgram( W( aEvent.value( "program", "" ) ) );
+
         m_scope->SetMessage( wxEmptyString );
         m_scope->SetLive( &m_result, m_liveNow, m_liveWindow );
         m_probeList->SetRows( traceRows() );
@@ -1756,6 +1789,28 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
     else if( type == "sim_state" )
     {
         onLiveState( aEvent );
+    }
+    else if( type == "sim_wait" )
+    {
+        m_scope->SetMessage( W( aEvent.value( "text", "" ) ) );
+    }
+    else if( type == "sim_serial" )
+    {
+        const std::string error = aEvent.value( "error", "" );
+
+        for( const nlohmann::json& line : aEvent.value( "lines", nlohmann::json::array() ) )
+        {
+            if( line.is_string() )
+                m_serial.push_back( W( line.get<std::string>() ) );
+        }
+
+        if( m_serial.size() > 20 )
+            m_serial.erase( m_serial.begin(), m_serial.end() - 20 );
+
+        if( !error.empty() )
+            showProgram( W( error ), true );
+        else if( !m_serial.empty() )
+            showProgram( wxS( "> " ) + m_serial.back() );
     }
     else if( type == "error" )
     {

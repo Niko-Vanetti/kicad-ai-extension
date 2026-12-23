@@ -134,23 +134,27 @@ class LiveWires:
 
     Cada pin es a la vez salida y entrada: el programa decide en marcha cuáles manejan la red
     (`outputs`), y el resto solo la miran. El conductor va detrás de un interruptor de ngspice con
-    la resistencia de salida del pin."""
+    la resistencia de salida del pin. Otro interruptor pone la resistencia interna hacia
+    alimentación o tierra si el programa la activa (`pulls`). Sin la capacidad del pin: con la
+    salida daría constantes de 0,1 ns, y el cálculo se atasca en los saltos del programa."""
 
     MODEL = ".model kicad_ai_pin SW(VT=0.5 VH=0.1 RON={ron:g} ROFF=100Meg)"
+    # Hoja de datos del ESP32: resistencias internas de 45 kohm típicos.
+    PULL = ".model kicad_ai_pull SW(VT=0.5 VH=0.1 RON=45k ROFF=1G)"
 
-    def __init__(self, ref: str, pins: dict[str, str], r_out_ohm: float = 25.0,
-                 c_in_f: float = 5e-12) -> None:
+    def __init__(self, ref: str, pins: dict[str, str], r_out_ohm: float = 25.0) -> None:
         self.ref = ref
         self.pins = {pin: spice_node(net) for pin, net in pins.items()}
         self.r_out_ohm = r_out_ohm
-        self.c_in_f = c_in_f
         self._drive = {f"v{ref}_{pin}".lower(): pin for pin in pins}
         self._enable = {f"v{ref}_{pin}_oe".lower(): pin for pin in pins}
+        self._pull_to = {f"v{ref}_{pin}_pv".lower(): pin for pin in pins}
+        self._pull_on = {f"v{ref}_{pin}_pe".lower(): pin for pin in pins}
         self._keys = {pin: f"v({net.lower()})" for pin, net in self.pins.items() if net != "0"}
 
     def add_to(self, circuit: Circuit) -> None:
         circuit.parts = [p for p in circuit.parts if p.ref.lower() != self.ref.lower()]
-        circuit.directives.append(self.MODEL.format(ron=self.r_out_ohm))
+        circuit.directives += [self.MODEL.format(ron=self.r_out_ohm), self.PULL]
         for pin, net in self.pins.items():
             if net == "0":
                 continue
@@ -160,11 +164,19 @@ class LiveWires:
             circuit.add(f"V{name}_oe", [inner + "_oe", "0"], "dc 0 external", owner=self.ref)
             circuit.add(f"S{name}", [inner, net, inner + "_oe", "0"], "kicad_ai_pin",
                         owner=self.ref)
-            circuit.add(f"C{name}", [net, "0"], f"{self.c_in_f:g}", owner=self.ref)
+            circuit.add(f"V{name}_pv", [inner + "_pv", "0"], "dc 0 external", owner=self.ref)
+            circuit.add(f"V{name}_pe", [inner + "_pe", "0"], "dc 0 external", owner=self.ref)
+            circuit.add(f"S{name}_p", [inner + "_pv", net, inner + "_pe", "0"], "kicad_ai_pull",
+                        owner=self.ref)
 
     def source(self, name: str, t: float, mcu) -> float:
         if name in self._enable:
             return 1.0 if self._enable[name] in mcu.outputs else 0.0
+        if name in self._pull_on or name in self._pull_to:
+            pull = getattr(mcu, "pulls", {}).get(self._pull_on.get(name) or self._pull_to[name])
+            if name in self._pull_on:
+                return 1.0 if pull else 0.0
+            return mcu.vdd if pull == "up" else 0.0
         pin = self._drive.get(name)
         return mcu.output_voltage(pin, t) if pin in mcu.outputs else 0.0
 

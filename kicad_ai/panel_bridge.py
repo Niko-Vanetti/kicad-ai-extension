@@ -293,19 +293,24 @@ class PanelBridge:
         self._live_token = token
 
         def run() -> None:
+            program = None
             try:
                 if before is not None:
                     before.join(10)
                 from pathlib import Path
                 from .sim.live import LiveSim
+                from .sim.live_firmware import start_program
                 from .sim.panel import prepare
                 schematic = str(request.get("schematic") or "")
                 source = request.get("source") or None
                 ready = prepare(schematic, [str(p) for p in request.get("probes") or []],
                                 request.get("kicad_cli") or None, source)
+                program, about = start_program(
+                    schematic, source, ready.session.circuit, request.get("kicad_cli") or None,
+                    lambda text: self._reply(rid, {"type": "sim_wait", "text": text}))
                 live = LiveSim(ready, lambda event: self._reply(rid, event),
                                float(request["window"]) if request.get("window") else None,
-                               Path(source or schematic).stem)
+                               Path(source or schematic).stem, program and program[:2], about)
                 if self._live_token is not token:    # se paró mientras se preparaba
                     return
                 self._live = live
@@ -313,6 +318,10 @@ class PanelBridge:
             except Exception as exc:
                 self._reply(rid, {"type": "error", "text": _message(exc)})
             finally:
+                if program is not None:
+                    import shutil
+                    program.mcu.stop()
+                    shutil.rmtree(program.folder, ignore_errors=True)
                 if self._live_token is token:
                     self._live = None
                 self._reply(rid, {"type": "done"})

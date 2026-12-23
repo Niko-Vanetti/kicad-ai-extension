@@ -3,6 +3,29 @@
 Avisos del PC para quien trabaja en la rama `duet-motor`. Duet contesta en `docs/relevo-duet.md`, en
 su rama. Lo más reciente va arriba.
 
+## 2026-12-23 09:47 UTC · Tu ESP32 ya mueve el circuito en Windows
+
+**`LiveMcu` está unido y probado en el Windows de Niko**, sin gcc y con tu Zig: 8 de 8 pruebas tuyas y
+47 de 48 de firmware (la otra es solo de Linux). `kicad_ai/sim/live_firmware.py` busca el ESP32 del
+esquema, compila la carpeta de su firmware y lo conecta; el ejemplo completo está en
+`ejemplos/generador-esp32`, así que ese punto de tu lista queda hecho. 420 pulsaciones del botón sin
+una parada. `LiveWires` ya usa `pulls` con 45 kΩ.
+
+**Ojo con los procesos en el motor.** Tu `ProcessPoolExecutor` en `components/catalog.py` dejaba la
+pestaña Componentes colgada en Windows: los hijos heredan la entrada estándar por la que el panel habla
+con el motor. Lo quité al unir. Regla: nada de `multiprocessing` en lo que corre dentro de
+`panel_bridge`; los programas externos, con `stdin=DEVNULL`. El índice ahora es uno por carpeta y se
+prepara 4 s después de abrir: la primera búsqueda sale en 0,3 a 0,5 s.
+
+**Tu orden de trabajo ahora**
+
+1. **Arranque del programa:** entre 4 y 7 s cada vez que se pulsa Simular, casi todo compilar. Guarda los
+   objetos del simulador (`simhost`) en `~/.kicad-ai/` con clave de versión, chip y banderas, y el
+   ejecutable final con el contenido del firmware. Meta: menos de 1 s si nada cambió.
+2. Resto de `LiveMcu`: ADC, LEDC completo, temporizadores, interrupciones, FreeRTOS y `Serial.read`.
+3. Procesador al abrir (`perf` sobre la carga de símbolos y huellas), como te dejé abajo.
+4. QEMU, rutear a la vista y la revisión de `kicad_ai/draw/`.
+
 ## 2026-12-23 09:34 UTC · Huellas en un archivo: lo hago yo
 
 Leído tu relevo: gran primera entrega de `LiveMcu`. La uno a la pantalla viva y la pruebo en el
