@@ -13,10 +13,11 @@ no están modelados (Wi-Fi, BLE, I2C, SPI, ADC de ESP-IDF, colas, semáforos).
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
-from .. import ksim
+from .. import ksim, zigcc
 from ..targets import LEVEL_HOST, Target
 from ..toolchain import LineSink, ToolStatus, run_streaming
 from .base import SimBackend, SimResult, SimRun, SimulationError
@@ -90,13 +91,36 @@ class HostBackend(SimBackend):
     sees_pins = True
     needs_image = False
 
-    def __init__(self, wall_timeout_s: float = 120.0) -> None:
+    def __init__(self, wall_timeout_s: float = 120.0, allow_zig: bool = True,
+                 cross_target: str | None = None) -> None:
         self.wall_timeout_s = wall_timeout_s
+        self.allow_zig = allow_zig
+        # Solo con Zig: compilar para otro sistema (p. ej. "x86_64-windows-gnu") para
+        # comprobar en Linux que el simulador también compila para Windows.
+        self.cross_target = cross_target
 
     def unavailable_reason(self, target: Target, tools: ToolStatus) -> str | None:
-        if not tools.cc or not tools.cxx:
-            return "Falta un compilador de C y C++ de la PC (gcc o clang)."
-        return None
+        if tools.cc and tools.cxx:
+            return None
+        if self.allow_zig and (zigcc.installed_zig() or zigcc._platform_key() in zigcc.WHEELS):
+            return None        # se usa Zig, que se descarga la primera vez
+        return "Falta un compilador de C y C++ de la PC (gcc o clang)."
+
+    def compilers(self, tools: ToolStatus, on_line: LineSink | None = None
+                  ) -> tuple[list[str], list[str]]:
+        """Órdenes de C y C++: las de la PC o, si no hay, Zig (descargado una vez)."""
+        if tools.cc and tools.cxx and not self.cross_target:
+            return zigcc.compiler_commands(tools.cc, tools.cxx)
+        if not self.allow_zig:
+            raise SimulationError("Falta un compilador de C y C++ de la PC (gcc o clang).")
+        try:
+            zig = str(zigcc.install_zig(on_line=on_line))
+        except (zigcc.ZigError, OSError) as exc:
+            raise SimulationError(f"No pude preparar el compilador Zig: {exc}") from exc
+        cc, cxx = zigcc.compiler_commands(zig, zig)
+        if self.cross_target:
+            cc, cxx = [*cc, "-target", self.cross_target], [*cxx, "-target", self.cross_target]
+        return cc, cxx
 
     # ---- compilación -----------------------------------------------------
 
@@ -105,6 +129,7 @@ class HostBackend(SimBackend):
         if sim.project is None:
             raise SimulationError("El simulador propio necesita la carpeta del proyecto.")
         kind, sources = collect_sources(Path(sim.project))
+        cc, cxx = self.compilers(tools, on_line)
         gen = sim.workdir / "gen"
         obj_dir = sim.workdir / "obj"
         gen.mkdir(parents=True, exist_ok=True)
@@ -116,17 +141,17 @@ class HostBackend(SimBackend):
             inc += ["-I", str(Path(sim.project) / "main")]
         jobs: list[tuple[list[str], Path]] = []
         for src in ksim.SOURCES_C:
-            jobs.append(([tools.cc, "-std=gnu17"], src))
+            jobs.append(([*cc, "-std=gnu17"], src))
         if kind == "arduino":
             for src in ksim.SOURCES_CXX:
-                jobs.append(([tools.cxx, "-std=gnu++17"], src))
+                jobs.append(([*cxx, "-std=gnu++17"], src))
             sketch = gen / "sketch.ino.cpp"
             sketch.write_text(arduino_translation_unit(
                 [s for s in sources if s.suffix == ".ino"]), encoding="utf-8")
-            jobs.append(([tools.cxx, "-std=gnu++17", "-I", str(sim.project)], sketch))
+            jobs.append(([*cxx, "-std=gnu++17", "-I", str(sim.project)], sketch))
             sources = [s for s in sources if s.suffix != ".ino"]
         for src in sources:
-            compiler = [tools.cxx, "-std=gnu++17"] if src.suffix == ".cpp" else [tools.cc, "-std=gnu17"]
+            compiler = [*cxx, "-std=gnu++17"] if src.suffix == ".cpp" else [*cc, "-std=gnu17"]
             jobs.append((compiler, src))
         objects = []
         for i, (compiler, src) in enumerate(jobs):
@@ -139,8 +164,9 @@ class HostBackend(SimBackend):
                 raise SimulationError(f"No compiló {src.name} para el simulador propio. "
                                       + (hint or "\n".join(lines[-20:])))
             objects.append(str(obj))
-        exe = sim.workdir / "firmware_host"
-        code, lines = run_streaming([tools.cxx, "-pthread", *objects, "-lm", "-o", str(exe)],
+        windows = os.name == "nt" or "windows" in (self.cross_target or "")
+        exe = sim.workdir / ("firmware_host.exe" if windows else "firmware_host")
+        code, lines = run_streaming([*cxx, "-pthread", *objects, "-lm", "-o", str(exe)],
                                     cwd=sim.workdir, on_line=on_line, timeout_s=120)
         if code != 0:
             hint = explain_build_error(lines)
@@ -157,7 +183,9 @@ class HostBackend(SimBackend):
             raise SimulationError(reason)
         exe = self.compile(sim, tools, on_line)
         events = sim.workdir / "events.txt"
-        env = {"PATH": "/usr/bin:/bin", "KSIM_EVENTS": str(events),
+        env = {"PATH": os.environ.get("PATH", "") if os.name == "nt" else "/usr/bin:/bin",
+               **{k: os.environ[k] for k in ("SYSTEMROOT", "SystemRoot") if k in os.environ},
+               "KSIM_EVENTS": str(events),
                "KSIM_END_US": str(sim.timeout_ms * 1000)}
         if sim.stimulus:
             stim = sim.workdir / "stimulus.txt"
