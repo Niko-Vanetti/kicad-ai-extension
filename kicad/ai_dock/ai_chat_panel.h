@@ -14,6 +14,7 @@
 #ifndef AI_CHAT_PANEL_H
 #define AI_CHAT_PANEL_H
 
+#include "ai_canvas_ops.h"
 #include "ai_dock_widgets.h"
 
 #include <functional>
@@ -192,6 +193,9 @@ private:
     bool ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey );
     void forgetKey();
     void sendToEngine( const wxString& aText );
+
+    /// La IA pide un cambio en el lienzo: se hace y se le contesta.
+    void onCanvasOrder( const nlohmann::json& aEvent );
     void setBusy( bool aBusy );
     void updateChip();
 
@@ -227,6 +231,7 @@ private:
     PROBLEM_LIST*                m_problemList = nullptr;
     std::unique_ptr<CANVAS_LINK> m_canvas;
     EDA_DRAW_FRAME*              m_frame = nullptr;
+    DRAWER                       m_drawer;    ///< las manos de la IA en este editor
     wxString                     m_editor;
     std::vector<PROBLEM>         m_allProblems;
     std::vector<PROBLEM>         m_visibleProblems;

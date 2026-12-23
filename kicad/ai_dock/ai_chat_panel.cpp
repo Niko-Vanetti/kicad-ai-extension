@@ -1120,12 +1120,17 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
     m_engine->Request( { { "cmd", "send" },
                          { "text", std::string( aText.ToUTF8() ) },
                          { "board_path", std::string( boardPath().ToUTF8() ) },
-                         { "schematic_path", std::string( schematic.GetFullPath().ToUTF8() ) } },
+                         { "schematic_path", std::string( schematic.GetFullPath().ToUTF8() ) },
+                         { "canvas", static_cast<bool>( m_drawer ) } },
             [this]( const nlohmann::json& aEvent )
             {
                 const std::string type = Str( aEvent, "type" );
 
-                if( type == "text" )
+                if( type == "canvas" )
+                {
+                    onCanvasOrder( aEvent );
+                }
+                else if( type == "text" )
                 {
                     wxString chunk = WStr( aEvent, "text" );
 
@@ -1189,6 +1194,20 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                     m_turnUsedTools = false;
                 }
             } );
+}
+
+
+void AI_CHAT_PANEL::onCanvasOrder( const nlohmann::json& aEvent )
+{
+    nlohmann::json result = { { "ok", false }, { "error", "Este editor no se puede dibujar." } };
+
+    if( auto it = aEvent.find( "order" ); m_drawer && it != aEvent.end() && it->is_object() )
+        result = m_drawer( *it );
+
+    m_engine->Request( { { "cmd", "canvas_result" },
+                         { "call", aEvent.value( "call", 0 ) },
+                         { "result", result } },
+                       nullptr );
 }
 
 
@@ -1362,6 +1381,7 @@ void AI_CHAT_PANEL::AttachCanvas( EDA_DRAW_FRAME* aFrame, const wxString& aEdito
         return;
 
     m_canvas = std::make_unique<CANVAS_LINK>( aFrame, aEditor );
+    m_drawer = MakeDrawer( aEditor, aFrame );
     m_canvas->SetClickKey( m_clickKey );
 
     m_canvas->OnPick = [this]( int aIndex )
@@ -1390,6 +1410,7 @@ void AI_CHAT_PANEL::DetachCanvas()
         m_canvas->Detach();
 
     m_canvas.reset();
+    m_drawer = nullptr;
     m_frame = nullptr;
 }
 

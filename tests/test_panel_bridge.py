@@ -71,6 +71,31 @@ def run(requests, controller=None):
 
 
 class PanelBridgeTests(unittest.TestCase):
+    def test_the_model_draws_through_the_panel(self):
+        """La herramienta pide un cambio, el panel contesta y la herramienta sigue."""
+        from kicad_ai.draw.link import EditorLink
+        controller = FakeController()
+        controller.editor = EditorLink()
+        got = []
+
+        def send(text):
+            got.append(controller.editor.do("undo", steps=1))
+            yield {"type": "text", "text": "listo"}
+        controller.send = send
+        events = []
+
+        def write(event):
+            events.append(event)
+            if event["type"] == "canvas":
+                bridge.handle({"cmd": "canvas_result", "call": event["call"],
+                               "result": {"ok": True, "undone": 1}})
+        bridge = PanelBridge(write, controller=controller)
+        bridge.handle({"id": 4, "cmd": "send", "text": "deshaz", "canvas": True})
+        bridge.wait(5)
+        self.assertEqual(got, [{"ok": True, "undone": 1}])
+        self.assertEqual([e["type"] for e in events], ["canvas", "text", "done"])
+        self.assertEqual(events[0]["order"], {"op": "undo", "steps": 1})
+
     def test_hello_lists_the_providers_and_kicad_state(self):
         [hello] = run([{"id": 1, "cmd": "hello"}])
         self.assertEqual(hello["id"], 1)

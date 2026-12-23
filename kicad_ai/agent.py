@@ -8,6 +8,7 @@ from typing import Iterator
 
 from providers import ProviderError, Session, create_session
 
+from .draw.link import EditorLink
 from .kicad_bridge import KiCadBridge
 from .tools import build_tools
 
@@ -67,6 +68,17 @@ Cómo trabajas:
    que no tocan el esquemático. Nunca le pides a la persona que escriba directivas (.tran, .ac),
    parámetros ni notas en el dibujo, ni las escribes tú. Dices en una frase qué supusiste.
 
+El esquema lo dibujas tú (herramientas sch_*):
+- Tienes manos en el editor: pones piezas, cables, alimentación y etiquetas, cambias valores,
+  mueves y borras, y la persona lo ve aparecer paso a paso en su hoja abierta. Nunca le dictas
+  un cableado para que lo haga ella, ni dices que en KiCad 10 no se puede: sí puedes.
+- Si pide un cambio o un circuito, primero sch_look, luego lo haces con sch_draw y al final
+  sch_check. Un pedido claro ya es permiso; el paso 1 de arriba (proponer y esperar) es solo
+  para un diseño nuevo con decisiones que le tocan a ella.
+- Antes de dibujar dices en una frase qué vas a hacer. Dibujas por bloques pequeños, no todo de
+  golpe. Si un paso falla, lo arreglas tú con otro sch_draw.
+- Cada paso se deshace con Ctrl+Z y no se guarda el archivo: eso lo decide la persona.
+
 Trabajo en vivo sobre la placa (herramientas live_*):
 - No hay modos. La misma conversación sirve para revisar, acompañar a la persona
   mientras diseña, diseñar una placa entera, simular o medir. Adáptate a lo que pida.
@@ -80,11 +92,13 @@ Trabajo en vivo sobre la placa (herramientas live_*):
   recomendación aún no está aprobada, dile que pulse Aprobar en la ventana.
 - live_apply solo funciona con esa aprobación. Cada cambio queda como un paso que se
   deshace con Ctrl+Z en KiCad o con Deshacer en la ventana.
-- En KiCad 10 no puedes añadir piezas al esquemático. Si hace falta una pieza que no
-  está en la placa, live_apply devuelve qué símbolo existente añadir; explícaselo y,
+- Si hace falta una pieza que no está en la placa, la pones tú en el esquema con sch_draw y,
   cuando la persona actualice la PCB desde el esquemático (F8), la pieza se coloca sola
   donde la marcaste. No crees componentes ni bibliotecas nuevas.
 - No digas que hiciste un cambio en el diseño que la herramienta no confirmó.
+
+Cuentas lo que haces mientras trabajas: antes de cada grupo de herramientas, una frase corta con
+qué vas a mirar o hacer y para qué; cuando algo de lo que encuentres cambie el plan, lo dices.
 
 El chat es una columna estrecha: respuestas cortas, sin tablas ni títulos, y las piezas por
 su referencia (C2, U1), no con rutas de archivos."""
@@ -98,7 +112,9 @@ class ChatController:
         se crea al primer uso contra el KiCad abierto."""
         self._bridge = bridge or KiCadBridge()
         self._live = live
-        self._tools, self._execute = build_tools(self._bridge, self.live_session)
+        self.editor = EditorLink()
+        self._tools, self._execute = build_tools(self._bridge, self.live_session,
+                                                 editor=self.editor)
         self._session: Session | None = None
         self._lock = threading.Lock()
         self.provider_id: str | None = None

@@ -1,0 +1,165 @@
+"""La IA dibuja en el esquema abierto: cables, colocación y pasos."""
+
+from __future__ import annotations
+
+import sys
+import threading
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+
+from fakesheet import FakeEditor  # noqa: E402
+from kicad_ai.draw import wiring  # noqa: E402
+from kicad_ai.draw.link import EditorError, EditorLink  # noqa: E402
+from kicad_ai.draw.tools import describe, draw_steps  # noqa: E402
+
+
+def draw(ed, *steps):
+    return draw_steps(ed.link, list(steps), pause_s=0)
+
+
+RECTIFIER = [
+    {"do": "place", "lib": "Simulation_SPICE:VSIN", "ref": "V1", "x": 100, "y": 100},
+    {"do": "place", "lib": "Device:R", "ref": "R1", "value": "1k", "x": 115, "y": 85, "rot": 90},
+    {"do": "place", "lib": "Device:D", "ref": "D1", "value": "1N4148", "x": 130, "y": 85, "rot": 180},
+    {"do": "place", "lib": "Device:C", "ref": "C1", "value": "100n", "x": 145, "y": 100},
+    {"do": "place", "lib": "Device:R", "ref": "R2", "value": "100k", "x": 158, "y": 100},
+    {"do": "connect", "from": "V1.1", "to": "R1.1"},
+    {"do": "connect", "from": "R1.2", "to": "D1.A"},
+    {"do": "connect", "from": "D1.K", "to": "C1.1"},
+    {"do": "connect", "from": "C1.1", "to": "R2.1"},
+    {"do": "connect", "from": "V1.2", "to": "C1.2"},
+    {"do": "connect", "from": "C1.2", "to": "R2.2"},
+    {"do": "power", "name": "GND", "pin": "V1.2"},
+]
+
+
+class DrawTests(unittest.TestCase):
+    def same(self, ed, *pins):
+        nets = ed.nets()
+        real = [p for p in nets[pins[0]] if not p.startswith("#")]
+        self.assertEqual(sorted(real), sorted(pins))
+
+    def test_a_whole_circuit_joins_exactly_what_was_asked(self):
+        ed = FakeEditor()
+        out = draw(ed, *RECTIFIER)
+        self.assertNotIn("failed", out)
+        self.assertNotIn("unconnected_pins", out)
+        self.same(ed, "V1.1", "R1.1")
+        self.same(ed, "R1.2", "D1.2")
+        self.same(ed, "D1.1", "C1.1", "R2.1")
+        self.same(ed, "V1.2", "C1.2", "R2.2")
+        self.assertIn("#PWR1.1", ed.nets()["V1.2"])
+
+    def test_wires_are_straight_and_never_cross_a_part(self):
+        ed = FakeEditor()
+        draw(ed, *RECTIFIER)
+        bodies = [s["body"] for s in ed.state()["symbols"]]
+        for w in ed.wires.values():
+            (ax, ay), (bx, by) = w["a"], w["b"]
+            self.assertTrue(ax == bx or ay == by, w)
+            for x0, y0, x1, y1 in bodies:
+                inside = min(ax, bx) < x1 - .1 and max(ax, bx) > x0 + .1 \
+                    and min(ay, by) < y1 - .1 and max(ay, by) > y0 + .1
+                self.assertFalse(inside, (w, (x0, y0, x1, y1)))
+
+    def test_half_wave_becomes_a_bridge_on_the_same_sheet(self):
+        """El encargo real: pasar el rectificador de media onda a puente de cuatro diodos."""
+        ed = FakeEditor()
+        draw(ed, *RECTIFIER)
+        out = draw(ed,
+                   {"do": "disconnect", "pins": ["V1.2", "D1.A", "D1.K"]},
+                   {"do": "set", "ref": "V1", "fields": {"Sim.Params": "dc=0 ampl=5 f=1k"}},
+                   {"do": "place", "lib": "Device:D", "ref": "D2", "value": "1N4148", "x": 130, "y": 65, "rot": 180},
+                   {"do": "place", "lib": "Device:D", "ref": "D3", "value": "1N4148", "x": 130, "y": 120, "rot": 180},
+                   {"do": "place", "lib": "Device:D", "ref": "D4", "value": "1N4148", "x": 130, "y": 135, "rot": 180},
+                   {"do": "connect", "from": "R1.2", "to": "D1.A"},
+                   {"do": "connect", "from": "D1.A", "to": "D3.K"},
+                   {"do": "connect", "from": "V1.2", "to": "D2.A"},
+                   {"do": "connect", "from": "D2.A", "to": "D4.K"},
+                   {"do": "connect", "from": "D1.K", "to": "C1.1"},
+                   {"do": "connect", "from": "D2.K", "to": "D1.K"},
+                   {"do": "connect", "from": "D3.A", "to": "C1.2"},
+                   {"do": "connect", "from": "D4.A", "to": "D3.A"})
+        self.assertNotIn("failed", out)
+        self.same(ed, "R1.2", "D1.2", "D3.1")
+        self.same(ed, "V1.2", "D2.2", "D4.1")
+        self.same(ed, "D1.1", "D2.1", "C1.1", "R2.1")
+        self.same(ed, "D3.2", "D4.2", "C1.2", "R2.2")
+        self.assertIn("#PWR1.1", ed.nets()["C1.2"])
+        self.assertEqual(ed.items[ed.state()["symbols"][0]["id"]]["fields"]["Sim.Params"],
+                         "dc=0 ampl=5 f=1k")
+
+    def test_a_part_on_top_of_another_moves_to_a_free_spot(self):
+        ed = FakeEditor()
+        out = draw(ed, {"do": "place", "lib": "Device:R", "x": 100, "y": 100},
+                   {"do": "place", "lib": "Device:R", "x": 100, "y": 100})
+        self.assertIn("hueco", out["placed"][1]["note"])
+        a, b = ed.state()["symbols"]
+        self.assertNotEqual(a["at"], b["at"])
+
+    def test_moving_a_part_keeps_its_nets(self):
+        ed = FakeEditor()
+        draw(ed, *RECTIFIER)
+        out = draw(ed, {"do": "move", "ref": "C1", "x": 145, "y": 115})
+        self.assertNotIn("failed", out)
+        self.same(ed, "D1.1", "C1.1", "R2.1")
+        self.same(ed, "V1.2", "C1.2", "R2.2")
+
+    def test_deleting_a_part_takes_its_own_wires(self):
+        ed = FakeEditor()
+        draw(ed, *RECTIFIER)
+        draw(ed, {"do": "delete", "refs": ["R2"]})
+        self.same(ed, "D1.1", "C1.1")
+        ends = [tuple(p) for w in ed.wires.values() for p in (w["a"], w["b"])]
+        pins = [tuple(p["at"]) for s in ed.state()["symbols"] for p in s["pins"]]
+        self.assertFalse([e for e in ends if ends.count(e) == 1 and e not in pins])
+
+    def test_an_error_is_told_and_the_rest_goes_on(self):
+        ed = FakeEditor()
+        out = draw(ed, {"do": "place", "lib": "No:Existe", "x": 50, "y": 50},
+                   {"do": "place", "lib": "Device:R", "ref": "R1", "x": 50, "y": 50},
+                   {"do": "connect", "from": "R1.7", "to": "R1.1"})
+        self.assertEqual(out["done"], 1)
+        self.assertIn("No está el símbolo", out["failed"][0]["error"])
+        self.assertIn("Tiene: 1, 2", out["failed"][1]["error"])
+
+    def test_wire_is_seen_growing(self):
+        points = [(0, 0), (10, 0), (10, 10)]
+        steps = wiring.grow(points, 4)
+        self.assertEqual(steps[0], [(0, 0), (5, 0)])
+        self.assertEqual(steps[-1], [(0, 0), (10, 0), (10, 5)])
+
+    def test_progress_names_every_step(self):
+        ed = FakeEditor()
+        said = []
+        ed.link.on_progress = said.append
+        draw(ed, *RECTIFIER[:2])
+        self.assertEqual(said, ["Poniendo V1 · 1 de 2", "Poniendo R1 1k · 2 de 2"])
+
+    def test_look_lists_loose_pins(self):
+        ed = FakeEditor()
+        draw(ed, RECTIFIER[0], RECTIFIER[1], RECTIFIER[5])
+        seen = describe(ed.state())
+        self.assertEqual(seen["unconnected_pins"], ["V1.2", "R1.2"])
+
+    def test_waits_while_the_person_is_busy(self):
+        ed = FakeEditor()
+        ed.busy = 1
+        self.assertTrue(ed.link.do("finish")["ok"])
+
+    def test_without_editor_says_what_to_do(self):
+        with self.assertRaisesRegex(EditorError, "Abre el esquemático"):
+            EditorLink().do("state")
+
+    def test_answers_from_another_thread(self):
+        link = EditorLink()
+        link.attach(lambda call, order: threading.Timer(
+            0.02, link.answer, (call, {"ok": True, "n": call})).start())
+        self.assertEqual(link.do("state")["n"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,6 +5,7 @@
  */
 
 #include "ai_canvas_link.h"
+#include "ai_canvas_ops.h"
 #include "ai_tools_panel.h"
 
 #include "ai_dock_theme.h"
@@ -96,6 +97,32 @@ bool RegisterLocator( const wxString& aEditor, LOCATOR_FACTORY aFactory )
 {
     Locators()[aEditor] = std::move( aFactory );
     return true;
+}
+
+
+namespace
+{
+
+std::map<wxString, DRAWER_FACTORY>& Drawers()
+{
+    static std::map<wxString, DRAWER_FACTORY> drawers;
+    return drawers;
+}
+
+} // namespace
+
+
+bool RegisterDrawer( const wxString& aEditor, DRAWER_FACTORY aFactory )
+{
+    Drawers()[aEditor] = std::move( aFactory );
+    return true;
+}
+
+
+DRAWER MakeDrawer( const wxString& aEditor, EDA_BASE_FRAME* aFrame )
+{
+    auto it = Drawers().find( aEditor );
+    return it != Drawers().end() && aFrame ? it->second( aFrame ) : nullptr;
 }
 
 

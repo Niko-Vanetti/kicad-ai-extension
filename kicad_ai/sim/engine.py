@@ -203,7 +203,7 @@ class NgspiceShared:
         self.on_step: StepObserver | None = None
         self._keep = [
             _SendChar(self._on_char), _SendStat(lambda *_: 0), _Exit(self._on_exit),
-            _SendData(self._on_data), _SendInit(0), _BGRun(self._on_thread),
+            _SendData(self._on_data), _SendInit(lambda *_: 0), _BGRun(self._on_thread),
             _GetSrc(self._on_vsrc), _GetSrc(self._on_isrc), _GetSync(0),
         ]
         lib = self._lib

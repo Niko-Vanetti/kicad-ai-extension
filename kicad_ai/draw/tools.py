@@ -1,0 +1,280 @@
+# KiCad AI - asistente de diseño electrónico para KiCad
+# Copyright (C) 2026 Niko Vanetti y colaboradores
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Herramientas sch_*: la IA ve el esquema abierto y dibuja en él."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Callable
+
+from .link import EditorBusy, EditorError, EditorLink
+from .sheet import LiveSheet, SheetError, room
+
+_ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete")
+
+
+def _mm(box) -> list[float]:
+    return [round(v, 1) for v in box]
+
+
+def describe(state: dict) -> dict:
+    """La hoja en palabras cortas: piezas, redes y pines sueltos."""
+    nets: dict[str, list[str]] = defaultdict(list)
+    parts, loose = [], []
+    wired = {tuple(p) for w in state["wires"] for p in (w["a"], w["b"])} \
+        | {tuple(la["at"]) for la in state["labels"]}
+    count: dict[tuple, int] = defaultdict(int)
+    for s in state["symbols"]:
+        for p in s["pins"]:
+            count[tuple(p["at"])] += 1
+    for s in state["symbols"]:
+        for p in s["pins"]:
+            name = f"{s['ref']}.{p['num']}"
+            alone = tuple(p["at"]) not in wired and count[tuple(p["at"])] == 1
+            if alone:
+                loose.append(name)
+            elif not s["power"]:
+                nets[p["net"] or "(sin nombre)"].append(name)
+        if s["power"]:
+            continue
+        part = {"ref": s["ref"], "value": s["value"], "lib": s["lib"], "at": s["at"], "rot": s["rot"],
+                "box": _mm(room(s)),
+                "pins": {p["num"]: p["name"] if p["name"] not in ("", "~") else p["num"]
+                         for p in s["pins"]}}
+        if s["mirror"]:
+            part["mirror"] = s["mirror"]
+        extra = {k: v for k, v in s["fields"].items()
+                 if k not in ("Reference", "Value", "Datasheet", "Description") and v}
+        if extra:
+            part["fields"] = extra
+        parts.append(part)
+    boxes = [room(s) for s in state["symbols"]]
+    out: dict[str, Any] = {"sheet": state["sheet"], "file": Path(state["file"]).name,
+                           "page_mm": state["page"], "parts": parts, "nets": dict(nets)}
+    if boxes:
+        out["used_mm"] = _mm((min(b[0] for b in boxes), min(b[1] for b in boxes),
+                              max(b[2] for b in boxes), max(b[3] for b in boxes)))
+    if loose:
+        out["unconnected_pins"] = loose
+    if state["labels"]:
+        out["labels"] = sorted({la["text"] for la in state["labels"]})
+    return out
+
+
+def say(step: dict) -> str:
+    """Lo que se lee en el chat mientras se hace un paso."""
+    do = step.get("do")
+    ref, value = step.get("ref") or "", step.get("value") or ""
+    if do == "place":
+        what = " ".join(x for x in (ref, value) if x) or str(step.get("lib", "")).split(":")[-1]
+        return f"Poniendo {what}"
+    if do == "power":
+        return f"Poniendo {step.get('name', '')} en {step.get('pin', '')}"
+    if do == "connect":
+        return f"Uniendo {step.get('from', '')} con {step.get('to', '')}"
+    if do == "label":
+        return f"Etiqueta {step.get('text', '')} en {step.get('pin', '')}"
+    if do == "set":
+        return f"Cambiando {ref}" + (f" a {value}" if value else "")
+    if do == "move":
+        return f"Moviendo {ref}"
+    if do == "disconnect":
+        return "Soltando " + ", ".join(step.get("pins") or [])
+    if do == "delete":
+        return "Quitando " + ", ".join(step.get("refs") or [])
+    return str(do)
+
+
+def _need(step: dict, *names: str) -> list:
+    missing = [n for n in names if step.get(n) in (None, "", [])]
+    if missing:
+        raise SheetError(f"Al paso «{step.get('do')}» le falta: {', '.join(missing)}.")
+    return [step[n] for n in names]
+
+
+def run_step(sheet: LiveSheet, step: dict) -> dict:
+    do = step.get("do")
+    if do == "place":
+        lib, x, y = _need(step, "lib", "x", "y")
+        done, note = sheet.place(lib, float(x), float(y), **{
+            k: step.get(k) for k in ("ref", "value", "rot", "mirror", "unit", "footprint", "fields")})
+        out = {"ref": done["ref"], "at": done["at"],
+               "pins": {p["num"]: p["at"] for p in done["pins"]}}
+        if step.get("ref") and done["ref"] != step["ref"]:
+            note = f"{step['ref']} ya existía; quedó como {done['ref']}. " + note
+        return {**out, "note": note.strip()} if note else out
+    if do == "power":
+        note = sheet.power(*_need(step, "name", "pin"))
+    elif do == "connect":
+        note = sheet.connect(*_need(step, "from", "to"))
+    elif do == "label":
+        pin, text = _need(step, "pin", "text")
+        note = sheet.label(pin, text, step.get("kind") or "local")
+    elif do == "set":
+        [ref] = _need(step, "ref")
+        note = sheet.change(ref, step.get("value"), step.get("fields"), step.get("new_ref"),
+                            step.get("footprint"))
+    elif do == "move":
+        [ref] = _need(step, "ref")
+        left = sheet.move(ref, step.get("x"), step.get("y"), step.get("rot"), step.get("mirror"))
+        note = f"quedaron sin unir: {', '.join(left)}" if left else ""
+    elif do == "disconnect":
+        note = sheet.disconnect(*_need(step, "pins"))
+    elif do == "delete":
+        note = sheet.delete(*_need(step, "refs"))
+    else:
+        raise SheetError(f"No conozco el paso «{do}». Valen: {', '.join(_ACTIONS)}.")
+    return {"note": note} if note else {}
+
+
+def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None) -> dict:
+    sheet = LiveSheet(link) if pause_s is None else LiveSheet(link, pause_s)
+    done, failed, notes, placed = 0, [], [], []
+    try:
+        for i, step in enumerate(steps, start=1):
+            link.progress(f"{say(step)} · {i} de {len(steps)}")
+            try:
+                out = run_step(sheet, step)
+                done += 1
+                if "ref" in out:
+                    placed.append(out)
+                elif out.get("note"):
+                    notes.append(f"{say(step)}: {out['note']}")
+            except EditorBusy:
+                raise
+            except (SheetError, EditorError) as err:
+                failed.append({"step": i, "what": say(step), "error": str(err)})
+                sheet.refresh()
+    except EditorBusy as err:
+        failed.append({"step": done + len(failed) + 1, "what": "el resto", "error": str(err)})
+    finally:
+        sheet.finish()
+    after = describe(sheet.refresh())
+    out: dict[str, Any] = {"done": done, "of": len(steps)}
+    if placed:
+        out["placed"] = placed
+    if notes:
+        out["notes"] = notes
+    if failed:
+        out["failed"] = failed
+    out["nets"] = after["nets"]
+    if after.get("unconnected_pins"):
+        out["unconnected_pins"] = after["unconnected_pins"]
+    out["saved"] = False
+    return out
+
+
+def snapshot(link: EditorLink | None, folder: str) -> str | None:
+    """Copia de la hoja abierta con lo no guardado, y del proyecto que la acompaña.
+    None si no hay editor o aún no tiene archivo."""
+    if link is None or not link.ready:
+        return None
+    try:
+        out = link.do("snapshot", dir=str(folder))
+    except EditorError:
+        return None
+    source, copy = Path(out["source"]), Path(out["path"])
+    for ext in (".kicad_pro", ".sim.json", ".wbk"):
+        side = source.with_suffix(ext)
+        if side.is_file():
+            copy.with_suffix(ext).write_bytes(side.read_bytes())
+    for name in ("sym-lib-table", "fp-lib-table"):
+        if (source.parent / name).is_file():
+            (copy.parent / name).write_bytes((source.parent / name).read_bytes())
+    return str(copy)
+
+
+def erc(path: str, kicad_cli: str | None = None) -> list[dict]:
+    """ERC de KiCad sobre un esquemático guardado."""
+    from ..sim.panel import find_kicad_cli
+    exe = find_kicad_cli(kicad_cli)
+    if not exe:
+        raise EditorError("No encontré kicad-cli para pasar el ERC.")
+    with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:
+        report = Path(tmp) / "erc.json"
+        subprocess.run([exe, "sch", "erc", "--format", "json", "--severity-all", "--output",
+                        str(report), path], capture_output=True, timeout=120)
+        if not report.is_file():
+            raise EditorError("El ERC de KiCad no terminó.")
+        data = json.loads(report.read_text(encoding="utf-8"))
+    return [{"severity": v.get("severity"), "what": v.get("description"),
+             "where": [i.get("description") for i in v.get("items", [])][:3]}
+            for sheet in data.get("sheets", []) for v in sheet.get("violations", [])]
+
+
+_STEP = {"type": "object", "properties": {
+    "do": {"type": "string", "enum": list(_ACTIONS)},
+    "lib": {"type": "string", "description": "place: símbolo de las bibliotecas, p. ej. Device:R"},
+    "ref": {"type": "string", "description": "place, set, move: referencia, p. ej. R1"},
+    "value": {"type": "string"},
+    "x": {"type": "number", "description": "mm, centro de la pieza"},
+    "y": {"type": "number", "description": "mm; crece hacia abajo"},
+    "rot": {"type": "number", "enum": [0, 90, 180, 270]},
+    "mirror": {"type": "string", "enum": ["x", "y"]},
+    "unit": {"type": "integer"},
+    "footprint": {"type": "string"},
+    "fields": {"type": "object", "description": "Otros campos: {'Sim.Params': 'dc=0 ampl=5 f=1k'}"},
+    "new_ref": {"type": "string"},
+    "from": {"type": "string", "description": "connect: pin, p. ej. R1.2 o D1.K"},
+    "to": {"type": "string", "description": "connect: pin"},
+    "pin": {"type": "string", "description": "power y label: pin al que va"},
+    "name": {"type": "string", "description": "power: GND, +5V, +3V3, VCC..."},
+    "text": {"type": "string", "description": "label: nombre de la red"},
+    "kind": {"type": "string", "enum": ["local", "global", "hier"]},
+    "pins": {"type": "array", "items": {"type": "string"}, "description": "disconnect: pines a soltar"},
+    "refs": {"type": "array", "items": {"type": "string"}, "description": "delete: piezas"}},
+    "required": ["do"]}
+
+
+def register_draw_tools(tool: Callable, link: EditorLink) -> None:
+    @tool("sch_look",
+          "Lee el esquema abierto en KiCad tal como se ve, con lo no guardado: piezas con sus "
+          "pines y medidas en mm, qué une cada red, pines sueltos y etiquetas.")
+    def _(args) -> Any:
+        return describe(link.do("state"))
+
+    @tool("sch_find_symbol",
+          "Busca símbolos en las bibliotecas de KiCad de la persona. Devuelve el lib exacto para "
+          "sch_draw.",
+          {"query": {"type": "string", "description": "p. ej. 1N4148, resistencia, AMS1117"}},
+          ["query"])
+    def _(args) -> Any:
+        from ..components.panel import search
+        project = None
+        if link.ready:
+            project = str(Path(link.do("state")["file"]).parent)
+        found = search(args["query"], project, limit=12)
+        return {"symbols": [{k: r[k] for k in ("lib_id", "value", "description", "footprint", "sim")
+                             if r.get(k)} for r in found["hits"]]}
+
+    @tool("sch_draw",
+          "Dibuja en el esquema abierto, a la vista de la persona, un paso tras otro: pone piezas, "
+          "las une con cables (el recorrido lo busca la herramienta), pone alimentación y "
+          "etiquetas, cambia valores, mueve, suelta y borra. Cada paso se deshace con Ctrl+Z. No "
+          "guarda el archivo. Colocación: la señal va de izquierda a derecha, la alimentación "
+          "arriba y GND abajo; deja 12 mm o más entre piezas pequeñas y sitio para los textos. "
+          "Una resistencia o un condensador en rot 0 va en vertical (pin 1 arriba) y en rot 90 en "
+          "horizontal. Pon primero las piezas y después únelas.",
+          {"steps": {"type": "array", "items": _STEP}}, ["steps"])
+    def _(args) -> Any:
+        return draw_steps(link, args["steps"])
+
+    @tool("sch_undo",
+          "Deshace los últimos cambios que hizo la IA en el esquema. Nunca deshace los de la persona.",
+          {"steps": {"type": "integer", "description": "Cuántos (1 por defecto)"}})
+    def _(args) -> Any:
+        return {"undone": link.do("undo", steps=int(args.get("steps") or 1)).get("undone", 0)}
+
+    @tool("sch_check", "Pasa el ERC de KiCad al esquema tal como se ve ahora, sin guardarlo.")
+    def _(args) -> Any:
+        with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:
+            path = snapshot(link, tmp)
+            if not path:
+                raise EditorError("Guarda el esquemático una primera vez para poder revisarlo.")
+            found = erc(path)
+        return {"violations": found, "count": len(found)}

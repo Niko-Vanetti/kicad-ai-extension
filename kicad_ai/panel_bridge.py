@@ -24,13 +24,16 @@ Peticiones (entrada):
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew"}
     {"id": 15, "cmd": "modules", "action": "overview", "board_path": "proyecto.kicad_pcb",
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew", "instance": "..."}
+    {"cmd": "canvas_result", "call": 3, "result": {"ok": true}}
     {"cmd": "quit"}
 
 Respuestas (salida): cada línea lleva el "id" de la petición a la que
 responde. "send" devuelve los eventos del proveedor (text, tool_call,
 tool_result, notice, error) y termina siempre con {"type": "done"}; las demás
 devuelven un solo evento (hello, configured, models, problems, simulation, ok
-o error).
+o error). Mientras responde, la IA puede pedir cambios en el lienzo: llega un
+evento {"type": "canvas", "call": 3, "order": {...}} y el panel lo hace y contesta
+con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
 "problems" revisa la placa abierta en KiCad (o el archivo si KiCad no la
 tiene abierta) en otro hilo, así que puede llegar mientras el chat responde.
 "simulate" corre el esquemático con ngspice, también en otro hilo, y devuelve
@@ -129,6 +132,10 @@ class PanelBridge:
                 self._models(rid, request)
             elif cmd == "send":
                 self._send(rid, str(request.get("text", "")).strip(), request)
+            elif cmd == "canvas_result":
+                editor = getattr(self.controller(), "editor", None)
+                if editor is not None:
+                    editor.answer(int(request.get("call") or 0), dict(request.get("result") or {}))
             elif cmd == "problems":
                 self._problems(rid, request)
             elif cmd == "simulate":
@@ -189,6 +196,11 @@ class PanelBridge:
             raise RuntimeError("Espera a que termine la respuesta anterior.")
         self.controller().set_open_files(str(request.get("board_path") or ""),
                                          str(request.get("schematic_path") or ""))
+        editor = getattr(self.controller(), "editor", None)
+        if editor is not None:
+            editor.attach((lambda call, order: self._reply(
+                rid, {"type": "canvas", "call": call, "order": order}))
+                if request.get("canvas") else None)
 
         def run() -> None:
             try:
