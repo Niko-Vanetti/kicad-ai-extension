@@ -14,8 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from firmware.live_mcu import LiveMcu, LiveMcuError  # noqa: E402
+from firmware.zigcc import installed_zig  # noqa: E402
 
-HAS_CC = bool((shutil.which("gcc") or shutil.which("clang")) and
+HAS_CC = installed_zig() is not None or bool((shutil.which("gcc") or shutil.which("clang")) and
               (shutil.which("g++") or shutil.which("clang++")))
 
 # Entrada en GPIO4: con 1, rampa por el DAC (GPIO25) y GPIO2 en alto; con 0, cuadrada.

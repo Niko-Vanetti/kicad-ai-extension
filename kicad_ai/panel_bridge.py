@@ -75,6 +75,7 @@ import threading
 from typing import Any, Callable, Iterable, TextIO
 
 PROTOCOL_VERSION = 1
+WARM_DELAY_S = 4.0
 
 
 class PanelBridge:
@@ -582,6 +583,15 @@ def main() -> None:
                                     line_buffering=True)
     sys.stdout = sys.stderr
     stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8")
+
+    def warm() -> None:
+        from .components import panel
+        panel.warm()
+
+    # Cuando el editor ya terminó de abrir: la primera búsqueda sale al momento.
+    timer = threading.Timer(WARM_DELAY_S, warm)
+    timer.daemon = True
+    timer.start()
     serve(stdin, protocol_out)
 
 
