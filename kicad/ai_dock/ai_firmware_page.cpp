@@ -211,15 +211,22 @@ wxWindow* FIRMWARE_PAGE::buildProgramColumn()
     m_status = new ROW_LIST( col, T( "Guarda el esquema o la placa para elegir el chip." ) );
     m_status->SetMinSize( FromDIP( wxSize( 120, 40 ) ) );
 
-    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL );
-    buttons->Add( m_run, 0, wxRIGHT | wxBOTTOM, FromDIP( 6 ) );
-    buttons->Add( m_live, 0, wxRIGHT | wxBOTTOM, FromDIP( 6 ) );
-    buttons->Add( m_openPage, 0, wxBOTTOM, FromDIP( 6 ) );
+    // El botón principal va junto al chip: con el panel bajo, la lista cabe debajo.
+    wxBoxSizer* chip = new wxBoxSizer( wxVERTICAL );
+    chip->Add( m_chipTitle, 0, wxEXPAND );
+    chip->Add( m_chipSub, 0, wxEXPAND | wxTOP, FromDIP( 2 ) );
+
+    wxBoxSizer* first = new wxBoxSizer( wxHORIZONTAL );
+    first->Add( chip, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
+    first->Add( m_run, 0, wxALIGN_CENTER_VERTICAL );
+
+    wxWrapSizer* live = new wxWrapSizer( wxHORIZONTAL );
+    live->Add( m_live, 0, wxRIGHT | wxTOP, FromDIP( 6 ) );
+    live->Add( m_openPage, 0, wxTOP, FromDIP( 6 ) );
 
     wxSizer* vs = col->Body();
-    vs->Add( m_chipTitle, 0, wxEXPAND );
-    vs->Add( m_chipSub, 0, wxEXPAND | wxTOP, FromDIP( 2 ) );
-    vs->Add( buttons, 0, wxEXPAND | wxTOP, FromDIP( 10 ) );
+    vs->Add( first, 0, wxEXPAND );
+    vs->Add( live, 0, wxEXPAND );
     vs->Add( m_runNote, 0, wxEXPAND );
     vs->Add( m_status, 1, wxEXPAND | wxTOP, FromDIP( 6 ) );
 
@@ -777,14 +784,14 @@ void FIRMWARE_PAGE::showStatus()
         const nlohmann::json folder = Object( m_overview, "folder" );
         const long long      files = static_cast<long long>( Array( folder, "files" ).size() );
         const bool           hasCode = !Str( folder, "kind" ).empty();
-        wxString             detail = FolderKindText( folder );
+        wxString             kind = FolderKindText( folder );
 
         if( files > 0 )
-            detail << wxS( " · " ) << W( GroupThousands( files ) )
-                   << ( files == 1 ? T( " archivo" ) : T( " archivos" ) );
+            kind << wxS( " · " ) << W( GroupThousands( files ) )
+                 << ( files == 1 ? T( " archivo" ) : T( " archivos" ) );
 
-        rows.push_back( { hasCode ? theme.Ok() : theme.Dim(), T( "Carpeta del código" ), detail,
-                          W( Str( folder, "shown" ) ) } );
+        rows.push_back( { hasCode ? theme.Ok() : theme.Dim(), T( "Carpeta del código" ),
+                          wxEmptyString, kind } );
         m_statusKeys.push_back( "folder" );
     }
 
@@ -793,26 +800,23 @@ void FIRMWARE_PAGE::showStatus()
     if( !upload.empty() )
     {
         const bool ok = Bool( upload, "ok" );
-        rows.push_back( { ok ? theme.Ok() : theme.Error(), T( "Cableado" ),
+        rows.push_back( { ok ? theme.Ok() : theme.Error(), T( "Cableado" ), wxEmptyString,
                           ok ? wxString::Format( T( "Se sube por %s" ), W( Str( upload, "via" ) ) )
-                             : T( "No hay cómo subir el firmware" ),
-                          ok ? T( "Listo" ) : T( "Falta cablear" ) } );
+                             : T( "Falta cómo subir el firmware" ) } );
         m_statusKeys.push_back( "wiring" );
     }
 
     // Los programas solo salen aquí cuando falta alguno; la lista entera está en Ajustes.
-    wxString missing;
+    int missing = 0;
 
     for( const nlohmann::json& tool : Array( m_overview, "tools" ) )
-    {
-        if( !Bool( tool, "ok" ) )
-            missing << ( missing.IsEmpty() ? wxString() : wxString( wxS( ", " ) ) )
-                    << W( Str( tool, "name" ) );
-    }
+        missing += Bool( tool, "ok" ) ? 0 : 1;
 
-    if( !missing.IsEmpty() )
+    if( missing )
     {
-        rows.push_back( { theme.Warn(), T( "Programas" ), missing, T( "Faltan" ) } );
+        rows.push_back( { theme.Warn(), T( "Programas" ), wxEmptyString,
+                          missing == 1 ? T( "Falta 1" )
+                                       : wxString::Format( T( "Faltan %d" ), missing ) } );
         m_statusKeys.push_back( "tools" );
     }
 

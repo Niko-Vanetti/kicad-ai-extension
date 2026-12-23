@@ -65,6 +65,7 @@ protected:
     wxSize DoGetBestClientSize() const override;
 
 private:
+    wxFont labelFont() const;   ///< la misma para medir y para dibujar
     void onPaint( wxPaintEvent& aEvent );
     void onMouse( wxMouseEvent& aEvent );
     void onKey( wxKeyEvent& aEvent );

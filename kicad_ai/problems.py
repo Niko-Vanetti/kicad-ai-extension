@@ -540,7 +540,7 @@ def from_faults(components, board: Board | None = None) -> list[Problem]:
             id=f"tension-{f.ref}", category="error", title=f"{f.ref} se quemaría",
             summary=f"Le llegan {say(f.value, 'V')} y aguanta {say(f.limit, 'V')}",
             detail=f"{f.text}. Está conectado a {_short(f.nets[0])}. {f.source}",
-            x_mm=x, y_mm=y, layer=part.layer if part else "", nets=f.nets, near={"ref": f.ref},
+            x_mm=x, y_mm=y, layer=part.layer if part else "", near={"ref": f.ref},   # el aviso va en la pieza
             area=(x - 1, y - 1, x + 1, y + 1), source=f.source,
             search=f"{f.text}. ¿Cómo lo alimento bien?"))
     return out

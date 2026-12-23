@@ -263,6 +263,13 @@ def generator(volts):
         xdo("mousemove", 1015, ed.bar[1], "click", 1)
         time.sleep(8)
         grab(f"{name}-firmware")
+        for tab, x in (("pines", 1282), ("cableado", 1350), ("ajustes", 1425)):
+            xdo("mousemove", x, ed.bar[1] + 51, "click", 1)
+            time.sleep(1.5)
+            grab(f"{name}-firmware-{tab}")
+        xdo("mousemove", 1075, ed.bar[1] + 100, "click", 1)    # Compilar y subir
+        time.sleep(25)
+        grab(f"{name}-firmware-corrido")
     ed.cut()
     ed.close()
 
