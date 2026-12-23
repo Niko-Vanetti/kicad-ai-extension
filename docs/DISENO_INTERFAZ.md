@@ -293,6 +293,10 @@ con pines aparece «Encender en tiempo real» para abrir desde el navegador la
 página que sirva el firmware. El panel solo muestra los pasos para instalar
 lo que falta; no instala nada.
 
+La captura es de la primera versión, con todo a la vista. Ahora son dos
+tarjetas: «Programa» (chip, botones y qué falta) y, a la derecha, una vista a
+la vez: Consola, Pines, Cableado o Ajustes.
+
 ![Pestaña Firmware](img/captura-fase9-firmware.png)
 
 ## Así se ve la fase 10: Módulos

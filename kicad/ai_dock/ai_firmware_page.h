@@ -6,19 +6,15 @@
 
 /**
  * @file ai_firmware_page.h
- * La pestaña Firmware del panel de abajo, en tres columnas:
+ * La pestaña Firmware del panel de abajo, en dos tarjetas:
  *
- * - Chip y código: el microcontrolador del proyecto, el chip ESP32 que lleva, la
- *   carpeta del código, cómo se simula y cuánto tiempo. Debajo, las herramientas
- *   que hay en esta computadora y, para las que faltan, los pasos para
- *   instalarlas (el panel no instala nada).
- * - Subida a la placa: por dónde se sube el firmware al chip, revisado en el
- *   cobre de la placa o en el esquema guardado (USB-Serial/JTAG, UART con pines
- *   de arranque, JTAG). Un chip suelto sin cableado no se puede subir.
- * - Placa simulada: «Compilar y subir» compila el código, lo sube a la placa
- *   simulada y la corre el tiempo elegido; se ven los pines del chip con sus
- *   redes y la consola serie. Con QEMU con pines también se puede encender en
- *   tiempo real y abrir desde el navegador la página que sirva el firmware.
+ * - Programa: el chip del proyecto, los botones para compilar, subir y encender
+ *   la placa simulada, y una lista corta de lo que está listo o falta (código,
+ *   cableado para subirlo y programas de la computadora). Cada fila lleva a su sitio.
+ * - A la derecha, una vista a la vez: la consola serie, los pines con sus redes, el
+ *   cableado de subida revisado en el cobre o el esquema, y los ajustes (chip, cómo
+ *   se simula, tiempo, y los programas con los pasos para instalar los que faltan;
+ *   el panel no instala nada).
  *
  * Todo el trabajo lo hace el motor (kicad_ai/firmware_panel.py).
  */
@@ -40,6 +36,7 @@
 #include <wx/timer.h>
 
 class EDA_BASE_FRAME;
+class wxSimplebook;
 class wxStaticText;
 class wxTextCtrl;
 
@@ -49,6 +46,7 @@ namespace AI_DOCK
 class AI_ENGINE;
 class FLAT_BUTTON;
 class ROW_LIST;
+class TAB_STRIP;
 
 
 class FIRMWARE_PAGE : public wxScrolledWindow
@@ -69,9 +67,20 @@ public:
     std::function<wxString()> KicadCli;
 
 private:
-    wxWindow* buildChipColumn();
-    wxWindow* buildUploadColumn();
-    wxWindow* buildBoardColumn();
+    /// Lo que se ve a la derecha, en el orden de las pestañas.
+    enum class VIEW
+    {
+        CONSOLE,
+        PINS,
+        WIRING,
+        SETTINGS
+    };
+
+    wxWindow* buildProgramColumn();
+    wxWindow* buildDetailColumn();
+    wxWindow* buildWiringView( wxWindow* aParent );
+    wxWindow* buildSettingsView( wxWindow* aParent );
+    void      showView( VIEW aView );
 
     /// Pide una acción al motor; la respuesta llega a onReply en el hilo de la interfaz.
     void send( const std::string& aAction, nlohmann::json aArgs = nlohmann::json::object() );
@@ -80,11 +89,16 @@ private:
     void showChip();
     void showTools();
     void showUpload();
+    void showStatus();
     void showRun( const nlohmann::json& aRun );
     void showLive( const nlohmann::json& aSession );
     void showButtons();
 
     void onSettingClicked( int aRow );
+    void onStatusClicked( int aRow );
+
+    /// Abre sobre aList el menú de una opción ("folder", "target", "level"…).
+    void editSetting( const std::string& aKey, wxWindow* aList );
     void onToolClicked( int aRow );
     void chooseFolder();
     void openFolder();
@@ -99,33 +113,32 @@ private:
     wxString schematicPath() const;
     bool     liveAvailable() const;
 
-    // Chip y código
-    COLUMN_FLOW   m_flow;
-    wxBoxSizer*   m_chipStack = nullptr;  ///< «Chip y código» y «Herramientas»
-    wxWindow*     m_chipCol;
+    COLUMN_FLOW m_flow;
+
+    // Programa: el chip, los botones y qué falta
+    wxWindow*     m_programCol;
     wxStaticText* m_chipTitle;
     wxStaticText* m_chipSub;
-    ROW_LIST*     m_settings;
-    FLAT_BUTTON*  m_recheck;
-    ROW_LIST*     m_tools;
-    wxStaticText* m_toolsNote;
-
-    // Subida a la placa
-    wxWindow*     m_uploadCol;
-    wxStaticText* m_uploadTitle;
-    wxStaticText* m_uploadSource;
-    ROW_LIST*     m_paths;
-    wxStaticText* m_uploadNote;
-
-    // Placa simulada
-    wxWindow*     m_boardCol;
     FLAT_BUTTON*  m_run;
     FLAT_BUTTON*  m_live;
     FLAT_BUTTON*  m_openPage;
     FLAT_BUTTON*  m_askAi;
     wxStaticText* m_runNote;
-    ROW_LIST*     m_pins;
+    ROW_LIST*     m_status;
+
+    // A la derecha, una vista a la vez
+    TAB_STRIP*    m_views;
+    wxSimplebook* m_book;
     wxTextCtrl*   m_serial;
+    ROW_LIST*     m_pins;
+    wxStaticText* m_uploadTitle;
+    wxStaticText* m_uploadSource;
+    ROW_LIST*     m_paths;
+    wxStaticText* m_uploadNote;
+    ROW_LIST*     m_settings;
+    ROW_LIST*     m_tools;
+    wxStaticText* m_toolsNote;
+    FLAT_BUTTON*  m_recheck;
 
     AI_ENGINE*            m_engine = nullptr;
     EDA_BASE_FRAME*       m_frame = nullptr;
@@ -133,6 +146,7 @@ private:
     std::shared_ptr<bool> m_alive;
 
     nlohmann::json           m_overview;     ///< lo último que dio el motor
+    std::vector<std::string> m_statusKeys;   ///< a dónde lleva cada fila de m_status
     std::vector<std::string> m_settingKeys;  ///< qué opción es cada fila de m_settings
     std::string              m_session;      ///< placa encendida en tiempo real
     std::string              m_pageUrl;      ///< página que sirve el firmware
