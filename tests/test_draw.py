@@ -16,7 +16,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from fakesheet import LIBS, FakeEditor  # noqa: E402
 from kicad_ai.draw import wiring  # noqa: E402
 from kicad_ai.draw.link import EditorError, EditorLink  # noqa: E402
-from kicad_ai.draw.tools import describe, draw_steps, snapshot  # noqa: E402
+from kicad_ai.draw.tools import (describe, draw_steps, layout_report,  # noqa: E402
+                                  register_draw_tools, snapshot)
 
 
 def draw(ed, *steps):
@@ -246,6 +247,49 @@ class DrawTests(unittest.TestCase):
         self.assertEqual(self.loose(ed), [])
         self.assertFalse([i for i in ed.items.values() if i["lib"].startswith("power:")])
         self.assertTrue(any("alimentación" in n for n in out["notes"]))
+
+    def two_resistors(self):
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 101.6, "y": 101.6, "rot": 90},
+             {"do": "place", "lib": "Device:R", "ref": "R2", "x": 127, "y": 101.6, "rot": 90})
+        pins = {f"{s['ref']}.{p['num']}": p["at"] for s in ed.state()["symbols"] for p in s["pins"]}
+        return ed, pins
+
+    def test_layout_counts_extra_corners(self):
+        ed, pins = self.two_resistors()
+        (ax, ay), (bx, by) = pins["R1.2"], pins["R2.1"]
+        self.assertEqual(ay, by)
+        # Recto, sin vueltas: nada que decir.
+        ed.do({"op": "wire", "points": [[ax, ay], [bx, by]]})
+        self.assertEqual(layout_report(ed.state()), {})
+        # La misma unión dando una vuelta en U: dos esquinas de más.
+        ed.wires.clear()
+        ed.do({"op": "wire", "points": [[ax, ay], [ax, ay - 5.08], [bx, by - 5.08], [bx, by]]})
+        [(name, found)] = layout_report(ed.state()).items()
+        self.assertEqual(found, {"cruces": 0, "esquinas_de_mas": 2})
+
+    def test_layout_counts_crossings_once_per_pair(self):
+        ed, pins = self.two_resistors()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R3", "x": 114.3, "y": 88.9},
+             {"do": "place", "lib": "Device:R", "ref": "R4", "x": 114.3, "y": 127})
+        pins = {f"{s['ref']}.{p['num']}": p["at"] for s in ed.state()["symbols"] for p in s["pins"]}
+        ed.do({"op": "wire", "points": [pins["R1.2"], pins["R2.1"]]})
+        ed.do({"op": "wire", "points": [pins["R3.2"], pins["R4.1"]]})
+        found = layout_report(ed.state())
+        self.assertEqual(sorted(v["cruces"] for v in found.values()), [1, 1])
+        out = draw(ed, {"do": "set", "ref": "R1", "value": "2k"})
+        self.assertEqual(out["layout"]["cruces"], 1)
+
+    def test_a_clean_circuit_says_nothing_and_the_rules_are_told(self):
+        ed = FakeEditor()
+        out = draw(ed, *RECTIFIER)
+        self.assertNotIn("layout", out)
+        tools = {}
+        register_draw_tools(lambda name, desc, *a: (lambda f: tools.setdefault(name, desc)),
+                            ed.link)
+        rules = tools["sch_draw"]
+        for rule in ("izquierda", "derecha", "masa abajo", "10 mm", "2x2", "layout"):
+            self.assertIn(rule, rules)
 
     def test_the_copy_for_the_erc_finds_the_project_libraries(self):
         with tempfile.TemporaryDirectory() as tmp:
