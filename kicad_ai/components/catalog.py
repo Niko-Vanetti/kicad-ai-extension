@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+from concurrent.futures import ProcessPoolExecutor
 import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
@@ -95,6 +96,8 @@ SPANISH = {
 
 def fold(text: str) -> str:
     """Minúsculas y sin acentos, para que «diodo» encuentre «Díodo»."""
+    if text.isascii():           # casi todo en las bibliotecas: sin nada que quitar
+        return text.lower()
     norm = unicodedata.normalize("NFKD", text.lower())
     return "".join(c for c in norm if not unicodedata.combining(c))
 
@@ -169,6 +172,24 @@ def _read_lib(path: Path) -> list[dict]:
     return found
 
 
+def _read_or_empty(path: Path, missing: bool) -> list[dict]:
+    return [] if missing else _read_lib(path)
+
+
+def _read_many(paths: list[Path], missing: list[bool]) -> list[list[dict]]:
+    """Lee varias bibliotecas. Con muchas (la primera vez se leen las veintitrés
+    mil de KiCad), las reparte entre procesos: el trabajo es de procesador y
+    los hilos de Python no lo reparten."""
+    workers = min(len(paths) // 16, os.cpu_count() or 1, 8)
+    if workers >= 2:
+        try:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                return list(pool.map(_read_or_empty, paths, missing, chunksize=8))
+        except (OSError, RuntimeError, ImportError):
+            pass                       # sin procesos (p. ej. congelado): en este mismo
+    return [_read_or_empty(p, m) for p, m in zip(paths, missing)]
+
+
 def _stamp(path: Path) -> str:
     """Huella barata de una biblioteca: fecha y tamaño de la carpeta o del
     archivo y, en carpetas, cuántos archivos tiene y la fecha más nueva."""
@@ -229,14 +250,18 @@ class SymbolCatalog:
         libs: dict = cache.get("libs", {})
         changed = False
         self.entries, self.sources = [], {}
-        for nick, path in sorted(self.index.sym.items()):
-            key = str(path)
-            stamp = _stamp(path)
-            cached = libs.get(key)
-            if not cached or cached.get("stamp") != stamp:
-                cached = {"stamp": stamp, "symbols": _read_lib(path) if stamp != "missing" else []}
-                libs[key] = cached
-                changed = True
+        items = sorted(self.index.sym.items())
+        stamps = {str(path): _stamp(path) for _nick, path in items}
+        stale = [path for _nick, path in items
+                 if (libs.get(str(path)) or {}).get("stamp") != stamps[str(path)]]
+        if stale:
+            read = dict(zip(stale, _read_many(
+                [pth for pth in stale], [stamps[str(pth)] == "missing" for pth in stale])))
+            for path, symbols in read.items():
+                libs[str(path)] = {"stamp": stamps[str(path)], "symbols": symbols}
+            changed = True
+        for nick, path in items:
+            cached = libs[str(path)]
             self.sources[nick] = self._source_of(nick, path)
             for sym in cached["symbols"]:
                 self.entries.append(SymbolEntry(lib=nick, **sym))
