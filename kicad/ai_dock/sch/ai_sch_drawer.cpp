@@ -43,6 +43,7 @@
 #include <schematic.h>
 #include <tool/actions.h>
 #include <tool/tool_manager.h>
+#include <tools/sch_line_wire_bus_tool.h>
 #include <trigo.h>
 #include <view/view.h>
 
@@ -518,11 +519,17 @@ private:
     void joinAt( SCH_COMMIT& aCommit, const std::vector<VECTOR2I>& aPoints )
     {
         std::set<std::pair<int, int>> seen;
+        SCH_LINE_WIRE_BUS_TOOL* tool = m_frame->GetToolManager()->GetTool<SCH_LINE_WIRE_BUS_TOOL>();
+
+        if( !tool )
+            return;
 
         for( const VECTOR2I& p : aPoints )
         {
+            // Con la herramienta de cables, que también parte los tramos en el nudo.
+            // SCH_EDIT_FRAME::AddJunction está declarada en KiCad 10.0.9, pero no existe.
             if( seen.insert( { p.x, p.y } ).second && screen()->IsExplicitJunctionNeeded( p ) )
-                m_frame->AddJunction( &aCommit, screen(), p );
+                tool->AddJunction( &aCommit, screen(), p );
         }
     }
 
