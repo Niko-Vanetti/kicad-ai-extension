@@ -313,6 +313,54 @@ void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
         aGc->DrawRoundedRectangle( x + 0.59 * s, y + 0.18 * s, 0.17 * s, 0.64 * s, 0.03 * s );
         return;
 
+    case ICON::STOP:
+        aGc->SetBrush( wxBrush( aColor ) );
+        aGc->SetPen( *wxTRANSPARENT_PEN );
+        aGc->DrawRoundedRectangle( x + 0.22 * s, y + 0.22 * s, 0.56 * s, 0.56 * s, 0.06 * s );
+        return;
+
+    case ICON::WAVE_SINE:
+        path.MoveToPoint( P( 0.04, 0.50 ) );
+        path.AddCurveToPoint( P( 0.22, 0.02 ), P( 0.32, 0.02 ), P( 0.50, 0.50 ) );
+        path.AddCurveToPoint( P( 0.68, 0.98 ), P( 0.78, 0.98 ), P( 0.96, 0.50 ) );
+        break;
+
+    case ICON::WAVE_TRIANGLE:
+        path.MoveToPoint( P( 0.04, 0.50 ) );
+        path.AddLineToPoint( P( 0.27, 0.18 ) );
+        path.AddLineToPoint( P( 0.73, 0.82 ) );
+        path.AddLineToPoint( P( 0.96, 0.50 ) );
+        break;
+
+    case ICON::WAVE_SQUARE:
+        path.MoveToPoint( P( 0.06, 0.78 ) );
+        path.AddLineToPoint( P( 0.06, 0.22 ) );
+        path.AddLineToPoint( P( 0.50, 0.22 ) );
+        path.AddLineToPoint( P( 0.50, 0.78 ) );
+        path.AddLineToPoint( P( 0.94, 0.78 ) );
+        path.AddLineToPoint( P( 0.94, 0.22 ) );
+        break;
+
+    case ICON::LEVEL:
+        path.MoveToPoint( P( 0.08, 0.40 ) );
+        path.AddLineToPoint( P( 0.92, 0.40 ) );
+        path.MoveToPoint( P( 0.08, 0.64 ) );
+        path.AddLineToPoint( P( 0.26, 0.64 ) );
+        path.MoveToPoint( P( 0.41, 0.64 ) );
+        path.AddLineToPoint( P( 0.59, 0.64 ) );
+        path.MoveToPoint( P( 0.74, 0.64 ) );
+        path.AddLineToPoint( P( 0.92, 0.64 ) );
+        break;
+
+    case ICON::SWITCH_OPEN:
+    case ICON::SWITCH_CLOSED:
+        path.MoveToPoint( P( 0.00, 0.62 ) );
+        path.AddLineToPoint( P( 0.24, 0.62 ) );
+        path.AddLineToPoint( aIcon == ICON::SWITCH_OPEN ? P( 0.72, 0.24 ) : P( 0.76, 0.62 ) );
+        path.MoveToPoint( P( 0.76, 0.62 ) );
+        path.AddLineToPoint( P( 1.00, 0.62 ) );
+        break;
+
     case ICON::STEP:
     {
         wxGraphicsPath tri = aGc->CreatePath();

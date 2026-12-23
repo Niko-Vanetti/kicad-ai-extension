@@ -120,7 +120,14 @@ enum class ICON
     CHEVRON_DOWN,
     PROBE_PLUS,  ///< punta + del multímetro
     PROBE_MINUS, ///< punta − del multímetro
-    CLOSE
+    CLOSE,
+    STOP,
+    WAVE_SINE,
+    WAVE_TRIANGLE,
+    WAVE_SQUARE,
+    LEVEL,         ///< tensión continua
+    SWITCH_OPEN,
+    SWITCH_CLOSED
 };
 
 

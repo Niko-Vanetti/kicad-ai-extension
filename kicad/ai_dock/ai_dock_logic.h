@@ -1091,7 +1091,7 @@ struct SIM_RESULT
 /// Análisis del desplegable, en el orden del menú.
 inline const std::vector<std::string>& SimAnalysisIds()
 {
-    static const std::vector<std::string> ids = { "auto", "tran", "op", "ac" };
+    static const std::vector<std::string> ids = { "live", "auto", "tran", "op", "ac" };
     return ids;
 }
 
@@ -1249,6 +1249,142 @@ inline double InterpolateAt( const std::vector<double>& aX, const std::vector<do
     double x0 = aX[i - 1], x1 = aX[i];
     double t = x1 > x0 ? ( aAt - x0 ) / ( x1 - x0 ) : 0.0;
     return aY[i - 1] + ( aY[i] - aY[i - 1] ) * t;
+}
+
+
+/// Una medida escrita por la persona: «2,2k», «10 kHz», «500m», «3.3 V». NaN si no se entiende.
+inline double ParseEng( const std::string& aText )
+{
+    std::string text;
+
+    for( char c : aText )
+    {
+        if( c != ' ' )
+            text += c == ',' ? '.' : c;
+    }
+
+    // El prefijo mega se escribe M; en SPICE «m» es mili y aquí también.
+    static const std::pair<const char*, double> prefixes[] = {
+        { "meg", 1e6 }, { "Meg", 1e6 }, { "MEG", 1e6 }, { "\xC2\xB5", 1e-6 }, { "\xCE\xBC", 1e-6 },
+        { "p", 1e-12 }, { "n", 1e-9 },  { "u", 1e-6 },  { "m", 1e-3 },         { "k", 1e3 },
+        { "K", 1e3 },   { "M", 1e6 },   { "G", 1e9 },
+    };
+
+    size_t i = 0;
+    bool   negative = false;
+    double value = 0.0;
+    double place = 0.0;
+    int    digits = 0;
+
+    if( i < text.size() && ( text[i] == '-' || text[i] == '+' ) )
+        negative = text[i++] == '-';
+
+    // A mano: strtod depende del idioma del sistema.
+    for( ; i < text.size() && ( ( text[i] >= '0' && text[i] <= '9' ) || text[i] == '.' ); ++i )
+    {
+        if( text[i] == '.' )
+        {
+            if( place > 0.0 )
+                return std::nan( "" );
+
+            place = 1.0;
+            continue;
+        }
+
+        ++digits;
+        value = value * 10.0 + ( text[i] - '0' );
+        place *= 10.0;
+    }
+
+    if( !digits )
+        return std::nan( "" );
+
+    if( place > 0.0 )
+        value /= place;
+
+    std::string rest = text.substr( i );
+
+    for( const auto& [name, factor] : prefixes )
+    {
+        if( rest.rfind( name, 0 ) == 0 )
+        {
+            value *= factor;
+            rest.erase( 0, std::string( name ).size() );
+            break;
+        }
+    }
+
+    if( !rest.empty() && rest != "Hz" && rest != "hz" && rest != "V" && rest != "v" && rest != "s"
+        && rest != "A" )
+    {
+        return std::nan( "" );
+    }
+
+    return negative ? -value : value;
+}
+
+
+/// Los puntos que hace falta dibujar en aColumns columnas: de cada una, el mínimo y el máximo.
+inline std::vector<size_t> PlotPoints( const std::vector<double>& aX, const std::vector<double>& aY,
+                                       double aFrom, double aTo, int aColumns )
+{
+    std::vector<size_t> out;
+    const size_t        n = std::min( aX.size(), aY.size() );
+
+    if( n == 0 || !( aTo > aFrom ) || aColumns < 1 )
+        return out;
+
+    // Un punto de más por cada lado para que la línea llegue al borde.
+    size_t first = std::lower_bound( aX.begin(), aX.begin() + n, aFrom ) - aX.begin();
+    size_t last = std::upper_bound( aX.begin(), aX.begin() + n, aTo ) - aX.begin();
+    first = first > 0 ? first - 1 : 0;
+    last = std::min( n, last + 1 );
+
+    if( last - first <= static_cast<size_t>( 2 * aColumns ) )
+    {
+        for( size_t i = first; i < last; ++i )
+            out.push_back( i );
+
+        return out;
+    }
+
+    for( size_t i = first; i < last; )
+    {
+        const double column = std::floor( ( aX[i] - aFrom ) / ( aTo - aFrom ) * aColumns );
+        size_t       lo = i, hi = i;
+
+        for( ; i < last && std::floor( ( aX[i] - aFrom ) / ( aTo - aFrom ) * aColumns ) == column; ++i )
+        {
+            if( aY[i] < aY[lo] )
+                lo = i;
+
+            if( aY[i] > aY[hi] )
+                hi = i;
+        }
+
+        out.push_back( std::min( lo, hi ) );
+
+        if( lo != hi )
+            out.push_back( std::max( lo, hi ) );
+    }
+
+    return out;
+}
+
+
+/**
+ * El rango vertical de una señal que se mueve: crece en cuanto hace falta y solo encoge si la
+ * señal se queda muy por debajo, para que la pantalla no tiemble.
+ */
+inline PLOT_RANGE SteadyRange( const PLOT_RANGE& aBefore, double aMin, double aMax )
+{
+    const bool   fits = aMin >= aBefore.lo && aMax <= aBefore.hi;
+    const double span = aBefore.hi - aBefore.lo;
+
+    if( fits && aMax - aMin >= 0.5 * span )
+        return aBefore;
+
+    return PadRange( aMin, aMax );
 }
 
 

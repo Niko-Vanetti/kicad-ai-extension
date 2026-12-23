@@ -50,7 +50,7 @@ public:
     /**
      * Envía una petición al motor y lo arranca si hace falta. El oyente recibe
      * los eventos de esa petición: uno solo, o varios terminados en «done» si
-     * la orden es «send». Si el motor no arranca o se cierra a medias, recibe
+     * la orden es «send» o «sim_live start». Si el motor no arranca o se cierra a medias, recibe
      * un evento «error» (y «done» si la orden era «send»).
      */
     void Request( nlohmann::json aRequest, LISTENER aListener );

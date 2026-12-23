@@ -454,7 +454,7 @@ static void TestStats()
     CHECK( InterpolateAt( { 0, 1 }, { 4, 6 }, 9 ) == 6.0 );
     CHECK( std::isnan( InterpolateAt( {}, {}, 0 ) ) );
 
-    CHECK( SimAnalysisIds().front() == "auto" );
+    CHECK( SimAnalysisIds().front() == "live" );
 }
 
 
@@ -622,6 +622,40 @@ static void TestScrollThumb()
 }
 
 
+static void TestLiveScope()
+{
+    CHECK( std::abs( ParseEng( "2,2k" ) - 2200 ) < 1e-9 );
+    CHECK( std::abs( ParseEng( "10 kHz" ) - 10000 ) < 1e-9 );
+    CHECK( std::abs( ParseEng( "500m" ) - 0.5 ) < 1e-12 );
+    CHECK( std::abs( ParseEng( "-3.3 V" ) + 3.3 ) < 1e-12 );
+    CHECK( std::abs( ParseEng( "1 MHz" ) - 1e6 ) < 1e-3 );
+    CHECK( std::isnan( ParseEng( "hola" ) ) );
+    CHECK( std::isnan( ParseEng( "1.2.3" ) ) );
+    CHECK( std::isnan( ParseEng( "" ) ) );
+
+    std::vector<double> x, y;
+
+    for( int i = 0; i < 10000; ++i )
+    {
+        x.push_back( i * 1e-3 );
+        y.push_back( i == 7777 ? 9.0 : 0.0 );
+    }
+
+    const std::vector<size_t> points = PlotPoints( x, y, 5.0, 10.0, 200 );
+    CHECK( points.size() <= 404 );
+    CHECK( std::find( points.begin(), points.end(), size_t( 7777 ) ) != points.end() );
+    CHECK( std::is_sorted( points.begin(), points.end() ) );
+    CHECK( points.front() >= 4999 );
+    CHECK( PlotPoints( x, y, 0.0, 0.05, 200 ).size() <= 52 );
+    CHECK( PlotPoints( {}, {}, 0.0, 1.0, 200 ).empty() );
+
+    PLOT_RANGE range = PadRange( -1, 1 );
+    CHECK( SteadyRange( range, -0.9, 0.9 ).hi == range.hi );
+    CHECK( SteadyRange( range, -0.9, 3 ).hi > 3 );
+    CHECK( SteadyRange( range, -0.1, 0.1 ).hi < 0.2 );
+}
+
+
 int main()
 {
     SIM_RESULT result;
@@ -667,6 +701,7 @@ int main()
     TestTraceLoader();
     TestScrollThumb();
     TestLabels();
+    TestLiveScope();
 
     if( g_failures )
     {
