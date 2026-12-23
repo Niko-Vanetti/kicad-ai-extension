@@ -48,6 +48,10 @@ jobs:
           path: C:\vcpkg-binarios
           key: vcpkg-win-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.run_id }}
           restore-keys: vcpkg-win-${{ hashFiles('kicad/BASE_TAG') }}-
+      - name: Contar dependencias guardadas
+        id: antes
+        shell: pwsh
+        run: '"n=$(@(Get-ChildItem C:\vcpkg-binarios -Recurse -File).Count)" >> $env:GITHUB_OUTPUT'
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -62,8 +66,15 @@ jobs:
           -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_SPICE_QA=OFF
           -DKICAD_USE_SENTRY=OFF
           -DKICAD_BUILD_I18N=ON -DKICAD_WIN32_DPI_AWARE=ON
-      - uses: actions/cache/save@v4
+      # Se guarda solo si se compiló algo nuevo: cada copia ocupa 1 GB de los 10 que hay,
+      # y una rama solo lee las suyas y las de main.
+      - name: ¿Hay dependencias nuevas?
+        id: despues
         if: always()
+        shell: pwsh
+        run: '"n=$(@(Get-ChildItem C:\vcpkg-binarios -Recurse -File).Count)" >> $env:GITHUB_OUTPUT'
+      - uses: actions/cache/save@v4
+        if: always() && steps.despues.outputs.n != steps.antes.outputs.n
         with:
           path: C:\vcpkg-binarios
           key: vcpkg-win-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.run_id }}
