@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 from kicad_ai.layout import evaluate, load_rules, save_rules  # noqa: E402
 from kicad_ai.layout import rules as R  # noqa: E402
+from kicad_ai.layout.tools import layout_pages  # noqa: E402
 from kicad_ai.problems import board_problems  # noqa: E402
 from kicad_ai.sim.board import Board  # noqa: E402
 
@@ -273,6 +274,13 @@ class Fuentes(unittest.TestCase):
             out = save_rules(board, [{**self.RULE, "value": 3}])
             self.assertEqual((out["total"], load_rules(board)[0]["value"]), (1, 3.0))
             json.loads((Path(d) / "p.layout.json").read_text(encoding="utf-8"))
+
+    def test_el_indice_no_cuenta_como_pagina_de_layout(self):
+        index = "\n".join(f"8.{i} Layout Guidelines ........ {40 + i}" for i in range(6))
+        doc = {"file": "x.pdf", "page_count": 2, "pages": [
+            {"page": 1, "text": index}, {"page": 2, "text": "Layout Guidelines\nPlace the capacitor close."}]}
+        with mock.patch("kicad_ai.layout.tools.read_pdf_text", return_value=doc):
+            self.assertEqual([p["page"] for p in layout_pages("x.pdf")["pages"]], [2])
 
 
 if __name__ == "__main__":

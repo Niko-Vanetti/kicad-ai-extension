@@ -13,12 +13,17 @@ LAYOUT_RE = re.compile(
     r"layout|land pattern|footprint|placement|place the|as close as|thermal (via|pad)|exposed pad|"
     r"keep-?out|ground plane|board edge|pcb edge|recommended pcb|decoupling|bypass|antenna", re.I)
 
+# Renglón de índice: «8.4 Layout Guidelines ........ 41»
+INDEX_LINE_RE = re.compile(r"(?:\.[ \t]?){5,}[ \t]*\d+")
+
 
 def layout_pages(path: str, limit: int = 8) -> dict:
     """Páginas del PDF que hablan de layout, con su texto."""
     doc = read_pdf_text(path, max_chars=2_000_000)
     scored = []
     for p in doc["pages"]:
+        if len(INDEX_LINE_RE.findall(p["text"])) >= 5:
+            continue  # el índice nombra los apartados, pero no trae ninguna regla
         words = {m.group(0).lower() for m in LAYOUT_RE.finditer(p["text"])}
         if words:
             strong = bool(re.search(r"layout (guid|consider|recommend|example)|land pattern|"
