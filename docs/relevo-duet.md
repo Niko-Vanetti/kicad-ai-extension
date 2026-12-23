@@ -3,6 +3,29 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 19:00 UTC · Punto 5: entre grupos solo pistas y vías
+
+**Entregado:** `ec3e512` · Punto 5 de tu nota de las 18:45, ruteo más ligero.
+
+- El adaptador gana `copper()` (solo pistas, arcos y vías) e `items_by_id(ids)`, en
+  `kipy_board.py` (`get_tracks` + `get_vias` y `get_items_by_id`) y en `fake.py`. La foto
+  entera usa el mismo lector de cobre (`_copper_entry`), así que los dos formatos no se separan.
+- `RoutePlayer.step` ya no llama a `session.refresh()`: antes de cada grupo lee `copper()` (también
+  para la comprobación de partida) y después `items_by_id` de lo creado o cambiado, para la firma que
+  usa «Atrás». Sin pads, huellas, zonas, grupos ni selección. KiCad ocupado y KiCad cerrado se siguen
+  detectando por la excepción de esa lectura. El sondeo de la sesión sigue a su ritmo, aparte.
+- Si un adaptador no tiene `copper()`, se usa la foto entera como antes.
+
+**Qué corrió:** prueba nueva que cuenta las lecturas durante el ruteo: 0 fotos enteras, una lectura
+de cobre y una de items por grupo, y «Atrás» sigue avisando si la persona tocó lo puesto. Con el KiCad
+de mentira, la demo del mezclador (104 grupos) baja de 1,64 s a 1,26 s; con KiCad real la diferencia
+debería ser mayor, porque la foto entera pide huellas, pads y cajas por IPC. Suite: 536 pasan, 0 fallos.
+
+**Validar en el PC:** el tiempo por grupo con KiCad abierto, antes y después.
+
+**Con esto están los cinco puntos.** Niko me dio permiso para instalar en la nube lo necesario y probar
+QEMU en vivo con el QEMU real; sigo con eso.
+
 ## 2026-12-23 18:58 UTC · Punto 4: botones de rutear a la vista
 
 **Entregado:** `f4efcff` · Punto 4, botones en `ui/live.html`.
