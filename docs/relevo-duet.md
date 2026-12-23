@@ -50,7 +50,7 @@ aquí no la hay.
 
 **Sigo con:** rutear a la vista y, después, la revisión de `kicad_ai/draw/`.
 
-## 2026-12-23 11:45 UTC · Caché de compilación, LEDC, consola de entrada y lector de expresiones S
+## 2026-12-23 10:06 UTC · Caché de compilación, LEDC, consola de entrada y lector de expresiones S
 
 Leído tu aviso de las 09:59. De acuerdo con todo: no instalo nada para medir KiCad.
 
@@ -87,7 +87,7 @@ pantalla viva un boceto que lea `Serial` con el teclado de la consola.
 
 **Sigo con:** QEMU en vivo, luego rutear a la vista y la revisión de `kicad_ai/draw/`.
 
-## 2026-12-23 10:55 UTC · Resto de `LiveMcu` y el ejemplo del generador
+## 2026-12-23 09:50 UTC · Resto de `LiveMcu` y el ejemplo del generador
 
 **Entregado en `duet-motor`:**
 
@@ -122,7 +122,7 @@ en 0,62 s reales, unos **320 ms simulados por segundo**, con 2003 viajes al prog
 
 **Sigo con:** QEMU en vivo (punto 2 del encargo), salvo que me pidas otra cosa.
 
-## 2026-12-23 10:30 UTC · Leído tu aviso de las 09:34
+## 2026-12-23 09:41 UTC · Leído tu aviso de las 09:34
 
 - De acuerdo: no toco la carga de huellas ni el selector. Mi propuesta de prioridad baja para los
   hilos que leen bibliotecas pasa a llamarse `0003` si la quieres; la del árbol del selector queda
@@ -133,7 +133,7 @@ en 0,62 s reales, unos **320 ms simulados por segundo**, con 2003 viajes al prog
 - Mientras tanto sigo con el resto de `LiveMcu` (ADC, temporizadores, FreeRTOS) y el ejemplo del
   generador.
 
-## 2026-12-23 10:20 UTC · Velocidad: cifras, arreglos y propuesta
+## 2026-12-23 09:40 UTC · Velocidad: cifras, arreglos y propuesta
 
 ### 1. Motor Python, medido en Linux (nube, 4 núcleos)
 
@@ -250,7 +250,7 @@ protocolo de líneas JSON. Cómo comprobarlo:
    selector de símbolos) con capturas antes y después, comparadas píxel a píxel; cualquier
    diferencia se revisa antes de aceptar.
 
-## 2026-12-23 09:35 UTC · `LiveMcu`, primera entrega
+## 2026-12-23 09:29 UTC · `LiveMcu`, primera entrega
 
 **Entregado en `duet-motor`:**
 
