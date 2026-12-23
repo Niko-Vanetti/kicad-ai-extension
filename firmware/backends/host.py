@@ -13,8 +13,12 @@ no están modelados (Wi-Fi, BLE, I2C, SPI, ADC de ESP-IDF, colas, semáforos).
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import ksim, zigcc
@@ -72,6 +76,70 @@ def collect_sources(project: Path) -> tuple[str, list[Path]]:
     return "idf", files
 
 
+CACHE_FORMAT = "ksim-cache-1"
+
+
+def cache_root() -> Path:
+    home = os.environ.get("KICAD_AI_HOME") or str(Path.home() / ".kicad-ai")
+    return Path(home) / "cache" / "ksim"
+
+
+def _digest(*parts: str) -> str:
+    h = hashlib.sha256()
+    for part in parts:
+        h.update(part.encode("utf-8", "surrogatepass"))
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _file_digest(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _tree_digest(root: Path) -> str:
+    """Contenido de todos los archivos de una carpeta (el simulador: encabezados y fuentes)."""
+    h = hashlib.sha256()
+    for p in sorted(Path(root).rglob("*")):
+        if p.is_file() and "__pycache__" not in p.parts:
+            h.update(str(p.relative_to(root)).encode())
+            h.update(p.read_bytes())
+    return h.hexdigest()
+
+
+def _headers_digest(project: Path) -> str:
+    """Encabezados del proyecto: si cambia uno, se recompila el código del usuario."""
+    files = []
+    for folder in (project, project / "main"):
+        if folder.is_dir():
+            files += sorted(p for p in folder.iterdir()
+                            if p.suffix.lower() in (".h", ".hpp", ".hh", ".inc") and p.is_file())
+    return _digest(*(f"{p.name}:{_file_digest(p)}" for p in files))
+
+
+def _compiler_id(cmd: list[str]) -> str:
+    """El compilador por su ruta real, tamaño y fecha, más sus argumentos fijos."""
+    exe = shutil.which(cmd[0]) or cmd[0]
+    try:
+        real = Path(exe).resolve()
+        st = real.stat()
+        ident = f"{real}:{st.st_size}:{st.st_mtime_ns}"
+    except OSError:
+        ident = exe
+    return ident + " " + " ".join(cmd[1:])
+
+
+def _write_once(path: Path, text: str) -> None:
+    """Escribe solo si cambió: la fecha del archivo no debe mover nada."""
+    try:
+        if path.read_text(encoding="utf-8") == text:
+            return
+    except OSError:
+        pass
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def explain_build_error(lines: list[str]) -> str:
     missing = sorted(set(_UNDEF_RE.findall("\n".join(lines))))
     headers = sorted(set(_NOHDR_RE.findall("\n".join(lines))))
@@ -126,52 +194,105 @@ class HostBackend(SimBackend):
 
     def compile(self, sim: SimRun, tools: ToolStatus,
                 on_line: LineSink | None = None) -> Path:
+        """Compila el proyecto para la PC. Guarda cada objeto y el ejecutable en la caché
+        (`~/.kicad-ai/cache/ksim`), con una clave hecha del compilador, las banderas y el
+        contenido de todo lo que entra: si nada cambió, no se compila nada."""
         if sim.project is None:
             raise SimulationError("El simulador propio necesita la carpeta del proyecto.")
-        kind, sources = collect_sources(Path(sim.project))
+        project = Path(sim.project)
+        kind, sources = collect_sources(project)
         cc, cxx = self.compilers(tools, on_line)
-        gen = sim.workdir / "gen"
-        obj_dir = sim.workdir / "obj"
+        root = cache_root()
+        headers = ksim.target_headers(sim.target)
+        gen = root / "gen" / _digest(*(f"{k}\0{v}" for k, v in sorted(headers.items())))
         gen.mkdir(parents=True, exist_ok=True)
-        obj_dir.mkdir(parents=True, exist_ok=True)
-        for name, text in ksim.target_headers(sim.target).items():
-            (gen / name).write_text(text, encoding="utf-8")
+        for name, text in headers.items():
+            _write_once(gen / name, text)
         inc = ["-I", str(gen), "-I", str(ksim.INCLUDE_DIR)]
         if kind == "idf":
-            inc += ["-I", str(Path(sim.project) / "main")]
-        jobs: list[tuple[list[str], Path]] = []
+            inc += ["-I", str(project / "main")]
+        jobs: list[tuple[list[str], Path, bool]] = []      # (orden, fuente, es del usuario)
         for src in ksim.SOURCES_C:
-            jobs.append(([*cc, "-std=gnu17"], src))
+            jobs.append(([*cc, "-std=gnu17"], src, False))
         if kind == "arduino":
             for src in ksim.SOURCES_CXX:
-                jobs.append(([*cxx, "-std=gnu++17"], src))
-            sketch = gen / "sketch.ino.cpp"
-            sketch.write_text(arduino_translation_unit(
-                [s for s in sources if s.suffix == ".ino"]), encoding="utf-8")
-            jobs.append(([*cxx, "-std=gnu++17", "-I", str(sim.project)], sketch))
+                jobs.append(([*cxx, "-std=gnu++17"], src, False))
+            text = arduino_translation_unit([s for s in sources if s.suffix == ".ino"])
+            sketch = gen / f"sketch-{_digest(str(project), text)[:16]}.ino.cpp"
+            _write_once(sketch, text)
+            jobs.append(([*cxx, "-std=gnu++17", "-I", str(project)], sketch, True))
             sources = [s for s in sources if s.suffix != ".ino"]
         for src in sources:
             compiler = [*cxx, "-std=gnu++17"] if src.suffix == ".cpp" else [*cc, "-std=gnu17"]
-            jobs.append((compiler, src))
-        objects = []
-        for i, (compiler, src) in enumerate(jobs):
-            obj = obj_dir / f"{i:02d}_{src.stem}.o"
-            cmd = [*compiler, "-O1", "-g", "-pthread", "-Wall", "-Wno-unused-parameter",
-                   *inc, "-c", str(src), "-o", str(obj)]
-            code, lines = run_streaming(cmd, cwd=sim.workdir, on_line=on_line, timeout_s=120)
+            jobs.append((compiler, src, True))
+
+        flags = ["-O1", "-g", "-pthread", "-Wall", "-Wno-unused-parameter", *inc]
+        base = _digest(CACHE_FORMAT, _compiler_id(cc), _compiler_id(cxx), " ".join(flags),
+                       _tree_digest(ksim.SIMHOST_DIR))
+        own_headers = _headers_digest(project)
+        obj_dir = root / "obj"
+        obj_dir.mkdir(parents=True, exist_ok=True)
+        planned = []
+        for compiler, src, user in jobs:
+            key = _digest(base, " ".join(compiler), str(src) if user else src.name,
+                          own_headers if user else "", _file_digest(src))
+            planned.append((compiler, src, obj_dir / f"{key}.o"))
+
+        lock = threading.Lock()
+
+        def emit(line: str) -> None:
+            if on_line:
+                with lock:
+                    on_line(line)
+
+        def build(item) -> str | None:
+            compiler, src, obj = item
+            if obj.is_file():
+                return None
+            tmp = obj.with_name(f"{obj.stem}.{os.getpid()}.{threading.get_ident()}.tmp.o")
+            cmd = [*compiler, *flags, "-c", str(src), "-o", str(tmp)]
+            code, lines = run_streaming(cmd, cwd=root, on_line=emit, timeout_s=120)
             if code != 0:
+                tmp.unlink(missing_ok=True)
                 hint = explain_build_error(lines)
-                raise SimulationError(f"No compiló {src.name} para el simulador propio. "
-                                      + (hint or "\n".join(lines[-20:])))
-            objects.append(str(obj))
+                return (f"No compiló {src.name} para el simulador propio. "
+                        + (hint or "\n".join(lines[-20:])))
+            os.replace(tmp, obj)
+            return None
+
+        missing = [item for item in planned if not item[2].is_file()]
+        if missing:
+            # Las compilaciones no dependen unas de otras: van a la vez (son programas
+            # aparte, con la entrada cerrada; no hay procesos de Python).
+            with ThreadPoolExecutor(max_workers=max(1, min(len(missing), os.cpu_count() or 2))) as pool:
+                for error in pool.map(build, missing):
+                    if error:
+                        raise SimulationError(error)
+
         windows = os.name == "nt" or "windows" in (self.cross_target or "")
-        exe = sim.workdir / ("firmware_host.exe" if windows else "firmware_host")
-        code, lines = run_streaming([*cxx, "-pthread", *objects, "-lm", "-o", str(exe)],
-                                    cwd=sim.workdir, on_line=on_line, timeout_s=120)
-        if code != 0:
-            hint = explain_build_error(lines)
-            raise SimulationError("No enlazó el firmware para el simulador propio. "
-                                  + (hint or "\n".join(lines[-20:])))
+        name = "firmware_host.exe" if windows else "firmware_host"
+        link = [*cxx, "-pthread", *[str(o) for _c, _s, o in planned], "-lm"]
+        exe_dir = root / "exe" / _digest(base, *(o.name for _c, _s, o in planned), " ".join(cxx))
+        cached = exe_dir / name
+        if not cached.is_file():
+            exe_dir.mkdir(parents=True, exist_ok=True)
+            tmp = exe_dir / f"{os.getpid()}.{threading.get_ident()}.tmp{'.exe' if windows else ''}"
+            code, lines = run_streaming([*link, "-o", str(tmp)], cwd=root, on_line=on_line,
+                                        timeout_s=120)
+            if code != 0:
+                tmp.unlink(missing_ok=True)
+                hint = explain_build_error(lines)
+                raise SimulationError("No enlazó el firmware para el simulador propio. "
+                                      + (hint or "\n".join(lines[-20:])))
+            os.replace(tmp, cached)
+        sim.workdir.mkdir(parents=True, exist_ok=True)
+        exe = sim.workdir / name
+        try:
+            shutil.copy2(cached, exe)
+        except OSError:
+            # En Windows un ejecutable que sigue corriendo no se puede reemplazar.
+            exe = sim.workdir / f"firmware_host_{os.getpid()}_{threading.get_ident()}{'.exe' if windows else ''}"
+            shutil.copy2(cached, exe)
         return exe
 
     # ---- ejecución -------------------------------------------------------
