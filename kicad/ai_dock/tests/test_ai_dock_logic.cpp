@@ -678,6 +678,38 @@ static void TestSwitchFinger()
 }
 
 
+static void TestMovingParts()
+{
+    PART_DRAWING part;
+    part.strokes = { { { { 2.54, 1.27 }, { -2.54, 1.27 } }, { { 2.54, 0.5 }, { -2.54, 0.5 } } },
+                     { { { -5, 0 }, { -2.5, 0 } }, {}, 0.0, true } };
+    CHECK( std::abs( part.strokes[0].At( 0.0 )[0].second - 1.27 ) < 1e-9 );
+    CHECK( std::abs( part.strokes[0].At( 1.0 )[1].second - 0.5 ) < 1e-9 );
+    CHECK( part.strokes[1].pin && part.strokes[1].At( 1.0 ) == part.strokes[1].from );
+
+    // Uno que suelto ya conduce está en su sitio mientras conduce.
+    SIM_SWITCH opener{ "SW3", true, true, true };
+    CHECK( !opener.Moved() );
+    opener.closed = false;
+    CHECK( opener.Moved() );
+
+    // Aparece quieto, baja sin saltos y puede volver a medio camino.
+    CONTACT_TRAVEL travel;
+    travel.Send( "SW1", false, 1.0 );
+    CHECK( !travel.Moving( 1.0 ) && travel.At( "SW1", 1.0 ) == 0.0 );
+    travel.Send( "SW1", true, 2.0 );
+    CHECK( travel.Moving( 2.0 ) && travel.At( "SW1", 2.0 ) == 0.0 );
+    const double half = travel.At( "SW1", 2.0 + CONTACT_TRAVEL::TRAVEL_S / 2 );
+    CHECK( half > 0.4 && half < 0.6 );
+    travel.Send( "SW1", true, 2.05 ); // el motor confirma lo que ya se ve
+    CHECK( travel.At( "SW1", 2.2 ) == 1.0 && !travel.Moving( 2.2 ) );
+    travel.Send( "SW1", false, 3.0 );
+    travel.Send( "SW1", true, 3.0 + CONTACT_TRAVEL::TRAVEL_S / 2 );
+    CHECK( travel.At( "SW1", 3.0 + CONTACT_TRAVEL::TRAVEL_S / 2 ) > 0.4 );
+    CHECK( travel.At( "SW9", 0.0 ) == 0.0 );
+}
+
+
 static void TestLiveClock()
 {
     // Datos cada 40 ms (a veces 80) y pantalla cada 16 ms: el avance no da saltos ni para.
@@ -832,15 +864,49 @@ static void TestFootprintPack()
 }
 
 
+void TestProbes()
+{
+    // El simulador y el esquema escriben distinto la misma red.
+    CHECK( SameNet( "Net-(U1-EN)", "Net-_U1-EN_" ) );
+    CHECK( SameNet( "/DAC", "DAC" ) );
+    CHECK( SameNet( "/~{RESET}", "/_RESET" ) );
+    CHECK( !SameNet( "/a/OUT", "/b/OUT" ) );
+    CHECK( IsGroundNet( "GND" ) && IsGroundNet( "/gnd" ) && !IsGroundNet( "GNDX" ) );
+
+    PROBE_SET set;
+    set.Put( -1, { "/DAC", 0, 'o', true, 1, 2 } );
+    set.Put( -1, { "R1", 0, 'a' } );
+    set.Put( -1, { "DAC", 0, 'o', true, 5, 6 } ); // la misma red: se mueve, no se repite
+    CHECK( set.All().size() == 2 );
+    CHECK( set.All()[0].x == 5 );
+    CHECK( set.Requests() == ( std::vector<std::string>{ "DAC", "i(R1)" } ) );
+
+    set.Put( -1, { "R1" } ); // una red llamada como la pieza no es su corriente
+    CHECK( set.All().size() == 3 );
+    set.Put( 2, { "/DAC" } ); // llevarla donde ya hay otra deja una sola
+    CHECK( set.All().size() == 2 );
+    CHECK( set.Find( { "/DAC" } ) == 1 );
+    set.Remove( 7 );
+    set.Remove( 0 );
+    CHECK( set.All().size() == 1 && set.All()[0].net == "/DAC" );
+
+    const SEGMENT_HIT hit = NearestOnSegment( 5, 3, 0, 0, 10, 0 );
+    CHECK( hit.x == 5 && hit.y == 0 && hit.distance == 3 );
+    CHECK( NearestOnSegment( 13, 4, 0, 0, 10, 0 ).distance == 5 );
+    CHECK( NearestOnSegment( 3, 4, 0, 0, 0, 0 ).distance == 5 );
+}
+
+
 int main()
 {
     SIM_RESULT result;
     result.traces = { { "out", "V", {}, {} }, { "in", "V", {}, {}, false },
                       { "R1", "A", {}, {} }, { "out2", "dB", {}, {} } };
-    auto probes = result.ScopeProbes();
-    CHECK( probes.size() == 2 );
-    CHECK( probes.at( 1 ).channel == 3 );
-    CHECK( probes.at( 0 ).net == "out" );
+    CHECK( result.TraceOf( { "/OUT" } ) == 0 );
+    CHECK( result.TraceOf( { "R1", 0, 'a' } ) == 2 );
+    CHECK( result.TraceOf( { "R1" } ) == -1 );
+    CHECK( result.TraceOf( { "out2" } ) == 3 );
+    TestProbes();
     double p, n;
     CHECK( !result.Voltage( "GND", n ) );
     result.kind = "op";
@@ -878,6 +944,7 @@ int main()
     TestScrollThumb();
     TestLabels();
     TestLiveScope();
+    TestMovingParts();
     TestLiveClock();
     TestSwitchFinger();
     TestFootprintPack();

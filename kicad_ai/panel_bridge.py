@@ -13,7 +13,7 @@ Peticiones (entrada):
     {"id": 5, "cmd": "reset"}
     {"id": 6, "cmd": "problems", "board_path": "proyecto.kicad_pcb"}
     {"id": 7, "cmd": "simulate", "schematic": "proyecto.kicad_sch", "analysis": "auto",
-     "probes": ["/salida"], "kicad_cli": "ruta/a/kicad-cli", "source": "original.kicad_sch"}
+     "probes": ["/salida"], "auto": false, "kicad_cli": "ruta/a/kicad-cli", "source": "original.kicad_sch"}
     {"id": 16, "cmd": "sim_live", "action": "start", "schematic": "...", "window": 0.005}
     {"id": 17, "cmd": "sim_live", "action": "set", "control": "V1", "change": {"freq": 500}}
     {"id": 8, "cmd": "components", "query": "diodo tvs", "project_dir": "carpeta"}
@@ -41,7 +41,8 @@ con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
 tiene abierta) en otro hilo, así que puede llegar mientras el chat responde.
 "simulate" corre el esquemático con ngspice, también en otro hilo, y devuelve
 las curvas ya reducidas (ver kicad_ai/sim/panel.py). "source" es el esquemático original
-cuando "schematic" es una copia de lo que hay en pantalla.
+cuando "schematic" es una copia de lo que hay en pantalla. Con "auto": false solo se miden las
+sondas pedidas en "probes" (o las del banco si no viene); si no, las redes con nombre.
 "sim_live" lleva la simulación viva (ver kicad_ai/sim/live.py): "start" devuelve sim_start,
 sim_state, sim_data y sim_serial sin parar y termina con {"type": "done"}; pause, resume, step,
 speed (value), set (control, change), probes y stop contestan "ok". Solo hay una a la vez.
@@ -258,7 +259,8 @@ class PanelBridge:
         args = {
             "schematic": str(request.get("schematic") or ""),
             "kind": str(request.get("analysis") or "auto"),
-            "probes": [str(p) for p in request.get("probes") or []],
+            "probes": _wanted_probes(request),
+            "auto": request.get("auto") is not False,
             "kicad_cli": request.get("kicad_cli") or None,
             "source": request.get("source") or None,
         }
@@ -303,14 +305,15 @@ class PanelBridge:
                 from .sim.panel import prepare
                 schematic = str(request.get("schematic") or "")
                 source = request.get("source") or None
-                ready = prepare(schematic, [str(p) for p in request.get("probes") or []],
+                ready = prepare(schematic, _wanted_probes(request),
                                 request.get("kicad_cli") or None, source)
                 program, about = start_program(
                     schematic, source, ready.session.circuit, request.get("kicad_cli") or None,
                     lambda text: self._reply(rid, {"type": "sim_wait", "text": text}))
                 live = LiveSim(ready, lambda event: self._reply(rid, event),
                                float(request["window"]) if request.get("window") else None,
-                               Path(source or schematic).stem, program and program[:2], about)
+                               Path(source or schematic).stem, program and program[:2], about,
+                               request.get("auto") is not False)
                 if self._live_token is not token:    # se paró mientras se preparaba
                     return
                 self._live = live
@@ -503,6 +506,12 @@ class PanelBridge:
                        self._flasher, self._placer, *self._lookups):
             if thread is not None:
                 thread.join(timeout)
+
+
+def _wanted_probes(request: dict) -> list[str] | None:
+    """Las sondas del panel; None si la persona no ha tocado ninguna y valen las del banco."""
+    probes = request.get("probes")
+    return [str(p) for p in probes] if isinstance(probes, list) else None
 
 
 def _plain(event: dict) -> dict:

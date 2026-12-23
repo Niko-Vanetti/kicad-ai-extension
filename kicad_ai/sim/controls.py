@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from .circuit import Circuit, Part, spice_node
 
 SWITCH_REF = re.compile(r"(?:SW|S|BTN|PB|KEY)\d+", re.I)
+RELAY_REF = re.compile(r"(?:K|RL|RLY|RY|REL)\d+", re.I)
 SHAPES = ("sine", "triangle", "square")
 _CALL = re.compile(r"(sin|pulse)\s*\(([^)]*)\)", re.I)
 _DC = re.compile(r"^(?:dc\s*=?\s*)?([-+]?[\d.][\w.+-]*)\s*(?:ac\s+\S+(?:\s+\S+)?)?\s*$", re.I)
@@ -93,6 +94,7 @@ class Level:
     since: float = -math.inf
     label: str = ""
     momentary: bool = False          # pulsador: vuelve solo al soltarlo
+    rest: float = 0.0                # cómo está dibujado: un pulsador que abre empieza en 1
 
     def __post_init__(self):
         if math.isnan(self.value):
@@ -113,7 +115,8 @@ class Level:
 
     def info(self) -> dict:
         return {"id": self.ref, "kind": self.kind, "value": self.value, "nominal": self.nominal,
-                "label": self.label or self.ref, "momentary": self.momentary}
+                "label": self.label or self.ref, "momentary": self.momentary,
+                "rest": self.rest}
 
 
 def take_source(part: Part) -> Wave | Level | None:
@@ -150,49 +153,156 @@ def take_source(part: Part) -> Wave | Level | None:
     return None
 
 
+def _merge(pins: list[str], nets: dict[str, str]) -> list[str]:
+    """Las redes distintas de los pines que son el mismo contacto."""
+    return list(dict.fromkeys(spice_node(nets[p]) for p in pins if nets.get(p)))
+
+
+@dataclass
+class Contact:
+    """Un contacto ya con sus redes: `com` va a `nc` en reposo y a `no` al accionarlo."""
+
+    com: list[str]
+    nc: list[str]
+    no: list[str]
+
+
+def _contacts(poles, nets: dict[str, str]) -> list[Contact]:
+    return [Contact(_merge(p.com, nets), _merge(p.nc, nets), _merge(p.no, nets)) for p in poles]
+
+
+def _wire(circuit: Circuit, ref: str, contacts: list[Contact], on: str, off: str,
+          model: str) -> None:
+    """Los interruptores de ngspice de cada contacto. `on` manda en los que cierran al accionar
+    y `off` en los que abren."""
+    count = 0
+    for contact in contacts:
+        for side, control in ((contact.no, on), (contact.nc, off)):
+            if contact.com and side:
+                count += 1
+                circuit.parts.append(Part(f"S{ref}" + (f"_{count}" if count > 1 else ""),
+                                          [contact.com[0], side[0], control, "0"], model,
+                                          owner=ref))
+        for tied in (contact.com, contact.nc, contact.no):
+            for other in tied[1:]:          # dos patas del mismo contacto
+                count += 1
+                circuit.parts.append(Part(f"R{ref}_{count}", [tied[0], other], "10m", owner=ref))
+
+
 @dataclass
 class Switch:
-    """Interruptor o pulsador. Con tres pines es un conmutador y el común es el 2."""
+    """Interruptor o pulsador. Los contactos salen del dibujo del símbolo; si no se entiende,
+    con dos pines es un contacto y con tres un conmutador con el común en el 2."""
 
     ref: str
     nets: list[str]
     label: str = ""
-    levels: list[Level] = field(default_factory=list)
     part: str = ""                   # nombre del símbolo: SW_Push, SW_SPST...
+    contacts: list[Contact] = field(default_factory=list)
 
     @classmethod
-    def from_component(cls, component) -> "Switch":
+    def from_component(cls, component, units: dict | None = None) -> "Switch":
         pins = sorted(component.pins.values(), key=lambda p: (len(p.number), p.number))
-        if len(pins) not in (2, 3):
+        nets = {p.number: p.net for p in pins}
+        poles = [pole for _unit, d in sorted((units or {}).items()) for pole in d.poles]
+        if not poles and len(pins) not in (2, 3):
             from .panel import PanelSimError
-            raise PanelSimError(f"{component.ref} tiene {len(pins)} pines y solo sé simular "
-                                "interruptores de 2 y conmutadores de 3.")
+            raise PanelSimError(f"No sé qué pines une {component.ref} ({component.part}), de "
+                                f"{len(pins)} pines. Cámbialo por un pulsador, un interruptor o un "
+                                "conmutador de la biblioteca Switch.")
         return cls(component.ref, [p.net for p in pins], component.value,
-                   part=component.part)
+                   part=component.part, contacts=_contacts(poles, nets))
 
     def add_to(self, circuit: Circuit, live: bool) -> Level:
-        """Añade el contacto al circuito en reposo: abierto, salvo los pulsadores normalmente
-        cerrados. Un conmutador empieza en el pin 1."""
+        """Añade el contacto al circuito en reposo, como está dibujado. El mando de uno que solo
+        abre (pulsador normalmente cerrado) vale 1 mientras conduce."""
         push = bool(re.search(r"push|button|tact", self.part, re.I))
-        rest = 1.0 if re.search(r"push_open|opener|_nc$", self.part, re.I) else 0.0
-        state = Level(self.ref, 1.0, "switch", value=rest, momentary=push)
+        contacts = self.contacts
+        if contacts:
+            closed = not any(c.no for c in contacts)
+        else:
+            closed = bool(re.search(r"push_open|opener|_nc$", self.part, re.I))
+            nets = [spice_node(n) for n in self.nets]
+            contacts = [Contact([nets[1]], [nets[0]], [nets[2]]) if len(nets) == 3 else
+                        Contact([nets[0]], [nets[1]] if closed else [], [] if closed else [nets[1]])]
+        rest = 1.0 if closed else 0.0
+        state = Level(self.ref, 1.0, "switch", value=rest, momentary=push, rest=rest)
         control = f"{self.ref}_mando".lower()
         if SWITCH_MODEL not in circuit.directives:
             circuit.directives.append(SWITCH_MODEL)
         circuit.parts.append(Part(f"V{self.ref}", [control, "0"],
                                   "dc 0 external" if live else f"dc {rest:g}", owner=self.ref))
-        nets = [spice_node(n) for n in self.nets]
-        if len(nets) == 2:
-            circuit.parts.append(Part(f"S{self.ref}", [nets[0], nets[1], control, "0"],
-                                      "kicad_ai_sw", owner=self.ref))
-        else:
-            circuit.parts.append(Part(f"S{self.ref}b", [nets[1], nets[2], control, "0"],
-                                      "kicad_ai_sw", owner=self.ref))
-            circuit.parts.append(Part(f"B{self.ref}", [control + "_n", "0"],
-                                      f"V=1-V({control})", owner=self.ref))
-            circuit.parts.append(Part(f"S{self.ref}a", [nets[1], nets[0], control + "_n", "0"],
-                                      "kicad_ai_sw", owner=self.ref))
+        on = off = control
+        if not closed and any(c.nc for c in contacts):
+            off = control + "_n"
+            circuit.parts.append(Part(f"B{self.ref}", [off, "0"], f"V=1-V({control})",
+                                      owner=self.ref))
+        _wire(circuit, self.ref, contacts, on, off, "kicad_ai_sw")
         return state
+
+
+COIL_W = 0.36                       # bobina típica de un relé de placa
+_COIL_V = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*V(?:DC)?\b", re.I)
+
+
+@dataclass
+class Relay:
+    """Un relé: la bobina es una resistencia y sus contactos cambian con la tensión que le llega.
+
+    Cierra al 70 % de la tensión nominal y suelta al 10 %, como piden las hojas de datos de los
+    relés de placa. No se simulan ni la inductancia ni los milisegundos que tarda en moverse."""
+
+    ref: str
+    coil: tuple[str, str]
+    contacts: list[Contact]
+    volts: float = 5.0
+    label: str = ""
+
+    @classmethod
+    def from_component(cls, component, units: dict | None = None) -> "Relay":
+        from .panel import PanelSimError
+        coil = [e for d in (units or {}).values() for e in d.coil]
+        poles = [p for _unit, d in sorted((units or {}).items()) for p in d.poles]
+        if len(coil) != 2 or not poles or "latching" in component.part.lower():
+            raise PanelSimError(f"No sé simular el relé {component.ref} ({component.part}). Usa uno "
+                                "de una bobina sin enclavamiento, como Relay:Relay_SPDT.")
+        nets = {p.number: p.net for p in component.pins.values()}
+        ends = [(_merge(e, nets) or ["0"])[0] for e in coil]
+        return cls(component.ref, (ends[0], ends[1]), _contacts(poles, nets),
+                   cls.rated(component, ends), component.value)
+
+    @staticmethod
+    def rated(component, ends: list[str]) -> float:
+        """La tensión de la bobina: la que diga el valor o el símbolo; si no, la de su red."""
+        from .stimulus import supply_volts
+        for text in (component.value, component.part):
+            if m := _COIL_V.search(text.replace("_", " ").replace("-", " ")):
+                return float(m.group(1))
+        return next((abs(v) for net in ends if (v := supply_volts(net))), 5.0)
+
+    @property
+    def control(self) -> str:
+        return f"{self.ref}_mando".lower()
+
+    def add_to(self, circuit: Circuit) -> None:
+        a, b = self.coil
+        middle, half = 0.4 * self.volts, 0.3 * self.volts
+        model = f"kicad_ai_{self.ref}".lower()
+        circuit.directives.append(f".model {model} SW(VT={middle:g} VH={half:g} RON=10m ROFF=100Meg)")
+        circuit.parts.append(Part(f"R{self.ref}", [a, b], f"{self.volts ** 2 / COIL_W:.4g}",
+                                  owner=self.ref))
+        circuit.parts.append(Part(f"B{self.ref}", [self.control, "0"], f"V=abs(V({a},{b}))",
+                                  owner=self.ref))
+        off = self.control
+        if any(c.nc for c in self.contacts):
+            off = self.control + "_n"
+            circuit.parts.append(Part(f"B{self.ref}n", [off, "0"],
+                                      f"V={2 * middle:g}-V({self.control})", owner=self.ref))
+        _wire(circuit, self.ref, self.contacts, self.control, off, model)
+
+    def pulled(self, volts: float, before: bool) -> bool:
+        """Si la bobina tiene la palanca atraída."""
+        return volts > (0.1 if before else 0.7) * self.volts
 
 
 def _with_edges(rest: str, edge_s: float) -> str:

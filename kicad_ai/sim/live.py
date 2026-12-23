@@ -22,8 +22,8 @@ from . import engine
 from .circuit import Circuit
 from .controls import take_controls, take_source
 from .engine import SimResult, SimulationError
-from .panel import (PanelSimError, Ready, _label, _probe_key, _is_ground, default_probes, explain, node_names,
-                    spice_number)
+from .panel import (_INNER_RE, PanelSimError, Ready, _is_ground, _label, _probe_key, default_probes,
+                    explain, node_names, spice_number)
 
 SCREEN_S = 4.0          # lo que tarda en pasar una pantalla a velocidad 1
 SEND_S = 0.04           # cada cuánto se mandan puntos al panel
@@ -84,7 +84,7 @@ class LiveSim:
     """Una simulación en marcha. `emit` recibe los eventos del panel desde el hilo de cálculo."""
 
     def __init__(self, ready: Ready, emit: Callable[[dict], None], window: float | None = None,
-                 title: str = "", mcu=None, program: str = "") -> None:
+                 title: str = "", mcu=None, program: str = "", auto: bool = True) -> None:
         self.ready = ready
         self.emit = emit
         self.title = title
@@ -93,8 +93,13 @@ class LiveSim:
         self._mcu_error = ""
         circuit = ready.session.circuit
         self.names = node_names(circuit)
-        self.nets = {n.lower() for n in circuit.nets() if not _is_ground(n)}
-        self.currents = {f"i({p.ref.lower()})" for p in circuit.parts}
+        self.nets = {n.lower() for n in circuit.nets() if not _is_ground(n)
+                     and not _INNER_RE.search(n)}
+        self.pulled = {relay.ref: False for relay in ready.relays}
+        self._told: dict[str, bool] = {}
+        # De un relé solo interesa la corriente de su bobina.
+        self.currents = {f"i({p.ref.lower()})" for p in circuit.parts
+                         if p.kind not in "sb" or p.component not in self.pulled}
         waves = [w for p in circuit.parts if (w := take_source(p)) and w.kind == "wave"]
         self.window = min(max(window or screen_time(circuit, waves, ready.analysis),
                               WINDOWS[0]), WINDOWS[1])
@@ -119,6 +124,9 @@ class LiveSim:
         self.now = 0.0
         self.keys: list[str] = []
         self.probes = list(ready.probes)
+        self.auto = auto                    # sin sondas pedidas, enseñar las redes con nombre
+        self.missing: list[str] = []
+        self._started = False
         self._halt = threading.Event()
         self._wake = threading.Condition(threading.RLock())
         self._seen: deque[tuple[float, dict[str, float]]] = deque(maxlen=2 * MAX_SCREEN_POINTS)
@@ -152,10 +160,14 @@ class LiveSim:
         if self.mcu:
             self.mcu[0].step(t, values, self.mcu[1])
         with self._wake:
-            first = not self.keys
+            first = not self._started
             self.now = t
+            for relay in self.ready.relays:
+                self.pulled[relay.ref] = relay.pulled(
+                    values.get(f"v({relay.control})", 0.0), self.pulled[relay.ref])
             self._seen.append((t, values))
             if first:
+                self._started = True
                 self._choose()
                 self._announce()
                 self._hold_clock()
@@ -200,7 +212,10 @@ class LiveSim:
     def _choose(self) -> None:
         sample = SimResult("tran", {k: [v] for k, v in self._seen[-1][1].items()})
         keys = [_probe_key(sample, p) for p in self.probes]
-        self.keys = list(dict.fromkeys(k for k in keys if k)) or default_probes(sample)
+        self.missing = [p for p, k in zip(self.probes, keys) if not k]
+        self.keys = list(dict.fromkeys(k for k in keys if k))
+        if not self.keys and self.auto:
+            self.keys = default_probes(sample)
 
     def _announce(self) -> None:
         sample = self._seen[-1][1]
@@ -211,7 +226,8 @@ class LiveSim:
                               for k in self.keys],
                    "nets": [_label(k, self.names)[0] for k in shown],
                    "currents": [_label(k, self.names)[0] for k in shown if k.startswith("i(")],
-                   "assumed": self.ready.assumed, "bench": self.ready.bench,
+                   "missing": self.missing, "assumed": self.ready.assumed, "bench": self.ready.bench,
+                   "motion": self.ready.motion, "relays": self.pulled,
                    "program": self.program, "note": self.mcu[1].note if self.mcu else ""})
         self._state()
 
@@ -231,6 +247,9 @@ class LiveSim:
         if not self._pending or (not force and clock - self._sent < SEND_S):
             return
         self._sent = clock
+        if self.pulled != self._told:       # la palanca se mueve cuando la señal llega ahí
+            self._told = dict(self.pulled)
+            self.emit({"type": "sim_relays", "relays": self._told})
         points, self._pending = self._pending, []
         self._send(points)
 
@@ -268,7 +287,7 @@ class LiveSim:
                     self._send([p for p in self._seen if p[0] >= self.now - self.window])
             else:
                 raise ValueError(f"Orden desconocida: {action}")
-            if self.keys:
+            if self._started:
                 self._state()
             self._wake.notify_all()
 
@@ -291,7 +310,7 @@ class LiveSim:
                 session.deck(), self._external, self._on_step, self._halt, session.compat,
                 session.folder)
         except SimulationError as err:
-            if not self.keys:
+            if not self._started:
                 raise explain(err, self.ready.netlist) from err
             lines = [line for line in str(err).splitlines() if line.strip()]
             raise PanelSimError("ngspice no pudo seguir: "

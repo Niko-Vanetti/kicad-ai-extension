@@ -136,6 +136,18 @@ class ResultTests(unittest.TestCase):
         self.assertEqual([(t["name"], t["unit"]) for t in out["traces"]], [("R1", "A")])
         self.assertEqual(out["missing"], ["/nada"])
 
+    def test_nothing_is_probed_on_its_own_when_the_person_places_the_probes(self):
+        result = SimResult("tran", {"time": [0, 1], "v(/out)": [0, 1]})
+        out = panel.panel_result(result, ".tran 1 1", [], auto=False)
+        self.assertEqual(out["traces"], [])
+        self.assertEqual(out["nets"], ["/out"])
+
+    def test_a_probe_finds_a_net_that_the_netlist_renamed(self):
+        result = SimResult("tran", {"time": [0], "v(net-_u1-en_)": [3.3], "v(/_reset_a)": [1]})
+        self.assertEqual(panel._probe_key(result, "Net-(U1-EN)"), "v(net-_u1-en_)")
+        self.assertEqual(panel._probe_key(result, "/~{RESET} A"), "v(/_reset_a)")
+        self.assertIsNone(panel._probe_key(result, "Net-(U1-IO0)"))
+
     def test_operating_point_lists_voltages_then_currents(self):
         result = SimResult("op", {"v(/out)": [2.5], "i(v1)": [-0.001], "v(0)": [0.0]})
         out = panel.panel_result(result, ".op")

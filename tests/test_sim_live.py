@@ -164,6 +164,23 @@ class LiveTests(unittest.TestCase):
         thread.join(5)
         self.assertFalse(thread.is_alive())
 
+    def test_only_the_probes_that_were_placed_are_measured(self):
+        events = []
+        sim = live.LiveSim(ready(RECTIFIER), events.append, auto=False)
+        self.start(sim)
+        self.assertTrue(wait_for(lambda: sim.now > 0.1 * sim.window), self.errors)
+        self.assertEqual(events[0]["traces"], [])
+        self.assertIn("/signal_in", events[0]["nets"])
+        sim.command("probes", {"probes": ["/signal_in", "/nada", "i(R1)"]})
+        start = next(e for e in list(events)[1:] if e["type"] == "sim_start")
+        self.assertEqual([(t["name"], t["unit"]) for t in start["traces"]],
+                         [("/signal_in", "V"), ("R1", "A")])
+        self.assertEqual(start["missing"], ["/nada"])
+        self.assertTrue(wait_for(lambda: self.recent(events, 0, 1)), self.errors)
+        sim.command("probes", {"probes": []})
+        self.assertEqual([e for e in list(events) if e["type"] == "sim_start"][-1]["traces"], [])
+        self.assertEqual(self.errors, [])
+
     def test_a_switch_opens_and_closes_the_circuit(self):
         events = []
         switch = Switch("SW1", ["/a", "/out"])
@@ -241,7 +258,7 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(contacts, [["/com", "/b"], ["/com", "/a"]])
         text = "t\nR1 a b 1k\nJ1 __J1\nTP1 __TP1\n.end\n"
         circuit = Circuit.from_spice(text)
-        self.assertEqual(panel.add_switches(circuit, text, "x", None), [])
+        self.assertEqual(panel.add_switches(circuit, text, "x", None), ([], [], {}))
         self.assertEqual([p.ref for p in circuit.parts], ["R1"])
 
 

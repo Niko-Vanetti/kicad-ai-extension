@@ -30,6 +30,7 @@
 #include <vector>
 #include <utility>
 
+#include <gal/color4d.h>
 #include <math/box2.h>
 #include <math/vector2d.h>
 
@@ -52,6 +53,13 @@ struct MARK_SPOT
     bool     hasBox = false; ///< si tiene zona que iluminar
     int      stack = 0;      ///< sondas en el mismo sitio: una al lado de la otra
     std::vector<VECTOR2D> pins; ///< pines de la pieza, por número (solo «eeschema-part»)
+
+    // Para redibujar la pieza con sus partes movidas (solo «eeschema-part»).
+    int                                       unit = 1;
+    std::function<VECTOR2D( double, double )> place;   ///< mm del símbolo → hoja
+    double                                    iuPerMm = 0.0;
+    double                                    pen = 0.0; ///< grosor normal de los trazos
+    KIGFX::COLOR4D                            line, pin, body, paper;
 };
 
 /// Separación en píxeles entre sondas apiladas.
@@ -94,7 +102,8 @@ public:
 
     void SetProbes( const std::vector<SIM_PROBE>& aProbes );
     /// Interruptores de la simulación viva (vacío: no hay). Mientras los haya, el clic sobre
-    /// uno lo acciona y KiCad no lo recibe: ni lo selecciona ni abre sus propiedades.
+    /// uno lo acciona y KiCad no lo recibe: ni lo selecciona ni abre sus propiedades. Los
+    /// relés solo se ven moverse.
     void SetSwitches( const std::vector<SIM_SWITCH>& aSwitches );
 
     void SetProblems( const std::vector<PROBLEM>& aProblems );
@@ -114,6 +123,7 @@ private:
     void relocate();
     void redraw();
     int  switchAt( const wxPoint& aScreenPos );
+    void moveContacts();
     void turnSwitch( const std::string& aRef, bool aClosed );
     void releaseSwitch();
     std::vector<int> hitAt( const wxPoint& aScreenPos ) const;
@@ -128,6 +138,7 @@ private:
     void onLeave( wxMouseEvent& aEvent );
     void onHoverTimer( wxTimerEvent& aEvent );
     void onPollTimer( wxTimerEvent& aEvent );
+    void onTravelTimer( wxTimerEvent& aEvent );
 
     EDA_DRAW_FRAME*             m_frame;
     wxString                    m_editor;
@@ -140,6 +151,8 @@ private:
     std::vector<std::vector<MARK_SPOT>> m_switchSpots; ///< por interruptor
     int                         m_overSwitch = -1;
     SWITCH_FINGER               m_finger;
+    CONTACT_TRAVEL              m_travel;     ///< por dónde va cada palanca
+    wxTimer                     m_travelTimer;
     REVEALER                    m_revealer;
     std::unique_ptr<MARKS_ITEM> m_item;
     bool                        m_attached = false;

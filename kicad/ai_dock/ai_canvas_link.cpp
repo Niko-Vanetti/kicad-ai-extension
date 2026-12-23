@@ -152,8 +152,19 @@ struct DRAW_SWITCH
     BOX2D                                      box;
     bool                                       closed = false;
     bool                                       hover = false;
-    std::vector<std::pair<VECTOR2D, VECTOR2D>> contacts;
+    std::vector<std::pair<VECTOR2D, VECTOR2D>> contacts; ///< si no se sabe mover su dibujo
+    const PART_DRAWING*                        drawing = nullptr;
+    const MARK_SPOT*                           spot = nullptr;
+    double                                     travel = 0.0;
+    bool                                       relay = false;
 };
+
+
+/// Reloj de pared en segundos, para las animaciones.
+double WallSeconds()
+{
+    return wxGetUTCTimeMillis().ToDouble() / 1000.0;
+}
 
 
 /**
@@ -266,6 +277,17 @@ private:
         const KIGFX::COLOR4D colour( 0.13, 0.48, 0.90, 1.0 );
         BOX2D                box = aSwitch.box;
         box.Inflate( 4 * aPx );
+
+        if( aSwitch.drawing )
+            erase( aGal, aSwitch, aPx );
+
+        // El relé no se toca con el ratón: solo se ve mover.
+        if( aSwitch.relay )
+        {
+            drawPart( aGal, aSwitch, aPx );
+            return;
+        }
+
         const std::deque<VECTOR2D> pts = RoundRect( box, 7 * aPx );
 
         above( aGal );
@@ -285,6 +307,72 @@ private:
                 aGal.SetFillColor( fill );
                 aGal.DrawSegment( from, to, width * aPx );
             }
+        }
+
+        if( aSwitch.drawing )
+            drawPart( aGal, aSwitch, aPx );
+    }
+
+    static double pen( const MARK_SPOT& aSpot, double aWidth, double aPx )
+    {
+        return std::max( aWidth > 0 ? aWidth * aSpot.iuPerMm : aSpot.pen, aPx );
+    }
+
+    static void segments( KIGFX::GAL& aGal, const MARK_SPOT& aSpot,
+                          const std::vector<PART_DRAWING::POINT>& aPoints, double aWidth )
+    {
+        for( size_t i = 1; i < aPoints.size(); ++i )
+        {
+            aGal.DrawSegment( aSpot.place( aPoints[i - 1].first, aPoints[i - 1].second ),
+                              aSpot.place( aPoints[i].first, aPoints[i].second ), aWidth );
+        }
+    }
+
+    /// Tapa, con el color del fondo, las partes que KiCad dibujó y que ahora están en otro sitio.
+    void erase( KIGFX::GAL& aGal, const DRAW_SWITCH& aSwitch, double aPx ) const
+    {
+        const MARK_SPOT& spot = *aSwitch.spot;
+        aGal.SetIsFill( true );
+        aGal.SetIsStroke( false );
+        above( aGal );
+        aGal.SetFillColor( aSwitch.drawing->filled ? spot.body : spot.paper );
+
+        for( const PART_DRAWING::STROKE& s : aSwitch.drawing->strokes )
+        {
+            if( !s.to.empty() )
+                segments( aGal, spot, s.from, pen( spot, s.width, aPx ) + 2.5 * aPx );
+        }
+    }
+
+    /// La pieza con sus contactos por donde vayan, igual que la dibuja KiCad.
+    void drawPart( KIGFX::GAL& aGal, const DRAW_SWITCH& aSwitch, double aPx ) const
+    {
+        const MARK_SPOT& spot = *aSwitch.spot;
+
+        above( aGal );
+
+        for( const bool pins : { true, false } )
+        {
+            aGal.SetIsFill( true );
+            aGal.SetIsStroke( false );
+            aGal.SetFillColor( pins ? spot.pin : spot.line );
+
+            for( const PART_DRAWING::STROKE& s : aSwitch.drawing->strokes )
+            {
+                if( s.pin == pins )
+                    segments( aGal, spot, s.At( aSwitch.travel ), pen( spot, s.width, aPx ) );
+            }
+        }
+
+        aGal.SetIsFill( false );
+        aGal.SetIsStroke( true );
+        aGal.SetStrokeColor( spot.line );
+
+        for( const PART_DRAWING::CIRCLE& c : aSwitch.drawing->circles )
+        {
+            aGal.SetLineWidth( pen( spot, c.width, aPx ) );
+            aGal.DrawCircle( spot.place( c.center.first, c.center.second ),
+                             c.radius * spot.iuPerMm );
         }
     }
 
@@ -548,6 +636,7 @@ CANVAS_LINK::CANVAS_LINK( EDA_DRAW_FRAME* aFrame, const wxString& aEditor ) :
         m_frame( aFrame ),
         m_editor( aEditor ),
         m_item( std::make_unique<MARKS_ITEM>() ),
+        m_travelTimer( this ),
         m_hoverTimer( this ),
         m_pollTimer( this )
 {
@@ -595,6 +684,7 @@ CANVAS_LINK::CANVAS_LINK( EDA_DRAW_FRAME* aFrame, const wxString& aEditor ) :
 
     Bind( wxEVT_TIMER, &CANVAS_LINK::onHoverTimer, this, m_hoverTimer.GetId() );
     Bind( wxEVT_TIMER, &CANVAS_LINK::onPollTimer, this, m_pollTimer.GetId() );
+    Bind( wxEVT_TIMER, &CANVAS_LINK::onTravelTimer, this, m_travelTimer.GetId() );
 
     attach();
     m_pollTimer.Start( 150 );
@@ -631,6 +721,7 @@ void CANVAS_LINK::Detach()
 {
     m_hoverTimer.Stop();
     m_pollTimer.Stop();
+    m_travelTimer.Stop();
     hidePopup();
 
     if( !m_attached || !m_frame )
@@ -689,7 +780,34 @@ void CANVAS_LINK::SetSwitches( const std::vector<SIM_SWITCH>& aSwitches )
         return;
 
     m_switches = aSwitches;
+
+    if( m_switches.empty() )
+        m_travel.Clear();
+
+    moveContacts();
     relocate();
+}
+
+
+/// Manda cada palanca a donde toca y pone en marcha la animación si alguna se mueve.
+void CANVAS_LINK::moveContacts()
+{
+    const double now = WallSeconds();
+
+    for( const SIM_SWITCH& s : m_switches )
+        m_travel.Send( s.ref, s.Moved(), now );
+
+    if( m_travel.Moving( now ) && !m_travelTimer.IsRunning() )
+        m_travelTimer.Start( 15 );
+}
+
+
+void CANVAS_LINK::onTravelTimer( wxTimerEvent& )
+{
+    if( !m_travel.Moving( WallSeconds() ) )
+        m_travelTimer.Stop();
+
+    redraw();
 }
 
 
@@ -705,6 +823,9 @@ int CANVAS_LINK::switchAt( const wxPoint& aScreenPos )
 
     for( size_t i = 0; i < m_switches.size(); ++i )
     {
+        if( m_switches[i].relay )
+            continue;
+
         PROBLEM query;
         query.nearRef = m_switches[i].ref;
 
@@ -730,6 +851,7 @@ void CANVAS_LINK::turnSwitch( const std::string& aRef, bool aClosed )
             s.closed = aClosed; // se ve al instante, sin esperar al motor
     }
 
+    moveContacts();
     relocate();
 
     if( OnSwitch )
@@ -744,7 +866,7 @@ void CANVAS_LINK::releaseSwitch()
 
     const std::string ref = m_finger.Ref();
 
-    if( m_finger.Release( wxGetUTCTimeMillis().ToDouble() / 1000.0 ) )
+    if( m_finger.Release( WallSeconds() ) )
         turnSwitch( ref, m_finger.Before() );
 }
 
@@ -813,6 +935,21 @@ void CANVAS_LINK::redraw()
             s.box = spot.box;
             s.closed = m_switches[i].closed;
             s.hover = static_cast<int>( i ) == m_overSwitch;
+            s.relay = m_switches[i].relay;
+
+            const auto drawing = m_switches[i].units.find( spot.unit );
+
+            if( drawing != m_switches[i].units.end() && spot.place )
+            {
+                s.drawing = &drawing->second;
+                s.spot = &spot;
+                s.travel = m_travel.At( m_switches[i].ref, WallSeconds() );
+                m_item->switches.push_back( s );
+                continue;
+            }
+
+            if( s.relay )
+                continue;
 
             // Con tres pines el común es el 2 y siempre conduce hacia un lado.
             if( spot.pins.size() == 2 && s.closed )
@@ -1012,7 +1149,7 @@ void CANVAS_LINK::onLeftDown( wxMouseEvent& aEvent )
             m_eatLeftUp = true;
             hidePopup();
             turnSwitch( target.ref,
-                        m_finger.Press( target, wxGetUTCTimeMillis().ToDouble() / 1000.0 ) );
+                        m_finger.Press( target, WallSeconds() ) );
             return;
         }
     }

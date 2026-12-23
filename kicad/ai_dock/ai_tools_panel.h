@@ -236,6 +236,7 @@ private:
     void updateLiveButtons();
     void onSpeedMenu();
     void onControlMenu( size_t aControl );
+    void showSwitches();
     void showControls( const nlohmann::json& aControls );
     wxString askValue( const wxString& aTitle, const wxString& aNow );
 
@@ -314,6 +315,8 @@ private:
     int                      m_liveTicks = 0;
     wxString                 m_liveTitle;
     nlohmann::json           m_controls = nlohmann::json::array();
+    nlohmann::json           m_motion = nlohmann::json::object(); ///< cómo se mueve cada pieza
+    nlohmann::json           m_relays = nlohmann::json::object(); ///< cuáles están atraídos
     double                   m_playPos = -1.0; ///< fracción del eje X; negativo: sin recorrido
 };
 

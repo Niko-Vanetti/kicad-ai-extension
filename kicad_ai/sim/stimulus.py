@@ -56,8 +56,9 @@ def _fed_by_circuit(circuit: Circuit, net: str, volts: float, live: dict[str, fl
     return False
 
 
-def fill_stimulus(circuit: Circuit) -> list[str]:
-    """Completa las fuentes vacías y alimenta las redes con nombre de tensión.
+def fill_stimulus(circuit: Circuit, also: list[str] = ()) -> list[str]:
+    """Completa las fuentes vacías y alimenta las redes con nombre de tensión. `also` son redes
+    que aún no están en el circuito porque solo llegan a un interruptor.
 
     Cambia `circuit` y devuelve, en palabras, lo que puso."""
     done: list[str] = []
@@ -84,7 +85,7 @@ def fill_stimulus(circuit: Circuit) -> list[str]:
             if not is_ground(net):
                 live[net] = supply_volts(net) or 0.0
 
-    rails = [(net, v) for net in circuit.nets()
+    rails = [(net, v) for net in dict.fromkeys([*circuit.nets(), *also])
              if not is_ground(net) and (v := supply_volts(net)) is not None and net not in live]
     for net, volts in sorted(rails, key=lambda rail: -abs(rail[1])):
         if not _fed_by_circuit(circuit, net, volts, live):

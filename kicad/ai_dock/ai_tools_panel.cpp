@@ -58,6 +58,63 @@ wxPanel* MakeColumn( wxWindow* aParent, const wxString& aTitle, const wxString& 
 }
 
 
+/// Lo que manda el motor en «motion» de una pieza: {"1": {"strokes": …, "circles": …}}.
+std::map<int, PART_DRAWING> ParseMotion( const nlohmann::json& aUnits )
+{
+    std::map<int, PART_DRAWING> out;
+
+    if( !aUnits.is_object() )
+        return out;
+
+    auto points = []( const nlohmann::json& aList )
+    {
+        std::vector<PART_DRAWING::POINT> found;
+
+        for( const nlohmann::json& p : aList )
+        {
+            if( p.is_array() && p.size() == 2 && p[0].is_number() && p[1].is_number() )
+                found.emplace_back( p[0].get<double>(), p[1].get<double>() );
+        }
+
+        return found;
+    };
+
+    const nlohmann::json none = nlohmann::json::array();
+
+    for( const auto& [unit, drawing] : aUnits.items() )
+    {
+        PART_DRAWING part;
+        part.filled = drawing.value( "filled", false );
+
+        for( const nlohmann::json& s : drawing.value( "strokes", none ) )
+        {
+            PART_DRAWING::STROKE stroke;
+            stroke.from = points( s.value( "pts", none ) );
+            stroke.to = points( s.value( "to", none ) );
+            stroke.width = s.value( "w", 0.0 );
+            stroke.pin = s.value( "pin", false );
+
+            if( stroke.to.size() != stroke.from.size() )
+                stroke.to.clear();
+
+            part.strokes.push_back( std::move( stroke ) );
+        }
+
+        for( const nlohmann::json& c : drawing.value( "circles", none ) )
+        {
+            const auto center = points( nlohmann::json::array( { c.value( "c", none ) } ) );
+
+            if( !center.empty() )
+                part.circles.push_back( { center[0], c.value( "r", 0.0 ), c.value( "w", 0.0 ) } );
+        }
+
+        out[std::atoi( unit.c_str() )] = std::move( part );
+    }
+
+    return out;
+}
+
+
 /// Lee la respuesta «simulation» del motor.
 SIM_RESULT ParseSimulation( const nlohmann::json& aJson )
 {
@@ -129,6 +186,27 @@ SIM_RESULT ParseSimulation( const nlohmann::json& aJson )
 wxString W( const std::string& aUtf8 )
 {
     return wxString::FromUTF8( aUtf8 );
+}
+
+/// Las curvas de voltaje que se ven, con su marca sobre la red.
+std::vector<SIM_PROBE> ScopeProbes( const SIM_RESULT& aResult )
+{
+    std::vector<SIM_PROBE> probes;
+
+    for( size_t i = 0; i < aResult.traces.size(); ++i )
+    {
+        SIM_PROBE probe;
+        probe.net = aResult.traces[i].name;
+        probe.channel = i;
+
+        if( aResult.traces[i].visible && !probe.net.empty()
+                && aResult.TraceOf( probe ) == static_cast<int>( i ) )
+        {
+            probes.push_back( probe );
+        }
+    }
+
+    return probes;
 }
 
 } // namespace
@@ -1262,7 +1340,7 @@ wxWindow* AI_TOOLS_PANEL::buildSimulationPage( wxWindow* aParent )
             m_scope->Refresh();
 
             if( OnProbes )
-                OnProbes( m_result.ScopeProbes() );
+                OnProbes( ScopeProbes( m_result ) );
 
             return;
         }
@@ -1877,6 +1955,8 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
         m_result.xUnit = "s";
         m_liveWindow = aEvent.value( "window", 1e-3 );
         m_liveTitle = W( m_result.title );
+        m_motion = aEvent.value( "motion", nlohmann::json::object() );
+        m_relays = aEvent.value( "relays", nlohmann::json::object() );
 
         if( const nlohmann::json assumed = aEvent.value( "assumed", nlohmann::json::array() );
             !assumed.empty() )
@@ -1898,13 +1978,18 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
         m_probeList->SetRows( traceRows() );
 
         if( OnProbes )
-            OnProbes( m_result.ScopeProbes() );
+            OnProbes( ScopeProbes( m_result ) );
 
         updateLiveButtons();
     }
     else if( type == "sim_state" )
     {
         onLiveState( aEvent );
+    }
+    else if( type == "sim_relays" )
+    {
+        m_relays = aEvent.value( "relays", nlohmann::json::object() );
+        showSwitches();
     }
     else if( type == "sim_wait" )
     {
@@ -2013,24 +2098,42 @@ void AI_TOOLS_PANEL::onSpeedMenu()
 }
 
 
+/// Los interruptores y los relés, para verlos moverse y accionarlos en el esquema.
+void AI_TOOLS_PANEL::showSwitches()
+{
+    if( !OnSwitches )
+        return;
+
+    std::vector<SIM_SWITCH> switches;
+
+    auto add = [&]( SIM_SWITCH aSwitch )
+    {
+        aSwitch.units = ParseMotion( m_motion.value( aSwitch.ref, nlohmann::json() ) );
+        switches.push_back( std::move( aSwitch ) );
+    };
+
+    for( const nlohmann::json& c : m_controls )
+    {
+        if( c.value( "kind", "" ) == "switch" )
+            add( { c.value( "id", "" ), c.value( "value", 0.0 ) != 0.0,
+                   c.value( "momentary", false ), c.value( "rest", 0.0 ) != 0.0 } );
+    }
+
+    if( m_live )
+    {
+        for( const auto& [ref, pulled] : m_relays.items() )
+            add( { ref, pulled.is_boolean() && pulled.get<bool>(), false, false, true } );
+    }
+
+    OnSwitches( switches );
+}
+
+
 void AI_TOOLS_PANEL::showControls( const nlohmann::json& aControls )
 {
     const bool same = aControls.size() == m_controlButtons.size();
     m_controls = aControls;
-
-    if( OnSwitches )
-    {
-        std::vector<SIM_SWITCH> switches;
-
-        for( const nlohmann::json& c : aControls )
-        {
-            if( c.value( "kind", "" ) == "switch" )
-                switches.push_back( { c.value( "id", "" ), c.value( "value", 0.0 ) != 0.0,
-                                      c.value( "momentary", false ) } );
-        }
-
-        OnSwitches( switches );
-    }
+    showSwitches();
 
     if( !same )
     {
@@ -2252,7 +2355,7 @@ void AI_TOOLS_PANEL::showResult()
     // El punto de operación ya da voltajes y corrientes juntos.
     m_view->Enable( m_result.kind != "op" );
 
-    auto probes = m_result.ScopeProbes();
+    auto probes = ScopeProbes( m_result );
     double voltage;
 
     if( m_result.kind == "op" && !m_result.Empty() )

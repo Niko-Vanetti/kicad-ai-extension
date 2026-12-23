@@ -21,11 +21,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..install import own_cli
-from .circuit import Circuit
+from .circuit import Circuit, spice_node
 from .engine import SimResult, SimulationError
 from .instruments import fmt_si
 from .session import SimSession
@@ -260,17 +260,25 @@ def default_probes(result: SimResult) -> list[str]:
     return (sorted(named) + sorted(others))[:MAX_TRACES]
 
 
+def _spice_name(net: str) -> str:
+    """El nombre que KiCad le da a la red al exportar: «Net-(U1-EN)» pasa a «net-_u1-en_»."""
+    return re.sub(r"[%(),\[\]<>~ ]", "_", re.sub(r"[{}]", "", net.lower()))
+
+
 def _probe_key(result: SimResult, probe: str) -> str | None:
     probe = probe.strip()
     low = probe.lower()
     for cand in (low, f"v({low})", f"i({low})", f"v(/{low})"):
         if cand in result.vectors:
             return cand
-    return None
+    plain = _spice_name(low)
+    return next((k for k in result.vectors if k.startswith("v(")
+                 and _spice_name(k[2:-1]) in (plain, "/" + plain)), None)
 
 
 def panel_result(result: SimResult, analysis: str, probes: list[str] | None = None,
-                 names: dict[str, str] | None = None) -> dict:
+                 names: dict[str, str] | None = None, auto: bool = True) -> dict:
+    """Con `auto`, si no se pide ninguna sonda se enseñan las redes con nombre."""
     kind = analysis.split()[0][1:].lower()
     out: dict = {"analysis": analysis, "kind": kind}
     if kind == "op":
@@ -298,7 +306,7 @@ def panel_result(result: SimResult, analysis: str, probes: list[str] | None = No
             keys.append(key)
         else:
             missing.append(probe)
-    if not keys:
+    if not keys and auto:
         keys = default_probes(result)
     traces = []
     for key in keys:
@@ -359,12 +367,15 @@ class Ready:
     probes: list[str]
     bench: str
     switches: list
+    relays: list = field(default_factory=list)
+    motion: dict = field(default_factory=dict)      # {ref: {unidad: dibujo que se mueve}}
 
 
 def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | None = None,
             source: str | None = None) -> Ready:
     """Lee el esquemático con su banco. `source` es el original cuando `schematic` es una
-    copia de lo que hay en pantalla: de su carpeta salen el proyecto y los modelos."""
+    copia de lo que hay en pantalla: de su carpeta salen el proyecto y los modelos.
+    Las sondas del banco solo cuentan si `probes` es None."""
     if not schematic or not Path(schematic).is_file():
         raise PanelSimError("No hay esquemático que simular: guarda el proyecto primero.")
     path = Path(source or schematic)
@@ -374,7 +385,7 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
     circuit = Circuit.from_spice(netlist)
     if not circuit.parts:
         raise PanelSimError("El esquemático no tiene piezas que se puedan simular.")
-    switches = add_switches(circuit, netlist, schematic, kicad_cli)
+    switches, relays, motion = add_switches(circuit, netlist, schematic, kicad_cli)
 
     bench_path = path.with_suffix(".sim.json")
     from_bench = None
@@ -388,19 +399,19 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
         session = bench.session(path.parent, circuit=circuit)
         if "analysis" in json.loads(bench_path.read_text(encoding="utf-8")):
             from_bench = analysis_line(bench.analysis)
-        if not probes:
+        if probes is None:
             probes = [p if isinstance(p, str) else str(p.get("net", ""))
                       for p in bench.probes]
     else:
         # Sin banco propio, lo que falte por alimentar o excitar se deduce del dibujo.
-        assumed = fill_stimulus(circuit)
+        assumed = fill_stimulus(circuit, [spice_node(n) for s in switches for n in s.nets])
         session = SimSession(circuit=circuit)
     session.limit_s = LIMIT_S
     session.compat = model_mode(path)
     session.folder = str(path.parent)
     return Ready(session, netlist, workbook_analysis(path) or analysis_in(netlist), from_bench,
                  assumed, [p for p in probes or [] if p],
-                 bench_path.name if bench_path.is_file() else "", switches)
+                 bench_path.name if bench_path.is_file() else "", switches, relays, motion)
 
 
 def copy_companions(source: Path, copy: Path) -> None:
@@ -413,23 +424,34 @@ def copy_companions(source: Path, copy: Path) -> None:
             shutil.copyfile(old, new)
 
 
-def add_switches(circuit: Circuit, netlist: str, schematic: str, kicad_cli: str | None) -> list:
-    """Quita lo que no conduce (puntos de prueba, conectores al aire) y pone los
-    interruptores y pulsadores, que KiCad exporta sin modelo."""
+def add_switches(circuit: Circuit, netlist: str, schematic: str, kicad_cli: str | None
+                 ) -> tuple[list, list, dict]:
+    """Quita lo que no conduce (puntos de prueba, conectores al aire) y entiende los
+    interruptores y los relés, que KiCad exporta sin modelo. Devuelve los interruptores, los
+    relés (ya puestos en el circuito) y cómo se mueve el dibujo de cada uno."""
     empty = {m.group(1) for m in NO_MODEL_RE.finditer(netlist)}
     if not empty:
-        return []
-    from .controls import SWITCH_REF, Switch
-    circuit.parts = [p for p in circuit.parts
-                     if p.ref not in empty or not (_MECHANICAL.fullmatch(p.ref)
-                                                   or SWITCH_REF.fullmatch(p.ref))]
-    refs = [ref for ref in empty if SWITCH_REF.fullmatch(ref)]
+        return [], [], {}
+    from .contacts import drawings
+    from .controls import RELAY_REF, SWITCH_REF, Relay, Switch
+    circuit.parts = [p for p in circuit.parts if p.ref not in empty or not (
+        _MECHANICAL.fullmatch(p.ref) or SWITCH_REF.fullmatch(p.ref) or RELAY_REF.fullmatch(p.ref))]
+    refs = {ref for ref in empty if SWITCH_REF.fullmatch(ref) or RELAY_REF.fullmatch(ref)}
     if not refs:
-        return []
+        return [], [], {}
     from .schematic import Schematic
     sch = Schematic.from_file(schematic, find_kicad_cli(kicad_cli) or "kicad-cli")
-    return [Switch.from_component(sch.components[ref]) for ref in sorted(refs)
-            if ref in sch.components]
+    drawn = drawings(schematic, refs)
+    found = [sch.components[ref] for ref in sorted(refs) if ref in sch.components]
+    switches = [Switch.from_component(c, drawn.get(c.ref)) for c in found
+                if SWITCH_REF.fullmatch(c.ref)]
+    relays = [Relay.from_component(c, drawn.get(c.ref)) for c in found
+              if RELAY_REF.fullmatch(c.ref)]
+    for relay in relays:
+        relay.add_to(circuit)
+    motion = {ref: {str(unit): d.to_dict() for unit, d in units.items()
+                    if any(s.to for s in d.strokes)} for ref, units in drawn.items()}
+    return switches, relays, {ref: units for ref, units in motion.items() if units}
 
 
 def explain(err: Exception, netlist: str) -> PanelSimError:
@@ -442,7 +464,7 @@ def explain(err: Exception, netlist: str) -> PanelSimError:
 
 def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | None = None,
                        kicad_cli: str | None = None, prefer: str = "auto",
-                       source: str | None = None) -> dict:
+                       source: str | None = None, auto: bool = True) -> dict:
     ready = prepare(schematic, probes, kicad_cli, source)
     session, circuit, assumed = ready.session, ready.session.circuit, ready.assumed
     from_bench, from_schematic = ready.from_bench, ready.analysis
@@ -456,7 +478,7 @@ def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | N
     except SimulationError as err:
         raise explain(err, ready.netlist) from err
     shown = session.analysis.splitlines()[0]
-    out = panel_result(result, shown, ready.probes, node_names(circuit))
+    out = panel_result(result, shown, ready.probes, node_names(circuit), auto)
     out["title"] = Path(source or schematic).stem
     out["assumed"] = assumed
     if not (from_bench or from_schematic) and shown.startswith(".tran"):

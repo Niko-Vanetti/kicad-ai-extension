@@ -20,6 +20,7 @@
 
 #include <algorithm>
 
+#include <base_units.h>
 #include <sch_connection.h>
 #include <sch_edit_frame.h>
 #include <schematic.h>
@@ -27,10 +28,12 @@
 #include <tools/sch_actions.h>
 #include <sch_label.h>
 #include <sch_line.h>
+#include <sch_painter.h>
 #include <sch_pin.h>
 #include <sch_screen.h>
 #include <sch_sheet_path.h>
 #include <sch_symbol.h>
+#include <transform.h>
 
 namespace AI_DOCK
 {
@@ -362,6 +365,26 @@ LOCATOR PartLocator( EDA_DRAW_FRAME* aFrame )
 
             for( const SCH_PIN* pin : pins )
                 spot.pins.push_back( VECTOR2D( pin->GetPosition() ) );
+
+            // Con esto se vuelve a dibujar la pieza con sus contactos movidos.
+            const TRANSFORM            transform = symbol->GetTransform();
+            const VECTOR2I             origin = symbol->GetPosition();
+            const SCH_RENDER_SETTINGS* look = frame->GetRenderSettings();
+
+            spot.unit = symbol->GetUnit();
+            spot.iuPerMm = schIUScale.IU_PER_MM;
+            spot.place = [transform, origin]( double aX, double aY )
+            {
+                // En el archivo la Y sube; dentro de KiCad, baja.
+                return VECTOR2D( transform.TransformCoordinate(
+                                         VECTOR2I( schIUScale.mmToIU( aX ), schIUScale.mmToIU( -aY ) ) )
+                                 + origin );
+            };
+            spot.pen = look->GetDefaultPenWidth();
+            spot.line = look->GetLayerColor( LAYER_DEVICE );
+            spot.pin = look->GetLayerColor( LAYER_PIN );
+            spot.body = look->GetLayerColor( LAYER_DEVICE_BACKGROUND );
+            spot.paper = look->GetLayerColor( LAYER_SCHEMATIC_BACKGROUND );
 
             spots.push_back( spot );
         }
