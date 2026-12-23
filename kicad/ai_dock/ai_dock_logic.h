@@ -1369,6 +1369,87 @@ inline PLOT_RANGE SteadyRange( const PLOT_RANGE& aBefore, double aMin, double aM
 }
 
 
+/**
+ * El presente de la pantalla viva. Los datos llegan a tandas; este reloj avanza sin saltos
+ * entre una y otra, un poco por detrás de lo último, al ritmo al que de verdad se calcula.
+ */
+class LIVE_CLOCK
+{
+public:
+    /// Ritmo que se pide: segundos de señal por segundo de reloj.
+    void SetRate( double aRate )
+    {
+        if( aRate == m_asked )
+            return;
+
+        m_asked = m_rate = aRate;
+        m_markWall = -1.0;
+    }
+
+    void SetPaused( bool aPaused )
+    {
+        m_paused = aPaused;
+        m_markWall = -1.0;
+    }
+
+    /// Llegó señal hasta aLatest.
+    void Push( double aLatest, double aWall )
+    {
+        if( aLatest < m_latest )
+            m_shown = aLatest; // empezó otra simulación
+
+        m_latest = aLatest;
+
+        if( m_markWall < 0.0 || aLatest < m_mark )
+        {
+            m_markWall = aWall;
+            m_mark = aLatest;
+        }
+        else if( aWall - m_markWall >= 0.3 )
+        {
+            const double measured = ( aLatest - m_mark ) / ( aWall - m_markWall );
+
+            if( measured > 0.0 )
+                m_rate = 0.5 * m_rate + 0.5 * measured;
+
+            m_markWall = aWall;
+            m_mark = aLatest;
+        }
+    }
+
+    /// Hasta dónde se enseña la señal en este instante; nunca retrocede ni adelanta a los datos.
+    double At( double aWall )
+    {
+        const double dt = m_wall < 0.0 ? 0.0 : std::clamp( aWall - m_wall, 0.0, 0.1 );
+        m_wall = aWall;
+
+        if( m_paused || m_rate <= 0.0 )
+            return m_shown = m_latest;
+
+        const double behind = m_latest - DELAY_S * m_rate - m_shown;
+
+        if( behind > 0.6 * m_rate )
+            m_shown = m_latest - DELAY_S * m_rate; // muy atrás: al presente
+        else
+            m_shown += m_rate * dt * ( 1.0 + std::clamp( behind / m_rate * 2.0, -0.4, 0.4 ) );
+
+        return m_shown = std::min( m_shown, m_latest );
+    }
+
+private:
+    static constexpr double DELAY_S = 0.15; ///< margen para que nunca falte señal
+
+    double m_asked = 0.0;
+    double m_rate = 0.0;
+    double m_latest = 0.0;
+    double m_shown = 0.0;
+    double m_wall = -1.0;
+    double m_mark = 0.0;
+    double m_markWall = -1.0;
+    bool   m_paused = false;
+};
+
+
 /// Lecturas de una curva: lo que mostraría un multímetro y un frecuencímetro.
 struct TRACE_STATS
 {

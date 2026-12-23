@@ -657,6 +657,71 @@ static void TestLiveScope()
 }
 
 
+static void TestLiveClock()
+{
+    // Datos cada 40 ms (a veces 80) y pantalla cada 16 ms: el avance no da saltos ni para.
+    LIVE_CLOCK clock;
+    clock.SetRate( 2.5e-3 );
+    double latest = 0.0, before = 0.0, slowest = 1.0, fastest = 0.0;
+
+    for( int ms = 0; ms < 6000; ms += 8 )
+    {
+        const double wall = ms / 1000.0;
+
+        if( ms % 120 == 0 || ms % 120 == 40 )
+            clock.Push( latest = wall * 2.5e-3, wall );
+
+        if( ms % 16 )
+            continue;
+
+        const double at = clock.At( wall );
+        CHECK( at <= latest && at >= before );
+
+        if( ms > 1500 )
+        {
+            slowest = std::min( slowest, at - before );
+            fastest = std::max( fastest, at - before );
+        }
+
+        before = at;
+    }
+
+    CHECK( slowest > 0.016 * 2.5e-3 * 0.55 );
+    CHECK( fastest < 0.016 * 2.5e-3 * 1.45 );
+    CHECK( latest - before < 0.3 * 2.5e-3 );
+
+    // Si el cálculo no da abasto (a la mitad), también fluye.
+    slowest = 1.0;
+
+    for( int ms = 6000; ms < 12000; ms += 8 )
+    {
+        const double wall = ms / 1000.0;
+
+        if( ms % 40 == 0 )
+            clock.Push( latest += 0.04 * 1.25e-3, wall );
+
+        if( ms % 16 )
+            continue;
+
+        const double at = clock.At( wall );
+
+        if( ms > 9000 )
+            slowest = std::min( slowest, at - before );
+
+        before = at;
+    }
+
+    CHECK( slowest > 0.016 * 1.25e-3 * 0.5 );
+
+    // En pausa se ve lo último, y otra simulación empieza de cero.
+    clock.SetPaused( true );
+    CHECK( clock.At( 12.1 ) == latest );
+    clock.SetPaused( false );
+    clock.Push( 0.0, 12.2 );
+    CHECK( clock.At( 12.3 ) == 0.0 );
+}
+
+
 static void TestFootprintPack()
 {
     namespace fs = std::filesystem;
@@ -792,6 +857,7 @@ int main()
     TestScrollThumb();
     TestLabels();
     TestLiveScope();
+    TestLiveClock();
     TestFootprintPack();
 
     if( g_failures )

@@ -67,6 +67,15 @@ public:
     /// eje se cuentan hacia atrás desde el presente, como en un osciloscopio.
     void SetLive( const SIM_RESULT* aResult, double aNow, double aSpan );
 
+    /// Ritmo de la señal viva; la pantalla fluye sola entre una tanda de datos y la siguiente.
+    void SetFlow( double aRate, bool aPaused );
+
+    /// La simulación viva terminó: la pantalla se queda quieta.
+    void StopFlow();
+
+    /// El presente que se está enseñando, en segundos de señal.
+    double Now() const { return m_xMax; }
+
     /// Se llama al pintarse, así que la pantalla está a la vista.
     std::function<void()> OnShown;
 
@@ -85,6 +94,8 @@ public:
 private:
     void onPaint( wxPaintEvent& aEvent );
     void onMouse( wxMouseEvent& aEvent );
+    void flow();
+    double wall() const { return m_watch.TimeInMicro().ToDouble() / 1e6; }
 
     wxRect plotArea() const;
     double xToScreen( double aX, const wxRect& aPlot ) const;
@@ -100,6 +111,12 @@ private:
     bool              m_live = false;
     double            m_cursorBack = 0.0;   ///< en vivo, el cursor se queda quieto en la pantalla
     std::map<std::string, PLOT_RANGE> m_liveRanges;
+    LIVE_CLOCK        m_clock;
+    double            m_span = 1.0;         ///< segundos que caben en la pantalla viva
+    double            m_paintS = 0.0;       ///< lo que cuesta pintar, para no acaparar el procesador
+    double            m_flowed = 0.0;
+    wxStopWatch       m_watch;
+    wxTimer           m_flowTimer;
 };
 
 

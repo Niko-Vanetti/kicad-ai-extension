@@ -13,10 +13,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from kicad_ai.quiet import no_windows  # noqa: E402
 from kicad_ai.server import serve  # noqa: E402
 
 
 def main() -> None:
+    no_windows()
     parser = argparse.ArgumentParser(description="Chat de IA para KiCad")
     parser.add_argument("--port", type=int, default=0, help="0 = puerto libre")
     parser.add_argument("--no-browser", action="store_true")

@@ -586,6 +586,8 @@ def serve(lines: Iterable[str], out: TextIO, bridge_factory=PanelBridge) -> None
 
 
 def main() -> None:
+    from .quiet import no_windows
+    no_windows()
     # El protocolo usa la salida estándar real; cualquier print del motor va a
     # la salida de errores para no romper las líneas JSON.
     protocol_out = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n",
