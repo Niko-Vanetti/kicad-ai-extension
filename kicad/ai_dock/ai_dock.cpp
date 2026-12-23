@@ -76,11 +76,20 @@ struct FRAME_INFO
 
     /// La persona volvió a abrir uno en una ventana estrecha: se respeta hasta que quepa todo.
     bool keepOpen = false;
+
+    /// Alto que tenía Herramientas antes de encogerlo por falta de sitio (0 = sin encoger).
+    int toolsHeight = 0;
+
+    /// Alto en que se dejó al encogerlo; si cambió, la persona lo movió y manda lo suyo.
+    int toolsFitted = 0;
 };
 
 
 /// Ancho mínimo que se le deja al lienzo, en DIP.
 constexpr int MIN_CANVAS = 320;
+
+/// Alto mínimo que se le deja al lienzo, en DIP.
+constexpr int MIN_CANVAS_HEIGHT = 240;
 
 
 std::map<EDA_BASE_FRAME*, FRAME_INFO>& Frames()
@@ -145,6 +154,59 @@ bool HiddenByWidth( const FRAME_INFO& aInfo, const wxString& aName )
     }
 
     return false;
+}
+
+
+/// Cambia el alto de Herramientas y lo deja redimensionable, como estaba.
+void SetToolsHeight( wxAuiManager& aMgr, wxAuiPaneInfo& aPane, int aHeight )
+{
+    // wxAUI solo recalcula un lateral si está fijo; entonces usa el tamaño preferido y el mínimo.
+    const wxSize best = aPane.best_size;
+    const wxSize min = aPane.min_size;
+
+    aPane.BestSize( best.x, aHeight ).MinSize( min.x, aHeight ).Fixed();
+    aMgr.Update();
+    aPane.Resizable();
+    aMgr.Update();
+    aPane.BestSize( best ).MinSize( min );
+}
+
+
+/// En una ventana baja, Herramientas cede alto al lienzo y lo recupera al agrandarla.
+void FitToolsPane( EDA_BASE_FRAME* aFrame, FRAME_INFO& aInfo )
+{
+    wxAuiManager&  mgr = *aInfo.auiMgr;
+    wxAuiPaneInfo& tools = mgr.GetPane( TOOLS_PANE_NAME );
+    int            canvas = 0;
+
+    if( !tools.IsOk() || !tools.IsShown() || tools.IsFloating() )
+        return;
+
+    for( size_t i = 0; i < mgr.GetAllPanes().GetCount(); ++i )
+    {
+        const wxAuiPaneInfo& pane = mgr.GetAllPanes().Item( i );
+
+        if( pane.IsShown() && pane.dock_direction == wxAUI_DOCK_CENTER )
+            canvas = std::max( canvas, pane.rect.height );
+    }
+
+    const int height = tools.rect.height;
+
+    if( canvas <= 0 || height <= 0 )
+        return;
+
+    if( aInfo.toolsHeight && height != aInfo.toolsFitted )
+        aInfo.toolsHeight = 0;
+
+    const int wanted = aInfo.toolsHeight ? aInfo.toolsHeight : height;
+    const int target = FitPanelHeight( canvas + height, aFrame->FromDIP( MIN_CANVAS_HEIGHT ),
+                                       tools.min_size.y, wanted );
+
+    if( std::abs( target - height ) > aFrame->FromDIP( 4 ) )
+        SetToolsHeight( mgr, tools, target );
+
+    aInfo.toolsHeight = target < wanted ? wanted : 0;
+    aInfo.toolsFitted = tools.rect.height;
 }
 
 
@@ -288,6 +350,8 @@ void FitSidePanes( EDA_BASE_FRAME* aFrame )
 
     if( changed )
         mgr.Update();
+
+    FitToolsPane( aFrame, info );
 }
 
 
@@ -309,6 +373,15 @@ void RestoreSidePanes( EDA_BASE_FRAME* aFrame )
     }
 
     it->second.narrow.clear();
+
+    if( wxAuiPaneInfo& tools = it->second.auiMgr->GetPane( TOOLS_PANE_NAME );
+        tools.IsOk() && it->second.toolsHeight
+        && tools.rect.height == it->second.toolsFitted )
+    {
+        SetToolsHeight( *it->second.auiMgr, tools, it->second.toolsHeight );
+    }
+
+    it->second.toolsHeight = 0;
 }
 
 

@@ -16,6 +16,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,7 +36,7 @@ from firmware.project import create_idf_project  # noqa: E402
 from firmware.toolchain import (IdfEnvironment, ToolStatus, detect_tools,  # noqa: E402
                                 install_plan, parse_eim_list, run_streaming)
 from firmware.pcb import read_pcb  # noqa: E402
-from firmware.upload import check_upload, check_upload_nodes  # noqa: E402
+from firmware.upload import check_upload, check_upload_nodes, find_mcus  # noqa: E402
 from firmware.vcd import parse_vcd, write_vcd  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "tests"))
@@ -501,6 +502,15 @@ class UploadCheckTests(unittest.TestCase):
         self.assertTrue(any(w.startswith("En la placa real") for w in module.warnings))
         board = check_upload(c3_devkit())
         self.assertEqual((board.ok, board.kind), (True, "board"))
+
+    def test_un_conector_rotulado_esp32_no_es_el_microcontrolador(self):
+        header = {"lib": "Connector_Generic", "part": "Conn_01x04", "value": "ESP32-S3-CAM (UART)"}
+        kit = {"lib": "Propia", "part": "ESP32_S3_DevKit_44P", "value": "ESP32-S3 DevKit 44P"}
+        socket = {**header, "value": "ESP32 DevKit"}
+        find = lambda comps: find_mcus(mock.Mock(comps=comps))  # noqa: E731
+        self.assertEqual(find({"J4": header, "U1": kit}), ["U1"])
+        self.assertEqual(find({"J4": header}), [])
+        self.assertEqual(find({"J1": socket, "U1": kit}), ["U1", "J1"])
 
     def test_wrong_variant(self):
         report = check_upload(c3_board(), "esp32s3")

@@ -233,6 +233,15 @@ static void TestItemsToHide()
 }
 
 
+static void TestFitPanelHeight()
+{
+    CHECK( FitPanelHeight( 1200, 240, 160, 490 ) == 490 ); // cabe todo
+    CHECK( FitPanelHeight( 620, 240, 160, 490 ) == 380 );  // cede lo justo al lienzo
+    CHECK( FitPanelHeight( 300, 240, 160, 490 ) == 160 );  // nunca bajo su mínimo
+    CHECK( FitPanelHeight( 300, 240, 160, 120 ) == 120 );  // ni crece por encogerse la ventana
+}
+
+
 static void TestLineBuffer()
 {
     LINE_BUFFER buf;
@@ -571,6 +580,7 @@ int main()
     TestIssueColours();
     TestPaneState();
     TestItemsToHide();
+    TestFitPanelHeight();
     TestLineBuffer();
     TestKeyValues();
     TestProblems();

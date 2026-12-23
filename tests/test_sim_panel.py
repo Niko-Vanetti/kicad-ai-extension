@@ -207,6 +207,14 @@ class ErrorTests(unittest.TestCase):
             panel.simulate_schematic("", "auto")
         self.assertIn("guarda el proyecto", str(ctx.exception))
 
+    def test_parts_without_a_model_are_named(self):
+        netlist = "* t\nR1 a b 1k\nJ1 __J1\nTP1 __TP1\nD2 __D2\nU8 __U8\nX1 a b __X1\n.end\n"
+        refs = panel.parts_without_model(netlist)
+        self.assertEqual(refs, ["U8", "D2", "J1"])
+        text = panel.no_model_message(refs * 2)
+        self.assertIn("6 piezas: U8, D2, J1, U8 y 2 más", text)
+        self.assertIn("1 pieza: U8.", panel.no_model_message(["U8"]))
+
     def test_the_bridge_reports_errors_as_events(self):
         events = []
         bridge = PanelBridge(events.append)

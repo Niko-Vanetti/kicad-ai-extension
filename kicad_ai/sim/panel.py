@@ -313,6 +313,26 @@ def panel_result(result: SimResult, analysis: str, probes: list[str] | None = No
 # ---------------------------------------------------------------------------
 # Entrada del panel
 
+# KiCad exporta «U8 __U8», sin nodos, cuando el símbolo no tiene modelo de simulación.
+NO_MODEL_RE = re.compile(r"^[ \t]*(\S+)[ \t]+__\1[ \t]*$", re.M)
+
+
+def parts_without_model(netlist: str) -> list[str]:
+    """Piezas del esquemático que ngspice no puede simular, sin contar puntos de prueba."""
+    refs = {m.group(1) for m in NO_MODEL_RE.finditer(netlist)}
+    refs = {ref for ref in refs if not re.fullmatch(r"(TP|MH|H|FID)\d+", ref)}
+    # Integrados y transistores primero: dicen más que un conector.
+    return sorted(refs, key=lambda ref: (ref[0] not in "UQ", ref[0] in "JP", ref[0],
+                                         int(re.sub(r"\D", "", ref) or 0)))
+
+
+def no_model_message(refs: list[str]) -> str:
+    some = ", ".join(refs[:4]) + (f" y {len(refs) - 4} más" if len(refs) > 4 else "")
+    lead = ("Falta el modelo de simulación de 1 pieza: " if len(refs) == 1 else
+            f"Faltan los modelos de simulación de {len(refs)} piezas: ")
+    return lead + some + ". Pide a la IA que simule solo el bloque que te interesa."
+
+
 def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | None = None,
                        kicad_cli: str | None = None, prefer: str = "auto") -> dict:
     path = Path(schematic)
@@ -350,6 +370,9 @@ def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | N
     try:
         result = session.run()
     except SimulationError as err:
+        without = parts_without_model(netlist)
+        if without:
+            raise PanelSimError(no_model_message(without)) from err
         lines = [line for line in str(err).splitlines() if line.strip()]
         raise PanelSimError("ngspice no pudo simular el circuito. " +
                             (lines[-1] if lines else "")) from err

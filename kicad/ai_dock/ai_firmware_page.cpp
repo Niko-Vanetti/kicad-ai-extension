@@ -337,7 +337,16 @@ void FIRMWARE_PAGE::AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame,
 void FIRMWARE_PAGE::SetActive( bool aActive )
 {
     if( aActive && m_engine && !m_running )
+    {
+        // La primera revisión tarda unos segundos: que no parezca que falta guardar.
+        if( m_overview.empty() )
+        {
+            m_settings->SetEmptyText( T( "Buscando el chip de tu proyecto…" ) );
+            m_tools->SetEmptyText( T( "Buscando las herramientas…" ) );
+        }
+
         send( "overview" );
+    }
 }
 
 
@@ -438,6 +447,7 @@ void FIRMWARE_PAGE::onReply( const std::string& aAction, const nlohmann::json& a
     {
         if( aAction == "overview" )
         {
+            m_settings->SetEmptyText( T( "Guarda el esquema o la placa para elegir el chip." ) );
             m_overview = { { "error", U( text ) } };
             showOverview();
         }

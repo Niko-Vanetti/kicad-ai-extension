@@ -766,6 +766,19 @@ inline int CountItemsToHide( int aAvailable, int aRequired, const std::vector<in
 }
 
 /**
+ * Alto del panel inferior para que el lienzo no quede en una rendija.
+ *
+ * @param aTotal alto que se reparten el lienzo y el panel.
+ * @param aMinCanvas alto que se le deja al lienzo mientras se pueda.
+ * @param aMinPanel alto mínimo del panel.
+ * @param aWanted alto que tenía el panel con sitio de sobra.
+ */
+inline int FitPanelHeight( int aTotal, int aMinCanvas, int aMinPanel, int aWanted )
+{
+    return std::max( std::min( aMinPanel, aWanted ), std::min( aWanted, aTotal - aMinCanvas ) );
+}
+
+/**
  * Junta en líneas completas lo que llega del motor de IA por la tubería, que
  * puede cortar una línea en cualquier punto (incluso en medio de una letra
  * UTF-8). Devuelve solo las líneas terminadas en «\n», sin el «\r» final.

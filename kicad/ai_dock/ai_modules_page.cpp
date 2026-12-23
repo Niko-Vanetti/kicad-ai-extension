@@ -335,7 +335,13 @@ void MODULES_PAGE::AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame,
 void MODULES_PAGE::SetActive( bool aActive )
 {
     if( aActive && m_engine && !m_placing )
+    {
+        // La primera revisión tarda unos segundos: que no parezca que falta guardar.
+        if( m_overview.empty() )
+            m_list->SetEmptyText( T( "Buscando los módulos de tu proyecto…" ) );
+
         send( "overview" );
+    }
 }
 
 
