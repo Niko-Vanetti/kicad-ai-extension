@@ -592,10 +592,9 @@ void TestTraceLoader()
 
 static void TestLabels()
 {
-    CHECK( ToolLabel( "audit_board" ) == "Auditando la placa" );
-    CHECK( ToolLabel( "board_simulate" ) == "Simulando la placa" );
-    CHECK( ToolLabel( "WebSearch" ) == "Buscando en internet" );
-    CHECK( ToolLabel( "otra" ) == "Usando otra" );
+    CHECK( StepTime( 0.4 ).empty() );
+    CHECK( StepTime( 4.9 ) == "4 s" );
+    CHECK( StepTime( 65 ) == "1 min 05 s" );
     CHECK( NetLabel( "Net-_D1-A_" ) == "Net-(D1-A)" );
     CHECK( NetLabel( "/hoja/Net-_D1-A_" ) == "/hoja/Net-(D1-A)" );
     CHECK( NetLabel( "/rect_out" ) == "/rect_out" );

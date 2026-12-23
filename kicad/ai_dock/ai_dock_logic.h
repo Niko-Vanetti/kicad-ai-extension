@@ -237,38 +237,19 @@ inline PALETTE MakePalette( const COLOR_RGB& aWindowBackground )
 }
 
 
-/// Lo que está haciendo la IA cuando usa una herramienta, dicho para la persona.
-inline std::string ToolLabel( const std::string& aTool )
+/// Lo que lleva un paso de la IA: «4 s», «1 min 05 s». Vacío si fue tan corto que no aporta.
+inline std::string StepTime( double aSeconds )
 {
-    static const std::vector<std::pair<std::string, std::string>> labels = {
-        { "audit_", "Auditando la placa" },
-        { "layout_", "Comprobando la colocación" },
-        { "board_simulate", "Simulando la placa" },
-        { "board_", "Revisando la placa" },
-        { "kicad_", "Leyendo la placa" },
-        { "calc_", "Calculando" },
-        { "component_", "Trabajando con componentes" },
-        { "datasheet_", "Leyendo el datasheet" },
-        { "esd_", "Revisando la protección ESD" },
-        { "fab_", "Revisando la fabricación" },
-        { "firmware_", "Trabajando con el firmware" },
-        { "live_apply", "Aplicando el cambio en KiCad" },
-        { "live_undo", "Deshaciendo el cambio en KiCad" },
-        { "live_", "Trabajando en KiCad" },
-        { "module_", "Trabajando con el módulo" },
-        { "route_", "Estudiando el enrutado" },
-        { "rules_", "Leyendo las reglas de diseño" },
-        { "sim_", "Simulando el circuito" },
-        { "Web", "Buscando en internet" },
-    };
+    if( !( aSeconds >= 1.0 ) )
+        return "";
 
-    for( const auto& [prefix, label] : labels )
-    {
-        if( aTool.rfind( prefix, 0 ) == 0 )
-            return label;
-    }
+    const long total = static_cast<long>( aSeconds );
 
-    return aTool.empty() ? "Usando una herramienta" : "Usando " + aTool;
+    if( total < 60 )
+        return std::to_string( total ) + " s";
+
+    const std::string rest = std::to_string( total % 60 );
+    return std::to_string( total / 60 ) + " min " + ( rest.size() < 2 ? "0" : "" ) + rest + " s";
 }
 
 

@@ -1,0 +1,223 @@
+# KiCad AI - asistente de diseño electrónico para KiCad
+# Copyright (C) 2026 Niko Vanetti y colaboradores
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Lo que hace la IA, contado para la persona: qué busca, qué calcula y qué encontró.
+
+Cada herramienta tiene un tipo de trabajo (el panel lo anima), un título y un detalle sacado de
+sus argumentos. Al terminar se resume el resultado con datos que de verdad devolvió."""
+
+from __future__ import annotations
+
+import threading
+from collections import defaultdict, deque
+from pathlib import PurePath
+from typing import Any, Iterator
+from urllib.parse import urlparse
+
+# Prefijo -> (tipo de trabajo, título). Gana el primero que coincida.
+_KINDS = (
+    ("search_web", "web", "Buscando en internet"),
+    ("google_web_search", "web", "Buscando en internet"),
+    ("WebSearch", "web", "Buscando en internet"),
+    ("WebFetch", "web", "Leyendo una página"),
+    ("read_url", "web", "Leyendo una página"),
+    ("web_fetch", "web", "Leyendo una página"),
+    ("web_search", "web", "Buscando en internet"),
+    ("sch_look", "read", "Mirando el esquema"),
+    ("sch_find_symbol", "parts", "Buscando un símbolo"),
+    ("sch_draw", "draw", "Dibujando en el esquema"),
+    ("sch_undo", "draw", "Deshaciendo en el esquema"),
+    ("sch_check", "check", "Pasando el ERC"),
+    ("component_search", "parts", "Buscando componentes"),
+    ("component_", "parts", "Trabajando con componentes"),
+    ("datasheet_", "sheet", "Leyendo el datasheet"),
+    ("rules_", "sheet", "Leyendo las reglas de diseño"),
+    ("calc_", "calc", "Calculando"),
+    ("sim_run", "sim", "Simulando el circuito"),
+    ("sim_view", "sim", "Midiendo en la simulación"),
+    ("sim_", "sim", "Preparando la simulación"),
+    ("board_simulate", "sim", "Simulando la placa"),
+    ("esd_", "sim", "Revisando la protección ESD"),
+    ("module_sim", "sim", "Simulando el módulo"),
+    ("route_", "route", "Enrutando la placa"),
+    ("layout_rules_save", "sheet", "Guardando reglas del datasheet"),
+    ("layout_", "check", "Comprobando la colocación"),
+    ("audit_", "check", "Auditando la placa"),
+    ("board_review", "check", "Revisando la placa"),
+    ("board_", "read", "Leyendo la placa"),
+    ("kicad_", "read", "Leyendo la placa"),
+    ("fab_", "fab", "Revisando la fabricación"),
+    ("firmware_", "firmware", "Trabajando con el firmware"),
+    ("module_add", "draw", "Añadiendo el módulo"),
+    ("module_place", "draw", "Colocando el módulo"),
+    ("module_", "parts", "Trabajando con el módulo"),
+    ("live_apply", "draw", "Aplicando el cambio"),
+    ("live_undo", "draw", "Deshaciendo el cambio"),
+    ("live_", "read", "Trabajando sobre la placa"),
+)
+
+_TITLES = {
+    "calc_led_resistor": "Calculando la resistencia del LED",
+    "calc_voltage_divider": "Calculando el divisor",
+    "calc_trace_width": "Calculando el ancho de pista",
+    "calc_microstrip": "Calculando la impedancia",
+    "calc_spacing": "Calculando la separación",
+    "calc_critical_length": "Calculando la longitud crítica",
+    "calc_i2c_pullup": "Calculando las pull-up del I²C",
+    "calc_snap_fit": "Calculando el encaje",
+    "firmware_build": "Compilando el firmware",
+    "firmware_run": "Corriendo el firmware",
+    "fab_check_stock": "Consultando existencias",
+    "fab_find_substitutes": "Buscando un sustituto",
+    "fab_export": "Preparando los archivos de fabricación",
+    "datasheet_page_image": "Mirando una figura del datasheet",
+}
+
+_UNITS = (("_ohm", "Ω"), ("_mm", "mm"), ("_mw", "mW"), ("_ma", "mA"), ("_pf", "pF"), ("_nh", "nH"),
+          ("_ns", "ns"), ("_ps", "ps"), ("_khz", "kHz"), ("_hz", "Hz"), ("_pct", "%"), ("_v", "V"),
+          ("_a", "A"), ("_w", "W"))
+_QUERY = ("query", "Query", "q", "search_query", "mpn", "family", "part", "net", "ref")
+_ADDRESS = ("url", "Url", "URL")
+_FILES = ("path", "pcb_path", "schematic", "project")
+MAX_DETAIL = 140
+
+
+def _short(text: Any) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= MAX_DETAIL else text[:MAX_DETAIL - 1].rstrip() + "…"
+
+
+def _num(value: float) -> str:
+    return f"{value:.4g}".replace(".", ",")
+
+
+def _quantity(key: str, value: Any) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or "_per_" in key:
+        return None
+    unit = next((u for suffix, u in _UNITS if key.lower().endswith(suffix)), None)
+    if unit is None:
+        return None
+    if unit == "Ω" and abs(value) >= 1000:
+        return f"{_num(value / 1000)} kΩ"
+    return f"{_num(value)} {unit}"
+
+
+def _quantities(values: dict, skip=(), limit: int = 3) -> list[str]:
+    found = [q for k, v in values.items() if k not in skip and (q := _quantity(k, v))]
+    return found[:limit]
+
+
+def describe(name: str, args: Any) -> dict:
+    """{activity, label, detail} de una herramienta que empieza."""
+    args = args if isinstance(args, dict) else {}
+    kind, label = "tool", "Trabajando"
+    for prefix, activity, title in _KINDS:
+        if name.startswith(prefix):
+            kind, label = activity, title
+            break
+    label = _TITLES.get(name, label)
+
+    detail = ""
+    if name.startswith("calc_"):
+        detail = " · ".join(_quantities(args, limit=4))
+    elif name == "sch_draw":
+        steps = args.get("steps")
+        if isinstance(steps, list):
+            detail = "1 paso" if len(steps) == 1 else f"{len(steps)} pasos"
+    elif address := next((args[k] for k in _ADDRESS if args.get(k)), None):
+        parsed = urlparse(str(address))
+        detail = parsed.netloc.removeprefix("www.") or str(address)
+    elif words := next((args[k] for k in _QUERY if isinstance(args.get(k), str) and args[k]), None):
+        detail = f"«{words}»" if kind in ("web", "parts") else words
+    elif file := next((args[k] for k in _FILES if isinstance(args.get(k), str) and args[k]), None):
+        detail = PurePath(file.replace("\\", "/")).name
+        pages = [args.get("page") or args.get("first_page"), args.get("last_page")]
+        if pages[0]:
+            detail += f", página {pages[0]}" if not pages[1] or pages[1] == pages[0] else \
+                f", páginas {pages[0]} a {pages[1]}"
+    return {"activity": kind, "label": label, "detail": _short(detail)}
+
+
+_COUNTED = (("matches", "resultado", "resultados"), ("results", "resultado", "resultados"),
+            ("symbols", "símbolo", "símbolos"), ("violations", "aviso", "avisos"),
+            ("issues", "aviso", "avisos"), ("findings", "aviso", "avisos"),
+            ("problems", "aviso", "avisos"), ("parts", "pieza", "piezas"),
+            ("pages", "página", "páginas"), ("substitutes", "candidato", "candidatos"))
+
+
+def summarize(name: str, args: Any, result: Any) -> str:
+    """Lo que salió, en pocas palabras. Vacío si no hay nada claro que contar."""
+    args = args if isinstance(args, dict) else {}
+    if isinstance(result, list):
+        if name.startswith("kicad_list"):
+            return f"{len(result)} {'redes' if 'nets' in name else 'huellas'}"
+        return "sin resultados" if not result else f"{len(result)} resultados" \
+            if len(result) > 1 else "1 resultado"
+    if not isinstance(result, dict):
+        return ""
+    if error := result.get("error"):
+        return _short(error)
+    if name.startswith("calc_"):
+        return " · ".join(_quantities(result, skip=args))
+    if name == "sch_draw" and isinstance(done := result.get("done"), (list, int)):
+        count = done if isinstance(done, int) else len(done)
+        return "1 paso hecho" if count == 1 else f"{count} pasos hechos"
+    for key, one, many in _COUNTED:
+        value = result.get(key)
+        if isinstance(value, (list, dict)):
+            count = len(value)
+            return f"sin {many}" if not count else f"1 {one}" if count == 1 else f"{count} {many}"
+    return ""
+
+
+class Narrator:
+    """Convierte los eventos de un proveedor en pasos numerados con su detalle y su resultado."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._summaries: dict[str, deque] = defaultdict(deque)
+        self._open: list[tuple[int, str]] = []
+        self._last = 0
+
+    def finished(self, name: str, args: dict, result: Any) -> None:
+        """Una herramienta de KiCad acabó (puede ser en el hilo del servidor MCP)."""
+        with self._lock:
+            self._summaries[name].append(summarize(name, args, result))
+
+    def failed(self, name: str, error: BaseException) -> None:
+        with self._lock:
+            self._summaries[name].append(_short(error))
+
+    def begin(self) -> None:
+        with self._lock:
+            self._summaries.clear()
+        self._open.clear()
+
+    @property
+    def current(self) -> int | None:
+        opened = list(self._open)
+        return opened[-1][0] if opened else None
+
+    def follow(self, event: dict) -> dict:
+        kind, name = event.get("type"), str(event.get("name") or "")
+        if kind == "tool_call":
+            self._last += 1
+            self._open.append((self._last, name))
+            return {"type": "tool_call", "name": name, "step": self._last,
+                    **describe(name, event.get("input"))}
+        if kind == "tool_result":
+            found = next((i for i, (_, n) in enumerate(self._open) if n == name),
+                         0 if self._open else None)
+            step = self._open.pop(found)[0] if found is not None else 0
+            with self._lock:
+                waiting = self._summaries.get(name)
+                text = waiting.popleft() if waiting else ""
+            return {**event, "step": step, "summary": text}
+        return event
+
+    def close(self) -> Iterator[dict]:
+        """Pasos que el proveedor dejó sin cerrar."""
+        for step, name in self._open:
+            yield {"type": "tool_result", "name": name, "step": step, "ok": True, "summary": ""}
+        self._open.clear()
+

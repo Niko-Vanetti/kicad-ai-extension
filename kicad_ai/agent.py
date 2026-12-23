@@ -8,6 +8,7 @@ from typing import Iterator
 
 from providers import ProviderError, Session, create_session
 
+from .activity import Narrator
 from .draw.link import EditorLink
 from .kicad_bridge import KiCadBridge
 from .tools import build_tools
@@ -113,8 +114,8 @@ class ChatController:
         self._bridge = bridge or KiCadBridge()
         self._live = live
         self.editor = EditorLink()
-        self._tools, self._execute = build_tools(self._bridge, self.live_session,
-                                                 editor=self.editor)
+        self.narrator = Narrator()
+        self._tools, self._run = build_tools(self._bridge, self.live_session, editor=self.editor)
         self._session: Session | None = None
         self._lock = threading.Lock()
         self.provider_id: str | None = None
@@ -142,9 +143,22 @@ class ChatController:
         if not self._lock.acquire(blocking=False):
             raise ProviderError("Espera a que termine la respuesta anterior.")
         try:
-            yield from self._session.send(self._with_live_context(text))
+            self.narrator.begin()
+            for event in self._session.send(self._with_live_context(text)):
+                if event.get("type") == "done":
+                    yield from self.narrator.close()
+                yield self.narrator.follow(event)
         finally:
             self._lock.release()
+
+    def _execute(self, name: str, args: dict):
+        try:
+            result = self._run(name, args)
+        except Exception as exc:
+            self.narrator.failed(name, exc)
+            raise
+        self.narrator.finished(name, args, result)
+        return result
 
     def live_session(self):
         from .live import get_session
@@ -181,4 +195,4 @@ class ChatController:
     def execute_tool(self, name: str, args: dict):
         """Llama a una herramienta sin pasar por el modelo (la usa la ventana
         del simulador)."""
-        return self._execute(name, args)
+        return self._run(name, args)

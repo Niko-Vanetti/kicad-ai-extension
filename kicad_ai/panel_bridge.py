@@ -31,9 +31,10 @@ Peticiones (entrada):
 
 Respuestas (salida): cada línea lleva el "id" de la petición a la que
 responde. "send" devuelve los eventos del proveedor (text, tool_call,
-tool_result, notice, error) y termina siempre con {"type": "done"}; las demás
+tool_progress, tool_result, notice, error) y termina siempre con {"type": "done"}; las demás
 devuelven un solo evento (hello, configured, models, problems, simulation, ok
-o error). Mientras responde, la IA puede pedir cambios en el lienzo: llega un
+o error). Cada paso lleva "step", y al empezar "activity" (el tipo de trabajo, que el panel
+anima), "label" y "detail"; al acabar, "summary" (ver kicad_ai/activity.py). Mientras responde, la IA puede pedir cambios en el lienzo: llega un
 evento {"type": "canvas", "call": 3, "order": {...}} y el panel lo hace y contesta
 con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
 "problems" revisa la placa abierta en KiCad (o el archivo si KiCad no la
@@ -213,6 +214,10 @@ class PanelBridge:
             editor.attach((lambda call, order: self._reply(
                 rid, {"type": "canvas", "call": call, "order": order}))
                 if request.get("canvas") else None)
+            narrator = getattr(self.controller(), "narrator", None)
+            editor.on_progress = lambda detail: self._reply(
+                rid, {"type": "tool_progress", "detail": detail,
+                      "step": getattr(narrator, "current", None) or 0})
 
         def run() -> None:
             try:
