@@ -11,6 +11,8 @@
  *   R <t_ns>              corre todo lo que toca hasta t_ns (incluido)
  *   D <t_ns> <gpio> <0|1> nivel digital que el circuito pone en una entrada
  *   A <gpio> <mV>         tensión en un pin analógico (la lee el ADC)
+ *   S <t_ns> <puerto> <hex>  bytes que llegan por la UART (lo que teclea la persona)
+ *   F                     escribe una marca (0x1E y salto) en la consola serie
  *   Q                     termina
  *
  * Los eventos "@KSIM ..." salen por stderr (stdout queda para la consola
@@ -61,6 +63,7 @@ static FILE *events;
 static stim_t *stim;
 static int nstim, stim_next;
 static int live;                   /* modo en vivo con el simulador del circuito */
+static FILE *proto;                /* órdenes del circuito (la entrada original) */
 static uint64_t live_until;        /* el circuito dejó correr el programa hasta aquí */
 static unsigned long spins;        /* cambios de tarea seguidos sin que avance el tiempo */
 int ksim_in_isr;                   /* 1 mientras corre una interrupción */
@@ -71,6 +74,7 @@ int ksim_in_isr;                   /* 1 mientras corre una interrupción */
 extern void ksim_gpio_apply_input(int gpio, int level);   /* ksim_gpio.c */
 extern void ksim_gpio_set_analog(int gpio, int value);
 extern void ksim_gpio_set_mv(int gpio, int mv);
+extern void ksim_uart_feed(int port, const uint8_t *data, size_t n);
 void app_main(void);
 
 uint64_t ksim_now_ns(void) { return now_ns; }
@@ -175,9 +179,9 @@ static void live_sync_locked(uint64_t next_ns) {
         fprintf(events, "@KSIM idle %llu.%03llu %llu\n", (unsigned long long)(now_ns / 1000),
                 (unsigned long long)(now_ns % 1000), (unsigned long long)next_ns);
     fflush(events);
-    char line[160];
+    char line[8300];
     for (;;) {
-        if (!fgets(line, sizeof line, stdin)) finish();   /* el circuito se fue */
+        if (!fgets(line, sizeof line, proto)) finish();   /* el circuito se fue */
         unsigned long long t;
         int gpio, value;
         switch (line[0]) {
@@ -200,6 +204,30 @@ static void live_sync_locked(uint64_t next_ns) {
             break;
         case 'A':
             if (sscanf(line + 1, "%d %d", &gpio, &value) == 2) ksim_gpio_set_mv(gpio, value);
+            break;
+        case 'S': {                     /* "S <t_ns> <puerto> <hex>": teclas de la consola */
+            char *q = line + 1;
+            unsigned long long ts = strtoull(q, &q, 10);
+            if (ts > now_ns) now_ns = ts < next_ns ? ts : next_ns;   /* como en D */
+            int port = (int)strtol(q, &q, 10);
+            while (*q == ' ') q++;
+            uint8_t data[4096];
+            size_t n = 0;
+            while (q[0] && q[1] && q[0] != '\n' && n < sizeof data) {
+                unsigned v;
+                if (sscanf(q, "%2x", &v) != 1) break;
+                data[n++] = (uint8_t)v;
+                q += 2;
+            }
+            ksim_uart_feed(port, data, n);
+            if (pick() && pick()->wake_ns <= now_ns) next_ns = now_ns;
+            break;
+        }
+        case 'F':
+            /* Marca en la consola: quien lee sabe que ya tiene todo lo escrito hasta aquí. */
+            fflush(stdout);
+            fputs("\x1e\n", stdout);
+            fflush(stdout);
             break;
         case 'Q':
             finish();
@@ -519,7 +547,21 @@ int main(void) {
     setvbuf(events, NULL, _IOLBF, 0);
     const char *end = getenv("KSIM_END_US");
     if (end && *end) end_ns = (uint64_t)(atof(end) * 1000.0);
-    if (live) end_ns = FOREVER;
+    if (live) {
+        end_ns = FOREVER;
+        /* Las órdenes siguen llegando por la entrada original, pero el programa ve
+         * una entrada vacía: un getchar() del firmware no se come el protocolo. */
+        proto = fdopen(dup(0), "r");
+#ifdef _WIN32
+        if (!freopen("NUL", "r", stdin)) clearerr(stdin);
+#else
+        if (!freopen("/dev/null", "r", stdin)) clearerr(stdin);
+#endif
+        if (!proto) {
+            fprintf(stderr, "ksim: no pude abrir el canal de órdenes\n");
+            return 2;
+        }
+    }
     const char *st = getenv("KSIM_STIMULUS");
     if (st && *st) load_stimulus(st);
     fprintf(events, "@KSIM start 0.000 %s\n", KSIM_TARGET_NAME);

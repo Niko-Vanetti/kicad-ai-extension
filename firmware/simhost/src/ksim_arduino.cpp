@@ -14,6 +14,73 @@ HardwareSerial Serial0;
 
 void HardwareSerial::begin(unsigned long baud, uint32_t, int8_t, int8_t) { (void)baud; }
 
+/* Lectura con plazo, como Stream de Arduino: espera en tiempo virtual. */
+extern "C" int ksim_uart_wait(int port, uint64_t deadline_ns);
+int HardwareSerial::timedRead() {
+    if (!ksim_uart_available(0) &&
+        !ksim_uart_wait(0, ksim_now_ns() + (uint64_t)timeout_ms_ * 1000000ULL))
+        return -1;
+    return ksim_uart_read(0);
+}
+int HardwareSerial::timedPeek() {
+    if (!ksim_uart_available(0) &&
+        !ksim_uart_wait(0, ksim_now_ns() + (uint64_t)timeout_ms_ * 1000000ULL))
+        return -1;
+    return ksim_uart_peek(0);
+}
+size_t HardwareSerial::readBytes(char *buf, size_t len) {
+    size_t n = 0;
+    while (n < len) {
+        int c = timedRead();
+        if (c < 0) break;
+        buf[n++] = (char)c;
+    }
+    return n;
+}
+size_t HardwareSerial::readBytesUntil(char end, char *buf, size_t len) {
+    size_t n = 0;
+    while (n < len) {
+        int c = timedRead();
+        if (c < 0 || c == end) break;
+        buf[n++] = (char)c;
+    }
+    return n;
+}
+long HardwareSerial::parseInt() {
+    int c;
+    while ((c = timedPeek()) >= 0 && c != '-' && (c < '0' || c > '9')) ksim_uart_read(0);
+    if (c < 0) return 0;
+    bool neg = false;
+    long v = 0;
+    if (c == '-') { neg = true; ksim_uart_read(0); }
+    while ((c = timedPeek()) >= '0' && c <= '9') { v = v * 10 + (c - '0'); ksim_uart_read(0); }
+    return neg ? -v : v;
+}
+float HardwareSerial::parseFloat() {
+    int c;
+    while ((c = timedPeek()) >= 0 && c != '-' && c != '.' && (c < '0' || c > '9')) ksim_uart_read(0);
+    if (c < 0) return 0;
+    bool neg = false, frac = false;
+    double v = 0, scale = 1;
+    if (c == '-') { neg = true; ksim_uart_read(0); }
+    while ((c = timedPeek()) >= 0 && ((c >= '0' && c <= '9') || (c == '.' && !frac))) {
+        ksim_uart_read(0);
+        if (c == '.') { frac = true; continue; }
+        if (frac) { scale /= 10; v += (c - '0') * scale; } else { v = v * 10 + (c - '0'); }
+    }
+    return (float)(neg ? -v : v);
+}
+bool HardwareSerial::find(const char *target) {
+    size_t len = strlen(target), matched = 0;
+    if (!len) return true;
+    int c;
+    while ((c = timedRead()) >= 0) {
+        matched = (c == target[matched]) ? matched + 1 : (c == target[0] ? 1 : 0);
+        if (matched == len) return true;
+    }
+    return false;
+}
+
 size_t HardwareSerial::print(long v, int base) {
     if (base == DEC) return (size_t)::printf("%ld", v);
     if (v < 0) { putchar('-'); return 1 + print((unsigned long)(-v), base); }
@@ -150,20 +217,22 @@ void timerAlarm(hw_timer_t *t, uint64_t alarm_value, bool autoreload, uint64_t r
     gptimer_set_alarm_action(t->gp, &a);
 }
 
-/* ledc 3.x: un canal por pin, asignado en orden */
+/* ledc 3.x: un canal por pin (el primero libre o el que se pida); cada par de
+ * canales comparte temporizador, como en Arduino-ESP32. */
 static int pin_chan[64];
-static int next_chan;
+static int chan_used[LEDC_CHANNEL_MAX];
 static int chan_bits[LEDC_CHANNEL_MAX];
+static int chan_pin[LEDC_CHANNEL_MAX];
+static int chan_invert[LEDC_CHANNEL_MAX];
 
-bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution) {
-    if (next_chan >= LEDC_CHANNEL_MAX || pin >= 64) return false;
-    int ch = next_chan++;
-    pin_chan[pin] = ch + 1;
-    chan_bits[ch] = resolution;
+static ledc_timer_t timer_of(int ch) { return (ledc_timer_t)((ch / 2) % LEDC_TIMER_MAX); }
+
+static bool attach(uint8_t pin, uint32_t freq, uint8_t resolution, int ch) {
+    if (pin >= 64 || ch < 0 || ch >= LEDC_CHANNEL_MAX || chan_used[ch]) return false;
     ledc_timer_config_t t = {};
     t.speed_mode = LEDC_LOW_SPEED_MODE;
     t.duty_resolution = (ledc_timer_bit_t)resolution;
-    t.timer_num = (ledc_timer_t)(ch % LEDC_TIMER_MAX);
+    t.timer_num = timer_of(ch);
     t.freq_hz = freq;
     if (ledc_timer_config(&t) != ESP_OK) return false;
     ledc_channel_config_t c = {};
@@ -171,28 +240,142 @@ bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution) {
     c.speed_mode = LEDC_LOW_SPEED_MODE;
     c.channel = (ledc_channel_t)ch;
     c.timer_sel = t.timer_num;
-    return ledc_channel_config(&c) == ESP_OK;
+    c.flags.output_invert = chan_invert[ch];
+    if (ledc_channel_config(&c) != ESP_OK) return false;
+    chan_used[ch] = 1;
+    chan_bits[ch] = resolution;
+    chan_pin[ch] = pin;
+    pin_chan[pin] = ch + 1;
+    return true;
+}
+
+bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution) {
+    for (int ch = 0; ch < LEDC_CHANNEL_MAX; ch++)
+        if (!chan_used[ch]) return attach(pin, freq, resolution, ch);
+    ksim_warn("ledcAttach(%d): no quedan canales LEDC", pin);
+    return false;
+}
+
+bool ledcAttachChannel(uint8_t pin, uint32_t freq, uint8_t resolution, int8_t channel) {
+    return attach(pin, freq, resolution, channel);
+}
+
+static int chan_of(uint8_t pin) { return pin < 64 ? pin_chan[pin] - 1 : -1; }
+
+bool ledcWriteChannel(uint8_t channel, uint32_t duty) {
+    if (channel >= LEDC_CHANNEL_MAX || !chan_used[channel]) return false;
+    /* Como Arduino: el máximo enciende del todo (2^bits). */
+    uint32_t max = (1u << chan_bits[channel]) - 1;
+    if (duty == max) duty = max + 1;
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)channel, duty);
+    return ledc_update_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)channel) == ESP_OK;
 }
 
 bool ledcWrite(uint8_t pin, uint32_t duty) {
-    if (pin >= 64 || !pin_chan[pin]) return false;
-    ledc_channel_t ch = (ledc_channel_t)(pin_chan[pin] - 1);
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, ch, duty);
-    return ledc_update_duty(LEDC_LOW_SPEED_MODE, ch) == ESP_OK;
+    int ch = chan_of(pin);
+    return ch >= 0 && ledcWriteChannel((uint8_t)ch, duty);
+}
+
+uint32_t ledcRead(uint8_t pin) {
+    int ch = chan_of(pin);
+    return ch >= 0 ? ledc_get_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)ch) : 0;
+}
+
+uint32_t ledcReadFreq(uint8_t pin) {
+    int ch = chan_of(pin);
+    return ch >= 0 && ledcRead(pin) ? ledc_get_freq(LEDC_LOW_SPEED_MODE, timer_of(ch)) : 0;
 }
 
 uint32_t ledcWriteTone(uint8_t pin, uint32_t freq) {
-    if (pin >= 64 || !pin_chan[pin]) return 0;
-    int ch = pin_chan[pin] - 1;
+    int ch = chan_of(pin);
+    if (ch < 0) return 0;
     if (!freq) { ledcWrite(pin, 0); return 0; }
-    ledc_set_freq(LEDC_LOW_SPEED_MODE, (ledc_timer_t)(ch % LEDC_TIMER_MAX), freq);
-    ledcWrite(pin, 1u << (chan_bits[ch] - 1));
+    ledc_set_freq(LEDC_LOW_SPEED_MODE, timer_of(ch), freq);
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)ch, 1u << (chan_bits[ch] - 1));
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)ch);
     return freq;
 }
 
+uint32_t ledcWriteNote(uint8_t pin, note_t note, uint8_t octave) {
+    /* Tabla y fórmula de esp32-hal-ledc.c de Arduino-ESP32 3.x. */
+    static const uint16_t base[12] = {4186, 4435, 4699, 4978, 5274, 5588, 5920, 6272, 6645,
+                                      7040, 7459, 7902};
+    if (octave > 8 || note >= NOTE_MAX) return 0;
+    return ledcWriteTone(pin, base[note] / (1u << (8 - octave)));
+}
+
+uint32_t ledcChangeFrequency(uint8_t pin, uint32_t freq, uint8_t resolution) {
+    int ch = chan_of(pin);
+    if (ch < 0) return 0;
+    ledc_timer_config_t t = {};
+    t.speed_mode = LEDC_LOW_SPEED_MODE;
+    t.duty_resolution = (ledc_timer_bit_t)resolution;
+    t.timer_num = timer_of(ch);
+    t.freq_hz = freq;
+    if (ledc_timer_config(&t) != ESP_OK) return 0;
+    chan_bits[ch] = resolution;
+    return freq;
+}
+
+bool ledcOutputInvert(uint8_t pin, bool invert) {
+    int ch = chan_of(pin);
+    if (ch < 0) return false;
+    chan_invert[ch] = invert;
+    ledc_channel_config_t c = {};
+    c.gpio_num = pin;
+    c.speed_mode = LEDC_LOW_SPEED_MODE;
+    c.channel = (ledc_channel_t)ch;
+    c.timer_sel = timer_of(ch);
+    c.duty = ledcRead(pin);
+    c.flags.output_invert = invert;
+    return ledc_channel_config(&c) == ESP_OK;
+}
+
+struct fade_box { void (*fn)(void); void (*fn_arg)(void *); void *arg; };
+static fade_box fade_boxes[LEDC_CHANNEL_MAX];
+
+static bool IRAM_ATTR fade_done(const ledc_cb_param_t *p, void *arg) {
+    fade_box *b = (fade_box *)arg;
+    if (p->event == LEDC_FADE_END_EVT) {
+        if (b->fn) b->fn();
+        if (b->fn_arg) b->fn_arg(b->arg);
+    }
+    return false;
+}
+
+static bool fade(uint8_t pin, uint32_t start, uint32_t target, int ms, void (*fn)(void),
+                 void (*fn_arg)(void *), void *arg) {
+    int ch = chan_of(pin);
+    if (ch < 0) return false;
+    static bool installed;
+    if (!installed) { ledc_fade_func_install(0); installed = true; }
+    uint32_t max = (1u << chan_bits[ch]) - 1;
+    if (start == max) start = max + 1;
+    if (target == max) target = max + 1;
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)ch, start);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)ch);
+    fade_boxes[ch] = {fn, fn_arg, arg};
+    ledc_cbs_t cbs = {fade_done};
+    ledc_cb_register(LEDC_LOW_SPEED_MODE, (ledc_channel_t)ch, &cbs, &fade_boxes[ch]);
+    if (ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, (ledc_channel_t)ch, target, ms) != ESP_OK)
+        return false;
+    return ledc_fade_start(LEDC_LOW_SPEED_MODE, (ledc_channel_t)ch, LEDC_FADE_NO_WAIT) == ESP_OK;
+}
+
+bool ledcFade(uint8_t pin, uint32_t s, uint32_t t, int ms) { return fade(pin, s, t, ms, NULL, NULL, NULL); }
+bool ledcFadeWithInterrupt(uint8_t pin, uint32_t s, uint32_t t, int ms, void (*fn)(void)) {
+    return fade(pin, s, t, ms, fn, NULL, NULL);
+}
+bool ledcFadeWithInterruptArg(uint8_t pin, uint32_t s, uint32_t t, int ms, void (*fn)(void *),
+                              void *arg) {
+    return fade(pin, s, t, ms, NULL, fn, arg);
+}
+
 bool ledcDetach(uint8_t pin) {
-    if (pin >= 64 || !pin_chan[pin]) return false;
-    ledc_stop(LEDC_LOW_SPEED_MODE, (ledc_channel_t)(pin_chan[pin] - 1), 0);
+    int ch = chan_of(pin);
+    if (ch < 0) return false;
+    ledc_stop(LEDC_LOW_SPEED_MODE, (ledc_channel_t)ch, 0);
+    chan_used[ch] = 0;
     pin_chan[pin] = 0;
     return true;
 }

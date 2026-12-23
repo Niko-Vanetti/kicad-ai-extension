@@ -113,7 +113,7 @@ def parse_events(text: str, probes: list[PinProbe] | None = None) -> KsimReport:
                 # La salida se suelta: el pin queda en alta impedancia para el circuito.
                 trace.edges.append(PinEdge(t_ns, gpio, None))
                 last[gpio] = None
-        elif kind == "pwm" and len(args) == 3:
+        elif kind == "pwm" and len(args) >= 3:     # también "hpoint fase" al final
             trace.pwm.append(PinPwm(t_ns, int(args[0]), float(args[1]), float(args[2])))
         elif kind == "warn":
             warnings.append(rest)

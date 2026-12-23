@@ -61,7 +61,7 @@ class _Pin:
     level: int | None = None          # último nivel digital que sacó el programa
     pull: str = "none"
     # Cambios de lo que sale por el pin, ordenados por tiempo (s):
-    # (t, "v", volts) o (t, "pwm", (freq_hz, duty, origen_s)).
+    # (t, "v", volts) o (t, "pwm", (freq_hz, duty, origen_s, hpoint 0..1)).
     changes: list[tuple[float, str, object]] = field(default_factory=list)
     times: list[float] = field(default_factory=list)
     # Lo último que se le dijo al programa de esta entrada.
@@ -134,6 +134,7 @@ class LiveMcu:
         self._stopped = False
         self.trips = 0                    # viajes de ida y vuelta al programa (medición)
         self._lock = threading.RLock()
+        self._flushed = threading.Event()
         threading.Thread(target=self._read_serial, daemon=True).start()
         threading.Thread(target=self._read_events, daemon=True).start()
 
@@ -224,13 +225,47 @@ class LiveMcu:
             _t0, kind, value = st.changes[i]
             if kind == "v":
                 return float(value)  # type: ignore[arg-type]
-            freq, duty, origin = value  # type: ignore[misc]
+            freq, duty, origin, hpoint = value  # type: ignore[misc]
             if freq <= 0 or duty <= 0:
                 return 0.0
             if duty >= 1:
                 return self.vdd
-            phase = ((t - origin) * freq) % 1.0
+            phase = ((t - origin) * freq - hpoint) % 1.0
             return self.vdd if phase < duty else 0.0
+
+    def write_serial(self, text: str | bytes, port: int = 0) -> None:
+        """Lo que la persona teclea en la consola: llega a Serial.read y a uart_read_bytes."""
+        data = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+        with self._lock:
+            if self._stopped or self.error or not data:
+                return
+            try:
+                assert self._proc.stdin is not None
+                for i in range(0, len(data), 4000):
+                    self._proc.stdin.write(
+                        f"S {self._done_ns} {int(port)} {data[i:i + 4000].hex()}\n")
+                self._proc.stdin.flush()
+            except (OSError, ValueError):
+                self._fail_exited()
+                return
+            # Puede haber una tarea esperando la entrada: el próximo advance va al programa.
+            self._next_ns = min(self._next_ns, self._done_ns)
+
+    def flush_serial(self, timeout_s: float = 2.0) -> bool:
+        """Espera a tener todo lo que el programa escribió en la consola hasta ahora.
+        `serial()` no espera: la consola llega por su propio tubo y puede ir un poco
+        detrás de los pines."""
+        with self._lock:
+            if self._stopped or self.error or self._proc.poll() is not None:
+                return False
+            self._flushed.clear()
+            try:
+                assert self._proc.stdin is not None
+                self._proc.stdin.write("F\n")
+                self._proc.stdin.flush()
+            except (OSError, ValueError):
+                return False
+        return self._flushed.wait(timeout_s)
 
     def serial(self) -> list[str]:
         with self._serial_lock:
@@ -349,16 +384,21 @@ class LiveMcu:
             st.add(t_s, "v", self.vdd * int(args[1]) / float(args[2]))
         elif kind == "pwm" and len(args) >= 3:
             freq, duty = float(args[1]), float(args[2])
-            prev = st.last_pwm()
+            hpoint = float(args[3]) if len(args) > 3 else 0.0
+            phase = float(args[4]) if len(args) > 4 else 0.0
             if freq <= 0:
                 st.add(t_s, "v", 0.0)
-            elif prev and prev[0] == freq:
-                # El ciclo útil nuevo entra al empezar el periodo siguiente, como en LEDC.
-                origin = prev[2]
-                k = math.ceil((t_s - origin) * freq - 1e-9)
-                st.add(origin + k / freq, "pwm", (freq, duty, origin))
             else:
-                st.add(t_s, "pwm", (freq, duty, t_s))
+                origin = t_s - phase / freq          # el contador del temporizador valía 0 aquí
+                prev = st.last_pwm()
+                k = (origin - prev[2]) * freq if prev and prev[0] == freq else 0.5
+                if prev and abs(k - round(k)) < 1e-6:
+                    # Mismo temporizador: el ciclo nuevo entra al empezar el periodo siguiente.
+                    origin = prev[2]
+                    n = math.ceil((t_s - origin) * freq - 1e-9)
+                    st.add(origin + n / freq, "pwm", (freq, duty, origin, hpoint))
+                else:
+                    st.add(t_s, "pwm", (freq, duty, origin, hpoint))
         elif kind == "pull":
             st.pull = args[1]
         self._refresh_sets(gpio)
@@ -389,9 +429,18 @@ class LiveMcu:
 
     def _read_serial(self) -> None:
         assert self._proc.stdout is not None
+        pending = ""                 # línea a medias (Serial.print sin salto)
         for raw in self._proc.stdout:
+            if "\x1e" in raw:
+                before, _, _rest = raw.partition("\x1e")
+                pending += before
+                self._flushed.set()
+                continue
+            line = (pending + raw).rstrip("\r\n")
+            pending = ""
             with self._serial_lock:
-                self._serial.append(raw.rstrip("\r\n"))
+                self._serial.append(line)
+        self._flushed.set()
 
     def _read_events(self) -> None:
         assert self._proc.stderr is not None

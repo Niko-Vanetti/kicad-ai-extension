@@ -49,6 +49,7 @@ class GeneradorTests(unittest.TestCase):
         wave = self.run_for(0.1, 0.0, 0.0)
         self.assertEqual({round(v, 2) for v in wave}, {0.0, 3.3})
         self.assertIn(self.rising_edges(wave), (4, 5, 6))   # 50 Hz en 100 ms
+        self.assertTrue(self.mcu.flush_serial())
         self.assertIn("Modo: cuadrada", self.mcu.serial())
 
     def test_triangle_with_the_input_at_1(self):
@@ -65,11 +66,13 @@ class GeneradorTests(unittest.TestCase):
         self.run_for(0.03, 0.0, 3.3)
         fast = self.run_for(0.1, 0.0, 3.3)
         self.assertIn(self.rising_edges(fast), range(48, 53))   # 500 Hz en 100 ms
+        self.assertTrue(self.mcu.flush_serial())
         serial = self.mcu.serial()
         self.assertIn("Frecuencia: 500 Hz", serial)
         # Cambiar la entrada a 1 cambia la onda en el siguiente paso de 100 µs.
         after = self.run_for(0.002, 3.3, 3.3)
         self.assertGreater(len({round(v, 2) for v in after[20:]}), 5)
+        self.assertTrue(self.mcu.flush_serial())
         self.assertIn("Modo: triangular", self.mcu.serial())
 
 

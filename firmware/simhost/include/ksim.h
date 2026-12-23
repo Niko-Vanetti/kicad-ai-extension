@@ -50,6 +50,13 @@ void *ksim_current_task(void);
 void ksim_gpio_set_mv(int gpio, int mv);
 int ksim_gpio_mv(int gpio);                 /* tensión del circuito en mV, -1 si no hay */
 
+/* Alarmas en tiempo virtual (ksim_timer.c), para los periféricos que cuentan solos. */
+typedef void (*ksim_alarm_fn)(void *owner);
+void *ksim_alarm_new(int isr, ksim_alarm_fn fire, void *owner);
+void ksim_alarm_arm(void *alarm, uint64_t first_ns, uint64_t period_ns);
+void ksim_alarm_disarm(void *alarm);
+void ksim_alarm_free(void *alarm);
+
 typedef void (*ksim_task_fn)(void *);
 void *ksim_task_create(ksim_task_fn fn, const char *name, int prio, void *arg);
 

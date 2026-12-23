@@ -81,6 +81,41 @@ static void disarm(alarm_t *a) {
     ksim_wake_waiters(&kick[a->isr], 1);
 }
 
+/* ---- alarmas para otros periféricos (LEDC) ------------------------------- */
+
+typedef struct { ksim_alarm_fn fn; void *owner; } ext_t;
+
+static void ext_fire(alarm_t *a) {
+    ext_t *e = a->owner;
+    e->fn(e->owner);
+}
+
+void *ksim_alarm_new(int isr, ksim_alarm_fn fire, void *owner) {
+    ext_t *e = calloc(1, sizeof *e);
+    if (!e) return NULL;
+    e->fn = fire;
+    e->owner = owner;
+    alarm_t *a = alarm_new(isr ? 1 : 0, ext_fire, e);
+    if (!a) free(e);
+    return a;
+}
+
+void ksim_alarm_arm(void *alarm, uint64_t first_ns, uint64_t period_ns) {
+    if (alarm) arm(alarm, first_ns, period_ns);
+}
+
+void ksim_alarm_disarm(void *alarm) {
+    if (alarm && ((alarm_t *)alarm)->active) disarm(alarm);
+}
+
+void ksim_alarm_free(void *alarm) {
+    alarm_t *a = alarm;
+    if (!a) return;
+    ksim_alarm_disarm(a);
+    free(a->owner);
+    a->used = 0;
+}
+
 /* ---- esp_timer ---------------------------------------------------------- */
 
 struct esp_timer {
