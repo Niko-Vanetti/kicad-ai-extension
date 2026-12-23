@@ -99,8 +99,10 @@ class ChatController:
         session = create_session(provider_id, SYSTEM_PROMPT + system_rules(), self._tools, self._execute,
                                  api_key=api_key or None, model=model or None)
         with self._lock:
-            self._session = session
+            old, self._session = self._session, session
             self.provider_id = provider_id
+        if old is not None:
+            old.close()
 
     def send(self, text: str) -> Iterator[dict]:
         if self._session is None:

@@ -86,3 +86,6 @@ class Session:
 
     def reset(self) -> None:  # pragma: no cover - interfaz
         raise NotImplementedError
+
+    def close(self) -> None:
+        """Libera lo que tenga abierto la sesión. Casi ninguna tiene nada."""
