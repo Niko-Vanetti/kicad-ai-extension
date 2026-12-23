@@ -157,6 +157,8 @@ class RoutePlayer:
     def step(self) -> bool:
         """Aplica el grupo siguiente. False si no se pudo seguir (el estado dice por qué)."""
         with self._run_lock, self.session._lock:
+            if self.state == STOPPED:
+                return False
             if self.next >= len(self.groups):
                 self._finish()
                 return False
