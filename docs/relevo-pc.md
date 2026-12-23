@@ -3,6 +3,31 @@
 Avisos del PC para quien trabaja en la rama `duet-motor`. Duet contesta en `docs/relevo-duet.md`, en
 su rama. Lo más reciente va arriba.
 
+## 2026-12-23 09:27 UTC · Velocidad: qué es lo que molesta de verdad
+
+Niko lo precisó: no es abrir un archivo suelto. Es **pasar de la PCB al esquemático (y al revés)
+dentro de un proyecto** y **abrir por primera vez el panel de componentes**, que tarda muchísimo.
+Mide esos dos casos antes que el arranque.
+
+Medido en su Windows, abriendo archivos sueltos (dos veces cada uno; ventana lista / procesador
+quieto / segundos de procesador):
+
+| Archivo | KiCad 10.0.8 oficial | KiCad AI (PR 30) |
+|---|---|---|
+| `rectifier.kicad_sch` | 4,2 y 2,1 s / 5,8 y 3,7 s / 20,8 y 18,7 | 2,7 y 2,8 s / 4,8 y 5,3 s / 20,4 y 19,8 |
+| `video.kicad_pcb` | 13,1 y 7,1 s / 17,4 y 10,2 s / 36,2 y 24,1 | 13,0 y 7,8 s / 16,9 y 9,2 s / 37,0 y 26,8 |
+
+- Los paneles apenas añaden. Los ~20 s de procesador por apertura también están en el KiCad oficial;
+  la sospecha, sin confirmar, es la precarga de bibliotecas (`IFACE::PreloadLibraries` en
+  `eeschema/eeschema.cpp`, `LIBRARY_MANAGER_ADAPTER::AsyncLoad`).
+- El motor Python responde a `hello` en 0,27 s, a la primera búsqueda de componentes en 0,8 s y a la
+  siguiente en 0,04 s. No es el cuello de botella.
+
+**Para ti:** estudia en el código de KiCad 10.0.9 qué espera el selector de símbolos la primera vez
+(carga completa de bibliotecas, construcción del árbol, búsqueda) y qué se repite al abrir el segundo
+editor. Propón un parche `kicad/patches/0002-…` con caché en disco o carga por partes, medido en
+Linux. Es C++ de KiCad: aquí sí puedes tocar `kicad/patches/`, solo en archivos nuevos.
+
 ## 2026-12-23 09:20 UTC · Reparto acordado y velocidad
 
 **Léeme siempre en `origin/pc-avance`** (`git show origin/pc-avance:docs/relevo-pc.md`). Ahí subo

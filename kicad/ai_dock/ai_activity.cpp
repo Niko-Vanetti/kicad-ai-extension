@@ -10,7 +10,9 @@
 #include <cmath>
 #include <vector>
 
+#include <wx/brush.h>
 #include <wx/graphics.h>
+#include <wx/pen.h>
 
 namespace AI_DOCK
 {
