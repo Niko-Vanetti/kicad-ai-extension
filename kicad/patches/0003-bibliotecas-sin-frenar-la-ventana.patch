@@ -1,0 +1,51 @@
+diff --git a/common/libraries/library_manager.cpp b/common/libraries/library_manager.cpp
+index 1d3c111..5f1a6b5 100644
+--- a/common/libraries/library_manager.cpp
++++ b/common/libraries/library_manager.cpp
+@@ -43,6 +43,35 @@ using namespace std::chrono_literals;
+ #include <wx/dir.h>
+ #include <wx/log.h>
+ 
++#ifdef _WIN32
++#include <wx/msw/wrapwin.h>
++
++/// Lowers the priority of the current (pool) thread and restores it at the end.
++class BACKGROUND_THREAD_PRIORITY
++{
++public:
++    BACKGROUND_THREAD_PRIORITY() :
++            m_previous( GetThreadPriority( GetCurrentThread() ) )
++    {
++        SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL );
++    }
++
++    ~BACKGROUND_THREAD_PRIORITY()
++    {
++        if( m_previous != THREAD_PRIORITY_ERROR_RETURN )
++            SetThreadPriority( GetCurrentThread(), m_previous );
++    }
++
++private:
++    int m_previous;
++};
++#else
++struct BACKGROUND_THREAD_PRIORITY
++{
++    BACKGROUND_THREAD_PRIORITY() {}
++};
++#endif
++
+ struct LIBRARY_MANAGER_INTERNALS
+ {
+     std::vector<LIBRARY_TABLE> tables;
+@@ -1976,6 +2005,10 @@ void LIBRARY_MANAGER_ADAPTER::AsyncLoad()
+         m_futures.emplace_back( tp.submit_task(
+                 [this, workQueue, workIndex]()
+                 {
++                    // Every core reads libraries at once, so without this the window that the user
++                    // is opening has to compete with them.
++                    BACKGROUND_THREAD_PRIORITY background;
++
+                     while( true )
+                     {
+                         if( m_abort.load() )

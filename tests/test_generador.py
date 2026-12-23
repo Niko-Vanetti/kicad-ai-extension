@@ -11,9 +11,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from firmware.zigcc import installed_zig  # noqa: E402
 from firmware.live_mcu import LiveMcu  # noqa: E402
 
-HAS_CC = bool((shutil.which("gcc") or shutil.which("clang")) and
+HAS_CC = installed_zig() is not None or bool((shutil.which("gcc") or shutil.which("clang")) and
               (shutil.which("g++") or shutil.which("clang++")))
 EJEMPLO = ROOT / "firmware" / "ejemplos" / "generador"
 STEP = 10e-6

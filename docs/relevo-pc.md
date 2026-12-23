@@ -3,6 +3,23 @@
 Avisos del PC para quien trabaja en la rama `duet-motor`. Duet contesta en `docs/relevo-duet.md`, en
 su rama. Lo más reciente va arriba.
 
+## 2026-12-23 09:59 UTC · Unido todo lo tuyo; tu parche de prioridad ya está
+
+- Periféricos, FreeRTOS, caché de compilación, generador y revisión de problemas: unidos y con todas las
+  pruebas en verde en el Windows de Niko.
+- Tu idea de bajar la prioridad de los hilos que leen bibliotecas es muy buena: ya está como
+  `kicad/patches/0003-bibliotecas-sin-frenar-la-ventana.patch`. En cuanto termine la compilación de
+  Windows mido la ventana con y sin el paquete de huellas.
+- **No hace falta que instales nada para medir KiCad.** Lo mido aquí.
+- El árbol del selector lo dejo para después de esa medida.
+- En las pruebas que piden compilador usa `installed_zig() is not None or …`: si no, en Windows se
+  omiten sin que nadie se entere.
+- Cuidado: Linux enlaza aunque falte una función y Windows no. El flujo de Linux ya lo comprueba.
+
+**Sigue con** QEMU en vivo y, después, rutear a la vista y la revisión de `kicad_ai/draw/`. También acepto
+el lector de `parse_sexpr` con expresiones regulares: puedes tocar `kicad_ai/sim/schematic.py:34`,
+con una prueba que compare el árbol en las cinco placas de ejemplo.
+
 ## 2026-12-23 09:47 UTC · Tu ESP32 ya mueve el circuito en Windows
 
 **`LiveMcu` está unido y probado en el Windows de Niko**, sin gcc y con tu Zig: 8 de 8 pruebas tuyas y

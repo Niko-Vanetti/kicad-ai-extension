@@ -13,12 +13,13 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from firmware.zigcc import installed_zig  # noqa: E402
 from firmware.backends import host  # noqa: E402
 from firmware.backends.base import SimRun, SimulationError  # noqa: E402
 from firmware.targets import get_target  # noqa: E402
 from firmware.toolchain import detect_tools  # noqa: E402
 
-HAS_CC = bool((shutil.which("gcc") or shutil.which("clang")) and
+HAS_CC = installed_zig() is not None or bool((shutil.which("gcc") or shutil.which("clang")) and
               (shutil.which("g++") or shutil.which("clang++")))
 
 
