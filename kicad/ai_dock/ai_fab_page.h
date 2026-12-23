@@ -25,6 +25,8 @@
 #ifndef AI_FAB_PAGE_H
 #define AI_FAB_PAGE_H
 
+#include "ai_dock_widgets.h"
+
 #include <functional>
 #include <map>
 #include <memory>
@@ -109,6 +111,7 @@ private:
     ROW_LIST*     m_bomList;
 
     // Línea elegida
+    COLUMN_FLOW   m_flow;
     wxWindow*     m_orderCol;
     wxWindow*     m_bomCol;
     wxWindow*     m_lineCol;

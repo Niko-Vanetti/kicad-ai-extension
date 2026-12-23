@@ -96,16 +96,9 @@ bool Bool( const nlohmann::json& aJson, const char* aKey )
 }
 
 
-wxPanel* MakeColumn( wxWindow* aParent, const wxString& aTitle, int aMinWidth )
+CARD* MakeColumn( wxWindow* aParent, const wxString& aTitle, int aMinWidth )
 {
-    wxPanel* col = new wxPanel( aParent );
-    col->SetBackgroundColour( THEME::Get().Bg0() );
-    col->SetMinSize( wxSize( aMinWidth, -1 ) );
-
-    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->Add( MakeSectionLabel( col, aTitle ), 0, wxBOTTOM, col->FromDIP( 6 ) );
-    col->SetSizer( vs );
-    return col;
+    return new CARD( aParent, aTitle, aMinWidth );
 }
 
 
@@ -155,15 +148,7 @@ FIRMWARE_PAGE::FIRMWARE_PAGE( wxWindow* aParent ) :
     m_uploadCol = buildUploadColumn();
     m_boardCol = buildBoardColumn();
 
-    const int   gap = FromDIP( 16 );
-    wxBoxSizer* hs = new wxBoxSizer( wxHORIZONTAL );
-    hs->Add( m_chipCol, 3, wxEXPAND | wxRIGHT, gap );
-    hs->Add( m_uploadCol, 3, wxEXPAND | wxRIGHT, gap );
-    hs->Add( m_boardCol, 4, wxEXPAND );
-
-    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->Add( hs, 1, wxEXPAND | wxALL, FromDIP( 12 ) );
-    SetSizer( vs );
+    m_flow.Init( this, { { m_chipCol, 3, 6, m_chipStack }, { m_uploadCol, 3 }, { m_boardCol, 4 } } );
 
     Bind( wxEVT_SIZE,
           [this]( wxSizeEvent& aEvent )
@@ -172,6 +157,9 @@ FIRMWARE_PAGE::FIRMWARE_PAGE( wxWindow* aParent ) :
               CallAfter(
                       [this]()
                       {
+                          m_flow.Fit();
+                          FitPageHeight( this );
+
                           for( auto& [label, text] : m_wrapped )
                               wrap( label, text.first, text.second );
                       } );
@@ -203,33 +191,41 @@ FIRMWARE_PAGE::~FIRMWARE_PAGE()
 wxWindow* FIRMWARE_PAGE::buildChipColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeColumn( this, T( "Chip y código" ), FromDIP( 240 ) );
+    wxPanel*     group = new wxPanel( this );
+    group->SetBackgroundColour( theme.Bg0() );
+    group->SetMinSize( wxSize( FromDIP( 240 ), -1 ) );
+
+    CARD* col = MakeColumn( group, T( "Chip y código" ), -1 );
+    CARD* toolsCard = MakeColumn( group, T( "Herramientas" ), -1 );
 
     m_chipTitle = MakeLabel( col, wxEmptyString, theme.Text(), theme.BoldFont().Scaled( 1.15f ) );
     m_chipSub = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
     m_settings = new ROW_LIST( col, T( "Guarda el esquema o la placa para elegir el chip." ) );
 
-    m_recheck = new FLAT_BUTTON( col, wxID_ANY, T( "Volver a revisar" ), FLAT_BUTTON::KIND::GHOST );
+    m_recheck = new FLAT_BUTTON( toolsCard, wxID_ANY, T( "Volver a revisar" ), FLAT_BUTTON::KIND::GHOST );
     m_recheck->SetToolTip( T( "Vuelve a buscar ESP-IDF, QEMU y los demás programas, por si "
                               "instalaste alguno" ) );
-    m_tools = new ROW_LIST( col, wxEmptyString );
+    m_tools = new ROW_LIST( toolsCard, wxEmptyString );
 
     // En el esquemático el panel de abajo es bajo: las listas pueden quedar en una fila.
     m_settings->SetMinSize( FromDIP( wxSize( 120, 40 ) ) );
     m_tools->SetMinSize( FromDIP( wxSize( 120, 40 ) ) );
-    m_toolsNote = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
+    m_toolsNote = MakeLabel( toolsCard, wxEmptyString, theme.Muted(), theme.SmallFont() );
 
-    wxBoxSizer* toolsHead = new wxBoxSizer( wxHORIZONTAL );
-    toolsHead->Add( MakeSectionLabel( col, T( "Herramientas" ) ), 1, wxALIGN_CENTER_VERTICAL );
-    toolsHead->Add( m_recheck, 0, wxALIGN_CENTER_VERTICAL );
+    toolsCard->Head()->Add( m_recheck, 0, wxALIGN_CENTER_VERTICAL );
 
-    wxSizer* vs = col->GetSizer();
+    wxSizer* vs = col->Body();
     vs->Add( m_chipTitle, 0, wxEXPAND );
     vs->Add( m_chipSub, 0, wxEXPAND | wxTOP, FromDIP( 2 ) );
-    vs->Add( m_settings, 3, wxEXPAND | wxTOP, FromDIP( 8 ) );
-    vs->Add( toolsHead, 0, wxEXPAND | wxTOP, FromDIP( 8 ) );
-    vs->Add( m_tools, 2, wxEXPAND | wxTOP, FromDIP( 4 ) );
-    vs->Add( m_toolsNote, 0, wxEXPAND | wxTOP, FromDIP( 4 ) );
+    vs->Add( m_settings, 1, wxEXPAND | wxTOP, FromDIP( 8 ) );
+    toolsCard->Body()->Add( m_tools, 1, wxEXPAND );
+    toolsCard->Body()->Add( m_toolsNote, 0, wxEXPAND | wxTOP, FromDIP( 4 ) );
+
+    m_chipStack = new wxBoxSizer( wxVERTICAL );
+    m_chipStack->Add( col, 3, wxEXPAND );
+    m_chipStack->Add( FromDIP( CARD_GAP ), FromDIP( CARD_GAP ) );
+    m_chipStack->Add( toolsCard, 2, wxEXPAND );
+    group->SetSizer( m_chipStack );
 
     // El menú se abre después del clic: abierto dentro del clic, GTK lo cierra al soltar.
     m_settings->OnRowClicked = [this]( int aRow )
@@ -244,14 +240,14 @@ wxWindow* FIRMWARE_PAGE::buildChipColumn()
                                   THEME::Get().Muted() );
                          send( "overview", { { "refresh", true } } );
                      } );
-    return col;
+    return group;
 }
 
 
 wxWindow* FIRMWARE_PAGE::buildUploadColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeColumn( this, T( "Subida a la placa" ), FromDIP( 240 ) );
+    CARD*        col = MakeColumn( this, T( "Subida a la placa" ), FromDIP( 240 ) );
 
     m_uploadTitle = MakeLabel( col, wxEmptyString, theme.Text(),
                                theme.BoldFont().Scaled( 1.15f ) );
@@ -259,7 +255,7 @@ wxWindow* FIRMWARE_PAGE::buildUploadColumn()
     m_paths = new ROW_LIST( col, wxEmptyString );
     m_uploadNote = MakeLabel( col, wxEmptyString, theme.Warn(), theme.SmallFont() );
 
-    wxSizer* vs = col->GetSizer();
+    wxSizer* vs = col->Body();
     vs->Add( m_uploadTitle, 0, wxEXPAND );
     vs->Add( m_uploadSource, 0, wxEXPAND | wxTOP, FromDIP( 2 ) );
     vs->Add( m_paths, 1, wxEXPAND | wxTOP, FromDIP( 8 ) );
@@ -271,7 +267,13 @@ wxWindow* FIRMWARE_PAGE::buildUploadColumn()
 wxWindow* FIRMWARE_PAGE::buildBoardColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeColumn( this, T( "Placa simulada" ), FromDIP( 280 ) );
+    wxPanel*     group = new wxPanel( this );
+    group->SetBackgroundColour( theme.Bg0() );
+    group->SetMinSize( wxSize( FromDIP( 300 ), -1 ) );
+
+    CARD* col = MakeColumn( group, T( "Placa simulada" ), -1 );
+    CARD* pinsCard = MakeColumn( group, T( "Pines" ), -1 );
+    CARD* serialCard = MakeColumn( group, T( "Consola serie" ), -1 );
 
     m_run = new FLAT_BUTTON( col, wxID_ANY, T( "Compilar y subir" ), FLAT_BUTTON::KIND::PRIMARY );
     m_run->SetToolTip( T( "Compila el código, lo sube a la placa simulada por el cableado "
@@ -287,9 +289,9 @@ wxWindow* FIRMWARE_PAGE::buildBoardColumn()
                             "el cableado que falta" ) );
 
     m_runNote = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
-    m_pins = new ROW_LIST( col, T( "Compila y sube el código para ver los pines del chip." ) );
+    m_pins = new ROW_LIST( pinsCard, T( "Compila y sube el código para ver los pines del chip." ) );
 
-    m_serial = new wxTextCtrl( col, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
+    m_serial = new wxTextCtrl( serialCard, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
                                wxTE_MULTILINE | wxTE_READONLY | wxTE_DONTWRAP | wxBORDER_NONE );
     m_serial->SetBackgroundColour( theme.Bg1() );
     m_serial->SetForegroundColour( theme.Text() );
@@ -303,25 +305,25 @@ wxWindow* FIRMWARE_PAGE::buildBoardColumn()
     buttons->Add( m_askAi, 0, wxBOTTOM, FromDIP( 6 ) );
 
     wxBoxSizer* lower = new wxBoxSizer( wxHORIZONTAL );
-    wxBoxSizer* pinsBox = new wxBoxSizer( wxVERTICAL );
-    pinsBox->Add( MakeSectionLabel( col, T( "Pines" ) ), 0 );
-    pinsBox->Add( m_pins, 1, wxEXPAND | wxTOP, FromDIP( 4 ) );
-    wxBoxSizer* serialBox = new wxBoxSizer( wxVERTICAL );
-    serialBox->Add( MakeSectionLabel( col, T( "Consola serie" ) ), 0 );
-    serialBox->Add( m_serial, 1, wxEXPAND | wxTOP, FromDIP( 4 ) );
-    lower->Add( pinsBox, 1, wxEXPAND | wxRIGHT, FromDIP( 10 ) );
-    lower->Add( serialBox, 1, wxEXPAND );
+    pinsCard->Body()->Add( m_pins, 1, wxEXPAND );
+    serialCard->Body()->Add( m_serial, 1, wxEXPAND );
+    lower->Add( pinsCard, 1, wxEXPAND | wxRIGHT, FromDIP( CARD_GAP ) );
+    lower->Add( serialCard, 1, wxEXPAND );
 
-    wxSizer* vs = col->GetSizer();
+    wxSizer* vs = col->Body();
     vs->Add( buttons, 0, wxEXPAND );
     vs->Add( m_runNote, 0, wxEXPAND );
-    vs->Add( lower, 1, wxEXPAND | wxTOP, FromDIP( 6 ) );
+
+    wxBoxSizer* stack = new wxBoxSizer( wxVERTICAL );
+    stack->Add( col, 0, wxEXPAND );
+    stack->Add( lower, 1, wxEXPAND | wxTOP, FromDIP( CARD_GAP ) );
+    group->SetSizer( stack );
 
     m_run->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { runFirmware(); } );
     m_live->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { toggleLive(); } );
     m_openPage->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { openPage(); } );
     m_askAi->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { askAssistant(); } );
-    return col;
+    return group;
 }
 
 
@@ -591,6 +593,7 @@ void FIRMWARE_PAGE::showChip()
 
     rows.push_back( { theme.Accent(), T( "Chip" ),
                       Bool( target, "chosen" ) ? T( "Lo elegiste tú" )
+                      : mcu.empty()            ? T( "Elige el que vas a usar" )
                                                : T( "Leído del símbolo del esquema" ),
                       chip } );
     m_settingKeys.push_back( "target" );
@@ -666,6 +669,17 @@ void FIRMWARE_PAGE::showUpload()
     std::vector<ROW_LIST::ROW> rows;
     const nlohmann::json       upload = Object( m_overview, "upload" );
     const wxString             uploadError = W( Str( m_overview, "upload_error" ) );
+
+    if( upload.empty() && !m_overview.empty() && Object( m_overview, "mcu" ).empty()
+            && !m_overview.contains( "error" ) )
+    {
+        // Un circuito sin microcontrolador no es un fallo.
+        setNote( m_uploadTitle, T( "Nada que subir" ), theme.Text() );
+        setNote( m_uploadSource, T( "Este proyecto no tiene un ESP32." ), theme.Muted() );
+        m_paths->SetRows( {} );
+        setNote( m_uploadNote, wxEmptyString, theme.Warn() );
+        return;
+    }
 
     if( upload.empty() )
     {
@@ -1182,12 +1196,13 @@ void FIRMWARE_PAGE::wrap( wxStaticText* aLabel, const wxString& aText, wxWindow*
 {
     m_wrapped[aLabel] = { aText, aColumn };
 
-    const int width = std::max( FromDIP( 120 ), aColumn->GetClientSize().x - FromDIP( 4 ) );
-    SetWrappedLabel( aLabel, aText, width );
+    SetWrappedLabel( aLabel, aText, ColumnTextWidth( aLabel->GetParent() ) );
     aLabel->Show( !aText.IsEmpty() );
+    aLabel->InvalidateBestSize();
     aLabel->Refresh();
     aColumn->Layout();
     FitPageHeight( this );
+    aLabel->GetParent()->Layout();
 }
 
 } // namespace AI_DOCK

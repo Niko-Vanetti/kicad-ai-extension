@@ -19,6 +19,7 @@
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
+#include <wx/wrapsizer.h>
 #include <wx/utils.h>
 
 namespace AI_DOCK
@@ -64,16 +65,9 @@ COMPONENT_HIT ParseHit( const nlohmann::json& aJson )
 
 
 /// Título de sección y, debajo, lo que se le pase; ocupa todo el alto.
-wxPanel* MakeSection( wxWindow* aParent, const wxString& aTitle, int aMinWidth )
+CARD* MakeSection( wxWindow* aParent, const wxString& aTitle, int aMinWidth )
 {
-    wxPanel* col = new wxPanel( aParent );
-    col->SetBackgroundColour( THEME::Get().Bg0() );
-    col->SetMinSize( wxSize( aMinWidth, -1 ) );
-
-    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->Add( MakeSectionLabel( col, aTitle ), 0, wxBOTTOM, col->FromDIP( 6 ) );
-    col->SetSizer( vs );
-    return col;
+    return new CARD( aParent, aTitle, aMinWidth );
 }
 
 
@@ -103,14 +97,14 @@ COMPONENTS_PAGE::COMPONENTS_PAGE( wxWindow* aParent ) :
     m_detailCol = buildDetailColumn();
     m_shareCol = buildShareColumn();
 
-    const int   gap = FromDIP( 16 );
+    const int   gap = FromDIP( CARD_GAP );
     wxBoxSizer* hs = new wxBoxSizer( wxHORIZONTAL );
     hs->Add( search, 4, wxEXPAND | wxRIGHT, gap );
     hs->Add( m_detailCol, 5, wxEXPAND | wxRIGHT, gap );
     hs->Add( m_shareCol, 3, wxEXPAND );
 
     wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->Add( hs, 1, wxEXPAND | wxALL, FromDIP( 12 ) );
+    vs->Add( hs, 1, wxEXPAND | wxALL, gap );
     SetSizer( vs );
 
     m_typing.SetOwner( this );
@@ -123,9 +117,9 @@ COMPONENTS_PAGE::COMPONENTS_PAGE( wxWindow* aParent ) :
           [this, search]( wxSizeEvent& aEvent )
           {
               aEvent.Skip();
-              const int gap = FromDIP( 16 );
+              const int gap = FromDIP( CARD_GAP );
               const int required = search->GetMinSize().x + gap + m_detailCol->GetMinSize().x
-                                   + gap + m_shareCol->GetMinSize().x + FromDIP( 24 );
+                                   + gap + m_shareCol->GetMinSize().x + 2 * gap;
               const bool showShares =
                       CountItemsToHide( aEvent.GetSize().x, required,
                                         { m_shareCol->GetMinSize().x + gap } ) < 1;
@@ -154,7 +148,7 @@ COMPONENTS_PAGE::~COMPONENTS_PAGE()
 wxWindow* COMPONENTS_PAGE::buildSearchColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeSection( this, T( "Buscar en tus bibliotecas" ), FromDIP( 240 ) );
+    CARD*        col = MakeSection( this, T( "Buscar en tus bibliotecas" ), FromDIP( 240 ) );
 
     m_query = new TEXT_BOX( col, T( "Diodo TVS, regulador 3.3, ESP32-C6…" ), false );
     m_count = MakeLabel( col, wxEmptyString, theme.Dim(), theme.SmallFont() );
@@ -162,7 +156,7 @@ wxWindow* COMPONENTS_PAGE::buildSearchColumn()
                                       "oficiales de KiCad, en las de tus extensiones, en las "
                                       "tuyas y en las del proyecto. Acepta palabras en español." ) );
 
-    wxSizer* vs = col->GetSizer();
+    wxSizer* vs = col->Body();
     vs->Add( m_query, 0, wxEXPAND );
     vs->Add( m_count, 0, wxTOP | wxBOTTOM, FromDIP( 6 ) );
     vs->Add( m_hitList, 1, wxEXPAND );
@@ -189,7 +183,7 @@ wxWindow* COMPONENTS_PAGE::buildSearchColumn()
 wxWindow* COMPONENTS_PAGE::buildDetailColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeSection( this, T( "Pieza" ), FromDIP( 280 ) );
+    CARD*        col = MakeSection( this, T( "Pieza" ), FromDIP( 280 ) );
 
     m_title = MakeLabel( col, wxEmptyString, theme.Text(), theme.BoldFont().Scaled( 1.15f ) );
     m_libLine = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
@@ -201,17 +195,18 @@ wxWindow* COMPONENTS_PAGE::buildDetailColumn()
                              FLAT_BUTTON::KIND::SECONDARY, ICON::SPARKLE );
     m_datasheet = new FLAT_BUTTON( col, wxID_ANY, T( "Datasheet" ), FLAT_BUTTON::KIND::GHOST );
 
-    wxBoxSizer* buttons = new wxBoxSizer( wxHORIZONTAL );
-    buttons->Add( m_place, 0, wxRIGHT, FromDIP( 8 ) );
-    buttons->Add( m_ask, 0, wxRIGHT, FromDIP( 8 ) );
-    buttons->Add( m_datasheet, 0 );
+    // Si no caben en una fila, los botones bajan a la siguiente.
+    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL );
+    buttons->Add( m_place, 0, wxRIGHT | wxTOP, FromDIP( 6 ) );
+    buttons->Add( m_ask, 0, wxRIGHT | wxTOP, FromDIP( 6 ) );
+    buttons->Add( m_datasheet, 0, wxTOP, FromDIP( 6 ) );
 
-    wxSizer* vs = col->GetSizer();
+    wxSizer* vs = col->Body();
     vs->Add( m_title, 0, wxEXPAND );
     vs->Add( m_libLine, 0, wxEXPAND | wxTOP, FromDIP( 2 ) );
     vs->Add( m_desc, 0, wxEXPAND | wxTOP, FromDIP( 8 ) );
     vs->Add( m_facts, 1, wxEXPAND | wxTOP, FromDIP( 8 ) );
-    vs->Add( buttons, 0, wxTOP, FromDIP( 8 ) );
+    vs->Add( buttons, 0, wxEXPAND );
 
     m_place->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { place(); } );
     m_ask->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { ask(); } );
@@ -223,7 +218,7 @@ wxWindow* COMPONENTS_PAGE::buildDetailColumn()
 wxWindow* COMPONENTS_PAGE::buildShareColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeSection( this, T( "Por compartir" ), FromDIP( 220 ) );
+    CARD*        col = MakeSection( this, T( "Por compartir" ), FromDIP( 220 ) );
 
     m_shareList = new ROW_LIST( col, T( "Nada por compartir. Los modelos que cree la IA esperan "
                                         "aquí a que pulses Subir." ) );
@@ -246,7 +241,7 @@ wxWindow* COMPONENTS_PAGE::buildShareColumn()
     policy->Add( m_askEach, 0, wxRIGHT, FromDIP( 6 ) );
     policy->Add( m_always, 0 );
 
-    wxSizer* vs = col->GetSizer();
+    wxSizer* vs = col->Body();
     vs->Add( m_shareList, 1, wxEXPAND );
     vs->Add( m_shareInfo, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
     vs->Add( decide, 0, wxTOP, FromDIP( 6 ) );
@@ -587,7 +582,7 @@ void COMPONENTS_PAGE::showDetail( const nlohmann::json& aDetail )
 
 void COMPONENTS_PAGE::rewrapDescription()
 {
-    const int width = std::max( FromDIP( 120 ), m_detailCol->GetClientSize().x - FromDIP( 4 ) );
+    const int width = ColumnTextWidth( m_detailCol );
     SetWrappedLabel( m_desc, m_descText, width );
     m_detailCol->Layout();
 }
@@ -746,7 +741,7 @@ void COMPONENTS_PAGE::showShares( const nlohmann::json& aEvent )
     }
 
     SetWrappedLabel( m_shareInfo, info,
-                     std::max( FromDIP( 120 ), m_shareCol->GetClientSize().x - FromDIP( 4 ) ) );
+                     ColumnTextWidth( m_shareCol ) );
     m_shareInfo->Show( !info.IsEmpty() );
     m_upload->Show( waiting || m_deciding );
     m_discard->Show( waiting || m_deciding );

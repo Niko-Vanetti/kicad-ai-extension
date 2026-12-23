@@ -41,27 +41,16 @@ wxPanel* MakeColumn( wxWindow* aParent, const wxString& aTitle, const wxString& 
                      ROW_LIST** aList, FLAT_BUTTON** aAction = nullptr,
                      const wxString& aActionLabel = wxEmptyString )
 {
-    const THEME& theme = THEME::Get();
-    wxPanel*     col = new wxPanel( aParent );
-    col->SetBackgroundColour( theme.Bg0() );
-
-    wxBoxSizer* head = new wxBoxSizer( wxHORIZONTAL );
-    head->Add( MakeSectionLabel( col, aTitle ), 0, wxALIGN_CENTER_VERTICAL );
-    head->AddStretchSpacer();
+    CARD* col = new CARD( aParent, aTitle, aWidth );
 
     if( aAction )
     {
         *aAction = new FLAT_BUTTON( col, wxID_ANY, aActionLabel, FLAT_BUTTON::KIND::GHOST );
-        head->Add( *aAction, 0, wxALIGN_CENTER_VERTICAL );
+        col->Head()->Add( *aAction, 0, wxALIGN_CENTER_VERTICAL );
     }
 
     *aList = new ROW_LIST( col, aEmpty );
-
-    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->Add( head, 0, wxEXPAND | wxBOTTOM, col->FromDIP( 6 ) );
-    vs->Add( *aList, 1, wxEXPAND );
-    col->SetSizer( vs );
-    col->SetMinSize( wxSize( aWidth, -1 ) );
+    col->Body()->Add( *aList, 1, wxEXPAND );
     return col;
 }
 

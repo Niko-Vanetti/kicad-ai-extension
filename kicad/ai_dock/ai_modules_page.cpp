@@ -96,16 +96,9 @@ bool Bool( const nlohmann::json& aJson, const char* aKey )
 }
 
 
-wxPanel* MakeColumn( wxWindow* aParent, const wxString& aTitle, int aMinWidth )
+CARD* MakeColumn( wxWindow* aParent, const wxString& aTitle, int aMinWidth )
 {
-    wxPanel* col = new wxPanel( aParent );
-    col->SetBackgroundColour( THEME::Get().Bg0() );
-    col->SetMinSize( wxSize( aMinWidth, -1 ) );
-
-    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->Add( MakeSectionLabel( col, aTitle ), 0, wxBOTTOM, col->FromDIP( 6 ) );
-    col->SetSizer( vs );
-    return col;
+    return new CARD( aParent, aTitle, aMinWidth );
 }
 
 
@@ -177,15 +170,7 @@ MODULES_PAGE::MODULES_PAGE( wxWindow* aParent ) :
     m_fitCol = buildFitColumn();
     m_placeCol = buildPlaceColumn();
 
-    const int   gap = FromDIP( 16 );
-    wxBoxSizer* hs = new wxBoxSizer( wxHORIZONTAL );
-    hs->Add( m_listCol, 3, wxEXPAND | wxRIGHT, gap );
-    hs->Add( m_fitCol, 4, wxEXPAND | wxRIGHT, gap );
-    hs->Add( m_placeCol, 3, wxEXPAND );
-
-    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
-    vs->Add( hs, 1, wxEXPAND | wxALL, FromDIP( 12 ) );
-    SetSizer( vs );
+    m_flow.Init( this, { { m_listCol, 3 }, { m_fitCol, 4 }, { m_placeCol, 3, 6, m_placeStack } } );
 
     Bind( wxEVT_SIZE,
           [this]( wxSizeEvent& aEvent )
@@ -194,6 +179,9 @@ MODULES_PAGE::MODULES_PAGE( wxWindow* aParent ) :
               CallAfter(
                       [this]()
                       {
+                          m_flow.Fit();
+                          FitPageHeight( this );
+
                           for( auto& [label, text] : m_wrapped )
                               wrap( label, text.first, text.second );
                       } );
@@ -212,7 +200,7 @@ MODULES_PAGE::~MODULES_PAGE()
 wxWindow* MODULES_PAGE::buildListColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeColumn( this, T( "Módulos del proyecto" ), FromDIP( 220 ) );
+    CARD*        col = MakeColumn( this, T( "Módulos del proyecto" ), FromDIP( 220 ) );
 
     m_list = new ROW_LIST( col, T( "Este proyecto no tiene módulos. Pídele a la IA que añada "
                                    "uno desde su datasheet." ) );
@@ -231,7 +219,7 @@ wxWindow* MODULES_PAGE::buildListColumn()
     buttons->Add( m_add, 0, wxRIGHT | wxTOP, FromDIP( 6 ) );
     buttons->Add( m_recheck, 0, wxTOP, FromDIP( 6 ) );
 
-    wxSizer* vs = col->GetSizer();
+    wxSizer* vs = col->Body();
     vs->Add( m_list, 1, wxEXPAND );
     vs->Add( buttons, 0, wxEXPAND );
     vs->Add( m_listNote, 0, wxEXPAND | wxTOP, FromDIP( 4 ) );
@@ -259,7 +247,7 @@ wxWindow* MODULES_PAGE::buildListColumn()
 wxWindow* MODULES_PAGE::buildFitColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeColumn( this, T( "Encaje con la placa" ), FromDIP( 260 ) );
+    CARD*        col = MakeColumn( this, T( "Encaje con la placa" ), FromDIP( 260 ) );
 
     m_title = MakeLabel( col, wxEmptyString, theme.Text(), theme.BoldFont().Scaled( 1.15f ) );
     m_sub = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
@@ -267,7 +255,7 @@ wxWindow* MODULES_PAGE::buildFitColumn()
     m_parts->SetMinSize( FromDIP( wxSize( 120, 40 ) ) );
     m_fitNote = MakeLabel( col, wxEmptyString, theme.Warn(), theme.SmallFont() );
 
-    wxSizer* vs = col->GetSizer();
+    wxSizer* vs = col->Body();
     vs->Add( m_title, 0, wxEXPAND );
     vs->Add( m_sub, 0, wxEXPAND | wxTOP, FromDIP( 2 ) );
     vs->Add( m_parts, 1, wxEXPAND | wxTOP, FromDIP( 8 ) );
@@ -279,7 +267,12 @@ wxWindow* MODULES_PAGE::buildFitColumn()
 wxWindow* MODULES_PAGE::buildPlaceColumn()
 {
     const THEME& theme = THEME::Get();
-    wxPanel*     col = MakeColumn( this, T( "Colocar y señales" ), FromDIP( 240 ) );
+    wxPanel*     group = new wxPanel( this );
+    group->SetBackgroundColour( theme.Bg0() );
+    group->SetMinSize( wxSize( FromDIP( 240 ), -1 ) );
+
+    CARD* col = MakeColumn( group, T( "Colocar" ), -1 );
+    CARD* signalsCard = MakeColumn( group, T( "Señales" ), -1 );
 
     m_place = new ROW_LIST( col, wxEmptyString );
     m_place->SetMinSize( FromDIP( wxSize( 120, 40 ) ) );
@@ -296,21 +289,26 @@ wxWindow* MODULES_PAGE::buildPlaceColumn()
                             "encaja, los datos que faltan o las señales sin unir" ) );
     m_placeNote = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
 
-    m_signals = new ROW_LIST( col, wxEmptyString );
+    m_signals = new ROW_LIST( signalsCard, wxEmptyString );
     m_signals->SetMinSize( FromDIP( wxSize( 120, 40 ) ) );
-    m_missingNote = MakeLabel( col, wxEmptyString, theme.Warn(), theme.SmallFont() );
+    m_missingNote = MakeLabel( signalsCard, wxEmptyString, theme.Warn(), theme.SmallFont() );
 
     wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL );
     buttons->Add( m_placeBtn, 0, wxRIGHT | wxTOP, FromDIP( 6 ) );
     buttons->Add( m_askAi, 0, wxTOP, FromDIP( 6 ) );
 
-    wxSizer* vs = col->GetSizer();
-    vs->Add( m_place, 2, wxEXPAND );
+    wxSizer* vs = col->Body();
+    vs->Add( m_place, 1, wxEXPAND );
     vs->Add( buttons, 0, wxEXPAND );
     vs->Add( m_placeNote, 0, wxEXPAND | wxTOP, FromDIP( 4 ) );
-    vs->Add( MakeSectionLabel( col, T( "Señales" ) ), 0, wxTOP, FromDIP( 8 ) );
-    vs->Add( m_signals, 3, wxEXPAND | wxTOP, FromDIP( 4 ) );
-    vs->Add( m_missingNote, 0, wxEXPAND | wxTOP, FromDIP( 4 ) );
+    signalsCard->Body()->Add( m_signals, 1, wxEXPAND );
+    signalsCard->Body()->Add( m_missingNote, 0, wxEXPAND | wxTOP, FromDIP( 4 ) );
+
+    m_placeStack = new wxBoxSizer( wxVERTICAL );
+    m_placeStack->Add( col, 2, wxEXPAND );
+    m_placeStack->Add( FromDIP( CARD_GAP ), FromDIP( CARD_GAP ) );
+    m_placeStack->Add( signalsCard, 3, wxEXPAND );
+    group->SetSizer( m_placeStack );
 
     // El menú se abre después del clic: abierto dentro del clic, GTK lo cierra al soltar.
     m_place->OnRowClicked = [this]( int aRow )
@@ -319,7 +317,7 @@ wxWindow* MODULES_PAGE::buildPlaceColumn()
     };
     m_placeBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { placeModule(); } );
     m_askAi->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { askAssistant(); } );
-    return col;
+    return group;
 }
 
 
@@ -878,12 +876,13 @@ void MODULES_PAGE::wrap( wxStaticText* aLabel, const wxString& aText, wxWindow* 
 {
     m_wrapped[aLabel] = { aText, aColumn };
 
-    const int width = std::max( FromDIP( 120 ), aColumn->GetClientSize().x - FromDIP( 4 ) );
-    SetWrappedLabel( aLabel, aText, width );
+    SetWrappedLabel( aLabel, aText, ColumnTextWidth( aLabel->GetParent() ) );
     aLabel->Show( !aText.IsEmpty() );
+    aLabel->InvalidateBestSize();
     aLabel->Refresh();
     aColumn->Layout();
     FitPageHeight( this );
+    aLabel->GetParent()->Layout();
 }
 
 } // namespace AI_DOCK

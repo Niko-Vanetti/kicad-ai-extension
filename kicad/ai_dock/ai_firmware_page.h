@@ -26,6 +26,8 @@
 #ifndef AI_FIRMWARE_PAGE_H
 #define AI_FIRMWARE_PAGE_H
 
+#include "ai_dock_widgets.h"
+
 #include <functional>
 #include <map>
 #include <memory>
@@ -98,6 +100,8 @@ private:
     bool     liveAvailable() const;
 
     // Chip y código
+    COLUMN_FLOW   m_flow;
+    wxBoxSizer*   m_chipStack = nullptr;  ///< «Chip y código» y «Herramientas»
     wxWindow*     m_chipCol;
     wxStaticText* m_chipTitle;
     wxStaticText* m_chipSub;

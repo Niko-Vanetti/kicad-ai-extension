@@ -796,4 +796,133 @@ wxStaticText* MakeLabel( wxWindow* aParent, const wxString& aText, const wxColou
     return label;
 }
 
+
+// -------------------------------------------------------------------- tarjetas
+
+CARD::CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth ) :
+        wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                 wxBORDER_NONE | wxTAB_TRAVERSAL | wxFULL_REPAINT_ON_RESIZE )
+{
+    const THEME& theme = THEME::Get();
+
+    SetBackgroundStyle( wxBG_STYLE_PAINT );
+    SetBackgroundColour( theme.Bg0() );
+    SetMinSize( wxSize( aMinWidth, -1 ) );
+
+    wxStaticText* title = MakeSectionLabel( this, aTitle );
+    title->SetForegroundColour( theme.Text() );
+
+    m_head = new wxBoxSizer( wxHORIZONTAL );
+    m_head->Add( title, 1, wxALIGN_CENTER_VERTICAL );
+    m_body = new wxBoxSizer( wxVERTICAL );
+
+    const int   side = Padding();
+    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
+    vs->Add( m_head, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, side );
+    vs->AddSpacer( FromDIP( 13 ) ); // en medio va la línea
+    vs->Add( m_body, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, side );
+    SetSizer( vs );
+
+    Bind( wxEVT_PAINT,
+          [this]( wxPaintEvent& )
+          {
+              const THEME&          colours = THEME::Get();
+              wxAutoBufferedPaintDC dc( this );
+              dc.SetBackground( wxBrush( GetParent()->GetBackgroundColour() ) );
+              dc.Clear();
+
+              std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+
+              if( !gc )
+                  return;
+
+              const wxSize size = GetClientSize();
+              FillRoundRect( gc.get(), wxRect2DDouble( 0, 0, size.x, size.y ), FromDIP( 8 ),
+                             GetBackgroundColour(), colours.Line() );
+
+              const double y = m_head->GetPosition().y + m_head->GetSize().y + FromDIP( 6 ) + 0.5;
+              gc->SetPen( wxPen( colours.Line(), 1 ) );
+              gc->StrokeLine( 1, y, size.x - 1, y );
+          } );
+}
+
+
+int ColumnTextWidth( const wxWindow* aColumn )
+{
+    int width = aColumn->GetClientSize().x - aColumn->FromDIP( 4 );
+
+    if( const CARD* card = dynamic_cast<const CARD*>( aColumn ) )
+        width -= 2 * card->Padding();
+
+    return std::max( aColumn->FromDIP( 120 ), width );
+}
+
+
+void COLUMN_FLOW::Init( wxWindow* aPage, const std::vector<COLUMN>& aColumns )
+{
+    m_page = aPage;
+    m_columns = aColumns;
+
+    const int   gap = aPage->FromDIP( CARD_GAP );
+    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
+
+    m_rows[0] = new wxBoxSizer( wxHORIZONTAL );
+    m_rows[1] = new wxBoxSizer( wxHORIZONTAL );
+    vs->Add( m_rows[0], 1, wxEXPAND | wxALL, gap );
+    vs->Add( m_rows[1], 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap );
+
+    for( size_t i = 0; i < m_columns.size(); ++i )
+        m_rows[0]->Add( m_columns[i].window, m_columns[i].weight, wxEXPAND | wxLEFT, i ? gap : 0 );
+
+    aPage->SetSizer( vs );
+}
+
+
+void COLUMN_FLOW::Fit()
+{
+    if( !m_page || m_columns.size() < 2 )
+        return;
+
+    const int gap = m_page->FromDIP( CARD_GAP );
+    const int width = m_page->GetClientSize().x;
+    int       required = gap;
+    int       wideRequired = gap;
+
+    for( const COLUMN& column : m_columns )
+    {
+        const int minimum = column.window->GetMinSize().x;
+        required += minimum + gap;
+        wideRequired += ( column.stack ? 2 * minimum + gap : minimum ) + gap;
+    }
+
+    const bool below = width < required;
+    const bool wide = width >= wideRequired;
+
+    if( below != m_below )
+    {
+        m_below = below;
+        m_rows[below ? 0 : 1]->Detach( m_columns.back().window );
+        m_rows[below ? 1 : 0]->Add( m_columns.back().window, m_columns.back().weight,
+                                    wxEXPAND | wxLEFT, below ? 0 : gap );
+    }
+
+    if( wide != m_wide )
+    {
+        m_wide = wide;
+
+        for( const COLUMN& column : m_columns )
+        {
+            if( column.stack )
+                column.stack->SetOrientation( wide ? wxHORIZONTAL : wxVERTICAL );
+
+            if( wxSizerItem* item = m_page->GetSizer()->GetItem( column.window, true ) )
+                item->SetProportion( wide && column.wideWeight ? column.wideWeight
+                                                               : column.weight );
+        }
+    }
+
+    for( const COLUMN& column : m_columns )
+        column.window->Layout();
+}
+
 } // namespace AI_DOCK

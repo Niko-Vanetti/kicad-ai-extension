@@ -23,6 +23,7 @@
 #include <wx/panel.h>
 #include <wx/scrolwin.h>
 
+class wxBoxSizer;
 class wxStaticText;
 class wxTextCtrl;
 
@@ -189,6 +190,67 @@ public:
 private:
     int m_count;
     int m_first;
+};
+
+/// Hueco entre tarjetas y alrededor de ellas, en DIP.
+constexpr int CARD_GAP = 10;
+
+
+/**
+ * Tarjeta con borde, título y una línea debajo. Cada función de un panel va en la suya,
+ * para que se vea dónde empieza y dónde termina.
+ */
+class CARD : public wxPanel
+{
+public:
+    CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth );
+
+    /// Donde va el contenido.
+    wxBoxSizer* Body() const { return m_body; }
+
+    /// La fila del título; lo que se añada queda a la derecha.
+    wxBoxSizer* Head() const { return m_head; }
+
+    /// Espacio entre el borde y el contenido, a cada lado.
+    int Padding() const { return FromDIP( 10 ); }
+
+private:
+    wxBoxSizer* m_head;
+    wxBoxSizer* m_body;
+};
+
+
+/// Ancho para partir un texto dentro de una columna o de una tarjeta.
+int ColumnTextWidth( const wxWindow* aColumn );
+
+
+/**
+ * Columnas de una página. Si no caben, la última baja a otra fila en vez de quedar
+ * aplastada; si sobra ancho, las tarjetas apiladas se ponen lado a lado.
+ */
+class COLUMN_FLOW
+{
+public:
+    struct COLUMN
+    {
+        wxWindow*   window;
+        int         weight;
+        int         wideWeight = 0;         ///< peso con las tarjetas lado a lado (0 = igual)
+        wxBoxSizer* stack = nullptr;        ///< tarjetas apiladas dentro de la columna
+    };
+
+    /// Crea el sizer de la página.
+    void Init( wxWindow* aPage, const std::vector<COLUMN>& aColumns );
+
+    /// Reparte de nuevo según el ancho de la página.
+    void Fit();
+
+private:
+    wxWindow*           m_page = nullptr;
+    std::vector<COLUMN> m_columns;
+    wxBoxSizer*         m_rows[2] = { nullptr, nullptr };
+    bool                m_below = false;
+    bool                m_wide = false;
 };
 
 } // namespace AI_DOCK
