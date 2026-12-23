@@ -181,7 +181,7 @@ class KipyBoard:
         return {"class": type(item).__name__, "proto": item.proto.SerializeToString().hex()}
 
     def apply(self, operations: list[Operation], message: str):
-        from kipy.board_types import Track, Via
+        from kipy.board_types import ArcTrack, Track, Via
         from kipy.geometry import Angle, Vector2
         from kipy.proto.common.types import KIID
         from kipy.util.board_layer import layer_from_canonical_name
@@ -214,6 +214,15 @@ class KipyBoard:
                         t.net = net
                         tracks.append(t)
                     created.extend(i.id.value for i in self._call(board.create_items, tracks))
+                elif op.op == "add_arc":
+                    arc = ArcTrack()
+                    arc.start = Vector2.from_xy_mm(*a["start"])
+                    arc.mid = Vector2.from_xy_mm(*a["mid"])
+                    arc.end = Vector2.from_xy_mm(*a["end"])
+                    arc.width = int(a["width_mm"] * NM)
+                    arc.layer = layer_from_canonical_name(a["layer"])
+                    arc.net = self._net(board, a["net"])
+                    created.extend(i.id.value for i in self._call(board.create_items, arc))
                 elif op.op == "add_via":
                     v = Via()
                     v.position = Vector2.from_xy_mm(a["x_mm"], a["y_mm"])

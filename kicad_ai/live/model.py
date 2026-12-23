@@ -237,6 +237,9 @@ class Plan:
     steps: list[str]                 # pasos legibles, en orden
     allowed_ops: list[str]           # operaciones que cubre: move_footprint, add_track...
     allowed_refs: list[str] = field(default_factory=list)   # vacío = cualquier referencia
+    # Un plan con ámbito (por ejemplo "ruteo") solo lo usa quien lo pidió: no autoriza
+    # recomendaciones ni otros cambios de la IA.
+    scope: str = ""
     status: str = PROPOSED           # propuesta | aprobada | descartada | terminada
     id: str = field(default_factory=lambda: new_id("P"))
     created_at: float = field(default_factory=time.time)
