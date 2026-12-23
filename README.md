@@ -26,6 +26,10 @@ Esta es la base (fase 1 del plan):
   longitud de una red) y calculadoras (resistencia de LED, divisor, ancho de
   pista IPC-2221, impedancia de microcinta).
 - Búsqueda de datasheets en internet con la búsqueda web de Claude.
+- Con Claude Code, el chat usa las mismas herramientas de KiCad que con una API:
+  le llegan por un servidor MCP que solo escucha en tu equipo.
+- La IA mira las figuras de un datasheet (ejemplo de layout, vías térmicas), si
+  el modelo tiene visión.
 
 - Copiloto en vivo: la IA marca en la placa real dónde falta un condensador,
   una bobina o un TVS y por qué; tú apruebas y ella lo coloca en un paso que se
@@ -76,7 +80,7 @@ Convive con el KiCad oficial y usa la misma configuración.
 | Proveedor | Cómo se conecta |
 |---|---|
 | Claude (API) | `ant auth login`, o la variable `ANTHROPIC_API_KEY` |
-| Claude Code | Tu suscripción de Claude, iniciando sesión en el propio Claude Code |
+| Claude Code | Tu suscripción de Claude, iniciando sesión en el propio Claude Code. Vale el del PATH o el que trae su extensión de VS Code |
 | Google Antigravity | Próximamente, a través de su CLI oficial |
 | OpenCode y demás APIs | Clave de API en la ventana del chat o en su variable de entorno |
 

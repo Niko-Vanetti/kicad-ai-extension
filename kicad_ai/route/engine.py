@@ -7,18 +7,15 @@ placa no sale de la computadora.
 
 from __future__ import annotations
 
-import hashlib
-import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import urllib.request
-import zipfile
 from functools import lru_cache
 from pathlib import Path
 
+from ..downloads import ensure_zip, tools_home
 from ..fab.gerbers import find_kicad_cli
 
 VERSION = "0.2.0"
@@ -29,38 +26,13 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 
 
 def tool_dir() -> Path:
-    base = Path(os.environ.get("KICAD_AI_HOME") or Path.home() / ".kicad-ai")
-    return base / "tools" / "fastroute" / VERSION
+    return tools_home() / "fastroute" / VERSION
 
 
 def ensure_router(opener=urllib.request.urlopen) -> Path:
     """Ruta de route_cli.py; descarga el enrutador la primera vez."""
-    dest = tool_dir()
-    script = dest / "plugins" / "route_cli.py"
-    if script.is_file():
-        return script
-    try:
-        with opener(URL, timeout=60) as r:
-            data = r.read()
-    except OSError as exc:
-        raise RuntimeError(f"No pude descargar el enrutador fastroute: {exc}. Hace falta "
-                           "internet solo la primera vez.") from exc
-    if hashlib.sha256(data).hexdigest() != SHA256:
-        raise RuntimeError("La descarga de fastroute no coincide con su huella conocida; "
-                           "no la instalo.")
-    tmp = dest.with_name(f"{VERSION}.tmp{os.getpid()}")
-    shutil.rmtree(tmp, ignore_errors=True)
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        z.extractall(tmp)
-    for exe in tmp.glob("plugins/bin/*/fastroute"):
-        exe.chmod(0o755)
-    try:
-        tmp.rename(dest)
-    except OSError:                       # otro proceso lo instaló a la vez
-        shutil.rmtree(tmp, ignore_errors=True)
-        if not script.is_file():
-            raise
-    return script
+    return ensure_zip("el enrutador fastroute", tool_dir(), "plugins/route_cli.py", URL, SHA256,
+                      opener)
 
 
 @lru_cache(maxsize=4)

@@ -413,6 +413,18 @@ def _from_pcb_tree(t, source: str) -> Board:
             b.edges += list(zip(pts, pts[1:]))
             xs += [q[0] for q in pts]
             ys += [q[1] for q in pts]
+    # Algunos conectores dibujan su trozo de contorno dentro de la huella.
+    for f in _kids(t, "footprint"):
+        at = _kid(f, "at")
+        for kind in ("fp_line", "fp_rect", "fp_arc", "fp_poly", "fp_circle"):
+            for g in _kids(f, kind):
+                if (_kid(g, "layer") or ["", ""])[1] != "Edge.Cuts":
+                    continue
+                pts = [_rot(x, y, _num(at, 3)) for x, y in _edge_points(["gr" + kind[2:], *g[1:]])]
+                pts = [(_num(at) + x, _num(at, 2) + y) for x, y in pts]
+                b.edges += list(zip(pts, pts[1:]))
+                xs += [q[0] for q in pts]
+                ys += [q[1] for q in pts]
     if xs:
         b.outline = (min(xs), max(xs), min(ys), max(ys))
     stack = []

@@ -56,8 +56,12 @@ ninguna mejora, no se propone nada.
 
 ## Qué no hace todavía
 
-- No lee los dibujos del datasheet por sí solo. El texto sí; una figura con el patrón de vías
-  necesita que le adjuntes la página como imagen.
+- Mirar un dibujo del datasheet necesita un modelo con visión. La IA pide la página como imagen
+  (`datasheet_page_image`) y cuenta ella las vías: la regla queda marcada «contado en la figura»
+  y conviene que la confirmes. Con un modelo sin visión solo cuenta el texto.
+- «Lo más cerca posible» no trae un número: la regla se guarda y sale la distancia medida, sin
+  aprobar ni suspender.
+- La primera vez que se mira una página se descarga el visor de PDF (unos 4 MB).
 - No aplica la ruta en la placa abierta: revisas la copia y decides.
 - La distancia entre piezas se mide entre centros de pad.
 - Un módulo cuya huella no marque la antena sale como «sin comprobar».
