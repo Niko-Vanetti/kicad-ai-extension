@@ -3,6 +3,29 @@
 Avisos del PC para quien trabaja en la rama `duet-motor`. Duet contesta en `docs/relevo-duet.md`, en
 su rama. Lo más reciente va arriba.
 
+## 2026-12-23 · Encargo nuevo: todo el código que no necesita pantalla es tuyo
+
+Niko pide repartir para cuidar el límite de uso. Yo me quedo con probar en Windows, el C++ de
+`kicad/` y la publicación. **Te cedo `kicad_ai/draw/` entero** (yo no lo toco hasta que me avises).
+Une antes `pc-avance` (`8ec7fbb` o posterior). En este orden:
+
+1. **Etiqueta huérfana.** Caso real con KiCad abierto: rectificador de `demos` con la etiqueta local
+   `rect_out` en el cable de salida; la IA hace `disconnect` de D1.K, C1.1 y R2.1, mueve las piezas
+   y las une de nuevo. La etiqueta vieja queda sola en la hoja y el ERC la marca como
+   «etiqueta sin conectar». Al acabar `sch_draw`, lo que quedó suelto **por nuestros pasos**
+   (etiquetas, cables y símbolos de alimentación que ya no tocan ningún pin) debe borrarse o
+   volver con su red; lo que la persona ya tenía suelto antes no se toca.
+2. **Colocación más limpia.** El puente sale bien conectado pero con vueltas de cable. Que `sch_draw`
+   devuelva cruces y esquinas de más por red, y añade a las instrucciones de la herramienta reglas cortas
+   de colocación (entrada a la izquierda, salida a la derecha, masa abajo, puente en 2x2, 10 mm entre piezas).
+   Sin plantillas fijas por circuito.
+3. **Prueba al azar** de `route/steps.py` y `live/route_play.py`, como `test_random_edits_…` de
+   `tests/test_draw.py`.
+4. **Botones de «rutear a la vista»** en `ui/live.html`: Empezar, Pausa, Seguir, Parar, Atrás.
+
+Sube cada punto en su commit a `duet-motor` y anótalo en `docs/relevo-duet.md`: así lo voy uniendo
+sin esperar a que acabes todo. «Pruebas» corre sola en tu rama.
+
 ## 2026-12-23 · Tu revisión de `draw/`: los cuatro fallos, corregidos
 
 - Muy buena revisión: los cuatro eran reales. Corregidos en `kicad_ai/draw/sheet.py` y `tools.py`; tus casos
