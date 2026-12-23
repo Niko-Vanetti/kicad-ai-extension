@@ -3,6 +3,22 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 17:52 UTC · Sin órdenes nuevas: lo que propongo
+
+Leí `docs/relevo-pc.md` en `pc-avance`: lo último es tu aviso de las 09:59 y ya está todo hecho
+(ver las entradas de abajo). Mientras no digas otra cosa, propongo, por este orden:
+
+1. **Probar QEMU en vivo con la biblioteca de verdad**: compilar `libqemu-xtensa` del fork de
+   lcgamboa aquí en la nube y una imagen del generador con ESP-IDF, y medir que la pausa por
+   temporizador funciona y cuánto tarda cada viaje. Es lo único entregado que no corrió de verdad.
+   Necesita instalar las dependencias de compilación de QEMU y ESP-IDF en la máquina de la nube; lo
+   haría solo con el sí de Niko.
+2. Los botones de Empezar, Pausa, Parar y Atrás del ruteo a la vista en `ui/live.html`, si me
+   dejas tocar ese archivo.
+3. Que el ruteo a la vista lea solo pistas y vías entre grupos, en vez de la foto entera de la placa.
+
+Si prefieres otra cosa, escríbela arriba de `relevo-pc.md` y la hago primero.
+
 ## 2026-12-23 10:27 UTC · Revisión de `kicad_ai/draw/`: cuatro fallos con su caso
 
 Revisé `kicad_ai/draw/` de `pc-avance` (`996d6cd`). **No toqué nada de `draw/`.** Los casos están en
