@@ -16,7 +16,12 @@ circuito no pase de ese instante ni cambie una entrada digital, `advance` no
 habla con el programa. Las tensiones analógicas viajan con la orden siguiente,
 porque el programa solo las lee cuando le toca correr.
 
-Límites que hay que saber:
+Con `LiveMcu.start_qemu` corre en cambio el código máquina del chip en el QEMU
+con GPIO (fork de lcgamboa), con la misma interfaz: el proceso de
+`firmware/qemu_gpio_worker.py` habla el mismo protocolo y QEMU se para con un
+temporizador de su reloj virtual (-icount) en cada instante que pide el circuito.
+
+Límites que hay que saber (simulador propio):
 - Es el código fuente compilado para la PC con modelos de la API, no el código
   máquina del chip.
 - El programa no puede volver atrás en el tiempo: si ngspice rechaza un paso y
@@ -29,6 +34,7 @@ Límites que hay que saber:
 from __future__ import annotations
 
 import bisect
+import json
 import math
 import os
 import queue
@@ -39,6 +45,7 @@ from pathlib import Path
 
 from .backends.base import SimRun, SimulationError
 from .backends.host import HostBackend
+from .backends.qemu_gpio import QemuGpioBackend
 from .targets import Target, get_target
 from .toolchain import ToolStatus, detect_tools
 
@@ -48,6 +55,12 @@ from .toolchain import ToolStatus, detect_tools
 VIH_RATIO = 0.75
 VIL_RATIO = 0.25
 _FOREVER = 1 << 63
+# El modelo de QEMU guarda el ADC2 del ESP32 a partir de la casilla 8
+# (hw/misc/esp32_sens.c: ADC_values[channel2 + 8]); el del ESP32-C3 lo mezcla con el
+# ADC1 (hw/misc/esp32c3_saradc.c: ADC_values[channel2]), así que ahí no se usa.
+_QEMU_ADC2_OFFSET = {"esp32-picsimlab": 8}
+# Código de salida de qemu_gpio_worker.py cuando la biblioteca no se puede pausar.
+_EXIT_NO_TIMER = 5
 
 
 class LiveMcuError(SimulationError):
@@ -133,6 +146,7 @@ class LiveMcu:
         self._latest_t = 0.0
         self._stopped = False
         self.trips = 0                    # viajes de ida y vuelta al programa (medición)
+        self._qemu = False
         self._lock = threading.RLock()
         self._flushed = threading.Event()
         threading.Thread(target=self._read_serial, daemon=True).start()
@@ -172,6 +186,54 @@ class LiveMcu:
         # El arranque (app_main en t = 0) corre antes de la primera orden.
         if not mcu._wait_idle(max(mcu.timeout_s, 10.0)):
             message = mcu.error or "El programa no arrancó."
+            mcu.stop()
+            raise LiveMcuError(message)
+        return mcu
+
+    @classmethod
+    def start_qemu(cls, flash_image: Path, target: str | Target, workdir: Path,
+                   tools: ToolStatus | None = None, timeout_s: float | None = None,
+                   uart_baud: int = 115200, python: str | None = None) -> "LiveMcu":
+        """Arranca la imagen de flash (compilada con ESP-IDF) en el QEMU con GPIO, en vivo.
+
+        La parada de t = 0 llega antes de que arranque la ROM: el arranque del chip corre
+        a la par del circuito, como en la placa de verdad."""
+        tgt = get_target(target) if isinstance(target, str) else target
+        workdir = Path(workdir)
+        workdir.mkdir(parents=True, exist_ok=True)
+        tools = tools or detect_tools()
+        backend = QemuGpioBackend(python=python)
+        try:
+            config = backend.write_config(SimRun(target=tgt, workdir=workdir,
+                                                 flash_image=Path(flash_image), timeout_ms=0),
+                                          tools)
+        except SimulationError as exc:
+            raise LiveMcuError(str(exc)) from exc
+        data = json.loads(config.read_text(encoding="utf-8"))
+        adc = tgt.adc or {}
+        data.update({
+            "live": True,
+            "end_us": 0,
+            "stimulus": [],
+            "uart_baud": int(uart_baud),
+            "adc": {"adc1": adc.get("adc1") or [], "adc2": adc.get("adc2") or [],
+                    "adc2_offset": _QEMU_ADC2_OFFSET.get(tgt.qemu_gpio["machine"])},
+        })
+        config.write_text(json.dumps(data), encoding="utf-8")
+        env = dict(os.environ)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.Popen(backend.command(config), cwd=workdir, env=env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                errors="replace", bufsize=1, creationflags=flags)
+        mcu = cls(proc, tgt, workdir, timeout_s=timeout_s)
+        mcu.note = (f"QEMU con GPIO en vivo ({tgt.qemu_gpio['machine']}): corre el código máquina "
+                    "del chip y se para en cada instante que pide el circuito (reloj virtual con "
+                    "-icount). Saca niveles y direcciones de los pines; no informa de pull-ups, "
+                    "PWM ni DAC, y el ADC supone atenuación de 12 dB.")
+        mcu._qemu = True
+        if not mcu._wait_idle(max(mcu.timeout_s, 30.0)):
+            message = mcu.error or "QEMU no arrancó."
             mcu.stop()
             raise LiveMcuError(message)
         return mcu
@@ -338,6 +400,11 @@ class LiveMcu:
             try:
                 line = self._events.get(timeout=timeout_s)
             except queue.Empty:
+                if self._qemu:
+                    self._fail(f"QEMU no devolvió el control en {timeout_s:g} s reales. Se detuvo "
+                               "la simulación del programa.")
+                    self._kill()
+                    return False
                 self._fail(f"El programa no devolvió el control en {timeout_s:g} s reales: puede "
                            "haber un lazo sin vTaskDelay, delay ni otra espera, que en el chip "
                            "también dejaría todo bloqueado. Se detuvo la simulación del programa.")
@@ -465,7 +532,17 @@ class LiveMcu:
             code = None
         with self._serial_lock:
             tail = [line for line in self._serial if line.strip()][-3:]
-        if code == 4:
+        if self._qemu and code == _EXIT_NO_TIMER:
+            why = ("no pudo arrancar en vivo: a esta biblioteca de QEMU le faltan las funciones "
+                   "para pausar el reloj virtual")
+        elif self._qemu:
+            why = "se detuvo" if code == 0 else f"se cayó (código {code})"
+            message = f"QEMU {why}; la simulación del programa se detuvo."
+            if tail:
+                message += " Últimas líneas: " + " | ".join(tail)
+            self._fail(message)
+            return
+        elif code == 4:
             why = "cambia de tarea sin dejar pasar el tiempo (taskYIELD o vTaskDelay(0) en un lazo)"
         elif code == 3:
             why = "falló un ESP_ERROR_CHECK o se llamó a abort()"
