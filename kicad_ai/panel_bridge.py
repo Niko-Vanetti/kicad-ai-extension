@@ -13,7 +13,9 @@ Peticiones (entrada):
     {"id": 5, "cmd": "reset"}
     {"id": 6, "cmd": "problems", "board_path": "proyecto.kicad_pcb"}
     {"id": 7, "cmd": "simulate", "schematic": "proyecto.kicad_sch", "analysis": "auto",
-     "probes": ["/salida"], "kicad_cli": "ruta/a/kicad-cli"}
+     "probes": ["/salida"], "kicad_cli": "ruta/a/kicad-cli", "source": "original.kicad_sch"}
+    {"id": 16, "cmd": "sim_live", "action": "start", "schematic": "...", "window": 0.005}
+    {"id": 17, "cmd": "sim_live", "action": "set", "control": "V1", "change": {"freq": 500}}
     {"id": 8, "cmd": "components", "query": "diodo tvs", "project_dir": "carpeta"}
     {"id": 9, "cmd": "component", "lib_id": "Device:D_TVS", "project_dir": "carpeta"}
     {"id": 10, "cmd": "shares"}
@@ -37,7 +39,11 @@ con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
 "problems" revisa la placa abierta en KiCad (o el archivo si KiCad no la
 tiene abierta) en otro hilo, así que puede llegar mientras el chat responde.
 "simulate" corre el esquemático con ngspice, también en otro hilo, y devuelve
-las curvas ya reducidas (ver kicad_ai/sim/panel.py).
+las curvas ya reducidas (ver kicad_ai/sim/panel.py). "source" es el esquemático original
+cuando "schematic" es una copia de lo que hay en pantalla.
+"sim_live" lleva la simulación viva (ver kicad_ai/sim/live.py): "start" devuelve sim_start,
+sim_state, sim_data y sim_serial sin parar y termina con {"type": "done"}; pause, resume, step,
+speed (value), set (control, change), probes y stop contestan "ok". Solo hay una a la vez.
 "components" busca piezas en las bibliotecas que ya tiene el usuario y
 "component" da la ficha de una (ver kicad_ai/components/panel.py); las dos
 corren en otro hilo. "shares", "share_decide" y "share_policy" llevan la cola
@@ -82,6 +88,9 @@ class PanelBridge:
         self._worker: threading.Thread | None = None
         self._checker: threading.Thread | None = None
         self._simulator: threading.Thread | None = None
+        self._live = None                       # la simulación viva en marcha
+        self._live_thread: threading.Thread | None = None
+        self._live_token: object | None = None
         self._lookups: list[threading.Thread] = []
         self._preparer: threading.Thread | None = None
         self._flasher: threading.Thread | None = None
@@ -110,6 +119,7 @@ class PanelBridge:
         rid = request.get("id")
 
         if cmd == "quit":
+            self._stop_live()
             return False
 
         try:
@@ -140,6 +150,8 @@ class PanelBridge:
                 self._problems(rid, request)
             elif cmd == "simulate":
                 self._simulate(rid, request)
+            elif cmd == "sim_live":
+                self._sim_live(rid, request)
             elif cmd == "fab":
                 self._fab(rid, request)
             elif cmd == "firmware":
@@ -242,6 +254,7 @@ class PanelBridge:
             "kind": str(request.get("analysis") or "auto"),
             "probes": [str(p) for p in request.get("probes") or []],
             "kicad_cli": request.get("kicad_cli") or None,
+            "source": request.get("source") or None,
         }
 
         def run() -> None:
@@ -255,6 +268,58 @@ class PanelBridge:
         self._simulator = threading.Thread(target=run, name="kicad-ai-simulador",
                                            daemon=True)
         self._simulator.start()
+
+    def _sim_live(self, rid, request: dict) -> None:
+        action = str(request.get("action") or "start")
+        if action == "stop":
+            self._stop_live()
+            self._reply(rid, {"type": "ok"})
+            return
+        if action != "start":
+            if self._live is None:
+                raise RuntimeError("No hay ninguna simulación en marcha.")
+            self._live.command(action, request)
+            self._reply(rid, {"type": "ok"})
+            return
+
+        before = self._stop_live()
+        token = object()
+        self._live_token = token
+
+        def run() -> None:
+            try:
+                if before is not None:
+                    before.join(10)
+                from pathlib import Path
+                from .sim.live import LiveSim
+                from .sim.panel import prepare
+                schematic = str(request.get("schematic") or "")
+                source = request.get("source") or None
+                ready = prepare(schematic, [str(p) for p in request.get("probes") or []],
+                                request.get("kicad_cli") or None, source)
+                live = LiveSim(ready, lambda event: self._reply(rid, event),
+                               float(request["window"]) if request.get("window") else None,
+                               Path(source or schematic).stem)
+                if self._live_token is not token:    # se paró mientras se preparaba
+                    return
+                self._live = live
+                live.run()
+            except Exception as exc:
+                self._reply(rid, {"type": "error", "text": _message(exc)})
+            finally:
+                if self._live_token is token:
+                    self._live = None
+                self._reply(rid, {"type": "done"})
+
+        self._live_thread = threading.Thread(target=run, name="kicad-ai-sim-viva", daemon=True)
+        self._live_thread.start()
+
+    def _stop_live(self) -> threading.Thread | None:
+        self._live_token = None
+        live, self._live = self._live, None
+        if live is not None:
+            live.stop()
+        return self._live_thread
 
     def _components(self, rid, cmd: str, request: dict) -> None:
         from .components import panel

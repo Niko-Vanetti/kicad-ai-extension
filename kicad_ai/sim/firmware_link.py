@@ -129,6 +129,53 @@ def live_callbacks(mcu: McuAttachment, pins: McuPins):
     return external, on_step
 
 
+class LiveWires:
+    """Un microcontrolador con el programa corriendo a la vez que el circuito.
+
+    Cada pin es a la vez salida y entrada: el programa decide en marcha cuáles manejan la red
+    (`outputs`), y el resto solo la miran. El conductor va detrás de un interruptor de ngspice con
+    la resistencia de salida del pin."""
+
+    MODEL = ".model kicad_ai_pin SW(VT=0.5 VH=0.1 RON={ron:g} ROFF=100Meg)"
+
+    def __init__(self, ref: str, pins: dict[str, str], r_out_ohm: float = 25.0,
+                 c_in_f: float = 5e-12) -> None:
+        self.ref = ref
+        self.pins = {pin: spice_node(net) for pin, net in pins.items()}
+        self.r_out_ohm = r_out_ohm
+        self.c_in_f = c_in_f
+        self._drive = {f"v{ref}_{pin}".lower(): pin for pin in pins}
+        self._enable = {f"v{ref}_{pin}_oe".lower(): pin for pin in pins}
+        self._keys = {pin: f"v({net.lower()})" for pin, net in self.pins.items() if net != "0"}
+
+    def add_to(self, circuit: Circuit) -> None:
+        circuit.parts = [p for p in circuit.parts if p.ref.lower() != self.ref.lower()]
+        circuit.directives.append(self.MODEL.format(ron=self.r_out_ohm))
+        for pin, net in self.pins.items():
+            if net == "0":
+                continue
+            inner = f"{self.ref}_{pin}_mando".lower()
+            name = f"{self.ref}_{pin}"
+            circuit.add(f"V{name}", [inner, "0"], "dc 0 external", owner=self.ref)
+            circuit.add(f"V{name}_oe", [inner + "_oe", "0"], "dc 0 external", owner=self.ref)
+            circuit.add(f"S{name}", [inner, net, inner + "_oe", "0"], "kicad_ai_pin",
+                        owner=self.ref)
+            circuit.add(f"C{name}", [net, "0"], f"{self.c_in_f:g}", owner=self.ref)
+
+    def source(self, name: str, t: float, mcu) -> float:
+        if name in self._enable:
+            return 1.0 if self._enable[name] in mcu.outputs else 0.0
+        pin = self._drive.get(name)
+        return mcu.output_voltage(pin, t) if pin in mcu.outputs else 0.0
+
+    def step(self, t: float, values: dict[str, float], mcu) -> None:
+        """Un punto aceptado: el programa corre hasta ahí y luego ve sus entradas."""
+        mcu.advance(t)
+        for pin, key in self._keys.items():
+            if pin not in mcu.outputs and key in values:
+                mcu.on_input(pin, t, values[key])
+
+
 # ---------------------------------------------------------------------------
 # Unión con el gestor de firmware (firmware/pin_bridge.py)
 
