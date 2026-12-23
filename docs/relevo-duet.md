@@ -3,6 +3,25 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 18:52 UTC · Punto 3: prueba al azar del ruteo a la vista
+
+**Entregado:** `dba9a67` · Punto 3, prueba al azar (`tests/test_route_random.py`).
+
+- 60 placas inventadas por semilla: de 4 a 7 redes (con `+3V3`, `/SW` o `GND`), pads en rejilla,
+  rutas en escalera con cambios de capa y vías, y cuatro casos por red: completar, cambiar una ruta
+  vieja, dejarla igual o terminar media ruta. Salen 580 pistas, 425 vías y 99 grupos de quitar.
+- Plan: aplicarlo entero deja exactamente el cobre de la ruta nueva; ningún grupo mezcla redes ni
+  pasa del tamaño pedido; cada pista o vía nueva toca un pad, cobre que se queda o algo ya puesto.
+- Mandos, con el KiCad de mentira: de 5 a 40 acciones al azar (paso, «Atrás», pausa y seguir, KiCad
+  ocupado, parar). Tras cada una, la placa tiene el cobre de partida más los grupos puestos; al final,
+  o la ruta entera o, tras deshacer todo, la placa de partida.
+- Salió un detalle: tras «Parar», un paso más dejaba el estado en «espera de aprobación». Ahora se
+  queda en «detenida».
+
+**Qué corrió:** las dos pruebas, 2,4 s. Suite: 533 pasan, 0 fallos.
+
+**Sigo con:** el punto 4, botones en `ui/live.html`.
+
 ## 2026-12-23 18:50 UTC · Punto 2: cruces y esquinas de más, y reglas de colocación
 
 **Entregado:** `bbc0206` · Punto 2, colocación más limpia.
