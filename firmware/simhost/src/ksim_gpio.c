@@ -15,7 +15,9 @@ typedef struct {
     int intr_enabled;
     gpio_isr_t isr;
     void *isr_arg;
-    int analog;
+    int analog;                   /* valor crudo de 12 bits del estímulo, -1 nada */
+    int mv;                       /* tensión que llega del circuito en mV, -1 nada */
+    int last_pull;                /* último pull publicado: -1 nada, 0..3 */
     int warned_float;
 } pin_t;
 
@@ -30,6 +32,8 @@ static void init(void) {
         pins[i].ext_level = -1;
         pins[i].last_reported = -1;
         pins[i].analog = -1;
+        pins[i].mv = -1;
+        pins[i].last_pull = -1;
     }
 }
 
@@ -78,6 +82,18 @@ static void report(int gpio) {
     }
 }
 
+/* Las resistencias internas cambian el circuito (un botón a tierra con
+ * pull-up), así que también se publican. */
+static void report_pull(int gpio) {
+    static const char *names[] = {"none", "up", "down", "both"};
+    pin_t *p = &pins[gpio];
+    int code = (p->pull_up ? 1 : 0) | (p->pull_down ? 2 : 0);
+    if (code != p->last_pull) {
+        p->last_pull = code;
+        ksim_event("pull %d %s", gpio, names[code]);
+    }
+}
+
 static void report_dir(int gpio) {
     pin_t *p = &pins[gpio];
     const char *m = !p->out_en ? (p->in_en ? "in" : "off")
@@ -97,7 +113,11 @@ static void fire_isr(int gpio, int old, int new_) {
     case GPIO_INTR_HIGH_LEVEL: hit = new_; break;
     default: break;
     }
-    if (hit) p->isr(p->isr_arg);
+    if (hit) {
+        ksim_in_isr++;
+        p->isr(p->isr_arg);
+        ksim_in_isr--;
+    }
 }
 
 void ksim_gpio_apply_input(int gpio, int level) {
@@ -116,6 +136,16 @@ void ksim_gpio_apply_input(int gpio, int level) {
 void ksim_gpio_set_analog(int gpio, int value) {
     init();
     if (gpio >= 0 && gpio < NPINS) pins[gpio].analog = value;
+}
+
+void ksim_gpio_set_mv(int gpio, int mv) {
+    init();
+    if (gpio >= 0 && gpio < NPINS) pins[gpio].mv = mv < 0 ? 0 : mv;
+}
+
+int ksim_gpio_mv(int gpio) {
+    init();
+    return (gpio >= 0 && gpio < NPINS) ? pins[gpio].mv : -1;
 }
 
 int ksim_analog_input(int gpio) {
@@ -158,6 +188,7 @@ esp_err_t gpio_config(const gpio_config_t *cfg) {
         pins[g].intr = cfg->intr_type;
         pins[g].intr_enabled = cfg->intr_type != GPIO_INTR_DISABLE;
         apply_mode(g, cfg->mode);
+        report_pull(g);
     }
     return ESP_OK;
 }
@@ -165,14 +196,17 @@ esp_err_t gpio_config(const gpio_config_t *cfg) {
 esp_err_t gpio_reset_pin(gpio_num_t gpio) {
     if (!check(gpio, "gpio_reset_pin")) return ESP_ERR_INVALID_ARG;
     pin_t *p = &pins[gpio];
-    int ext = p->ext_level, an = p->analog;
+    int ext = p->ext_level, an = p->analog, mv = p->mv, lp = p->last_pull;
     *p = (pin_t){0};
     p->ext_level = ext;
     p->analog = an;
+    p->mv = mv;
+    p->last_pull = lp;
     p->last_reported = -1;
     p->pull_up = 1;               /* ESP-IDF deja el pin como entrada con pull-up */
     p->in_en = 1;
     report_dir(gpio);
+    report_pull(gpio);
     report(gpio);
     return ESP_OK;
 }
@@ -196,6 +230,7 @@ static esp_err_t set_pull(gpio_num_t gpio, int up, int down) {
     if (!check(gpio, "gpio_set_pull_mode")) return ESP_ERR_INVALID_ARG;
     pins[gpio].pull_up = up;
     pins[gpio].pull_down = down;
+    report_pull(gpio);
     report(gpio);
     return ESP_OK;
 }

@@ -113,6 +113,13 @@ void analogWrite(uint8_t pin, int value) {   /* 1 kHz, 8 bits, como Arduino-ESP3
     ledcWrite(pin, (uint32_t)value);
 }
 
+#ifdef SOC_DAC_SUPPORTED
+extern "C" int ksim_dac_write(int gpio, int value);
+extern "C" void ksim_dac_disable(int gpio);
+void dacWrite(uint8_t pin, uint8_t value) { ksim_dac_write(pin, value); }
+void dacDisable(uint8_t pin) { ksim_dac_disable(pin); }
+#endif
+
 void delay(uint32_t ms) { ksim_yield_until(ksim_now_ns() + (uint64_t)ms * 1000000ULL); }
 void delayMicroseconds(uint32_t us) { esp_rom_delay_us(us); }
 unsigned long millis(void) { return (unsigned long)(esp_timer_get_time() / 1000); }
