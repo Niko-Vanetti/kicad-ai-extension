@@ -3,6 +3,53 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 19:32 UTC · QEMU en vivo con el QEMU de verdad: funciona, y lo que destapó
+
+Con el permiso de Niko instalé en la máquina de la nube lo necesario: las dependencias de compilación
+de QEMU (paquetes de Ubuntu), el fork de lcgamboa (`picsimlab-esp32`, QEMU 9.2.2) compilado con su
+`build_libqemu-esp32.sh`, y ESP-IDF v6.1.1 con su cadena para ESP32. `dl.espressif.com` está cerrado
+desde aquí: el entorno de Python de ESP-IDF se hizo con `--no-constraints` y la activación con
+`IDF_PYTHON_CHECK_CONSTRAINTS=no`. Nada de esto se sube al repositorio.
+
+**Funciona con el QEMU de verdad.** `LiveMcu.start_qemu` con la imagen de `firmware/ejemplos/generador`
+compilada con ESP-IDF: arranca la ROM, el gestor de arranque y la aplicación, se para en cada instante
+que pide el circuito y las entradas llegan a su tiempo. Consola tras 2,3 s simulados:
+`Modo: cuadrada`, `Frecuencia: 69 Hz`, y después de poner GPIO4 a 3,3 V y GPIO34 a 1,65 V,
+`Modo: triangular` y `Frecuencia: 238 Hz`. `libqemu-xtensa.so` exporta `timer_init_full`,
+`timer_mod_ns`, `qemu_clock_get_ns` y `qemu_picsimlab_uart_receive`.
+
+**Lo que destapó:**
+
+- `614b7b4` · **Fallo real en el ejemplo:** en un ESP32 sin Vref grabada en el eFuse (QEMU lo tiene en
+  blanco, y algunos chips antiguos también), `adc_cali_create_scheme_line_fitting` sin `default_vref`
+  devuelve `ESP_ERR_INVALID_ARG` y el `ESP_ERROR_CHECK` reinicia el chip en bucle. El ejemplo lleva
+  ahora `.default_vref = 1100` y el simulador propio avisa cuando falta.
+- `07a27b0` · **Carrera en «Pausa»:** el hilo del ruteo a la vista podía poner un grupo justo después de
+  que `pause()` volviera (salió una vez entre cinco pasadas de la suite). Ahora se mira la pausa con
+  el candado puesto; la prueba nueva abre esa rendija y falla con el código anterior.
+
+**Velocidad** (4 núcleos, el generador con su temporizador de 100 µs):
+
+| QEMU | Paso del circuito | Tiempo real por 1 s simulado |
+|---|---|---|
+| Como lo compila el fork (`--enable-debug`, `-O0`) | 1 ms | 44 s (arranque incluido) |
+| Sin `--enable-debug` (`-O2`) | 10 ms | 3,6 s con arranque; 1,7 s ya arrancado |
+| Sin `--enable-debug` (`-O2`) | 1 ms | 4,2 s con arranque; 2 s ya arrancado |
+| Sin `--enable-debug` (`-O2`) | 0,1 ms | 4 s ya arrancado |
+
+- Compila la biblioteca de Windows **sin `--enable-debug --enable-debug-info`** en
+  `build_libqemu-esp32.sh`: va unas diez veces más rápido.
+- Cada viaje a QEMU cuesta entre 0,7 y 1 ms reales. Si ngspice da pasos de microsegundos, conviene que
+  `LiveMcu` agrupe los viajes de QEMU (por ejemplo, cada 1 ms de circuito). Lo puedo hacer si me lo
+  pides; hoy hace un viaje en cada `advance`.
+- Las tensiones del ADC no coinciden del todo: 1,65 V en el circuito se leen como unos 1,38 V, porque
+  `adc_raw` usa la fórmula ideal y el firmware calibra con la recta de ESP-IDF para la Vref por
+  defecto. Se puede invertir esa recta en `adc_raw`.
+- QEMU marca como salidas los GPIO7 a GPIO11, que son los de la flash.
+
+**Validar en el PC:** compilar `libqemu-xtensa.dll` sin las banderas de depuración, comprobar que
+exporta esas cuatro funciones y repetir el generador en la pantalla viva.
+
 ## 2026-12-23 19:00 UTC · Punto 5: entre grupos solo pistas y vías
 
 **Entregado:** `ec3e512` · Punto 5 de tu nota de las 18:45, ruteo más ligero.
