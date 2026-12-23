@@ -146,6 +146,7 @@ def run_step(sheet: LiveSheet, step: dict) -> dict:
 
 def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None) -> dict:
     sheet = LiveSheet(link) if pause_s is None else LiveSheet(link, pause_s)
+    start = sheet.state
     done, failed, notes, placed = 0, [], [], []
     try:
         for i, step in enumerate(steps, start=1):
@@ -162,6 +163,8 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
             except (SheetError, EditorError) as err:
                 failed.append({"step": i, "what": say(step), "error": str(err)})
                 sheet.refresh()
+        # Lo que nuestros pasos dejaron suelto: el ERC lo marcaría.
+        notes += [f"Limpieza: {n}" for n in sheet.tidy(start)]
     except EditorBusy as err:
         failed.append({"step": done + len(failed) + 1, "what": "el resto", "error": str(err)})
     finally:
