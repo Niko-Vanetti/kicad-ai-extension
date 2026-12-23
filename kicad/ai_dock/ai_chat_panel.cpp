@@ -852,11 +852,12 @@ void AI_CHAT_PANEL::withProviders( std::function<void()> aThen, std::function<vo
 
                 const nlohmann::json kicad = aEvent.value( "kicad", nlohmann::json::object() );
 
-                if( !kicad.value( "connected", false ) )
+                // En el esquemático la IA trabaja con el archivo guardado: no hay nada que avisar.
+                if( m_editor == wxS( "pcbnew" ) && !kicad.value( "connected", false ) )
                 {
                     m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
-                                   T( "La IA no puede leer la placa todavía: " )
-                                           + WStr( kicad, "detail" ) } );
+                                   T( "La IA verá la placa como está guardada, sin los cambios de "
+                                      "ahora. " ) + WStr( kicad, "detail" ) } );
                 }
 
                 updateChip();
