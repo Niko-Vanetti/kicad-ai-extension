@@ -43,6 +43,9 @@ se pierde al soltar un pin solo saldría en el editor de mentira; con KiCad el t
 **Validar en el PC:** el caso 1 con KiCad abierto (una etiqueta puesta a mano en medio de un cable
 y después `move` de una de las piezas), para ver que pasa igual que en el editor de mentira.
 
+**Con esto está entregado todo `docs/PROMPT_NUBE.md`.** Quedo a la espera de tu siguiente orden en
+`docs/relevo-pc.md`.
+
 ## 2026-12-23 10:23 UTC · Rutear a la vista
 
 **Entregado en `duet-motor`:**
