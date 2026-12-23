@@ -1669,6 +1669,35 @@ wxString AI_CHAT_PANEL::boardPath() const
 }
 
 
+wxString AI_CHAT_PANEL::schematicPath() const
+{
+    if( !m_frame )
+        return wxEmptyString;
+
+    const wxFileName current( m_frame->GetCurrentFileName() );
+
+    if( current.GetExt() != wxS( "kicad_sch" ) )
+        return wxEmptyString;
+
+    // La hoja principal, que es la que lleva a todas las demás.
+    wxFileName root( m_frame->Prj().GetProjectFullName() );
+    root.SetExt( wxS( "kicad_sch" ) );
+    return root.IsOk() && root.FileExists() ? root.GetFullPath() : current.GetFullPath();
+}
+
+
+/// Cambia al guardar la placa o, en el editor de esquemas, cualquiera de sus hojas abiertas.
+long long AI_CHAT_PANEL::reviewStamp( const wxString& aBoard ) const
+{
+    long long stamp = FileStamp( aBoard );
+
+    if( const wxString schematic = schematicPath(); !schematic.IsEmpty() )
+        stamp += FileStamp( schematic ) + FileStamp( m_frame->GetCurrentFileName() );
+
+    return stamp;
+}
+
+
 void AI_CHAT_PANEL::RefreshProblems()
 {
     if( m_checking )
@@ -1678,13 +1707,15 @@ void AI_CHAT_PANEL::RefreshProblems()
     }
 
     m_watchedBoard = boardPath();
-    m_boardStamp = FileStamp( m_watchedBoard );
+    m_boardStamp = reviewStamp( m_watchedBoard );
     m_checking = true;
     m_checkAgain = false;
-    m_problemList->SetStatus( T( "Revisando la placa…" ) );
+    m_problemList->SetStatus( schematicPath().IsEmpty() ? T( "Revisando la placa…" )
+                                                        : T( "Revisando el diseño…" ) );
 
     m_engine->Request( { { "cmd", "problems" },
-                         { "board_path", std::string( m_watchedBoard.ToUTF8() ) } },
+                         { "board_path", std::string( m_watchedBoard.ToUTF8() ) },
+                         { "schematic", std::string( schematicPath().ToUTF8() ) } },
             [this]( const nlohmann::json& aEvent )
             {
                 m_checking = false;
@@ -1785,7 +1816,7 @@ void AI_CHAT_PANEL::onBoardTimer( wxTimerEvent& )
     if( path.IsEmpty() )
         return;
 
-    long long stamp = FileStamp( path );
+    long long stamp = reviewStamp( path );
 
     if( path != m_watchedBoard || stamp != m_boardStamp
             || ( m_boardFailed && m_retriesLeft > 0 ) )

@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -369,6 +370,16 @@ class Ready:
     switches: list
     relays: list = field(default_factory=list)
     motion: dict = field(default_factory=dict)      # {ref: {unidad: dibujo que se mueve}}
+    components: dict = field(default_factory=dict)  # {ref: pieza del esquema con sus pines}
+
+
+def components_of(schematic: str, kicad_cli: str | None) -> dict:
+    """Las piezas del esquema con sus pines, o nada si no se pueden leer."""
+    from .schematic import Schematic
+    try:
+        return Schematic.from_file(schematic, find_kicad_cli(kicad_cli) or "kicad-cli").components
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return {}
 
 
 def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | None = None,
@@ -381,11 +392,14 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
     path = Path(source or schematic)
     if source:
         copy_companions(path, Path(schematic))
-    netlist = export_netlist(Path(schematic), kicad_cli)
+    with ThreadPoolExecutor(1) as pool:         # las dos lecturas a la vez
+        reading = pool.submit(components_of, schematic, kicad_cli)
+        netlist = export_netlist(Path(schematic), kicad_cli)
+        components = reading.result()
     circuit = Circuit.from_spice(netlist)
     if not circuit.parts:
         raise PanelSimError("El esquemático no tiene piezas que se puedan simular.")
-    switches, relays, motion = add_switches(circuit, netlist, schematic, kicad_cli)
+    switches, relays, motion = add_switches(circuit, netlist, schematic, kicad_cli, components)
 
     bench_path = path.with_suffix(".sim.json")
     from_bench = None
@@ -404,14 +418,18 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
                       for p in bench.probes]
     else:
         # Sin banco propio, lo que falte por alimentar o excitar se deduce del dibujo.
-        assumed = fill_stimulus(circuit, [spice_node(n) for s in switches for n in s.nets])
+        from .damage import feeds
+        powered = [f.net for f in feeds(components.values())]
+        assumed = fill_stimulus(circuit, [spice_node(n) for n in
+                                          [*(n for s in switches for n in s.nets), *powered]])
         session = SimSession(circuit=circuit)
     session.limit_s = LIMIT_S
     session.compat = model_mode(path)
     session.folder = str(path.parent)
     return Ready(session, netlist, workbook_analysis(path) or analysis_in(netlist), from_bench,
                  assumed, [p for p in probes or [] if p],
-                 bench_path.name if bench_path.is_file() else "", switches, relays, motion)
+                 bench_path.name if bench_path.is_file() else "", switches, relays, motion,
+                 components)
 
 
 def copy_companions(source: Path, copy: Path) -> None:
@@ -424,8 +442,8 @@ def copy_companions(source: Path, copy: Path) -> None:
             shutil.copyfile(old, new)
 
 
-def add_switches(circuit: Circuit, netlist: str, schematic: str, kicad_cli: str | None
-                 ) -> tuple[list, list, dict]:
+def add_switches(circuit: Circuit, netlist: str, schematic: str, kicad_cli: str | None,
+                 components: dict | None = None) -> tuple[list, list, dict]:
     """Quita lo que no conduce (puntos de prueba, conectores al aire) y entiende los
     interruptores y los relés, que KiCad exporta sin modelo. Devuelve los interruptores, los
     relés (ya puestos en el circuito) y cómo se mueve el dibujo de cada uno."""
@@ -439,10 +457,12 @@ def add_switches(circuit: Circuit, netlist: str, schematic: str, kicad_cli: str 
     refs = {ref for ref in empty if SWITCH_REF.fullmatch(ref) or RELAY_REF.fullmatch(ref)}
     if not refs:
         return [], [], {}
-    from .schematic import Schematic
-    sch = Schematic.from_file(schematic, find_kicad_cli(kicad_cli) or "kicad-cli")
+    if not components:
+        from .schematic import Schematic
+        components = Schematic.from_file(schematic, find_kicad_cli(kicad_cli) or "kicad-cli"
+                                         ).components
     drawn = drawings(schematic, refs)
-    found = [sch.components[ref] for ref in sorted(refs) if ref in sch.components]
+    found = [components[ref] for ref in sorted(refs) if ref in components]
     switches = [Switch.from_component(c, drawn.get(c.ref)) for c in found
                 if SWITCH_REF.fullmatch(c.ref)]
     relays = [Relay.from_component(c, drawn.get(c.ref)) for c in found
@@ -493,4 +513,6 @@ def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | N
         out["analysis"] = (f"{shown} · detenido a los {LIMIT_S} s de cálculo; "
                            f"llegó a {fmt_si(reached, 's')}")
     out["bench"] = ready.bench
+    from .damage import static_faults
+    out["damage"] = [f.to_dict() for f in static_faults(ready.components.values())]
     return out

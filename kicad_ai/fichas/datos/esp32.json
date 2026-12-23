@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "id": "esp32",
+  "name": "ESP32",
+  "maker": "Espressif",
+  "kind": "micro",
+  "parts": [
+    "ESP32"
+  ],
+  "exclude": [
+    "ESP32-S2",
+    "ESP32-S3",
+    "ESP32-C2",
+    "ESP32-C3",
+    "ESP32-C5",
+    "ESP32-C6",
+    "ESP32-H2",
+    "ESP32-H4",
+    "ESP32-H21",
+    "ESP32-P4"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "3V3",
+        "VDD",
+        "VCC",
+        "VDDA*",
+        "VDD3P3",
+        "VDD3P3_RTC",
+        "VDD_SDIO"
+      ],
+      "max_v": 3.6,
+      "max_source": {
+        "page": 51,
+        "quote": "VDD3P3_CPU, VDD_SDIO Allowed input voltage 0.3 3.6 V"
+      },
+      "min_v": 2.3,
+      "typ_v": 3.3,
+      "top_v": 3.6,
+      "work_source": {
+        "page": 51,
+        "quote": "pins per power domain 2.3/3.0 note 2 3.3 3.6 V"
+      }
+    },
+    {
+      "pins": [
+        "VDD3P3_CPU"
+      ],
+      "max_v": 3.6,
+      "max_source": {
+        "page": 51,
+        "quote": "VDD3P3_CPU, VDD_SDIO Allowed input voltage 0.3 3.6 V"
+      },
+      "min_v": 1.8,
+      "typ_v": 3.3,
+      "top_v": 3.6,
+      "work_source": {
+        "page": 51,
+        "quote": "VDD3P3_CPU Voltage applied to power supply pin 1.8 3.3 3.6 V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf",
+    "sha256": "a7917e6b47528c9dcab06837a49d452e582751335797db879f1cf2d17cd29adf"
+  },
+  "note": "Vale para el chip y sus módulos. En una placa de desarrollo, el pin de 5 V va antes de su regulador y no está aquí. Con flash o PSRAM interna el mínimo es 3,0 V."
+}

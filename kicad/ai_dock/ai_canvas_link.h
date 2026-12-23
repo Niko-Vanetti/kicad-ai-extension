@@ -133,6 +133,9 @@ public:
     /// relés solo se ven moverse.
     void SetSwitches( const std::vector<SIM_SWITCH>& aSwitches );
 
+    /// Las piezas quemadas en la simulación: las nuevas explotan y quedan marcadas.
+    void SetBurned( const std::vector<std::string>& aRefs );
+
     void SetProblems( const std::vector<PROBLEM>& aProblems );
 
     /// Resalta un problema (-1 ninguno) y, si aCenter, lleva la vista a su marca.
@@ -188,6 +191,8 @@ private:
     int                         m_overSwitch = -1;
     SWITCH_FINGER               m_finger;
     CONTACT_TRAVEL              m_travel;     ///< por dónde va cada palanca
+    BLASTS                      m_blasts;
+    std::vector<std::pair<BOX2D, double>> m_blastSpots; ///< dónde y desde cuándo
     wxTimer                     m_travelTimer;
     REVEALER                    m_revealer;
     std::unique_ptr<MARKS_ITEM> m_item;

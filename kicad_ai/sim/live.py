@@ -21,6 +21,7 @@ from typing import Callable
 from . import engine
 from .circuit import Circuit
 from .controls import take_controls, take_source
+from .damage import Damage
 from .engine import SimResult, SimulationError
 from .panel import (_INNER_RE, PanelSimError, Ready, _is_ground, _label, _probe_key, default_probes,
                     explain, node_names, spice_number)
@@ -114,6 +115,7 @@ class LiveSim:
             mcu[0].add_to(circuit)
             # Los flancos de un programa son saltos: con trapecios la salida oscila en falso.
             circuit.directives.append(".options method=gear")
+        self.damage = Damage(circuit, ready.components, 2 * self.step, self.window)
         start = " uic" if re.search(r"\buic\b", ready.analysis or "", re.I) else ""
         # ngspice reserva memoria según el primer número (paso de impresión); el que manda en
         # el cálculo es el último. Con 1 s la reserva es mínima.
@@ -152,12 +154,20 @@ class LiveSim:
         control = self.controls.get(name)
         if control is not None:
             return control.at(t)
+        fuse = self.damage.source(name, t)
+        if fuse is not None:
+            return fuse
+        if self._mcu_burned():
+            return 0.0
         return self.mcu[0].source(name, t, self.mcu[1]) if self.mcu else 0.0
+
+    def _mcu_burned(self) -> bool:
+        return bool(self.mcu) and self.damage.burned(self.mcu[0].ref)
 
     def _on_step(self, t: float, values: dict[str, float]) -> None:
         if self._halt.is_set():
             return
-        if self.mcu:
+        if self.mcu and not self._mcu_burned():
             self.mcu[0].step(t, values, self.mcu[1])
         with self._wake:
             first = not self._started
@@ -171,6 +181,8 @@ class LiveSim:
                 self._choose()
                 self._announce()
                 self._hold_clock()
+            if self.damage.step(t, values):
+                self.emit({"type": "sim_damage", "damage": self.damage.events()})
             self._pending.append((t, values))
             if t >= self._fit_at:
                 self._fit()
@@ -228,6 +240,7 @@ class LiveSim:
                    "currents": [_label(k, self.names)[0] for k in shown if k.startswith("i(")],
                    "missing": self.missing, "assumed": self.ready.assumed, "bench": self.ready.bench,
                    "motion": self.ready.motion, "relays": self.pulled,
+                   "damage": self.damage.events(),
                    "program": self.program, "note": self.mcu[1].note if self.mcu else ""})
         self._state()
 

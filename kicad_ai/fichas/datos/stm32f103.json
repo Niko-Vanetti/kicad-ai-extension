@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "stm32f103",
+  "name": "STM32F103x8/xB",
+  "maker": "STMicroelectronics",
+  "kind": "micro",
+  "parts": [
+    "STM32F103C8",
+    "STM32F103CB",
+    "STM32F103R8",
+    "STM32F103RB",
+    "STM32F103T8",
+    "STM32F103V8"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "VDD*"
+      ],
+      "max_v": 4.0,
+      "max_source": {
+        "page": 37,
+        "quote": "External main supply voltage (including VDDA and VDD)(1) 1. All main power (VDD, VDDA) and ground (VSS, VSSA) pins must always be connected to the external power supply, in the permitted range. 0.3 4.0"
+      },
+      "min_v": 2.0,
+      "top_v": 3.6,
+      "work_source": {
+        "page": 38,
+        "quote": "VDD Standard operating voltage - 2 3.6"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf",
+    "sha256": "1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc"
+  }
+}

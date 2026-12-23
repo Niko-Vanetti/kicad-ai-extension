@@ -772,6 +772,12 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
         }
     };
 
+    tools->OnBurned = [chat]( const std::vector<std::string>& refs )
+    {
+        if( CANVAS_LINK* link = chat->CanvasLink() )
+            link->SetBurned( refs );
+    };
+
     tools->AttachEngine( chat->Engine(), aFrame, aEditor );
 
     // «Preguntar a la IA» en la pestaña Componentes deja la pregunta empezada en el chat.

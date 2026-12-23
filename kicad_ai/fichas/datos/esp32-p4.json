@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "id": "esp32-p4",
+  "name": "ESP32-P4",
+  "maker": "Espressif",
+  "kind": "micro",
+  "parts": [
+    "ESP32-P4"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "VDD_BAT",
+        "VDD_LP",
+        "VBAT"
+      ],
+      "max_v": 3.6,
+      "max_source": {
+        "page": 88,
+        "quote": "VDD_BAT, VDD_LP Allowed input voltage 0.3 3.6 V"
+      }
+    },
+    {
+      "pins": [
+        "VDD_IO_*",
+        "VDD_FLASHIO"
+      ],
+      "max_v": 3.6,
+      "max_source": {
+        "page": 88,
+        "quote": "VDD_IO_5, VDD_IO_6 Allowed input voltage 0.3 3.6 V"
+      }
+    },
+    {
+      "pins": [
+        "VDD_PSRAM_*"
+      ],
+      "max_v": 1.98,
+      "max_source": {
+        "page": 88,
+        "quote": "VDD_PSRAM_0, VDD_PSRAM_1 Allowed input voltage 1.62 1.98 V"
+      }
+    },
+    {
+      "pins": [
+        "VDD_HP_*"
+      ],
+      "max_v": 1.3,
+      "max_source": {
+        "page": 88,
+        "quote": "VDD_HP_3 Allowed input voltage 0 1.3 V"
+      }
+    },
+    {
+      "pins": [
+        "VDD_MIPI_DPHY"
+      ],
+      "max_v": 2.75,
+      "max_source": {
+        "page": 88,
+        "quote": "VDD_MIPI_DPHY Allowed input voltage 0 2.75 V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.espressif.com/sites/default/files/documentation/esp32-p4_datasheet_en.pdf",
+    "sha256": "fb4f3e91cc2ac519ec08cdec3dac9cb62b546cf5402ead1c5b83595a21bb6bc6"
+  }
+}

@@ -2023,6 +2023,7 @@ void AI_TOOLS_PANEL::startLive( bool aAgain )
     m_liveSpeed = 1.0;
     m_serial.clear();
     showProgram( wxEmptyString );
+    showDamage( nlohmann::json::array() );
     updateLiveButtons();
 
     std::weak_ptr<bool> alive = m_alive;
@@ -2045,6 +2046,7 @@ void AI_TOOLS_PANEL::stopLive()
     sendLive( { { "action", "stop" } } );
     ++m_liveId;
     m_live = false;
+    showDamage( nlohmann::json::array() );
     m_scope->StopFlow();
     dropSnapshot();
     showControls( nlohmann::json::array() );
@@ -2172,6 +2174,7 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
         if( m_serial.empty() )
             showProgram( W( aEvent.value( "program", "" ) ) );
 
+        showDamage( aEvent.value( "damage", nlohmann::json::array() ) );
         adoptProbes();
         m_scope->SetMessage( m_result.traces.empty() ? T( NO_PROBES ) : wxString() );
         m_scope->SetLive( &m_result, m_liveNow, m_liveWindow );
@@ -2189,6 +2192,10 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
     {
         m_relays = aEvent.value( "relays", nlohmann::json::object() );
         showSwitches();
+    }
+    else if( type == "sim_damage" )
+    {
+        showDamage( aEvent.value( "damage", nlohmann::json::array() ) );
     }
     else if( type == "sim_wait" )
     {
@@ -2209,7 +2216,7 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
 
         if( !error.empty() )
             showProgram( W( error ), true );
-        else if( !m_serial.empty() )
+        else if( !m_serial.empty() && !m_burned )
             showProgram( wxS( "> " ) + m_serial.back() );
     }
     else if( type == "error" )
@@ -2229,6 +2236,28 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
         else if( !m_result.traces.empty() )
             m_scope->SetTitle( T( "Detenida · " ) + m_liveTitle );
     }
+}
+
+
+/// Lo que se quemó: qué y por qué en el panel, y la explosión en el esquema.
+void AI_TOOLS_PANEL::showDamage( const nlohmann::json& aFaults )
+{
+    std::vector<std::string> refs;
+    wxString                 text;
+
+    for( const nlohmann::json& fault : aFaults )
+    {
+        refs.push_back( fault.value( "ref", "" ) );
+        text << ( text.IsEmpty() ? wxS( "" ) : wxS( "\n" ) ) << W( fault.value( "text", "" ) );
+    }
+
+    m_burned = !refs.empty();
+
+    if( m_burned )
+        showProgram( text, true );
+
+    if( OnBurned )
+        OnBurned( refs );
 }
 
 

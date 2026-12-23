@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "id": "esp8266",
+  "name": "ESP8266EX",
+  "maker": "Espressif",
+  "kind": "micro",
+  "parts": [
+    "ESP8266",
+    "ESP-12",
+    "ESP-01",
+    "ESP-07"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "3V3",
+        "VDD",
+        "VDDA*",
+        "VDD3P3*",
+        "VDDPST*",
+        "VDD_SPI",
+        "VBAT",
+        "VCC"
+      ],
+      "max_v": 3.6,
+      "max_source": {
+        "page": 7,
+        "quote": "Operating Voltage 2.5 V ~ 3.6 V"
+      },
+      "min_v": 2.5,
+      "top_v": 3.6,
+      "work_source": {
+        "page": 7,
+        "quote": "Operating Voltage 2.5 V ~ 3.6 V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.espressif.com/sites/default/files/documentation/0a-esp8266ex_datasheet_en.pdf",
+    "sha256": "3a038e2fd3040ad06d95d41b16afc8292090339e9f8e728ce46a83db439cecf1"
+  },
+  "note": "La hoja no da un máximo aparte: el límite es el de trabajo."
+}

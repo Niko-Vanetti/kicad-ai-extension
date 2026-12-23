@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import threading
 from typing import Any, Callable, Iterable, TextIO
@@ -240,12 +241,19 @@ class PanelBridge:
             raise RuntimeError("Ya estoy revisando la placa.")
         path = str(request.get("board_path") or "")
         checks = request.get("checks")
+        schematic = str(request.get("schematic") or "")
 
         def run() -> None:
             try:
-                from .problems import board_problems
-                board = (self._board_loader or _load_board)(path)
-                out = board_problems(board, checks=checks, board_path=path or None)
+                from .problems import board_problems, merge, no_board, schematic_problems
+                drawn = schematic_problems(schematic, request.get("kicad_cli") or None) \
+                    if schematic else []
+                if schematic and not (path and os.path.isfile(path)):
+                    out = no_board(drawn, schematic)
+                else:
+                    board = (self._board_loader or _load_board)(path)
+                    out = merge(board_problems(board, checks=checks, board_path=path or None),
+                                drawn)
                 self._reply(rid, {"type": "problems", **out})
             except Exception as exc:
                 self._reply(rid, {"type": "error", "text": _message(exc)})
@@ -607,6 +615,11 @@ def main() -> None:
     def warm() -> None:
         from .components import panel
         panel.warm()
+        from . import fichas
+        try:
+            fichas.refresh()        # las que otros publicaron desde ayer
+        except (OSError, ValueError):
+            pass                    # sin red valen las que hay
 
     # Cuando el editor ya terminó de abrir: la primera búsqueda sale al momento.
     timer = threading.Timer(WARM_DELAY_S, warm)

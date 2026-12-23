@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "id": "ua78xx",
+  "name": "µA78xx",
+  "maker": "Texas Instruments",
+  "kind": "regulador",
+  "parts": [
+    "LM7805",
+    "LM7808",
+    "LM7810",
+    "LM7812",
+    "LM7815",
+    "L7805",
+    "L7808",
+    "L7810",
+    "L7812",
+    "L7815",
+    "UA7805",
+    "UA7808",
+    "UA7810",
+    "UA7812",
+    "UA7815",
+    "MC7805",
+    "MC7808",
+    "MC7810",
+    "MC7812",
+    "MC7815",
+    "KA7805",
+    "KA7808",
+    "KA7810",
+    "KA7812",
+    "KA7815"
+  ],
+  "note": "Sale de la hoja de Texas Instruments; mira la de tu marca si es otra.",
+  "rails": [
+    {
+      "pins": [
+        "IN",
+        "VI",
+        "VIN"
+      ],
+      "max_v": 35.0,
+      "max_source": {
+        "page": 4,
+        "quote": "Input voltage V All others 35"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.ti.com/lit/gpn/UA78",
+    "sha256": "e0d564e9e8dd914caf2902149222a98b34c0454e16b4be1d988f1e8cc99668ed"
+  }
+}

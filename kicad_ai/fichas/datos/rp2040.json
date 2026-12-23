@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "rp2040",
+  "name": "RP2040",
+  "maker": "Raspberry Pi",
+  "kind": "micro",
+  "parts": [
+    "RP2040"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "IOVDD"
+      ],
+      "max_v": 3.63,
+      "max_source": {
+        "page": 591,
+        "quote": "I/O Supply Voltage IOVDD 0.5 3.63 V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf",
+    "sha256": "32288d6569556cc8347a978b71af030f9e6d317f87f89f29b0c841cf016462c0"
+  }
+}

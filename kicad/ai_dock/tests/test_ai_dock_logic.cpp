@@ -678,7 +678,22 @@ static void TestSwitchFinger()
 }
 
 
-static void TestMovingParts()
+static void TestBlasts()
+{
+    BLASTS blasts;
+    CHECK( !blasts.Moving( 1.0 ) );
+    blasts.Set( { "U1" }, 1.0 );
+    CHECK( blasts.Moving( 1.5 ) );
+    blasts.Set( { "U1", "R1" }, 5.0 );            // U1 ya había explotado
+    CHECK( blasts.All().at( "U1" ) == 1.0 );
+    CHECK( blasts.All().at( "R1" ) == 5.0 );
+    CHECK( !blasts.Moving( 5.0 + BLASTS::LAST_S ) );
+    blasts.Set( {}, 9.0 );
+    CHECK( blasts.All().empty() );
+}
+
+
+void TestMovingParts()
 {
     PART_DRAWING part;
     part.strokes = { { { { 2.54, 1.27 }, { -2.54, 1.27 } }, { { 2.54, 0.5 }, { -2.54, 0.5 } } },
@@ -944,6 +959,7 @@ int main()
     TestScrollThumb();
     TestLabels();
     TestLiveScope();
+    TestBlasts();
     TestMovingParts();
     TestLiveClock();
     TestSwitchFinger();

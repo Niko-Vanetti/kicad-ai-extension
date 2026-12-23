@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "ne555",
+  "name": "NE555",
+  "maker": "Texas Instruments",
+  "kind": "analogico",
+  "parts": [
+    "NE555",
+    "NA555",
+    "SA555",
+    "SE555"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "VCC",
+        "V+"
+      ],
+      "max_v": 18.0,
+      "max_source": {
+        "page": 4,
+        "quote": "VCC Supply voltage(2) 18 V"
+      },
+      "min_v": 4.5,
+      "top_v": 16.0,
+      "work_source": {
+        "page": 4,
+        "quote": "NA555, NE555, SA555 4.5 16"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.ti.com/lit/gpn/NE555",
+    "sha256": "888b3cd9613bbd6335a1d436c68cfead52bcf6337b31f5ae9f517d3e8ccab54c"
+  }
+}

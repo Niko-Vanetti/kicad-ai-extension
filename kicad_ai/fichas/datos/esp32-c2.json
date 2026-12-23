@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "id": "esp32-c2",
+  "name": "ESP32-C2",
+  "maker": "Espressif",
+  "kind": "micro",
+  "parts": [
+    "ESP32-C2",
+    "ESP8684"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "3V3",
+        "VDD",
+        "VDDA*",
+        "VDD3P3*",
+        "VDDPST*",
+        "VDD_SPI",
+        "VBAT",
+        "VCC"
+      ],
+      "max_v": 3.6,
+      "max_source": {
+        "page": 43,
+        "quote": "Input power pins 1 Allowed input voltage 0.3 3.6 V"
+      },
+      "min_v": 3.0,
+      "typ_v": 3.3,
+      "top_v": 3.6,
+      "work_source": {
+        "page": 43,
+        "quote": "VDDA3P3, VDDA, VDD3P3_RTC, VDD3P3_CPU2 Recommended input voltage 3.0 3.3 3.6 V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.espressif.com/sites/default/files/documentation/esp8684_datasheet_en.pdf",
+    "sha256": "5d5e6894fbcd9ab56e4b805369d1ffab53f3df3fae2863ba17b06963a57341f4"
+  },
+  "note": "Vale para el chip y sus módulos. En una placa de desarrollo, el pin de 5 V va antes de su regulador y no está aquí."
+}

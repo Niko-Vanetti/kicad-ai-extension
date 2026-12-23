@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "id": "esp32-s2",
+  "name": "ESP32-S2",
+  "maker": "Espressif",
+  "kind": "micro",
+  "parts": [
+    "ESP32-S2"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "3V3",
+        "VDD",
+        "VCC",
+        "VDD3P3_RTC_IO"
+      ],
+      "max_v": 3.6,
+      "max_source": {
+        "page": 48,
+        "quote": "Input power pins 1 Allowed input voltage 0.3 3.6 V"
+      },
+      "min_v": 3.0,
+      "typ_v": 3.3,
+      "top_v": 3.6,
+      "work_source": {
+        "page": 48,
+        "quote": "VDD3P3_RTC_IO 2 Recommended input voltage 3.0 3.3 3.6 V"
+      }
+    },
+    {
+      "pins": [
+        "VDDA*",
+        "VDD3P3*"
+      ],
+      "max_v": 3.6,
+      "max_source": {
+        "page": 48,
+        "quote": "Input power pins 1 Allowed input voltage 0.3 3.6 V"
+      },
+      "min_v": 2.8,
+      "typ_v": 3.3,
+      "top_v": 3.6,
+      "work_source": {
+        "page": 48,
+        "quote": "VDDA, VDD3P3, VDD3P3_RTC Recommended input voltage 2.8 3.3 3.6 V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.espressif.com/sites/default/files/documentation/esp32-s2_datasheet_en.pdf",
+    "sha256": "7c0c54f11e79cc77b09ae070221f056e2c21a3746a8f3a23a0371c4efcf8e02d"
+  },
+  "note": "Vale para el chip y sus módulos. En una placa de desarrollo, el pin de 5 V va antes de su regulador y no está aquí."
+}

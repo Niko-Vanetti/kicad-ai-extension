@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "lm1117",
+  "name": "LM1117",
+  "maker": "Texas Instruments",
+  "kind": "regulador",
+  "parts": [
+    "LM1117"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "VI",
+        "VIN",
+        "IN"
+      ],
+      "max_v": 20.0,
+      "max_source": {
+        "page": 4,
+        "quote": "Maximum input voltage (VIN to GND) 20 V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.ti.com/lit/gpn/LM1117",
+    "sha256": "c117f5dd97fd15e62c0dee3adbf1af60480a128a10a0f9a9c28aafb8220ec3aa"
+  }
+}

@@ -252,6 +252,7 @@ public:
 
     /// Los interruptores de la simulación viva y cómo están (vacío al detenerla).
     std::function<void( const std::vector<SIM_SWITCH>& )> OnSwitches;
+    std::function<void( const std::vector<std::string>& )> OnBurned; ///< piezas quemadas
 
     /// Cierra o abre un interruptor de la simulación viva.
     void TurnSwitch( const std::string& aRef, bool aClosed );
@@ -276,6 +277,7 @@ private:
     void updateLiveButtons();
     void onSpeedMenu();
     void onControlMenu( size_t aControl );
+    void showDamage( const nlohmann::json& aFaults );
     void showSwitches();
     void showControls( const nlohmann::json& aControls );
     wxString askValue( const wxString& aTitle, const wxString& aNow );
@@ -366,6 +368,7 @@ private:
     wxString                 m_liveTitle;
     nlohmann::json           m_controls = nlohmann::json::array();
     nlohmann::json           m_motion = nlohmann::json::object(); ///< cómo se mueve cada pieza
+    bool                     m_burned = false;    ///< hay una pieza quemada
     nlohmann::json           m_relays = nlohmann::json::object(); ///< cuáles están atraídos
     bool                     m_follow = false;    ///< la simulación viva sigue al esquema
     wxTimer                  m_followTimer;

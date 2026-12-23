@@ -179,6 +179,14 @@ struct DRAW_SWITCH
 };
 
 
+/// Una pieza quemada, desde hace `age` segundos.
+struct DRAW_BLAST
+{
+    BOX2D  box;
+    double age = 0.0;
+};
+
+
 /// La sonda en la mano, con lo que mediría si se suelta.
 struct DRAW_GHOST
 {
@@ -206,6 +214,7 @@ public:
     std::vector<DRAW_MARK>  marks;
     std::vector<DRAW_SWITCH> switches;
     DRAW_GHOST              ghost;
+    std::vector<DRAW_BLAST> blasts;
     std::vector<MARK_POINT> points;       ///< círculos de los avisos; se juntan al dibujar
     int                     selected = -1;
     int                     hover = -1;
@@ -237,10 +246,14 @@ public:
 
         m_depth = gal.GetMinDepth() + 0.01 * ( 8.0 * marks.size() + 10.0 * clusters.size()
                                                  + 16.0 * switches.size()
+                                                 + 24.0 * blasts.size()
                                                  + ( ghost.shown ? 14.0 : 0.0 ) + 2.0 );
 
         for( const DRAW_SWITCH& s : switches )
             drawSwitch( gal, s, outline, px );
+
+        for( const DRAW_BLAST& b : blasts )
+            drawBlast( gal, b, px );
 
         if( ghost.shown )
             drawTarget( gal, px );
@@ -351,6 +364,82 @@ private:
 
         if( aSwitch.drawing )
             drawPart( aGal, aSwitch, aPx );
+    }
+
+    void disc( KIGFX::GAL& aGal, const VECTOR2D& aCenter, double aRadius,
+               const KIGFX::COLOR4D& aColour ) const
+    {
+        above( aGal );
+        aGal.SetIsFill( true );
+        aGal.SetIsStroke( false );
+        aGal.SetFillColor( aColour );
+        aGal.DrawCircle( aCenter, aRadius );
+    }
+
+    /// Fogonazo, chispas y humo; al final queda la pieza ennegrecida.
+    void drawBlast( KIGFX::GAL& aGal, const DRAW_BLAST& aBlast, double aPx ) const
+    {
+        const VECTOR2D c = aBlast.box.GetCenter();
+        const double   r = std::max( 0.35 * std::min( aBlast.box.GetWidth(), aBlast.box.GetHeight() ),
+                                     18 * aPx );
+        const double   age = std::max( aBlast.age, 0.0 );
+        const double   burnt = std::min( age / 0.3, 1.0 );
+
+        // El hollín: manchas encimadas, siempre en el mismo sitio.
+        static const double soot[][3] = { { 0, 0, 0.95 }, { -0.55, 0.25, 0.6 }, { 0.5, -0.35, 0.65 },
+                                          { 0.45, 0.5, 0.5 }, { -0.35, -0.55, 0.5 } };
+
+        for( const auto& [dx, dy, size] : soot )
+        {
+            disc( aGal, c + VECTOR2D( dx * r, dy * r ), size * r * burnt,
+                  KIGFX::COLOR4D( 0.10, 0.08, 0.07, 0.42 ) );
+        }
+
+        if( age < BLASTS::LAST_S )
+        {
+            for( int i = 0; i < 5; ++i )
+            {
+                const double k = ( age - 0.15 - 0.22 * i ) / 1.7;
+
+                if( k <= 0 || k >= 1 )
+                    continue;
+
+                const VECTOR2D at = c + VECTOR2D( ( ( i % 3 ) - 1 ) * 0.5 * r + 0.3 * r * sin( 5 * k + i ),
+                                                  -( 0.4 + 2.6 * k ) * r );
+                disc( aGal, at, ( 0.3 + 0.55 * k ) * r,
+                      KIGFX::COLOR4D( 0.45, 0.45, 0.47, 0.5 * ( 1 - k ) ) );
+            }
+        }
+
+        if( age < BLASTS::SPARK_S )
+        {
+            const double k = age / BLASTS::SPARK_S;
+            above( aGal );
+            aGal.SetIsFill( true );
+            aGal.SetIsStroke( false );
+
+            for( int i = 0; i < 14; ++i )
+            {
+                const double   angle = 2 * M_PI * i / 14 + 0.21 * ( i % 3 );
+                const double   reach = ( 0.6 + 2.2 * std::sqrt( k ) * ( 0.7 + 0.15 * ( i % 4 ) ) ) * r;
+                const VECTOR2D way( cos( angle ), sin( angle ) );
+                aGal.SetFillColor( KIGFX::COLOR4D( 1.0, i % 2 ? 0.75 : 0.42, 0.10, 1 - k ) );
+                aGal.DrawSegment( c + way * reach, c + way * ( reach + 0.45 * r * ( 1 - k ) ),
+                                  std::max( 0.10 * r * ( 1 - k ), 2 * aPx ) );
+            }
+        }
+
+        if( age < BLASTS::FLASH_S )
+        {
+            const double k = age / BLASTS::FLASH_S;
+            disc( aGal, c, ( 0.7 + 1.5 * k ) * r, KIGFX::COLOR4D( 1.0, 0.55, 0.12, 0.8 * ( 1 - k ) ) );
+            disc( aGal, c, ( 0.5 + 0.8 * k ) * r, KIGFX::COLOR4D( 1.0, 0.95, 0.70, 1 - 0.6 * k ) );
+        }
+
+        // El borde rojo señala la pieza muerta también con poco zoom.
+        BOX2D box = aBlast.box;
+        box.Inflate( 4 * aPx );
+        stroke( aGal, RoundRect( box, 7 * aPx ), 2 * aPx, KIGFX::COLOR4D( 0.90, 0.22, 0.16, burnt ) );
     }
 
     static double pen( const MARK_SPOT& aSpot, double aWidth, double aPx )
@@ -903,9 +992,25 @@ void CANVAS_LINK::moveContacts()
 }
 
 
+void CANVAS_LINK::SetBurned( const std::vector<std::string>& aRefs )
+{
+    if( aRefs.empty() && m_blasts.All().empty() )
+        return;
+
+    m_blasts.Set( aRefs, WallSeconds() );
+
+    if( m_blasts.Moving( WallSeconds() ) && !m_travelTimer.IsRunning() )
+        m_travelTimer.Start( 15 );
+
+    relocate();
+}
+
+
 void CANVAS_LINK::onTravelTimer( wxTimerEvent& )
 {
-    if( !m_travel.Moving( WallSeconds() ) )
+    const double now = WallSeconds();
+
+    if( !m_travel.Moving( now ) && !m_blasts.Moving( now ) )
         m_travelTimer.Stop();
 
     redraw();
@@ -981,6 +1086,20 @@ void CANVAS_LINK::relocate()
         PROBLEM query;
         query.nearRef = m_switches[i].ref;
         m_switchSpots[i] = m_partLocator( query );
+    }
+
+    m_blastSpots.clear();
+
+    for( const auto& [ref, since] : m_blasts.All() )
+    {
+        PROBLEM query;
+        query.nearRef = ref;
+
+        if( m_partLocator )
+        {
+            for( const MARK_SPOT& spot : m_partLocator( query ) )
+                m_blastSpots.emplace_back( spot.box, since );
+        }
     }
 
     m_probeSpots.clear();
@@ -1088,6 +1207,11 @@ void CANVAS_LINK::redraw()
         if( static_cast<int>( i ) != m_dragFrom )
             m_item->marks.push_back( { ISSUE_KIND::SIGNAL, spot, true, false, probe.tip, probe.channel } );
     }
+
+    m_item->blasts.clear();
+
+    for( const auto& [box, since] : m_blastSpots )
+        m_item->blasts.push_back( { box, WallSeconds() - since } );
 
     m_item->ghost = DRAW_GHOST();
 

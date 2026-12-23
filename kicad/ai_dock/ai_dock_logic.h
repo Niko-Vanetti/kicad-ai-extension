@@ -1125,10 +1125,45 @@ struct SIM_SWITCH
     bool        momentary = false; ///< pulsador
     bool        rest = false;      ///< cómo está dibujado: true si suelto ya conduce
     bool        relay = false;     ///< lo mueve su bobina, no el ratón
-    std::map<int, PART_DRAWING> units; ///< su dibujo, por unidad del símbolo
+    std::map<int, PART_DRAWING> units{}; ///< su dibujo, por unidad del símbolo
 
     /// Si la pieza está en su otra posición: apretada, cambiada o atraída.
     bool Moved() const { return closed != rest; }
+};
+
+
+/// Las piezas que se quemaron en la simulación viva y hace cuánto, para animar la explosión.
+class BLASTS
+{
+public:
+    static constexpr double FLASH_S = 0.22; ///< fogonazo
+    static constexpr double SPARK_S = 0.8;  ///< chispas
+    static constexpr double LAST_S = 3.0;   ///< humo; después queda la marca
+
+    /// Las quemadas ahora. Las que ya estaban no vuelven a explotar.
+    void Set( const std::vector<std::string>& aRefs, double aWall )
+    {
+        std::map<std::string, double> since;
+
+        for( const std::string& ref : aRefs )
+        {
+            const auto it = m_since.find( ref );
+            since[ref] = it == m_since.end() ? aWall : it->second;
+        }
+
+        m_since = std::move( since );
+    }
+
+    const std::map<std::string, double>& All() const { return m_since; }
+
+    bool Moving( double aWall ) const
+    {
+        return std::any_of( m_since.begin(), m_since.end(),
+                            [aWall]( const auto& b ) { return aWall - b.second < LAST_S; } );
+    }
+
+private:
+    std::map<std::string, double> m_since;
 };
 
 

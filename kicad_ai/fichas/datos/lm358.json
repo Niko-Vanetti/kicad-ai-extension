@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "lm358",
+  "name": "LM358",
+  "maker": "Texas Instruments",
+  "kind": "analogico",
+  "parts": [
+    "LM358",
+    "LM258",
+    "LM158"
+  ],
+  "note": "LM358B llega a 40 V; aquí va el límite del LM358 normal.",
+  "rails": [
+    {
+      "pins": [
+        "V+",
+        "VCC"
+      ],
+      "max_v": 32.0,
+      "max_source": {
+        "page": 4,
+        "quote": "LM158, LM258, LM358, LM158A, LM258A, LM358A, LM2904V ±16 or 32"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.ti.com/lit/gpn/LM358",
+    "sha256": "a01aef67807ccdde0f6789f9578bf7282d4be11ac871ed5340ddddb14aaec912"
+  }
+}

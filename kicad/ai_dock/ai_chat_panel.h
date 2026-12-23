@@ -241,6 +241,8 @@ private:
     void                 saveSettings() const;
 
     wxString boardPath() const;
+    wxString  schematicPath() const; ///< vacío fuera del editor de esquemas
+    long long reviewStamp( const wxString& aBoard ) const;
     void     showProblems();
     void     showReviewNote();
     void     onProblemsMenu( const wxPoint& aPos );

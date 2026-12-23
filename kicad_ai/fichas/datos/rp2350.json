@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "rp2350",
+  "name": "RP2350",
+  "maker": "Raspberry Pi",
+  "kind": "micro",
+  "parts": [
+    "RP2350",
+    "RP2354"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "IOVDD"
+      ],
+      "max_v": 3.63,
+      "max_source": {
+        "page": 1336,
+        "quote": "IOVDD 0.5 3.63 V"
+      }
+    },
+    {
+      "pins": [
+        "DVDD"
+      ],
+      "max_v": 1.21,
+      "max_source": {
+        "page": 1336,
+        "quote": "DVDD 0.5 1.21 V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf",
+    "sha256": "b048edd5bed92643912697e04c70f3e482c9b7db88375863d21faf1cae09c537"
+  }
+}

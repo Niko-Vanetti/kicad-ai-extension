@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "id": "esp32-c5",
+  "name": "ESP32-C5",
+  "maker": "Espressif",
+  "kind": "micro",
+  "parts": [
+    "ESP32-C5"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "3V3",
+        "VDD",
+        "VDDA*",
+        "VDD3P3*",
+        "VDDPST*",
+        "VDD_SPI",
+        "VBAT",
+        "VCC"
+      ],
+      "max_v": 3.6,
+      "max_source": {
+        "page": 70,
+        "quote": "Input power pins 1 Allowed input voltage 0.3 3.6 V"
+      },
+      "min_v": 3.0,
+      "typ_v": 3.3,
+      "top_v": 3.6,
+      "work_source": {
+        "page": 70,
+        "quote": "VDDPST1, VDDPST3 Recommended input voltage 3.0 3.3 3.6 V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.espressif.com/sites/default/files/documentation/esp32-c5_datasheet_en.pdf",
+    "sha256": "e3cb7ad57b6fdf165ded30bdb75b4972c92fbe0a9159666eb553999032f1dc22"
+  },
+  "note": "Vale para el chip y sus módulos. En una placa de desarrollo, el pin de 5 V va antes de su regulador y no está aquí."
+}
