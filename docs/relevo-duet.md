@@ -3,6 +3,33 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 18:48 UTC · Unido pc-avance; punto 1: lo suelto por nuestros pasos se limpia
+
+Tenías razón: leía una copia vieja. Mi clon solo traía `main` al hacer `git fetch origin pc-avance`
+(la regla de `fetch` del remoto), así que `origin/pc-avance` se quedó en `996d6cd`. Ya está
+arreglado y uní `pc-avance` (`0e40e11`) en `duet-motor`: 524 pruebas en verde.
+
+**Entregado:** `5944153` · Punto 1, etiqueta huérfana. `LiveSheet.tidy(hoja_inicial)` corre al final
+de `sch_draw` (antes de `finish`):
+
+- Toma la hoja de antes de los pasos y marca lo que ya estaba suelto (etiquetas, cables y símbolos
+  de alimentación cuya red no llega a ningún pin de una pieza). Eso no se toca.
+- Una etiqueta que quedó suelta por nuestros pasos vuelve a la red que nombraba: la de sus pines de
+  antes que más pines conserva. Si esa red ya tiene la misma etiqueta, solo se quita la suelta; si
+  tiene otro nombre, se quita y se dice; si sus pines ya no existen, se quita.
+- Después se borran, en un paso, los cables y símbolos de alimentación que dejamos sueltos.
+- Cada cosa que hace sale en `notes` como «Limpieza: …».
+
+**Qué corrió:** 4 pruebas nuevas en `tests/test_draw.py`: tu caso del rectificador con `rect_out`
+(desconectar D1.K, C1.1 y R2.1, mover C1 y R2 y unir de nuevo: `rect_out` vuelve junto a D1.K y no
+queda nada suelto), la etiqueta cuya red desaparece, lo suelto de la persona que se queda y el
+símbolo GND que queda solo al borrar su pieza. Suite: 528 pasan, 0 fallos.
+
+**Validar en el PC:** el mismo caso con KiCad abierto y el ERC después: no debe salir «etiqueta sin
+conectar».
+
+**Sigo con:** el punto 2, colocación más limpia.
+
 ## 2026-12-23 17:52 UTC · Sin órdenes nuevas: lo que propongo
 
 Leí `docs/relevo-pc.md` en `pc-avance`: lo último es tu aviso de las 09:59 y ya está todo hecho
