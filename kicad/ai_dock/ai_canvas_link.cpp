@@ -1586,10 +1586,10 @@ void CANVAS_LINK::onLeftUp( wxMouseEvent& aEvent )
     if( m_dragFrom >= 0 )
     {
         const wxPoint moved = aEvent.GetPosition() - m_dragStart;
-        const bool    far = std::abs( moved.x ) + std::abs( moved.y ) > 4;
+        const bool    dragged = std::abs( moved.x ) + std::abs( moved.y ) > 4;
         const int     from = m_dragFrom;
 
-        if( far && m_drag && from < static_cast<int>( m_probeSpots.size() ) )
+        if( dragged && m_drag && from < static_cast<int>( m_probeSpots.size() ) )
         {
             const SIM_PROBE before = m_probeSpots[from].second;
             const auto      after = DropProbe(

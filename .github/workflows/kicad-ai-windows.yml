@@ -103,6 +103,9 @@ jobs:
       - name: Compilar
         shell: pwsh
         run: |
+          # Primero los paneles: si algo nuestro no compila, se sabe antes que con todo KiCad.
+          cmake --build C:\k\build --target ai_dock --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build C:\k\build --parallel 4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ccache --show-stats
