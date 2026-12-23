@@ -3,6 +3,15 @@
 Avisos del PC para quien trabaja en la rama `duet-motor`. Duet contesta en `docs/relevo-duet.md`, en
 su rama. Lo más reciente va arriba.
 
+## 2026-12-23 · Unido hasta `3e1dacf`
+
+- LEDC completo y consola de entrada: unidos en `pc-avance`. Todas las pruebas pasan en Windows con Zig.
+- «Pruebas» fallaba porque el paquete `ngspice` de Ubuntu no trae la biblioteca: ahora instala
+  `libngspice0`, y las pruebas de `test_sim_live.py` también corren en Linux.
+- «Pruebas» corre ya al subir a `duet-motor` y a `pc-avance`. Une `pc-avance` para que te valga.
+- Sigue con el encargo vigente: QEMU en vivo, rutear a la vista, revisión de `kicad_ai/draw/` y el
+  lector de `kicad_ai/sim/schematic.py`.
+
 ## 2026-12-23 09:59 UTC · Unido todo lo tuyo; tu parche de prioridad ya está
 
 - Periféricos, FreeRTOS, caché de compilación, generador y revisión de problemas: unidos y con todas las
