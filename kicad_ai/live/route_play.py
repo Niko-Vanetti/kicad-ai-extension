@@ -11,8 +11,9 @@ Reglas:
   "ruteo": no cubre ningún otro cambio de la IA (ver LiveSession.approval_for).
 - Antes del primer grupo se comprueba que el cobre de las redes que se tocan es el mismo
   que el de la placa guardada que se ruteó. Si la persona lo cambió, no se empieza.
-- Antes de cada grupo se vuelve a leer la placa: lo que hay que quitar se busca por su
-  geometría y, si ya no está, se para con «conflicto». Lo que ya está puesto no se repite.
+- Antes de cada grupo se vuelven a leer las pistas y vías (no la placa entera): lo que hay que
+  quitar se busca por su geometría y, si ya no está, se para con «conflicto». Lo que ya está
+  puesto no se repite. Después solo se leen los items que se acaban de crear o cambiar.
 - Si KiCad está ocupado (la persona arrastra algo o tiene un diálogo abierto), se espera
   sin avanzar.
 - Pausa, seguir, parar y atrás (deshace el último grupo y deja la reproducción en pausa).
@@ -28,6 +29,7 @@ from typing import Any
 from ..route.steps import route_plan, snapshot_key
 from .adapter import ApplyError, BoardBusy, BoardGone
 from .model import APPROVED, DISMISSED, AiAction, Operation
+from .snapshot import BoardSnapshot
 
 ROUTE_OPS = ["add_track", "add_via", "add_arc", "delete"]
 SCOPE = "ruteo"
@@ -103,11 +105,33 @@ class RoutePlayer:
 
     # ---- comprobaciones --------------------------------------------------
 
-    def _check_start(self) -> str:
+    def _copper(self) -> dict[str, dict[str, Any]]:
+        """Pistas, arcos y vías de la placa abierta, sin leer lo demás."""
+        board = self.session.board
+        if hasattr(board, "copper"):
+            return board.copper()
+        self.session.refresh()
+        if self.session.busy:
+            raise BoardBusy("KiCad está ocupado")
+        if not self.session.connected:
+            raise BoardGone(self.session.last_error or "KiCad no responde.")
+        return {i: it for i, it in self.session.snapshot.items.items()
+                if it.get("type") in ("track", "arc", "via")}
+
+    def _after(self, ids: list[str]) -> dict[str, str]:
+        """Firma de lo que dejó un grupo, para saber luego si la persona lo tocó."""
+        board = self.session.board
+        if hasattr(board, "items_by_id"):
+            snap = BoardSnapshot(items=board.items_by_id(ids))
+        else:
+            self.session.refresh()
+            snap = self.session.snapshot
+        return {i: snap.signature(i) for i in ids}
+
+    def _check_start(self, copper: dict[str, dict[str, Any]]) -> str:
         """Vacío si el cobre de las redes tocadas es el de la placa que se ruteó."""
-        snap = self.session.snapshot
         now: dict[str, list[str]] = {}
-        for item in snap.items.values():
+        for item in copper.values():
             key = snapshot_key(item)
             if key is not None and key[1] in self.plan["partida"]:
                 now.setdefault(key[1], []).append(repr(key))
@@ -118,11 +142,11 @@ class RoutePlayer:
                     + ", ".join(sorted(changed)[:6]) + ". Guarda y vuelve a pedir el ruteo.")
         return ""
 
-    def _resolve(self, group: dict[str, Any]) -> tuple[list[Operation], str]:
+    def _resolve(self, group: dict[str, Any],
+                 copper: dict[str, dict[str, Any]]) -> tuple[list[Operation], str]:
         """Las operaciones del grupo contra la placa de ahora. Devuelve (ops, conflicto)."""
-        snap = self.session.snapshot
         present: dict[tuple, list[str]] = {}
-        for item_id, item in snap.items.items():
+        for item_id, item in copper.items():
             key = snapshot_key(item)
             if key is not None:
                 present.setdefault(key, []).append(item_id)
@@ -165,21 +189,22 @@ class RoutePlayer:
             if not self.approved():
                 self._set(WAITING, "El plan de ruteo espera tu aprobación en la ventana.")
                 return False
-            self.session.refresh()
-            if self.session.busy:
+            try:
+                copper = self._copper()
+            except BoardBusy:
                 self._set(BUSY, "KiCad está ocupado; sigo cuando termines.")
                 return False
-            if not self.session.connected:
-                self._set(FAILED, self.session.last_error or "KiCad no responde.")
+            except (BoardGone, ApplyError) as exc:
+                self._set(FAILED, str(exc) or "KiCad no responde.")
                 return False
             if not self.started:
-                problem = self._check_start()
+                problem = self._check_start(copper)
                 if problem:
                     self._set(CONFLICT, problem)
                     return False
                 self.started = True
             group = self.groups[self.next]
-            ops, problem = self._resolve(group)
+            ops, problem = self._resolve(group, copper)
             if problem:
                 self._set(CONFLICT, problem)
                 return False
@@ -204,9 +229,11 @@ class RoutePlayer:
             action.created_ids, action.before = created, before
             self.session._ai_touched.update(created + modified)
             self.session.actions.append(action)
-            self.session.refresh()
-            snap = self.session.snapshot
-            action.after = {i: snap.signature(i) for i in created + modified}
+            try:
+                action.after = self._after(created + modified)
+            except (BoardBusy, BoardGone, ApplyError):
+                # El grupo ya está puesto; sin firma, «Atrás» lo deshará sin preguntar.
+                action.after = {}
             self.applied.append((self.next, action.id))
             self.next += 1
             self.session._version += 1
