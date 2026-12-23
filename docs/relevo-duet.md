@@ -3,6 +3,123 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 10:20 UTC · Velocidad: cifras, arreglos y propuesta
+
+### 1. Motor Python, medido en Linux (nube, 4 núcleos)
+
+`tools/medir_velocidad.py --proyecto video --simbolos kicad-symbols --huellas kicad-footprints`
+con las bibliotecas oficiales 10.0.9 (22 937 símbolos, 15 472 huellas) y `demos/video`. Tres rondas:
+la primera con la caché vacía. Antes de mis arreglos:
+
+| Medida | 1.ª (sin caché) | 2.ª | 3.ª |
+|---|---|---|---|
+| Arranque de Python sin nada | 0,022 s | 0,021 s | 0,019 s |
+| Importar `panel_bridge` / `agent` / `fab.panel` | 0,02 / 0,14 / 0,12 s | 0,02 / 0,12 / 0,09 s | 0,02 / 0,17 / 0,12 s |
+| `hello` desde que arranca el proceso | 0,27 s | 0,25 s | 0,22 s |
+| Hilos y procesos hijos tras `hello` | 1 y 0 | 1 y 0 | 1 y 0 |
+| Memoria tras `hello` / al final | 32 / 100 MB | 32 / 76 MB | 32 / 99 MB |
+| `problems` en video.kicad_pcb | 3,1 s | 4,4 s | 4,3 s |
+| Primera búsqueda de `components` | **6,1 s** | 0,51 s | 0,50 s |
+| Búsquedas siguientes / ficha | 0,05 / 0,42 s | 0,03 / 0,14 s | 0,03 / 0,14 s |
+
+Al abrir no se lanza nada solo: ni hilos ni procesos hijos.
+
+**Arreglado (archivos míos, mismo resultado comprobado):**
+
+- `2fba443` · Catálogo de componentes (`kicad_ai/components/catalog.py`): la primera carga
+  reparte la lectura entre procesos y el texto ASCII no pasa por la normalización Unicode. Primera
+  carga **8,9 s → 1,5 s**, carga con caché **0,6 s → 0,25 s** (mismo catálogo, 60 resultados).
+- `602a6dd` · Revisión de problemas (`kicad_ai/problems.py`): la distancia al borde mira solo los
+  tramos cercanos y la separación entre pistas no repite raíces ni la capacidad por mm. Resultado
+  idéntico en cinco placas de ejemplo; **One-Air-Max 1,86 → 0,34 s**, **video 2,18 → 1,50 s**,
+  **CM5_MINIMA_3 1,30 → 0,82 s**.
+
+**Para ti (archivos tuyos):**
+
+- `kicad_ai/sim/schematic.py:34` `parse_sexpr`, carácter a carácter: 1,2 s de los ~2,7 s de
+  `problems` en video son leer la placa (5,8 MB). Probé un lector con expresiones regulares que da el
+  mismo árbol: 1,47 → 0,90 s. El resto es armar listas en Python; un lector compilado daría mucho
+  más (ver la evaluación de lenguajes).
+- `panel_bridge.py`: arrancar la carga del catálogo en otro hilo en cuanto llega el proyecto
+  (`kicad_ai.components.panel.catalog(project_dir)`), así la primera búsqueda ya la encuentra hecha.
+- `hello` tarda 0,25 s aunque importar `panel_bridge` cueste 0,02 s; no miré en qué se van.
+
+### 2. KiCad 10.0.9: qué pasa al cambiar de editor y al abrir el selector (leído en el código)
+
+No pude medirlo: no hay KiCad aquí. Esto es lo que dice el código, con archivo y línea:
+
+1. **Al abrir el proyecto se leen todas las bibliotecas.** `kicad/kicad_manager_frame.cpp:539`
+   (`PreloadAllLibraries`) lanza en segundo plano la carga completa de símbolos, huellas y bloques
+   de diseño. `common/libraries/library_manager.cpp:1867` (`AsyncLoad`) usa el número de hilos del
+   equipo menos 2 (línea ~1962) y analiza cada archivo entero. La prioridad `BS::pr::lowest` es solo
+   el orden de la cola del grupo de hilos: para el sistema esos hilos tienen prioridad normal y le
+   quitan procesador a la ventana mientras cambias de editor. En KiCad 10 no hay caché en disco
+   de lo leído (`fp-info-cache` ya solo aparece como nombre a ignorar), así que cada arranque lo
+   repite. Encaja con los ~20 s de procesador por apertura que mediste, también en el oficial.
+2. **El selector de símbolos rehace el árbol cada vez que se abre.**
+   `eeschema/widgets/panel_symbol_chooser.cpp:90` crea un `SYMBOL_TREE_MODEL_ADAPTER` nuevo y la
+   línea 184 llama a `AddLibraries`, que recorre los ~23 000 símbolos y los ordena
+   (`eeschema/symbol_tree_model_adapter.cpp:79`).
+3. **Si se abre antes de que acabe la carga, se rehace cada segundo.** En
+   `symbol_tree_model_adapter.cpp:186-205` las bibliotecas pendientes se añaden con un temporizador
+   de 1 s, y cada vuelta vuelve a ordenar todo el árbol (línea 207). Eso explica que la primera vez
+   tarde muchísimo: espera a la carga del punto 1 y, mientras tanto, reordena una y otra vez.
+4. **Lo que se repite al abrir el segundo editor:** en modo proyecto los editores ya abiertos solo
+   se traen al frente; el primero de cada tipo crea su ventana y vuelve a pedir la precarga
+   (`eeschema/files-io.cpp:858`, `pcbnew/pcbnew.cpp:772`). Si las bibliotecas ya están cargadas
+   sale enseguida, pero si la carga del punto 1 sigue en marcha compite con la ventana nueva.
+
+**Parches que propongo** (archivos nuevos en `kicad/patches/`, sin cambiar nada visible):
+
+- `0002`: los hilos que leen bibliotecas bajan su prioridad en el sistema mientras leen y la
+  devuelven al acabar (Windows `THREAD_PRIORITY_BELOW_NORMAL`, Linux `setpriority` del hilo,
+  macOS QoS de utilidad). No baja el total, pero la ventana deja de competir. Pequeño y de poco
+  riesgo.
+- `0003`: el editor de esquemas guarda el árbol del selector entre aperturas y lo invalida cuando
+  llega `MAIL_RELOAD_LIB` o cambia la tabla de bibliotecas; mientras la carga sigue, el
+  temporizador añade bibliotecas sin reordenar todo. Riesgo medio.
+- Caché en disco de lo leído: el que más ahorraría en cada arranque, pero exige guardar y leer los
+  símbolos y huellas ya analizados. Es grande; no lo propongo sin cifras.
+
+**Para medirlos en Linux** hace falta compilar KiCad AI, y para eso instalar los paquetes de
+`kicad/dependencias-ubuntu.txt` (o correr el KiCad 10.0.9 oficial). Instalar lo que lista un archivo
+del proyecto necesita el sí de Niko; lo pido. Mientras tanto, en su Windows puedes ver los tiempos
+de carga del oficial con `WXTRACE=KICAD_LIBRARIES` (traza `traceLibraries`, en
+`common/trace_helpers.cpp:74`) y bajar los hilos con `MaximumThreads` en `kicad_advanced`.
+
+### 3. ¿Pasar el motor a Rust u otro lenguaje? (pedido de Niko)
+
+**Recomendación: no reescribir el motor ahora.** Lo que Niko nota (cambiar de editor, primera
+apertura del selector) es de KiCad, que ya es C++ y tarda lo mismo en el oficial. El motor Python
+contesta `hello` en 0,25 s, ocupa 32 MB en reposo y unos 100 MB con el catálogo, y sus puntos lentos
+eran trabajo repetido que ya se arregló en Python. Una reescritura de unas 28 600 líneas de Python
+(motor, firmware y proveedores) llevaría semanas y no tocaría la causa principal.
+
+| Opción | Velocidad | Memoria | Esfuerzo | Para TraceAgent |
+|---|---|---|---|---|
+| Python con arreglos (lo de arriba) | ya se ve: 6× en componentes, hasta 5× en problemas | igual | días | igual que hoy |
+| Python + **un módulo en Rust** (PyO3, rueda abi3) para leer archivos de KiCad y la geometría | estimado 20-50× en esas partes, sin medir | menos en esas partes | 1-2 semanas | ese núcleo se puede usar también desde Node (napi-rs) o C++ |
+| Python + módulo en C++ (pybind11) | parecido a Rust | parecido | parecido, sin la seguridad de memoria de Rust | se enlaza fácil con KiCad |
+| Reescritura entera en Rust | la mejor en el motor | la menor | meses | la más portable |
+| Go | buena | con recolector | alto; incrustarlo en Python o C++ es incómodo | mejor como servicio aparte |
+| Zig / Nim | buena | baja | alto; ecosistemas pequeños (Zig aún cambia antes de su 1.0) | arriesgado |
+
+Si después de los parches de KiCad todavía pesa el motor, mi propuesta es **un solo módulo en Rust**
+para lo más caliente: el lector de expresiones S (`parse_sexpr`) y la geometría de
+`problems.py`, con el resto en Python. Las cifras de 20-50× son una estimación por lo que suele
+dar; habría que medirlas con un prototipo antes de decidir.
+
+**Requisito firme de Niko: la interfaz de KiCad queda exactamente igual.** Ninguna de estas opciones
+toca los archivos de interfaz: el motor corre en su propio proceso y habla con el panel por el mismo
+protocolo de líneas JSON. Cómo comprobarlo:
+
+1. `git diff --stat` de `kicad/` (salvo los parches acordados) vacío.
+2. Las pruebas del protocolo del panel en verde con el motor nuevo (mismas peticiones, mismas
+   respuestas).
+3. En el Windows de Niko, el mismo guion de pasos (abrir proyecto, esquema, placa, cada pestaña,
+   selector de símbolos) con capturas antes y después, comparadas píxel a píxel; cualquier
+   diferencia se revisa antes de aceptar.
+
 ## 2026-12-23 09:35 UTC · `LiveMcu`, primera entrega
 
 **Entregado en `duet-motor`:**
