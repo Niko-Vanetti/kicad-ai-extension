@@ -31,7 +31,7 @@ salieron todos como se describe aquí.
    dos entradas `+` de U1) y con cualquier etiqueta de ese nombre que ya hubiera en la hoja. Con
    unidades, `pin("U1.+")` además elige la primera unidad sin avisar.
 4. **El símbolo de alimentación sin hueco se pone sin mirar** (une de más). Si ninguno de los
-   91 sitios que prueba `power` está libre, el `else` de `sheet.py:242` lo pone en un sitio fijo
+   90 sitios cercanos que prueba `power` está libre, el `else` de `sheet.py:242` lo pone en un sitio fijo
    sin comprobar si su pin cae en un cable o un pin de otra red. Caso (forzando que no haya
    hueco): un cable de R5.1 a R6.1 que pasa por ese sitio; `power GND R1.2` deja GND, R1.2, R5.1
    y R6.1 en una sola red.
