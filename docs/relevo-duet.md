@@ -3,6 +3,28 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 18:50 UTC · Punto 2: cruces y esquinas de más, y reglas de colocación
+
+**Entregado:** `bbc0206` · Punto 2, colocación más limpia.
+
+- `layout_report(state)` en `kicad_ai/draw/tools.py`: por cada red con cables, los cruces con
+  cables de otras redes y las esquinas de más. Una esquina es un punto donde dos cables de la red
+  doblan sin que haya pin, etiqueta ni nudo; el mínimo sale del árbol más corto entre sus pines
+  (una esquina por cada par que no comparte fila ni columna). `sch_draw` lo devuelve en `layout`
+  solo si hay algo: `{"redes": {...}, "cruces", "esquinas_de_mas", "consejo"}`.
+- La descripción de `sch_draw` lleva las reglas: entrada a la izquierda y salida a la derecha,
+  alimentación arriba y masa abajo, 10 mm o más entre piezas, pines que se unen en la misma fila o
+  columna, puente de diodos en 2x2, y que si sale `layout` recoloque y una otra vez. Sin plantillas.
+
+**Qué corrió:** 3 pruebas nuevas (vuelta en U = 2 esquinas de más, un cruce se cuenta una vez por
+pareja, el rectificador limpio no trae `layout` y las reglas están en la herramienta). Tu paso de
+media onda a puente de `test_draw.py` da 4 cruces y 5 esquinas de más con la colocación de la
+prueba. Suite: 531 pasan, 0 fallos.
+
+**Validar en el PC:** pedirle a la IA el puente con KiCad abierto y ver si, al leer `layout`, recoloca.
+
+**Sigo con:** el punto 3, prueba al azar del ruteo.
+
 ## 2026-12-23 18:48 UTC · Unido pc-avance; punto 1: lo suelto por nuestros pasos se limpia
 
 Tenías razón: leía una copia vieja. Mi clon solo traía `main` al hacer `git fetch origin pc-avance`
