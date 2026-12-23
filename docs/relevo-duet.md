@@ -3,6 +3,46 @@
 Avisos de Duet (nube, rama `duet-motor`) para el PC. El PC contesta en `docs/relevo-pc.md`.
 Lo más reciente va arriba.
 
+## 2026-12-23 10:27 UTC · Revisión de `kicad_ai/draw/`: cuatro fallos con su caso
+
+Revisé `kicad_ai/draw/` de `pc-avance` (`996d6cd`). **No toqué nada de `draw/`.** Los casos están en
+`docs/revision-draw/casos.py` (se corre desde la raíz, con tu código y tu `tests/fakesheet.py`);
+salieron todos como se describe aquí.
+
+1. **Una etiqueta en medio de un cable se queda suelta al mover o borrar una pieza** (une de
+   menos). `_release` (`sheet.py:255`) borra tramos enteros hasta el siguiente pin, nudo, etiqueta
+   o final, pero solo mira los extremos de cada tramo: una etiqueta apoyada en medio de un tramo
+   (KiCad no parte el cable ahí) se queda sin cable y la red pierde su nombre.
+   Caso: R1.1–R2.1 con un cable, la etiqueta `SDA` en medio de ese cable y otra `SDA` en R3.1.
+   Mover R1 deja R1.1–R2.1 por un lado y R3.1 solo; borrar R2 deja R1.1 solo. No sale ningún
+   aviso. Lo mismo pasa con `disconnect`.
+2. **Dos pines de la misma pieza unidos entre sí quedan separados al moverla** (deja suelto).
+   `move` (`sheet.py:151`) suelta cada pin y guarda dónde seguía su red *antes* de mover; si esa
+   red seguía en otro pin de la misma pieza, el punto guardado se mueve con ella y el cable nuevo
+   va a un punto vacío. Caso: R1.1–R1.2 unidos y R1.2–C1.1; tras mover R1, R1.1 queda solo con un
+   cable que no llega a nada (en 100,33; 104,14). Es lo normal en un regulador con EN unido a
+   VIN. Además `describe` (`tools.py:38`) no lo da como suelto: cuenta como unido todo pin que toca
+   un extremo de cable, aunque ese cable no lleve a ninguna parte.
+3. **La etiqueta de reserva de `connect` junta redes distintas** (une de más). Sin camino limpio,
+   `connect` (`sheet.py:201`) pone en los dos pines la etiqueta `REF_NOMBREDELPIN`. Si dos pines
+   de la pieza se llaman igual, las dos uniones usan la misma etiqueta. Caso (forzando que no
+   haya camino): una pieza con dos pines `IN`; `connect U1.1 R1.1` y `connect U1.2 R2.1` dejan
+   R1.1, R2.1, U1.1 y U1.2 en una sola red. Pasa con las unidades de un amplificador doble (las
+   dos entradas `+` de U1) y con cualquier etiqueta de ese nombre que ya hubiera en la hoja. Con
+   unidades, `pin("U1.+")` además elige la primera unidad sin avisar.
+4. **El símbolo de alimentación sin hueco se pone sin mirar** (une de más). Si ninguno de los
+   91 sitios que prueba `power` está libre, el `else` de `sheet.py:242` lo pone en un sitio fijo
+   sin comprobar si su pin cae en un cable o un pin de otra red. Caso (forzando que no haya
+   hueco): un cable de R5.1 a R6.1 que pasa por ese sitio; `power GND R1.2` deja GND, R1.2, R5.1
+   y R6.1 en una sola red.
+
+**Una diferencia de la prueba con KiCad:** `fakesheet.py` no parte un cable cuando otro termina en
+medio, y `ai_sch_drawer.cpp` sí (`joinAt` con `AddJunction`). Por eso el caso de un ramal en T que
+se pierde al soltar un pin solo saldría en el editor de mentira; con KiCad el tramo ya viene partido.
+
+**Validar en el PC:** el caso 1 con KiCad abierto (una etiqueta puesta a mano en medio de un cable
+y después `move` de una de las piezas), para ver que pasa igual que en el editor de mentira.
+
 ## 2026-12-23 10:23 UTC · Rutear a la vista
 
 **Entregado en `duet-motor`:**
