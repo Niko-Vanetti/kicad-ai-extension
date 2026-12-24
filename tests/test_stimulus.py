@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from kicad_ai.sim import tools  # noqa: E402
+from kicad_ai.sim import stimulus, tools  # noqa: E402
 from kicad_ai.sim.circuit import Circuit  # noqa: E402
 from kicad_ai.sim.stimulus import fill_stimulus, supply_volts  # noqa: E402
 
@@ -21,7 +21,7 @@ def circuit(*lines: str) -> Circuit:
 
 
 def sources(c: Circuit) -> dict[str, str]:
-    return {p.nodes[0]: p.rest for p in c.parts if p.ref.startswith("Vauto")}
+    return {p.nodes[0]: p.rest for p in c.parts if p.ref.startswith(("Vauto", "Vsim"))}
 
 
 class StimulusTests(unittest.TestCase):
@@ -68,10 +68,30 @@ class StimulusTests(unittest.TestCase):
         self.assertEqual(tools.SESSION.circuit.part("V1").rest, "SIN(0 2 60)")
         added = handlers["sim_set_source"]({"net": "/out", "value": "DC 1"})
         self.assertEqual(added["nodes"], ["/out", "0"])
+        again = handlers["sim_set_source"]({"net": "/out", "value": "DC 2"})
+        self.assertEqual((again["ref"], again["value"]), (added["ref"], "DC 2"))
         for bad in ({"ref": "R1", "value": "1"}, {"net": "/nada", "value": "1"},
                     {"ref": "V1", "value": "1\n.shell dir"}):
             with self.assertRaises((ValueError, KeyError)):
                 handlers["sim_set_source"](bad)
+
+    def test_the_live_simulation_uses_what_the_ai_chose(self):
+        self.addCleanup(stimulus._CHOSEN.clear)
+        stimulus.remember_source("a.kicad_sch", "/pwm", "PULSE(0 3.3 0 1n 1n 25u 50u)")
+        stimulus.remember_source("a.kicad_sch", "+12V", "DC 9")
+        stimulus.remember_source("a.kicad_sch", "V1", "DC 2", "DC 1")
+        c = circuit("R1 /pwm GND 1k", "R2 +12V GND 1k", "V1 /in GND DC 1", "R3 /in GND 1k")
+        fill_stimulus(c)
+        self.assertEqual(stimulus.apply_chosen(c, "a.kicad_sch"),
+                         ["pwm: pulsos de 3,3 V a 20 kHz", "+12V: 9 V", "V1: 2 V"])
+        self.assertEqual(sources(c), {"/pwm": "PULSE(0 3.3 0 1n 1n 25u 50u)", "+12V": "DC 9"})
+        self.assertEqual(c.part("V1").rest, "DC 2")
+        self.assertEqual(stimulus.said_once(["+12V: 12 V", "a: 1 V", "+12V: 9 V"]),
+                         ["+12V: 9 V", "a: 1 V"])
+        # La persona dibujó después su fuente y cambió la otra: manda lo dibujado.
+        c = circuit("V2 /pwm GND DC 1", "R1 /pwm GND 1k", "V1 /in GND DC 5", "R3 /in GND 1k")
+        self.assertEqual(stimulus.apply_chosen(c, "a.kicad_sch"), [])
+        self.assertEqual(stimulus.apply_chosen(c, "otro.kicad_sch"), [])
 
 
 if __name__ == "__main__":

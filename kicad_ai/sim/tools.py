@@ -17,14 +17,14 @@ from .esd import EsdPath, Tvs, analyze_path, exposed_nets
 from .netprops import PadPoint, Segment, branch_lengths, delay_ps_per_mm
 from .schematic import Schematic
 from .session import DEMOS, SimSession
-from .stimulus import fill_stimulus, is_ground
+from .stimulus import ADDED, apply_chosen, fill_stimulus, put_source, remember_source, said_once
 from .board import Board, apply_fab_rules, net_parasitics, programming_paths, review
 from .instruments import MULTIMETER_MODES
 from .pcb import BoardDeck, between_layers
 from .views import MODES
 
 SESSION = SimSession()
-SCHEMATIC: dict[str, Schematic] = {}
+SCHEMATIC: dict[str, Any] = {}       # «current»: el esquema leído; «path»: su archivo
 
 
 def _num(desc: str) -> dict:
@@ -102,9 +102,10 @@ def register_sim_tools(tool: Callable, bridge, editor=None,
             path = on_screen(args["path"], editor, project, tmp)
             sch = Schematic.from_file(path)
             circuit = Circuit.from_schematic(path, source=args["path"])
-        SCHEMATIC["current"] = sch
+        SCHEMATIC.update(current=sch, path=args["path"])
         SESSION.circuit = circuit
         assumed = fill_stimulus(SESSION.circuit)
+        assumed = said_once(assumed + apply_chosen(SESSION.circuit, args["path"]))
         SESSION.lines.clear()
         SESSION.result = None
         return {**SESSION.summary(), "unsimulated": sch.unsimulated(),
@@ -113,7 +114,7 @@ def register_sim_tools(tool: Callable, bridge, editor=None,
     @tool("sim_set_source",
           "Pone o cambia una fuente solo para la simulación, sin tocar el esquemático: la "
           "señal de una fuente que ya existe (ref) o una fuente nueva entre una red y tierra "
-          "(net). Decide tú el valor por lo que hace el circuito y dilo en la respuesta.",
+          "(net); si la red ya tiene la suya, cambia esa. Vale también para la simulación viva de sim_show. Decide tú el valor por lo que hace el circuito y dilo en la respuesta.",
           {"ref": _str("Referencia de la fuente, por ejemplo V1"),
            "net": _str("Red que alimenta o excita, por ejemplo /entrada"),
            "value": _str("Valor SPICE: 'DC 5', 'SIN(0 2 60)', 'PULSE(0 3.3 0 1n 1n 5u 10u)'")},
@@ -127,15 +128,18 @@ def register_sim_tools(tool: Callable, bridge, editor=None,
             part = circuit.part(args["ref"])
             if part.kind not in "vi":
                 raise ValueError(f"{part.ref} no es una fuente")
+            if "path" in SCHEMATIC:
+                remember_source(SCHEMATIC["path"], part.ref, value, part.rest)
             part.rest = value
         else:
             net = args.get("net") or ""
             if net not in circuit.nets():
                 raise ValueError(f"No hay ninguna red «{net}»")
-            ground = next((n for n in circuit.nets() if is_ground(n)), "0")
-            used = {p.ref for p in circuit.parts}
-            ref = next(f"Vsim{i}" for i in range(1, 999) if f"Vsim{i}" not in used)
-            part = circuit.add(ref, [net, ground], value)
+            drawn = {p.ref: p.rest for p in circuit.parts if not p.ref.startswith(ADDED)}
+            part = put_source(circuit, net, value)
+            if "path" in SCHEMATIC:
+                before = drawn.get(part.ref)
+                remember_source(SCHEMATIC["path"], net if before is None else part.ref, value, before)
         SESSION.result = None
         return {"ref": part.ref, "nodes": part.nodes, "value": part.rest}
 

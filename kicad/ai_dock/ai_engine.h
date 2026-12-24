@@ -61,6 +61,9 @@ public:
     wxString EngineDir() const;
     wxString PythonPath( bool* aIsPluginEnvironment = nullptr ) const;
 
+    /// Aviso de que el motor se cerró solo: al volver a arrancar no recuerda el proveedor.
+    void OnClosed( std::function<void()> aListener ) { m_onClosed = std::move( aListener ); }
+
     /// Cierra el motor (la conversación se pierde).
     void Stop();
 
@@ -90,6 +93,7 @@ private:
     std::string            m_outbox;     ///< lo que aún no cupo en la tubería
     std::map<int, PENDING> m_pending;
     int                    m_nextId = 1;
+    std::function<void()>  m_onClosed;
 };
 
 } // namespace AI_DOCK

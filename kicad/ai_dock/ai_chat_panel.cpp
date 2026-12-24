@@ -1116,6 +1116,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     CARD* chat = new CARD( this, aManager ? T( "Trace PCB" ) : T( "Chat" ), FromDIP( 200 ), 3 );
 
     m_engine = std::make_unique<AI_ENGINE>();
+    m_engine->OnClosed( [this]() { m_configured = false; } );
     loadSettings();
 
     FLAT_BUTTON* newChat = new FLAT_BUTTON( chat, wxID_ANY, wxEmptyString,

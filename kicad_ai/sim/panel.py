@@ -30,7 +30,7 @@ from .circuit import Circuit, models_from, spice_node
 from .engine import SimResult, SimulationError
 from .instruments import fmt_si
 from .session import SimSession
-from .stimulus import fill_stimulus
+from .stimulus import apply_chosen, fill_stimulus, said_once
 
 # Análisis que ofrece el panel. "auto" usa el del esquemático (o el del banco).
 KINDS = ("auto", "tran", "op", "ac")
@@ -424,6 +424,7 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
         powered = [f.net for f in feeds(components.values())]
         assumed = fill_stimulus(circuit, [spice_node(n) for n in
                                           [*(n for s in switches for n in s.nets), *powered]])
+        assumed = said_once(assumed + apply_chosen(circuit, path))
         session = SimSession(circuit=circuit)
     session.limit_s = LIMIT_S
     session.compat = model_mode(path)

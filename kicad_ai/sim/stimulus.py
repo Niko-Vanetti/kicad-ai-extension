@@ -11,6 +11,7 @@ El esquemático no se toca.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from .circuit import Circuit, Part
 
@@ -92,4 +93,77 @@ def fill_stimulus(circuit: Circuit, also: list[str] = ()) -> list[str]:
             circuit.parts.append(Part(f"Vauto{len(done) + 1}", [net, ground], f"DC {volts:g}"))
             done.append(f"{_leaf(net)}: {_say(volts)}")
         live[net] = volts
+    return done
+
+
+# Lo que la IA puso en cada esquema: {archivo: {red o referencia: (valor, lo que decía)}}. Así el
+# osciloscopio en vivo del panel simula con las mismas señales que ella.
+ADDED = ("Vauto", "Vsim")       # fuentes que no están en el dibujo
+_CHOSEN: dict[str, dict[str, tuple[str, str | None]]] = {}
+
+
+def _key(schematic: str | Path) -> str:
+    return str(Path(schematic).resolve()).lower()
+
+
+def _words(value: str) -> str:
+    """«DC 12» → «12 V», «PULSE(0 3.3 0 1n 1n 25u 50u)» → «pulsos de 3,3 V a 20 kHz»."""
+    from .instruments import fmt_si
+    from .panel import spice_number
+    kind, _, inside = value.partition("(")
+    args = [spice_number(a) for a in inside.rstrip(") ").replace(",", " ").split()]
+    if m := re.fullmatch(r"(?:DC\s+)?(\S+)", value.strip(), re.I):
+        volts = spice_number(m.group(1))
+        return value if volts is None else _say(volts)
+    word = kind.split()[-1].upper() if kind.split() else ""
+    if word == "PULSE" and len(args) >= 7 and args[1] is not None and args[6]:
+        return f"pulsos de {_say(args[1])} a {fmt_si(1 / args[6], 'Hz')}".replace('.', ',')
+    if word == "SIN" and len(args) >= 3 and args[1] is not None and args[2]:
+        return f"seno de {_say(args[1])} a {fmt_si(args[2], 'Hz')}".replace('.', ',')
+    return value
+
+
+def put_source(circuit: Circuit, net: str, value: str) -> Part:
+    """Una fuente entre `net` y tierra. Dos en la misma red chocan: si ya la hay, se cambia."""
+    ground = next((n for n in circuit.nets() if is_ground(n)), "0")
+    part = next((p for p in circuit.parts if p.kind == "v" and len(p.nodes) == 2
+                 and p.nodes[0] == net and is_ground(p.nodes[1])), None)
+    if part is not None:
+        part.rest = value
+        return part
+    used = {p.ref for p in circuit.parts}
+    ref = next(f"Vsim{i}" for i in range(1, 999) if f"Vsim{i}" not in used)
+    return circuit.add(ref, [net, ground], value)
+
+
+def remember_source(schematic: str | Path, where: str, value: str, before: str | None = None) -> None:
+    """`before` es lo que decía una fuente dibujada; None si la fuente es de una red."""
+    chosen = _CHOSEN.setdefault(_key(schematic), {})
+    if before is not None and where in chosen:
+        before = chosen[where][1]
+    chosen[where] = (value, before)
+
+
+def said_once(done: list[str]) -> list[str]:
+    """Cada red una vez, con lo último que se le puso."""
+    return list({line.split(": ")[0]: line for line in done}.values())
+
+
+def apply_chosen(circuit: Circuit, schematic: str | Path) -> list[str]:
+    """Pone las señales que eligió la IA para este esquema y dice cuáles. Si la persona dibujó
+    después su propia fuente, o cambió la suya, manda lo dibujado."""
+    done: list[str] = []
+    for where, (value, before) in _CHOSEN.get(_key(schematic), {}).items():
+        if before is not None:
+            part = next((p for p in circuit.parts if p.ref == where), None)
+            if part is None or part.rest != before:
+                continue
+            part.rest = value
+        else:
+            drawn = any(p.kind == "v" and where in p.nodes and
+                        not p.ref.startswith(ADDED) for p in circuit.parts)
+            if drawn or where not in circuit.nets():
+                continue
+            put_source(circuit, where, value)
+        done.append(f"{_leaf(where)}: {_words(value)}")
     return done

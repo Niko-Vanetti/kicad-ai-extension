@@ -148,7 +148,7 @@ def take_source(part: Part) -> Wave | Level | None:
     if m:
         number = _numbers(m.group(1))
         # Las alimentaciones que se pusieron para simular se llaman como su red.
-        label = part.nodes[0].rsplit("/", 1)[-1] if part.ref.startswith("Vauto") else ""
+        label = part.nodes[0].rsplit("/", 1)[-1] if part.ref.startswith(("Vauto", "Vsim")) else ""
         return Level(part.ref, number[0], label=label) if number else None
     return None
 
