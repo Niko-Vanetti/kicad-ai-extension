@@ -68,7 +68,9 @@ GUIDE = {
         "at": 0.0001, "level": 6, "from": 0.0001,
         "expect": "12-5*ron_hs", "tol_pct": 5, "source": "p. 9, tabla 7.5",
         "nota": "drive pone una fuente entre el pin y 0. i(PIN) es la corriente que entra por un "
-                "pin de drive; i(R1), la de una carga. cross: segundos desde «from» hasta que "
+                "pin de drive; i(R1), la de una carga. Para la "
+                "resistencia a 3,3 V de una salida de colector abierto: 'Vio io GND 3.3' y 'Rp io nFAULT "
+                "10k'. cross: segundos desde «from» hasta que "
                 "cruza «level». Sin stop se mide en continua. Un esperado de 0 usa tol_abs."},
 }
 
@@ -168,7 +170,7 @@ def _natural(text: str):
     return (int(digits) if digits else 10**6, text)
 
 
-_LOAD = re.compile(r"(?i)^([rcld][a-z0-9_]*)\s+(\w+)\s+(\w+)\s+([\w.+-]+)(\s+ic=[\w.+-]+)?$")
+_LOAD = re.compile(r"(?i)^([rcldv][a-z0-9_]*)\s+(\w+)\s+(\w+)\s+([\w.+-]+)(\s+ic=[\w.+-]+)?$")
 _MEASURE = re.compile(r"(?i)^([vi])\((\w+)(?:\s*,\s*(\w+))?\)$")
 
 
