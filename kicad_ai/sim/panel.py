@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..install import own_cli
-from .circuit import Circuit, spice_node
+from .circuit import Circuit, models_from, spice_node
 from .engine import SimResult, SimulationError
 from .instruments import fmt_si
 from .session import SimSession
@@ -396,6 +396,8 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
         reading = pool.submit(components_of, schematic, kicad_cli)
         netlist = export_netlist(Path(schematic), kicad_cli)
         components = reading.result()
+    if source:
+        netlist = models_from(netlist, schematic, source)
     circuit = Circuit.from_spice(netlist)
     if not circuit.parts:
         raise PanelSimError("El esquemático no tiene piezas que se puedan simular.")
@@ -440,6 +442,20 @@ def copy_companions(source: Path, copy: Path) -> None:
     for old, new in pairs:
         if old.is_file() and old.resolve() != new.resolve():
             shutil.copyfile(old, new)
+    copy_models(source.parent, copy.parent)
+
+
+# Archivos de modelos que un esquema nombra por su ruta relativa al proyecto.
+MODEL_FILES = {".mod", ".lib", ".sub", ".cir", ".inc", ".sp", ".spice", ".ibs", ".va"}
+
+
+def copy_models(project: Path, folder: Path) -> None:
+    """Lleva a la copia los modelos sueltos del proyecto, que kicad-cli busca a su lado."""
+    if project.resolve() == folder.resolve():
+        return
+    for side in project.iterdir():
+        if side.suffix.lower() in MODEL_FILES and side.is_file() and side.stat().st_size < 5_000_000:
+            shutil.copyfile(side, folder / side.name)
 
 
 def add_switches(circuit: Circuit, netlist: str, schematic: str, kicad_cli: str | None,

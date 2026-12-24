@@ -254,5 +254,26 @@ class ErrorTests(unittest.TestCase):
         self.assertIn("No hay esquemático", events[0]["text"])
 
 
+
+def test_copy_keeps_the_models_of_the_project(tmp_path):
+    """La hoja sin guardar se simula desde una copia: sus modelos siguen siendo los del proyecto."""
+    from kicad_ai.sim.circuit import models_from
+    from kicad_ai.sim.panel import copy_companions
+    project, copy = tmp_path / "proyecto", tmp_path / "copia"
+    project.mkdir()
+    copy.mkdir()
+    (project / "a.kicad_sch").write_text("", encoding="utf-8")
+    (project / "kicad-ai-models.lib").write_text("* modelo", encoding="utf-8")
+    copy_companions(project / "a.kicad_sch", copy / "a.kicad_sch")
+    assert (copy / "kicad-ai-models.lib").read_text(encoding="utf-8") == "* modelo"
+
+    line = '.title x\n.include "{}"\nR1 a 0 1k\n'
+    netlist = line.format((copy / "kicad-ai-models.lib").as_posix())
+    want = line.format((project / "kicad-ai-models.lib").resolve().as_posix())
+    assert models_from(netlist, copy / "a.kicad_sch", project / "a.kicad_sch") == want
+    other = line.format((tmp_path / "otra.lib").as_posix())
+    assert models_from(other, copy / "a.kicad_sch", project / "a.kicad_sch") == other
+
+
 if __name__ == "__main__":
     unittest.main()

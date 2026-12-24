@@ -328,6 +328,8 @@ class StockTests(unittest.TestCase):
 
     def test_prices(self):
         self.assertEqual(parse_prices("1-999:0.0052,1000-:0.004"), [(1, 0.0052), (1000, 0.004)])
+        self.assertEqual(parse_prices(2.31), [(1, 2.31)])
+        self.assertEqual(parse_prices(None), [])
         part = self.source.get("C25804")
         self.assertEqual(part.unit_price(2000), 0.0043)
         self.assertEqual(part.library_type, "basic")

@@ -101,7 +101,7 @@ def register_sim_tools(tool: Callable, bridge, editor=None,
         with tempfile.TemporaryDirectory(prefix="kicad_ai_", ignore_cleanup_errors=True) as tmp:
             path = on_screen(args["path"], editor, project, tmp)
             sch = Schematic.from_file(path)
-            circuit = Circuit.from_schematic(path)
+            circuit = Circuit.from_schematic(path, source=args["path"])
         SCHEMATIC["current"] = sch
         SESSION.circuit = circuit
         assumed = fill_stimulus(SESSION.circuit)

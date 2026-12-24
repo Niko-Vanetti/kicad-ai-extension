@@ -18,7 +18,6 @@ from .sheet import LiveSheet, SheetError
 from .spots import grow as _grow, room, touch as _touch
 from .wiring import Cell, cell
 
-MODEL_FILES = {".mod", ".lib", ".sub", ".cir", ".inc", ".sp", ".spice", ".ibs", ".va"}
 _ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete", "block", "clear")
 
 
@@ -394,10 +393,8 @@ def copy_open(link: EditorLink, folder: str) -> str:
             table = (source.parent / name).read_text(encoding="utf-8")
             (copy.parent / name).write_text(table.replace("${KIPRJMOD}", source.parent.as_posix()),
                                             encoding="utf-8")
-    # Los modelos de simulación que el esquema nombra por su archivo suelto.
-    for side in source.parent.iterdir():
-        if side.suffix.lower() in MODEL_FILES and side.is_file() and side.stat().st_size < 5_000_000:
-            (copy.parent / side.name).write_bytes(side.read_bytes())
+    from ..sim.panel import copy_models
+    copy_models(source.parent, copy.parent)
     return str(copy)
 
 
