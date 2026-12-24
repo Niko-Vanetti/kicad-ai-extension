@@ -298,6 +298,9 @@ private:
     void dropProbe( const wxPoint& aScreen );
     void probesChanged();
     void adoptProbes();
+
+    /// Lo que dice la pantalla cuando no hay curvas que enseñar; vacío si las hay.
+    wxString scopeMessage() const;
     void pushProbes();
 
     /// La simulación viva sigue al esquema: al cambiarlo vuelve a arrancar sola.

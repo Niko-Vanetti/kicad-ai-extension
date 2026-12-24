@@ -1306,6 +1306,14 @@ public:
             m_probes.erase( m_probes.begin() + aIndex );
     }
 
+    /// Hay sondas puestas y ninguna se dibuja.
+    bool AllHidden() const
+    {
+        return !m_probes.empty()
+               && std::all_of( m_probes.begin(), m_probes.end(),
+                               []( const SIM_PROBE& p ) { return p.hidden; } );
+    }
+
     /// Como las pide el motor: «/out» o «i(R1)».
     std::vector<std::string> Requests() const
     {

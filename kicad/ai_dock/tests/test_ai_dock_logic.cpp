@@ -905,6 +905,13 @@ void TestProbes()
     set.Remove( 0 );
     CHECK( set.All().size() == 1 && set.All()[0].net == "/DAC" );
 
+    // Con todas escondidas la pantalla lo dice; una sonda recién puesta se ve.
+    CHECK( !set.AllHidden() && !PROBE_SET().AllHidden() );
+    set.All()[0].hidden = true;
+    CHECK( set.AllHidden() );
+    set.Put( -1, { "/ADC" } );
+    CHECK( !set.AllHidden() );
+
     const SEGMENT_HIT hit = NearestOnSegment( 5, 3, 0, 0, 10, 0 );
     CHECK( hit.x == 5 && hit.y == 0 && hit.distance == 3 );
     CHECK( NearestOnSegment( 13, 4, 0, 0, 10, 0 ).distance == 5 );

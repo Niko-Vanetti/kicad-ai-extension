@@ -1252,6 +1252,7 @@ constexpr double PLAY_STEP = 0.01;
 constexpr int    FOLLOW_TICK_MS = 300;
 constexpr int    SETTLE_MS = 700;     ///< se vuelve a simular cuando la persona deja de editar
 const char*      NO_PROBES = "Arrastra la sonda a un cable del esquema para ver su señal.";
+const char*      ALL_HIDDEN = "Tus sondas están ocultas. Haz clic en su nombre para verlas.";
 } // namespace
 
 
@@ -1498,7 +1499,11 @@ wxWindow* AI_TOOLS_PANEL::buildSimulationPage( wxWindow* aParent )
             m_result.traces[trace].visible = !probe.hidden;
 
         m_probeList->SetRows( traceRows() );
-        m_scope->Refresh();
+
+        // Sin resultado todavía, la pantalla está diciendo otra cosa (que se prepara, un error).
+        if( !m_result.traces.empty() )
+            m_scope->SetMessage( scopeMessage() );
+
         updateReadings();
     };
 
@@ -2176,7 +2181,7 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
 
         showDamage( aEvent.value( "damage", nlohmann::json::array() ) );
         adoptProbes();
-        m_scope->SetMessage( m_result.traces.empty() ? T( NO_PROBES ) : wxString() );
+        m_scope->SetMessage( scopeMessage() );
         m_scope->SetLive( &m_result, m_liveNow, m_liveWindow );
         m_probeList->SetRows( traceRows() );
         updateReadings();
@@ -2581,6 +2586,7 @@ std::vector<ROW_LIST::ROW> AI_TOOLS_PANEL::traceRows() const
         row.colour = TraceColour( trace >= 0 ? trace : i );
         row.text = W( NetLabel( probes[i].net ) );
         row.aside = trace < 0 && !m_result.nets.empty() ? T( "no está en el circuito" )
+                    : probes[i].hidden                  ? T( "oculta" )
                     : probes[i].Current()               ? T( "corriente" )
                     : m_result.kind == "ac"             ? T( "ganancia" )
                                                         : T( "voltaje" );
@@ -2629,6 +2635,19 @@ void AI_TOOLS_PANEL::adoptProbes()
 
 
 /// Las marcas sobre el esquema, cada una con el color de su curva.
+wxString AI_TOOLS_PANEL::scopeMessage() const
+{
+    // El multímetro enseña lecturas, no curvas.
+    if( m_result.kind == "op" )
+        return wxString();
+
+    if( m_result.traces.empty() )
+        return T( NO_PROBES );
+
+    return m_probes.AllHidden() ? T( ALL_HIDDEN ) : wxString();
+}
+
+
 void AI_TOOLS_PANEL::pushProbes()
 {
     std::vector<SIM_PROBE> marks = m_probes.All();
@@ -2711,7 +2730,10 @@ void AI_TOOLS_PANEL::MoveProbe( const SIM_PROBE& aFrom, const SIM_PROBE& aTo )
         return;
     }
 
-    m_probes.Put( m_probes.Find( aFrom ), aTo );
+    // Quien mueve una sonda quiere ver lo que mide, aunque estuviera oculta.
+    SIM_PROBE moved = aTo;
+    moved.hidden = false;
+    m_probes.Put( m_probes.Find( aFrom ), moved );
     probesChanged();
 }
 
@@ -2774,7 +2796,7 @@ void AI_TOOLS_PANEL::showResult()
     if( !m_result.bench.empty() )
         title << wxS( " · " ) << W( m_result.bench );
 
-    m_scope->SetMessage( wxEmptyString );
+    m_scope->SetMessage( scopeMessage() );
     m_scope->SetTitle( title );
     m_scope->SetResult( &m_result );
 
