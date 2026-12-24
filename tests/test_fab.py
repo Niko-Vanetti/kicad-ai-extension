@@ -497,10 +497,13 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(dcmd[dcmd.index("--drill-origin") + 1], "absolute")
 
     def test_drc_violations(self):
-        runner = FakeRunner({"violations": [{"type": "track_width", "description": "x", "severity": "error"}],
+        runner = FakeRunner({"violations": [{"type": "silk_overlap", "severity": "warning"},
+                                            {"type": "track_width", "description": "x", "severity": "error"}],
                              "unconnected_items": []})
         res = run_drc(str(self.pcb), self.dir, runner=runner, cli="kicad-cli")
-        self.assertEqual(res["by_type"], {"track_width": 1})
+        self.assertEqual(res["by_type"], {"track_width": 1, "silk_overlap": 1})
+        self.assertEqual((res["violations"], res["errors"]), (2, 1))
+        self.assertEqual(res["first"][0]["type"], "track_width")
 
     def test_gerber_layers_4(self):
         cmds = gerber_commands("kicad-cli", "p.kicad_pcb", "out", 4, load_fab(), use_aux_origin=True)

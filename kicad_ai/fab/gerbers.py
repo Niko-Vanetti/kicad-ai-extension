@@ -140,7 +140,10 @@ def run_drc(board_path: str, out_dir: str, runner: Runner | None = None,
     by_type: dict[str, int] = {}
     for v in violations:
         by_type[v.get("type", "?")] = by_type.get(v.get("type", "?"), 0) + 1
+    # Los errores primero: entre cientos de avisos de serigrafía no se verían.
+    violations.sort(key=lambda v: v.get("severity") != "error")
     return {"report": str(report), "violations": len(violations),
+            "errors": sum(v.get("severity") == "error" for v in violations),
             "unconnected": len(unconnected), "by_type": by_type,
             "first": [{"type": v.get("type"), "description": v.get("description"),
                        "severity": v.get("severity")} for v in violations[:20]]}
