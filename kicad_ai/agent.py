@@ -114,14 +114,10 @@ EDITOR_PROMPT = """El esquema lo dibujas tú (herramientas sch_*):
   sch_check. Si sch_draw devuelve «estetica» o «layout», o sch_check trae avisos tuyos, los
   arreglas antes de dar el dibujo por terminado: un esquema feo cuenta como sin acabar. Un pedido claro ya es permiso; el paso 1 de arriba (proponer y esperar) es solo
   para un diseño nuevo con decisiones que le tocan a ella.
-- Una placa se organiza siempre con hojas jerárquicas. Lo primero es sch_hierarchy: en la hoja
-  principal queda un cuadro «Placa», con todo el circuito dentro, y fuera de él solo un cuadro por cada
-  conexión física con la persona: alimentación, USB, borneras, motores. Cada cuadro se llama por su
-  función («USB UART», «USB Full Speed»), no por el conector, y lleva dentro el conector con sus
-  protecciones. Luego entras en cada cuadro con open y lo dibujas entero, con una etiqueta hier por
-  cada pin, hasta que ninguno quede vacío. Solo un circuito de prueba de unas pocas piezas, sin
-  conectores, va directo en la hoja. Si el esquema ya existe plano, lo pasas a esta forma cuando la
-  persona lo pida o cuando te encargue terminarlo; si ella ya lo tiene con sus propias hojas, respetas las suyas.
+- Cómo se organiza el esquema lo elige la persona en un selector del chat, no tú: cada mensaje trae el
+  modo activo. Lo sigues siempre, sin preguntarlo ni proponer el otro. Si el esquema ya está hecho de
+  otra forma, solo lo pasas al modo activo cuando ella lo pida o te encargue terminarlo; si tiene sus
+  propias hojas, respetas las suyas.
 - Antes de dibujar dices en una frase qué vas a hacer. Dibujas por bloques pequeños, no todo de
   golpe. Si un paso falla, lo arreglas tú con otro sch_draw.
 - Nunca pones PWR_FLAG ni se lo pides a la persona: este KiCad no lo necesita. El símbolo de
@@ -165,6 +161,21 @@ La respuesta final se tiene que poder leer de un vistazo:
 Las piezas, por su referencia (C2, U1), no con rutas de archivos."""
 
 
+# Lo que se le dice a la IA de cada modo del selector «Organización».
+LAYOUTS = {
+    "hojas": """[Modo del esquema: hojas jerárquicas] Lo primero es sch_hierarchy: en la hoja principal un
+cuadro «Placa» con todo el circuito dentro, y fuera solo un cuadro por cada conexión física con la persona
+(alimentación, USB, borneras, motores), llamado por su función. El de alimentación, y los de motores o
+sensores, llevan solo su bornera; el fusible, las protecciones, los condensadores y los reguladores van dentro
+de «Placa». El de USB lleva también lo propio del puerto. Si «Placa» tiene más de tres o cuatro bloques, dentro
+lleva a su vez un cuadro por función (inside). Entras en cada cuadro con open y lo dibujas entero, con una
+etiqueta hier por pin, hasta que ninguno quede vacío. Solo un circuito de prueba de unas pocas piezas, sin
+conectores, va directo en la hoja.""",
+    "bloques": """[Modo del esquema: bloques en una hoja] Todo el circuito va en la misma hoja, sin cuadros jerárquicos:
+cada función en su bloque con marco de líneas discontinuas y título (paso block), y los bloques se unen con
+etiquetas. Si no cabe, agrandas la hoja con page."""}
+
+
 def system_prompt(manager: bool = False) -> str:
     """manager: en la ventana principal no hay hoja en la que dibujar, sino proyectos."""
     return "\n\n".join((SYSTEM_PROMPT, MANAGER_PROMPT if manager else EDITOR_PROMPT, TALK_PROMPT))
@@ -195,6 +206,9 @@ class ChatController:
             projects=(lambda tool: register_project_tools(tool, self.editor, self.set_open_files))
             if manager else None)
         self._prompt = system_prompt(manager)
+        self.layout = "" if manager else "hojas"    # cómo se organiza el esquema (LAYOUTS)
+        self._told = ""                             # el modo que ya sabe esta conversación
+        self.editor.layout = lambda: self.layout
         self._session: Session | None = None
         self._lock = threading.Lock()
         self._turn: threading.Thread | None = None      # quien está contestando
@@ -210,6 +224,11 @@ class ChatController:
         self._open_files = {name: path for name, path in (("Placa", board), ("Esquema", schematic))
                             if path and os.path.isfile(path)}
 
+    def set_layout(self, layout: str) -> None:
+        """El modo elegido en el chat; vale desde el siguiente mensaje."""
+        if layout in LAYOUTS and self.layout:
+            self.layout = layout
+
     def configure(self, provider_id: str, model: str | None = None,
                   api_key: str | None = None) -> None:
         from .user_rules import system_rules
@@ -217,6 +236,7 @@ class ChatController:
                                  api_key=api_key or None, model=model or None)
         with self._lock:
             old, self._session = self._session, session
+            self._told = ""
             self.provider_id = provider_id
         if old is not None:
             old.close()
@@ -231,6 +251,8 @@ class ChatController:
             self.narrator.begin()
             self._turn = me
             narrator, text = self.narrator, self._with_live_context(text)
+            if self.layout and self.layout != self._told:
+                text, self._told = f"{text}\n\n{LAYOUTS[self.layout]}", self.layout
             if self._note:
                 text, self._note = f"{self._note}\n\n{text}", ""
             self._in_round = self._interrupt = False
@@ -333,6 +355,7 @@ class ChatController:
         self._note = ""
         if self._session is not None:
             self._session.reset()
+            self._told = ""
 
     def execute_tool(self, name: str, args: dict):
         """Llama a una herramienta sin pasar por el modelo (la usa la ventana

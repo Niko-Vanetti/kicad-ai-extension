@@ -1,0 +1,179 @@
+# KiCad AI - asistente de diseño electrónico para KiCad
+# Copyright (C) 2026 Niko Vanetti y colaboradores
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Junta un dibujo que quedó suelto sin cambiar ninguna conexión.
+
+Busca lo que cuelga de cada pin y acaba en masa o en una alimentación (desacoplos, divisores,
+filtros, pull-ups, compensaciones) y lo pega a ese pin con attach, si así queda más cerca."""
+
+from __future__ import annotations
+
+import re
+
+from . import spots, tree, wiring
+from .attach import attach
+from .sheet import LiveSheet, SheetError
+from .squeeze import squeeze
+from .wiring import cell
+
+_SMALL = re.compile(r"^(R|C|D|LED)\d")
+FAR, EACH = 25.0, 8.0       # mm hasta el pin que ya se ven lejos, y lo que suma cada pieza de la fila
+
+Group = tuple[str, str, list[dict], float]      # pin, a qué va, piezas para attach, lo más lejos que está una
+
+
+def _is_small(s: dict) -> bool:
+    return not s["power"] and len(s["pins"]) == 2 and bool(_SMALL.match(s["ref"]))
+
+
+def _away(s: dict, at) -> float:
+    return abs(s["at"][0] - at[0]) + abs(s["at"][1] - at[1])
+
+
+def groups(state: dict, only: set[str] | None = None) -> list[Group]:
+    """Lo que cuelga de cada pin. `only`: ids de las piezas que se pueden mover."""
+    nets: dict[tuple, wiring.Cluster] = {}
+
+    def net(p: dict) -> wiring.Cluster:
+        c = cell(p["at"])
+        if c not in nets:
+            found = wiring.cluster_at(state, c)
+            nets.update({cell(q["at"]): found for _s, q in found.pins})
+            nets.setdefault(c, found)
+        return nets[c]
+
+    def rail(p: dict) -> str:
+        return next((spots.net_name(o) for o, _q in net(p).pins if o["power"]), "")
+
+    hung: dict[str, tuple[str, dict]] = {}      # pieza -> a qué va y su pin libre
+    small = [s for s in state["symbols"] if _is_small(s)]
+    for s in small:
+        a, b = s["pins"]
+        ra, rb = rail(a), rail(b)
+        for to, free, other in ((ra, b, rb), (rb, a, ra)):
+            if to and spots.is_rail(to) and (not other or (spots.is_ground(to) and not spots.is_ground(other))):
+                hung[s["id"]] = to, free
+    frames = [o["box"] for o in state["others"] if o["kind"] == "frame"]
+
+    def together(a: dict, b: dict) -> bool:
+        return any(f[0] <= s["at"][0] <= f[2] and f[1] <= s["at"][1] <= f[3] and
+                   f[0] <= t["at"][0] <= f[2] and f[1] <= t["at"][1] <= f[3] for f in frames for s, t in [(a, b)])
+
+    held: set[str] = set()                      # de ellas cuelga algo: no se mueven
+    out: dict[tuple[str, str], list[tuple[float, list[dict]]]] = {}
+    # Primero lo que va a masa: en un divisor la de arriba se queda y la de abajo se le pega.
+    for s in sorted(small, key=lambda s: s["id"] in hung and not spots.is_ground(hung[s["id"]][0])):
+        if s["id"] not in hung or s["id"] in held or (only is not None and s["id"] not in only):
+            continue
+        to, free = hung[s["id"]]
+        chain, ways = [s], {s["id"]: free["num"]}
+        while True:
+            near = [(o, q) for o, q in net(free).pins if not o["power"] and o["id"] not in {c["id"] for c in chain}]
+            fixed = [(o, q) for o, q in near if o["id"] not in hung]
+            if len(near) == 1 and not net(free).labels and fixed and _is_small(fixed[0][0]) \
+                    and len(chain) < 3 and (only is None or fixed[0][0]["id"] in only):
+                o, q = fixed[0]
+                after = next(p for p in o["pins"] if p["num"] != q["num"])
+                if any(not t["power"] and t["id"] != o["id"] and t["id"] not in hung for t, _q in net(after).pins):
+                    chain.append(o)
+                    free = after
+                    ways[o["id"]] = after["num"]
+                    continue
+            break
+        name = rail(free)
+        if name and not any(len(o["pins"]) > 2 for o, _q in fixed):
+            # Un desacoplo suelto: su chip está en el mismo marco, unido solo por el nombre.
+            fixed = [(o, q) for o in state["symbols"] if len(o["pins"]) > 2 and together(o, s)
+                     for q in o["pins"] if rail(q) == name] or fixed
+        fixed = fixed or [(o, q) for o, q in near if hung[o["id"]][0] != to and o["id"] not in
+                          {i for v in out.values() for _d, c in v for i in (p["id"] for p in c)}]
+        if not fixed or any(c["id"] in held for c in chain):
+            continue
+        o, q = min(fixed, key=lambda f: (len(f[0]["pins"]) <= 2, _away(s, f[1]["at"])))
+        held.add(o["id"])
+        out.setdefault((f"{o['ref']}.{q['num']}", to), []).append((max(_away(c, q["at"]) for c in chain), [{**c, "near": ways[c["id"]]} for c in chain[::-1]]))
+    found = []
+    for (pin, to), chains in out.items():
+        parts = [{"ref": c["ref"], "near": c["near"], **({"under": chain[i - 1]["ref"]} if i else {})}
+                 for _d, chain in sorted(chains, key=lambda c: c[0]) for i, c in enumerate(chain)]
+        found.append((pin, to, parts, max(d for d, _c in chains)))
+    return found
+
+
+def far(state: dict) -> list[str]:
+    """Lo que cuelga de un pin y quedó lejos de él."""
+    return [f"{ref} tiene la masa arriba: va abajo, y la señal o la alimentación arriba; arréglalo con compact"
+            for ref in upside_down(state)] + [f"{', '.join(p['ref'] for p in parts)} {'está' if len(parts) == 1 else 'están'} lejos de {pin}: júntalo con compact"
+            for pin, _to, parts, away in groups(state) if away > FAR + EACH * len(parts)]
+
+
+def upside_down(state: dict) -> list[str]:
+    """Conectores con la masa por encima de su señal o de su alimentación."""
+    out = []
+    for s in state["symbols"]:
+        if not re.match(r"^(J|P|CN|CON|TB|X)\d", s["ref"]) or not 2 <= len(s["pins"]) <= 6 \
+                or len({p["at"][0] for p in s["pins"]}) > 1:
+            continue
+        low, high = [], []
+        for p in s["pins"]:
+            net = wiring.cluster_at(state, cell(p["at"]))
+            if any(o["power"] and spots.is_ground(spots.net_name(o)) for o, _q in net.pins):
+                low.append(p["at"][1])
+            elif net.labels or len(net.pins) > 1:
+                high.append(p["at"][1])
+        if low and high and max(low) < min(high):
+            out.append(s["ref"])
+    return out
+
+
+def stand_up(sheet: LiveSheet, can: set[str]) -> list[str]:
+    """La masa siempre abajo: voltea los conectores que la tienen arriba."""
+    done = []
+    for ref in upside_down(sheet.state):
+        if not all(s["id"] in can for s in sheet.symbols(ref)):
+            continue
+        try:
+            sheet.keeping_nets(lambda: sheet.move(ref, None, None, None, "x"))
+            done.append(ref)
+        except SheetError:
+            continue
+    return done
+
+
+def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = False) -> list[str]:
+    """Junta esas piezas, o las de toda la hoja. Devuelve las que cambió de sitio."""
+    names = {r.strip().lower() for r in refs} if refs else None
+    state = sheet.refresh()
+    can = {s["id"] for s in state["symbols"] if (names is None or s["ref"].lower() in names)
+           and (not only_ours or sheet._is_ours(s))}
+    moved = [] if state["sheet"] == "/" and any(o["kind"] == "sheet" for o in state["others"]) else stand_up(sheet, can)
+    state = sheet.state
+    # Primero los desacoplos: son los que tienen que quedar más cerca.
+    def last(g: Group) -> bool:
+        s, p = sheet.pin(g[0])
+        return not any(o["power"] for o, _p in wiring.cluster_at(state, cell(p["at"])).pins)
+
+    for pin, to, parts, _away_now in sorted(groups(state, can), key=last):
+        if names is not None and pin.rpartition(".")[0].lower() not in names:
+            continue
+        try:
+            moved += sheet.keeping_nets(lambda: attach(sheet, pin, parts, to, closer=True))["refs"]
+        except SheetError:
+            continue        # no cabe mejor: se queda como estaba
+    # Y ahora el bloque entero: huecos, cables con escalones y letras.
+    state = sheet.refresh()
+    if refs:
+        whole = {o["id"] for r in refs for s in sheet.symbols(r) for p in s["pins"]
+                 for net in [wiring.cluster_at(state, cell(p["at"]))] for o in (*(o for o, _p in net.pins), *net.labels)}
+        items = [i for key in ("symbols", "labels") for i in state[key] if i["id"] in whole]
+        groups_ = [refs] if not only_ours or all(map(sheet._is_ours, items)) else []
+    else:
+        groups_ = list(tree.titles_of(state).values()) or [None]
+    for some in groups_:
+        if some == [] or (some is None and not state["symbols"]):
+            continue
+        try:
+            sheet.keeping_nets(lambda: squeeze(sheet, some))
+        except SheetError:
+            continue
+    return moved

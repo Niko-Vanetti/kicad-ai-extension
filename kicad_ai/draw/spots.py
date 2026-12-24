@@ -16,7 +16,9 @@ BEND = 6            # un codo se nota más que seis pasos de cable
 EDGE = 13.0         # mm: el marco de la hoja va a 12
 EXIT = 4            # tapar la salida de un pin que aún no tiene cable
 NEAR = 20           # celdas: dos sitios de la misma red más cerca que esto van con cable
-CHAR = 1.12         # ancho de una letra del esquemático (texto de 1,27 mm)
+CHAR = 1.12         # ancho de una letra de 1,27 mm
+LETTERS = 0.762     # mm: 30 milésimas de pulgada, la altura de todo lo que escribimos
+_K = LETTERS / 1.27
 SIDES = {(1, 0): "right", (-1, 0): "left", (0, -1): "up", (0, 1): "down"}
 Spot = tuple[list[Cell], str]       # recorrido del cable (o la celda sola) y lado del texto
 
@@ -70,10 +72,10 @@ def is_rail(name: str) -> bool:
 def label_box(at, text: str, kind: str, side: str) -> Box:
     """Lo que ocupará una etiqueta antes de ponerla."""
     x, y = at
-    long = len(text) * CHAR + 0.4
+    long = len(text) * CHAR * _K + 0.4
     # El texto local va encima de su cable; el de una global o jerárquica, centrado y con marco.
-    above, below = (1.9, -0.15) if kind == "local" else (1.2, 1.2)
-    long += 0 if kind == "local" else 2.5
+    above, below = (0.4 + 1.5 * _K, -0.15) if kind == "local" else (1.2 * _K, 1.2 * _K)
+    long += 0 if kind == "local" else 2.5 * _K
     if side == "right":
         return x + 0.15, y - above, x + long, y + below
     if side == "left":
@@ -87,10 +89,10 @@ def power_boxes(at, name: str, down: int) -> list[Box]:
     """El dibujo de un símbolo de alimentación y su nombre."""
     x, y = at
     name = name.split(":")[-1]
-    half = len(name) * CHAR / 2 + 0.2
+    half = len(name) * CHAR * _K / 2 + 0.2
     # La masa va sin letrero: su dibujo ya lo dice.
     return [(x - w, min(y + down * a, y + down * b), x + w, max(y + down * a, y + down * b))
-            for w, a, b in ((1.6, 0.1, 3.0), (half, 3.9, 6.1))[:1 if name == "GND" else 2]]
+            for w, a, b in ((1.6, 0.1, 3.0), (half, 2.8, 4.0))[:1 if name == "GND" else 2]]
 
 
 def _leg(symbol: dict, pin: dict) -> Box:
@@ -108,7 +110,8 @@ class Occupied:
             + [_leg(s, p) for s in here for p in s["pins"]] \
             + [grow(t, -0.3) for s in here for t in s["texts"]] \
             + [grow(la["box"], -0.3) for la in state["labels"] if la["id"] not in but] \
-            + [o["box"] for o in state["others"] if o["kind"] != "frame"] + title_block(state["page"])
+            + [o["box"] for o in state["others"] if o["kind"] != "frame" and o["id"] not in but] \
+            + title_block(state["page"])
         self.wires = [line(w["a"], w["b"]) for w in state["wires"] if w["id"] not in but]
         wired = {cell(p) for w in state["wires"] for p in (w["a"], w["b"])} \
             | {cell(la["at"]) for la in state["labels"]}
@@ -233,6 +236,45 @@ def short_path(state: dict, a: wiring.Cluster, b: wiring.Cluster, bends: int = 2
         return None
     steps, turns, mess = measure(state, path)
     return path if steps <= reach and turns <= bends and mess <= crosses else None
+
+
+def under_wire(state: dict, pin: Cell, name: str, down: int,
+               net: wiring.Cluster) -> tuple[int, Cell, list[Cell]] | None:
+    """El símbolo justo debajo (o encima) de una esquina o un extremo del cable que ya tiene la red."""
+    if not net.wires:
+        return None
+    walls, seen = Obstacles(state, net.cells), Occupied(state)
+    best = None
+    for c in sorted({cell(w[k]) for w in net.wires for k in "ab"} & ends(state, net)):
+        for n in (2, 3, 4):
+            spot = _add(c, (0, down), n)
+            path = wiring.between(c, spot)[1:]
+            if any(q in net.cells or q in walls.hard or q in walls.across for q in path) \
+                    or not all(seen.free(b) for b in power_boxes(mm(spot), name, down)):
+                continue
+            cost = n + (abs(c[0] - pin[0]) + abs(c[1] - pin[1])) // 4
+            if best is None or cost < best[0]:
+                best = cost, spot, [c, spot]
+    return best
+
+
+def power_place(state: dict, pin: Cell, out: Cell, name: str, down: int,
+                net: wiring.Cluster) -> tuple[int, Cell, list[Cell]] | None:
+    """Dónde queda mejor el símbolo de alimentación de una red, y su cable."""
+    best: tuple[int, Cell, list[Cell]] | None = under_wire(state, pin, name, down, net)
+    for cost, spot in power_spots(state, pin, out, name, down, net.cells)[:16]:
+        if best and cost >= best[0]:
+            break
+        path = wiring.find_path(state, ends(state, net), {spot}, exits(state))
+        # Un cable que llega por el lado del dibujo lo atravesaría.
+        if not path or (path[-2][0] == spot[0] and (path[-2][1] - spot[1]) * down > 0):
+            continue
+        steps, turns, mess = measure(state, path)
+        # El símbolo cuelga de su cable: si llega de lado se ve pegado.
+        real = max(cost, steps + BEND * (turns + 4 * mess)) + (BEND + 3) * (path[-2][1] == spot[1])
+        if best is None or real < best[0]:
+            best = real, spot, path
+    return best
 
 
 def power_spots(state: dict, pin: Cell, out: Cell, name: str, down: int,

@@ -14,9 +14,9 @@ from . import spots, wiring
 from .spots import grow, touch
 from .wiring import Box
 
-SMALL, NORMAL = 1.0, 1.27       # mm de letra: pasivos y todo lo demás
-LETTER = 0.95                   # ancho de una letra respecto a su altura
-GAP = 0.6                       # aire entre la pieza y sus letras
+SMALL = spots.LETTERS          # mm de letra
+LETTER = 0.82                   # ancho de una letra respecto a su altura
+GAP = 0.5                       # aire entre la pieza y sus letras
 Names = dict[str, tuple[float, float, str]]     # campo -> x, y, lado desde el que se escribe
 
 
@@ -49,6 +49,14 @@ def beside(s: dict, side: str, size: float = SMALL, far: float = 0) -> Names:
 
 def _options(s: dict, size: float) -> Iterator[Names]:
     b, line = s["body"], size * 1.6
+    if s["power"]:
+        # Sobre su flecha (o debajo, si va hacia abajo); si estorba, a un lado.
+        down = (b[1] + b[3]) / 2 > s["pins"][0]["at"][1] if s["pins"] else False
+        x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        yield {"Value": (x, b[3] + 0.9 if down else b[1] - 0.9, "center")}
+        yield {"Value": (b[2] + GAP, y, "left")}
+        yield {"Value": (b[0] - GAP, y, "right")}
+        return
     x = (b[0] + b[2]) / 2
     top, low = b[1] - GAP - size * 0.65, b[3] + GAP + size * 0.65
     if two_pins(s) and upright(s):
@@ -71,20 +79,20 @@ def _options(s: dict, size: float) -> Iterator[Names]:
 
 
 def boxes(s: dict, names: Names, size: float) -> list[Box]:
-    words = {"Reference": s["ref"], "Value": s["value"]}
+    words = {"Reference": s["ref"], "Value": spots.net_name(s) if s["power"] else s["value"]}
     return [text_box(at, words[k], size) for k, at in names.items() if words[k]]
 
 
 def clutter(state: dict, but: str) -> tuple[list[Box], list[Box]]:
     """Lo que no puede tapar un nombre: dibujos y cables, y los demás nombres."""
-    solid = [grow(o["body"], 0.1) for o in state["symbols"] if o["id"] != but] \
+    solid = [grow(o["body"], 0.5) for o in state["symbols"] if o["id"] != but] \
         + [spots._leg(o, p) for o in state["symbols"] if o["id"] != but for p in o["pins"]] \
         + [spots.line(w["a"], w["b"], 0.25) for w in state["wires"]] \
         + [o["box"] for o in state["others"] if o["kind"] != "frame"] \
         + [side for o in state["others"] if o["kind"] == "frame" for side in _edges(o["box"])] \
         + spots.title_block(state["page"])
-    words = [grow(t, -0.25) for o in state["symbols"] if o["id"] != but for t in o["texts"]] \
-        + [grow(la["box"], -0.3) for la in state["labels"]]
+    words = [grow(t, -0.15) for o in state["symbols"] if o["id"] != but for t in o["texts"]] \
+        + [grow(la["box"], -0.15) for la in state["labels"]]
     return solid, words
 
 
@@ -95,7 +103,9 @@ def _edges(b: Box) -> list[Box]:
 
 def best(state: dict, s: dict) -> tuple[Names, float, int] | None:
     """El primer sitio limpio, o el que menos estorba: (sitio, letra, estorbos)."""
-    size = SMALL if two_pins(s) else NORMAL
+    size = SMALL
+    if s["power"] and spots.net_name(s) == "GND":
+        return {}, size, 0          # la masa va sin letrero
     solid, words = clutter(state, s["id"])
     solid.append(s["body"])
     found = None
@@ -114,7 +124,7 @@ def best(state: dict, s: dict) -> tuple[Names, float, int] | None:
 def messy(state: dict, s: dict) -> int:
     """Cuántas cosas tapan ahora los nombres de una pieza."""
     solid, words = clutter(state, s["id"])
-    mine = [grow(t, -0.3) for t in s["texts"]]
+    mine = [grow(t, -0.15) for t in s["texts"]]
     return sum(touch(b, o) for b in mine for o in solid) * 3 + sum(touch(b, o) for b in mine for o in words)
 
 

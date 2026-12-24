@@ -899,6 +899,13 @@ private:
         return json::object();
     }
 
+    /// La altura de las letras de una etiqueta, si la orden la dice (mm).
+    void sizeOf( SCH_LABEL_BASE* aLabel, const json& aOrder )
+    {
+        if( const double size = N( aOrder, "size", 0.0 ); size > 0.0 )
+            aLabel->SetTextSize( Iu( size, size ) );
+    }
+
     json addLabel( const json& aOrder )
     {
         const VECTOR2I pos = Iu( N( aOrder, "x" ), N( aOrder, "y" ) );
@@ -931,6 +938,7 @@ private:
 
         const wxString side = S( aOrder, "side", wxS( "right" ) );
         label->SetParent( screen() );
+        sizeOf( label, aOrder );
         label->SetSpinStyle( side == wxS( "left" )   ? SPIN_STYLE::LEFT
                              : side == wxS( "up" )   ? SPIN_STYLE::UP
                              : side == wxS( "down" ) ? SPIN_STYLE::BOTTOM
@@ -1250,10 +1258,13 @@ private:
         {
             SCH_LABEL_BASE* label = dynamic_cast<SCH_LABEL_BASE*>( item );
 
-            if( !label || S( aOrder, "text" ).IsEmpty() )
+            if( !label || ( S( aOrder, "text" ).IsEmpty() && !Has( aOrder, "size" ) ) )
                 throw ORDER_ERROR{ wxS( "Eso no se puede editar." ) };
 
-            label->SetText( S( aOrder, "text" ) );
+            if( !S( aOrder, "text" ).IsEmpty() )
+                label->SetText( S( aOrder, "text" ) );
+
+            sizeOf( label, aOrder );
             push( commit, wxS( "cambiar etiqueta" ) );
             light( item );
             return json::object();

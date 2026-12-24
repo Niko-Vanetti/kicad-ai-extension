@@ -48,6 +48,7 @@ class EditorLink:
         self.sheet = "/"                            # la hoja abierta la última vez que se miró
         self._blocks: dict[str, dict[str, list[str]]] = {}
         self._old_mess: dict[str, set[str]] = {}
+        self.layout: Callable[[], str] = lambda: "hojas"    # el modo que eligió la persona
         self.refused = 0                            # veces seguidas que se le pidió ordenar antes de seguir
 
     def blocks_of(self, sheet: str) -> dict[str, list[str]]:

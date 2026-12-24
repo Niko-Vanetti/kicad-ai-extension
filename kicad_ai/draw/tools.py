@@ -15,13 +15,14 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import spots, tree, wiring
-from .attach import attach
+from .attach import attach, in_order
+from .compact import compact, far
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped
 from .sheet import PAGES, LiveSheet, SheetError
 from .spots import grow as _grow, room, touch as _touch
 from .wiring import Cell, cell
 
-_ACTIONS = ("open", "page", "place", "attach", "power", "connect", "label", "set", "move", "disconnect", "delete", "block", "letters", "clear")
+_ACTIONS = ("open", "page", "place", "attach", "power", "connect", "label", "set", "move", "disconnect", "delete", "block", "compact", "letters", "clear")
 
 
 def _mm(box) -> list[float]:
@@ -201,7 +202,7 @@ def tidiness_report(state: dict) -> list[str]:
     out += [f"{ref} se sale del marco de la hoja" for ref, _key, body in bodies
             if not spots.on_page(_grow(body, -1), state["page"])]
     out += _odd_nets(state)
-    out += _far_caps(state)
+    out += _far_caps(state) or far(state)
     for f in (o["box"] for o in state["others"] if o["kind"] == "frame"):
         out += [f"el marco de un bloque corta a {ref}" for ref, _key, b in bodies if _touch(b, f)
                 and not (f[0] <= b[0] and f[1] <= b[1] and b[2] <= f[2] and b[3] <= f[3])]
@@ -246,7 +247,7 @@ def _far_caps(state: dict) -> list[str]:
                   + max(room(u)[1] - s["at"][1], s["at"][1] - room(u)[3], 0), u["ref"])
                  for u in chips if within(u, frame) and mine <= rails(u)]
         if close and min(close)[0] > NEAR_CHIP:
-            out.append(f"{s['ref']} es el desacoplo de {min(close)[1]} y está lejos: pégalo a su pin con attach")
+            out.append(f"{s['ref']} es el desacoplo de {min(close)[1]} y está lejos: júntalo con compact")
     return out
 
 
@@ -307,6 +308,8 @@ def say(step: dict) -> str:
         return "Quitando " + ", ".join(step.get("refs") or [])
     if do == "block":
         return f"Enmarcando {step.get('title', '')}"
+    if do == "compact":
+        return "Juntando las piezas"
     if do == "letters":
         return "Colocando las letras de cada pieza"
     if do == "clear":
@@ -426,7 +429,16 @@ def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> d
     elif do == "delete":
         note = sheet.delete(*_need(step, "refs"))
     elif do == "block":
-        note = sheet.block(*_need(step, "title", "refs"))
+        title, refs = _need(step, "title", "refs")
+        near = compact(sheet, refs, only_ours=True)
+        note = "; ".join(filter(None, (f"junté {', '.join(near)}" if near else "", sheet.block(title, refs))))
+    elif do == "compact":
+        frames = tree.titles_of(sheet.refresh())
+        near = compact(sheet, step.get("refs"))
+        for title, refs in frames.items():
+            if refs:
+                sheet.block(title, refs)
+        note = f"junté {', '.join(near)}" if near else "apreté los bloques"
     elif do == "letters":
         note = sheet.letter_all()
     elif do == "clear":
@@ -504,8 +516,12 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
             notes.extend(f"Bloques: {n}" for n in sheet.reframe())
 
     here = enter(0)
+    todo = list(steps)
     try:
-        for i, step in enumerate(steps, start=1):
+        for i in range(1, len(steps) + 1):
+            if todo[i - 1].get("do") == "attach" and (i == 1 or todo[i - 2].get("do") != "attach"):
+                todo[i - 1:] = in_order(todo[i - 1:], sheet.state)
+            step = todo[i - 1]
             link.progress(f"{say(step)} · {i} de {len(steps)}")
             if step.get("do") == "open":
                 try:
@@ -636,8 +652,8 @@ _STEP = {"type": "object", "properties": {
     "from": {"type": "string", "description": "connect: pin, p. ej. R1.2 o D1.K"},
     "to": {"type": "string", "description": "connect: pin. attach: a qué van las piezas, GND (por defecto) o +3V3…"},
     "pin": {"type": "string", "description": "power, label y attach: pin al que va"},
-    "parts": {"type": "array", "description": "attach: piezas de dos pines, nuevas (lib, ref, value) o ya puestas (ref)",
-              "items": {"type": "object", "properties": {k: {"type": "string"} for k in ("lib", "ref", "value", "footprint")}}},
+    "parts": {"type": "array", "description": "attach: piezas de dos pines, nuevas (lib, ref, value) o ya puestas (ref). under: va en serie, debajo de esa ref",
+              "items": {"type": "object", "properties": {k: {"type": "string"} for k in ("lib", "ref", "value", "footprint", "under")}}},
     "name": {"type": "string", "description": "power: GND, +5V, +3V3, VCC..."},
     "text": {"type": "string", "description": "label: nombre de la red"},
     "kind": {"type": "string", "enum": ["local", "global", "hier"]},
@@ -672,9 +688,11 @@ def register_draw_tools(tool: Callable, link: EditorLink,
     @tool("sch_hierarchy",
           "Monta la hoja principal con hojas jerárquicas de KiCad: un cuadro «Placa», donde va todo el "
           "circuito, y fuera, a los lados, un cuadro por cada cosa con la que se conecta o interactúa la "
-          "persona: alimentación, USB, borneras, motores, botones o pantalla con cable. El cuadro se llama por "
-          "su función («USB UART», «USB Full Speed», «Alimentación 12 V»), nunca por el conector, porque dentro lleva "
-          "el conector y el circuito que lo acompaña (protección, ESD, resistencias CC, filtro). Medidas, sitio y cables los "
+          "persona: alimentación, USB, borneras, motores, botones o pantalla con cable. El cuadro de alimentación, y los de "
+          "motores o sensores, llevan solo su bornera o conector (refs: [«J1»]): el fusible, el TVS, los condensadores y los reguladores son parte de la placa y van dentro de ella. El cuadro se llama por "
+          "su función («USB UART», «USB Full Speed», «Alimentación 12 V»), nunca por el conector; el de USB lleva dentro "
+          "además lo que es del propio puerto (ESD, resistencias CC, conversor USB-UART). Con inside, dentro de «Placa» pones un cuadro por función "
+          "(«Alimentación y protección», «Microcontrolador», «Drivers»), que es lo que toca cuando tiene más de tres o cuatro bloques. Medidas, sitio y cables los "
           "calcula la herramienta. Crea las hojas vacías; después entras en cada una con el paso open de "
           "sch_draw. Si la hoja principal ya tenía el circuito dibujado, pasa entero a «Placa», y lo de un "
           "marco (block) al cuadro que lo nombre. Para añadir cuadros o señales, llámala otra vez con la "
@@ -687,31 +705,57 @@ def register_draw_tools(tool: Callable, link: EditorLink,
                   "signals": {"type": "array", "items": {"type": "object", "properties": {
                       "name": {"type": "string", "description": "Nombre de la red, sin repetir entre cuadros"},
                       "way": {"type": "string", "enum": ["entra", "sale", "ambos"],
-                              "description": "Visto desde la placa"}}, "required": ["name", "way"]}},
+                              "description": "Visto desde la placa"},
+                      "pin": {"type": "string", "description": "Con refs: el pin de esa señal, J1.1"}}, "required": ["name", "way"]}},
+                  "refs": {"type": "array", "items": {"type": "string"}, "description": "Piezas ya dibujadas que pasan solas a este cuadro, "
+                           "separadas de su circuito: la bornera. A cada señal suya sin nombre ponle pin"},
                   "block": {"type": "string", "description": "Título del marco ya dibujado que pasa a este cuadro"}},
-              "required": ["title", "signals"]}}}, ["outside"])
+              "required": ["title", "signals"]}},
+           "inside": {"type": "array", "description": "Cuadros dentro de «Placa», uno por función. Se puede pedir después, sin outside", "items": {
+              "type": "object", "properties": {
+                  "title": {"type": "string"},
+                  "block": {"type": "string", "description": "Título del marco ya dibujado que pasa a este cuadro"},
+                  "signals": {"type": "array", "description": "Señales que entran o salen de él, sin GND ni tensiones; las del marco se añaden solas",
+                              "items": {"type": "object", "properties": {"name": {"type": "string"}, "way": {
+                                  "type": "string", "enum": ["entra", "sale", "ambos"], "description": "Visto desde este cuadro"}},
+                                  "required": ["name"]}}},
+              "required": ["title"]}}})
     def _(args) -> Any:
+        if link.layout() == "bloques":
+            raise SheetError("La persona eligió «Bloques en una hoja»: dibuja en la hoja, con un marco (block) por función.")
         link.progress("Montando la hoja principal")
         sheet = LiveSheet(link)
         try:
-            return tree.build(sheet, args["outside"])
+            if not args.get("outside") and not args.get("inside"):
+                raise SheetError("Di qué cuadros quieres en outside o en inside.")
+            out = tree.build(sheet, args["outside"]) if args.get("outside") else {}
+            if args.get("inside"):
+                try:
+                    out["inside"] = tree.inside(sheet, args["inside"])
+                except (SheetError, EditorError) as err:
+                    if not out:
+                        raise
+                    out["inside"] = {"error": str(err), "consejo": "La hoja principal ya quedó hecha: repite solo inside."}
+            return out
         finally:
             link.do("finish")
 
     @tool("sch_draw",
           "Dibuja en el esquema abierto, a la vista de la persona, un paso tras otro: pone piezas, "
           "las une con cables (el recorrido lo busca la herramienta), pone alimentación y "
-          "etiquetas, cambia valores, mueve, suelta y borra; «open» entra en la hoja de un cuadro y lo que sigue se dibuja ahí; «page» cambia el tamaño de la hoja; «block» enmarca unas piezas con su título; «letters» limpia las letras de un dibujo que ya estaba (ninguna debajo de un cable, GND sin letrero) "
+          "etiquetas, cambia valores, mueve, suelta y borra; «open» entra en la hoja de un cuadro y lo que sigue se dibuja ahí; «page» cambia el tamaño de la hoja; «block» enmarca unas piezas con su título; «compact» junta lo que cuelga de cada pin (desacoplos, divisores, filtros, pull-ups) sin tocar conexiones y ajusta los marcos; «letters» limpia las letras de un dibujo que ya estaba (ninguna debajo de un cable, GND sin letrero) "
           "sin mover piezas: úsalo al arreglar un esquema que no acabas de dibujar tú; «clear» vacía la hoja entera, para "
           "empezar de cero cuando la persona lo pide. Cada paso se deshace con Ctrl+Z. No "
           "guarda el archivo. Colocación: entrada a la izquierda y salida a la derecha; "
           "alimentación arriba y masa abajo. Lo que va de un pin a masa o a la alimentación (desacoplos, "
           "TVS y condensadores de una entrada, colgados todos juntos del fusible o del conector, pull-ups, resistencias CC, de configuración) va siempre con «attach», no con place: lo pega a su pin, "
-          "en una fila, con las letras hacia fuera, y ya lo une todo. Un desacoplo va siempre al lado del "
+          "con la forma más compacta que cabe (en fila, tumbadas una sobre otra o en línea) y las letras hacia fuera, y ya lo une todo. También las redes: un divisor es R6 y R7 con under R6; "
+          "una compensación R-C con otro C en paralelo, R8, C10 con under R8, y C11; la salida de un regulador, "
+          "C8, C9, R6 y R7 (under R6) colgados del pin 2 de la bobina; el diodo, del pin SW. Da seguidos todos los attach de un chip. Un desacoplo va siempre al lado del "
           "pin de su chip: ponlos todos juntos en un solo attach, justo después de poner el chip; el "
           "símbolo de la tensión va después, con power en ese pin. Las letras de cada pieza las coloca la "
-          "herramienta. Deja 10 mm o más entre piezas y sitio para los "
-          "textos; alinea los pines que se unen en la misma fila o columna; un puente de diodos "
+          "herramienta. Todo lo cerca que se pueda sin que nada se toque: lo que va unido, a 5 o 10 mm, y nunca un cable "
+          "largo entre dos piezas del mismo bloque; alinea los pines que se unen en la misma fila o columna; un puente de diodos "
           "va en un cuadrado de 2x2; las piezas gemelas (cargas, pull-ups, desacoplos) "
           "van en la misma fila, a la misma distancia y con su masa a la misma altura; "
           "si dos salidas van a cargas vecinas, la de fuera pasa por arriba y la de dentro por "

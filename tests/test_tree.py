@@ -135,6 +135,41 @@ class Build(unittest.TestCase):
             self.assertEqual(len(self.ed.link.blocks), 1)       # el marco sigue siendo suyo
             self.assertNotIn("faltan_etiquetas_hier", describe(self.ed.state()))
 
+    def test_only_the_terminal_goes_outside(self):
+        self.draw({"do": "place", "lib": "Device:C_Small", "ref": "J1", "x": 50.8, "y": 50.8},
+                  {"do": "place", "lib": "Device:C_Small", "ref": "R1", "x": 76.2, "y": 50.8},
+                  {"do": "connect", "from": "J1.1", "to": "R1.1"}, {"do": "power", "name": "GND", "pin": "J1.2"},
+                  {"do": "power", "name": "GND", "pin": "R1.2"}, {"do": "block", "title": "Entrada", "refs": ["J1", "R1"]})
+        with self.assertRaisesRegex(SheetError, "J1.1 se une a R1.1"):
+            self.build([{"title": "Alimentación", "signals": [], "refs": ["J1"]}])
+        out = self.build([{"title": "Alimentación", "refs": ["J1"], "signals": [{"name": "VBAT", "way": "entra", "pin": "J1.1"}]}])
+        self.assertEqual(out["sheets"], {"Alimentación": ["VBAT"], "Placa": ["VBAT"]})
+        for title, ref in (("Alimentación", "J1"), ("Placa", "R1")):
+            self.draw({"do": "open", "title": title})
+            self.assertEqual([i["ref"] for i in self.ed.items.values() if i["ref"][0] != "#"], [ref])
+            self.assertEqual([(la["text"], la["kind"]) for la in self.ed.labels.values()], [("VBAT", "hier")])
+            self.assertTrue(any(i["lib"] == "power:GND" for i in self.ed.items.values()))
+            self.assertNotIn("faltan_etiquetas_hier", describe(self.ed.state()))
+
+    def test_boxes_inside_the_board(self):
+        self.flat()
+        self.build([{"title": "Motores", "signals": sig("sale", "M1")}])
+        out = tree.inside(LiveSheet(self.ed.link, 0), [{"title": "Protección", "block": "Entrada"},
+                                                       {"title": "Drivers", "block": "Carga", "signals": sig("sale", "M1")}])
+        self.assertEqual(out["sheets"], {"Protección": ["VBAT"], "Drivers": ["M1", "VBAT"]})
+        self.assertNotIn("faltan_etiquetas_hier", out)
+        state = self.ed.state()
+        self.assertEqual(state["sheet"], "/Placa/")
+        self.assertEqual((len(self.ed.items), len(state["labels"]), len(self.ed.others)), (0, 3, 0))
+        boxes = [o["box"] for o in state["others"]]
+        self.assertFalse(spots.touch(*boxes))
+        self.assertEqual({(la["text"], la["kind"]) for la in state["labels"]}, {("VBAT", "local"), ("M1", "hier")})
+        self.draw({"do": "open", "title": "Protección"})
+        self.assertEqual(self.ed.here, "/Placa/Protección/")
+        self.assertEqual([i["ref"] for i in self.ed.items.values() if i["ref"][0] == "R"], ["R1"])
+        again = tree.inside(LiveSheet(self.ed.link, 0), [{"title": "Drivers"}, {"title": "Sensor", "signals": ["SDA"]}])
+        self.assertEqual(again["sheets"], {"Sensor": ["SDA"]})
+
     def test_again_with_one_more_box(self):
         self.build(CAR)
         with self.assertRaisesRegex(SheetError, "no los nombraste"):

@@ -264,6 +264,8 @@ private:
     void onModelMenu( wxCommandEvent& aEvent );
 
     /// Abre el selector con el grupo de aFocus primero, o con el que está en uso.
+    void onLayoutMenu( wxCommandEvent& aEvent );
+    void updateLayoutButton();
     void openPicker( const std::string& aFocus = std::string() );
     void fillPicker();
     void onPicked( const PICK_ROW& aRow );
@@ -337,6 +339,8 @@ private:
     FLAT_BUTTON* m_send;
     FLAT_BUTTON* m_stop;            ///< solo cuando m_send sirve para la cola
     FLAT_BUTTON* m_modelButton;
+    FLAT_BUTTON* m_layoutButton;
+    bool         m_sheets = true;     ///< el esquema va en hojas jerárquicas, no en una sola
     wxPanel*     m_queueBox;
     std::vector<wxString> m_queue;  ///< escrito mientras la IA trabaja, sin enviar
     wxString     m_urgent;          ///< lo que se envía en cuanto la IA suelte lo que hace

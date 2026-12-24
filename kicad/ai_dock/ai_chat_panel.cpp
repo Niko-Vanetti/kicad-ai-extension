@@ -1140,8 +1140,15 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
                                      FLAT_BUTTON::KIND::GHOST, ICON::NONE, ICON::CHEVRON_DOWN );
     m_modelButton->SetToolTip( T( "Elegir con qué IA hablar y su modelo" ) );
 
+    // Cómo se organiza el esquema lo decide la persona, no la IA.
+    m_layoutButton = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST,
+                                      ICON::NONE, ICON::CHEVRON_DOWN );
+    m_layoutButton->Show( !aManager );
+    updateLayoutButton();
+
     wxSizer* footer = m_input->GetFooterSizer();
     footer->Add( m_modelButton, 0, wxALIGN_CENTER_VERTICAL );
+    footer->Add( m_layoutButton, 0, wxALIGN_CENTER_VERTICAL );
     footer->AddStretchSpacer();
     footer->Add( m_stop, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
     footer->Add( m_send, 0, wxALIGN_CENTER_VERTICAL );
@@ -1162,6 +1169,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
 
     newChat->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onNewChat, this );
     m_modelButton->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onModelMenu, this );
+    m_layoutButton->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onLayoutMenu, this );
     m_send->Bind( wxEVT_BUTTON,
                   [this]( wxCommandEvent& )
                   {
@@ -1590,6 +1598,7 @@ void AI_CHAT_PANEL::loadSettings()
     m_provider = values["proveedor"];
     m_model = values["modelo"];
     m_recents = ParseRecents( values["recientes"] );
+    m_sheets = values["organizacion"] != "bloques";
     m_clickKey = ParseClickKey( values["tecla_recomendacion"] );
 }
 
@@ -1608,6 +1617,7 @@ void AI_CHAT_PANEL::saveSettings() const
         std::string text = SerializeKeyValues( { { "proveedor", m_provider },
                                                  { "modelo", m_model },
                                                  { "recientes", SerializeRecents( m_recents ) },
+                                                 { "organizacion", m_sheets ? "hojas" : "bloques" },
                                                  { "tecla_recomendacion", ClickKeyId( m_clickKey ) } },
                                                "Asistente de KiCad AI: IA elegida. Las claves "
                                                "de API van en el almacén seguro del sistema." );
@@ -2086,6 +2096,7 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
                          { "text", std::string( aText.ToUTF8() ) },
                          { "board_path", std::string( boardPath().ToUTF8() ) },
                          { "schematic_path", std::string( schematic.GetFullPath().ToUTF8() ) },
+                         { "layout", m_sheets ? "hojas" : "bloques" },
                          { "canvas", static_cast<bool>( m_drawer ) } },
             [this]( const nlohmann::json& aEvent )
             {
@@ -2291,6 +2302,39 @@ void AI_CHAT_PANEL::onModelMenu( wxCommandEvent& )
         return;
 
     withProviders( [this]() { openPicker(); } );
+}
+
+
+void AI_CHAT_PANEL::updateLayoutButton()
+{
+    m_layoutButton->SetLabel( m_sheets ? T( "Hojas" ) : T( "Bloques" ) );
+    m_layoutButton->SetToolTip( T( "Organización del esquema" ) + wxS( "\n" )
+                                + ( m_sheets ? T( "Hojas jerárquicas, con el cuadro Placa" )
+                                             : T( "Bloques con marco en una sola hoja" ) ) );
+    m_layoutButton->GetParent()->Layout();
+}
+
+
+void AI_CHAT_PANEL::onLayoutMenu( wxCommandEvent& )
+{
+    wxMenu         menu;
+    const MENU_IDS ids( 2 );
+
+    menu.AppendRadioItem( ids[0], T( "Hojas jerárquicas, con el cuadro Placa" ) );
+    menu.AppendRadioItem( ids[1], T( "Bloques con marco en una sola hoja" ) );
+    menu.Check( ids[m_sheets ? 0 : 1], true );
+
+    // PopupMenu espera a que el menú se cierre; la elección llega por el evento.
+    int picked = wxID_NONE;
+    menu.Bind( wxEVT_MENU, [&picked]( wxCommandEvent& aEvent ) { picked = aEvent.GetId(); } );
+    m_layoutButton->PopupMenu( &menu, 0, m_layoutButton->GetSize().y );
+
+    if( !ids.Contains( picked ) || ( ids.Index( picked ) == 0 ) == m_sheets )
+        return;
+
+    m_sheets = !m_sheets;
+    updateLayoutButton();
+    saveSettings();
 }
 
 

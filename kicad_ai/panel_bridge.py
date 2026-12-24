@@ -253,6 +253,8 @@ class PanelBridge:
             raise RuntimeError("Espera a que termine la respuesta anterior.")
         self.controller().set_open_files(str(request.get("board_path") or ""),
                                          str(request.get("schematic_path") or ""))
+        if request.get("layout") and hasattr(self.controller(), "set_layout"):
+            self.controller().set_layout(str(request["layout"]))
         editor = getattr(self.controller(), "editor", None)
         turn = object()
         self._turn, self._turn_id = turn, rid
