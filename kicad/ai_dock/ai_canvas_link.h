@@ -121,6 +121,9 @@ public:
 
     void SetProbes( const std::vector<SIM_PROBE>& aProbes );
 
+    /// El cable de programar, dibujado sobre el conector donde está enchufado.
+    void SetCable( const std::optional<SIM_PROBE>& aCable );
+
     /// Pasa una sonda por el lienzo (coordenadas de pantalla): se pega a la red que tenga
     /// cerca y la ilumina. Devuelve lo que mediría ahí; vacío si no hay nada.
     wxString DragProbe( const SIM_PROBE& aProbe, const wxPoint& aScreen );
@@ -148,6 +151,7 @@ public:
     std::function<void( int )> OnPick;   ///< se eligió un problema desde el lienzo
     std::function<void( const std::string&, bool )> OnSwitch; ///< se cerró (true) o abrió uno
     std::function<void( const SIM_PROBE&, const SIM_PROBE& )> OnProbeMoved; ///< de dónde, a dónde
+    std::function<void( const SIM_PROBE& )> OnCableMoved; ///< el cable pasó a otro conector
     std::function<void( int )> OnSearch; ///< «Buscar pieza / solución» en la ventanita
 
 private:
@@ -179,6 +183,7 @@ private:
     LOCATOR                     m_locator;
     LOCATOR                     m_probeLocator;
     std::vector<SIM_PROBE>      m_probes;
+    std::optional<SIM_PROBE>    m_cable;
     std::vector<std::pair<MARK_SPOT, SIM_PROBE>> m_probeSpots;
     PICKER                      m_picker;
     std::optional<SIM_PROBE>    m_drag;       ///< la sonda que se está arrastrando

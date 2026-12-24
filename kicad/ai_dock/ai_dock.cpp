@@ -820,6 +820,10 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
         {
             tools->MoveProbe( aFrom, aTo );
         };
+        link->OnCableMoved = [tools]( const SIM_PROBE& aCable )
+        {
+            tools->GetFirmware()->PlugCable( aCable );
+        };
     }
 
     // Con la simulación en marcha, los interruptores se accionan en el propio esquema.
@@ -833,6 +837,12 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
             };
             link->SetSwitches( switches );
         }
+    };
+
+    tools->GetFirmware()->OnCable = [chat]( const std::optional<SIM_PROBE>& aCable )
+    {
+        if( CANVAS_LINK* link = chat->CanvasLink() )
+            link->SetCable( aCable );
     };
 
     tools->OnBurned = [chat]( const std::vector<std::string>& refs )

@@ -558,6 +558,9 @@ class PanelBridge:
             elif action == "set":
                 out = fw.set_value(*where, str(request.get("key", "")), request.get("value"),
                                    kicad_cli=cli)
+            elif action == "plug":
+                out = fw.plug(*where, str(request.get("kind") or ""), str(request.get("ref") or ""),
+                              kicad_cli=cli)
             elif action == "new_project":
                 gpio = request.get("gpio")
                 out = fw.new_project(*where, int(gpio) if gpio is not None else None,

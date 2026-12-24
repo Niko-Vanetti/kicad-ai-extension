@@ -1359,7 +1359,16 @@ void PROBE_SOURCE::onPaint( wxPaintEvent& )
     gc->DrawEllipse( cx - r, cy - r, 2 * r, 2 * r );
     gc->SetPen( wxPen( wxColour( 0x16, 0x18, 0x1B ), FromDIP( 2 ) ) );
 
-    if( m_tip == 'o' )
+    if( m_tip == 'u' || m_tip == 's' )
+    {
+        // Un enchufe, igual que en el esquema.
+        gc->StrokeLine( cx - r * 0.24, cy - r * 0.62, cx - r * 0.24, cy - r * 0.2 );
+        gc->StrokeLine( cx + r * 0.24, cy - r * 0.62, cx + r * 0.24, cy - r * 0.2 );
+        gc->StrokeLine( cx, cy + r * 0.2, cx, cy + r * 0.66 );
+        gc->SetBrush( wxBrush( wxColour( 0x16, 0x18, 0x1B ) ) );
+        gc->DrawRectangle( cx - r * 0.42, cy - r * 0.2, r * 0.84, r * 0.4 );
+    }
+    else if( m_tip == 'o' )
     {
         gc->SetBrush( wxBrush( wxColour( 0x16, 0x18, 0x1B ) ) );
         gc->DrawEllipse( cx - r / 3, cy - r / 3, 2 * r / 3, 2 * r / 3 );
@@ -1379,7 +1388,10 @@ void PROBE_SOURCE::onPaint( wxPaintEvent& )
     }
 
     const wxString text = !m_down ? m_label : !m_over.IsEmpty() ? m_over
-                          : m_tip == 'a' ? T( "Suéltala en una pieza" ) : T( "Suéltala en un cable" );
+                          : m_tip == 'a' ? T( "Suéltala en una pieza" )
+                          : m_tip == 'u' ? T( "Suéltalo en el conector USB" )
+                          : m_tip == 's' ? T( "Suéltalo en los pines TX/RX" )
+                                         : T( "Suéltala en un cable" );
     double         tw = 0, th = 0;
     gc->SetFont( theme.Font(), theme.Text() );
     gc->GetTextExtent( text, &tw, &th );
@@ -1471,6 +1483,19 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
     m_book->AddPage( m_fab, T( "Fabricación" ) );
     m_firmware = new FIRMWARE_PAGE( m_book );
     m_firmware->KicadCli = [this]() { return kicadCliPath(); };
+    m_firmware->OnDragCable = [this]( const SIM_PROBE& aCable, const wxPoint& aScreen )
+    {
+        return OnDragProbe ? OnDragProbe( aCable, aScreen ) : wxString();
+    };
+    m_firmware->OnDropCable = [this]( const wxPoint& aScreen )
+    {
+        return OnDropProbe ? OnDropProbe( aScreen ) : std::optional<SIM_PROBE>();
+    };
+    m_firmware->OnCancelCable = [this]()
+    {
+        if( OnCancelProbe )
+            OnCancelProbe();
+    };
     m_book->AddPage( m_firmware, T( "Firmware" ) );
     m_modules = new MODULES_PAGE( m_book );
     m_book->AddPage( m_modules, T( "Módulos" ) );

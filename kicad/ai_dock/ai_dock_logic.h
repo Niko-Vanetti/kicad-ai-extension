@@ -1020,13 +1020,18 @@ struct SIM_PROBE
     std::string net;              ///< la red; si mide corriente, la pieza («R1») o la pieza y
                                   ///< la red por la que entra («U1|/OUT»)
     size_t      channel = 0;      ///< color de su curva
-    char        tip = 'o';        ///< 'o' voltaje, 'a' corriente, '+' y '-' del multímetro
+    char        tip = 'o';        ///< 'o' voltaje, 'a' corriente, '+' y '-' del multímetro, 'u' cable
+                                  ///< USB y 's' adaptador USB-serie, que van en un conector
     bool        placed = false;   ///< la persona la soltó en (x, y)
     double      x = 0.0;
     double      y = 0.0;
     bool        hidden = false;   ///< su curva no se dibuja
 
     bool Current() const { return tip == 'a'; }
+    bool Cable() const { return tip == 'u' || tip == 's'; }
+
+    /// Va en una pieza, no en un cable del esquema.
+    bool OnPart() const { return Current() || Cable(); }
 
     /// De una sonda de corriente, la pieza y la red (vacía si solo tiene un camino).
     std::string Part() const { return net.substr( 0, net.find( '|' ) ); }

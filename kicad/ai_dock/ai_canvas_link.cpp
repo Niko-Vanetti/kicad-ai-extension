@@ -609,6 +609,15 @@ private:
             above( aGal );
             if( aMark.probe == 'o' )
                 aGal.DrawCircle( c, r * 0.46 );
+            else if( aMark.probe == 'u' || aMark.probe == 's' )
+            {
+                // Un enchufe: dos patas, el cuerpo y el cable.
+                const double w = r * 0.2;
+                aGal.DrawSegment( c + VECTOR2D( -r * 0.24, -r * 0.62 ), c + VECTOR2D( -r * 0.24, -r * 0.2 ), w );
+                aGal.DrawSegment( c + VECTOR2D( r * 0.24, -r * 0.62 ), c + VECTOR2D( r * 0.24, -r * 0.2 ), w );
+                aGal.DrawSegment( c + VECTOR2D( -r * 0.24, 0 ), c + VECTOR2D( r * 0.24, 0 ), r * 0.5 );
+                aGal.DrawSegment( c, c + VECTOR2D( 0, r * 0.66 ), w );
+            }
             else
             {
                 VECTOR2D x( r * 0.55, 0 ), y( 0, r * 0.55 );
@@ -964,6 +973,16 @@ void CANVAS_LINK::SetProbes( const std::vector<SIM_PROBE>& aProbes )
 }
 
 
+void CANVAS_LINK::SetCable( const std::optional<SIM_PROBE>& aCable )
+{
+    if( !aCable && !m_cable )
+        return;
+
+    m_cable = aCable;
+    relocate();
+}
+
+
 void CANVAS_LINK::SetSwitches( const std::vector<SIM_SWITCH>& aSwitches )
 {
     if( aSwitches.empty() && m_switches.empty() )
@@ -1105,7 +1124,12 @@ void CANVAS_LINK::relocate()
     m_probeSpots.clear();
     if( m_frame )
     {
-        for( const auto& probe : m_probes )
+        std::vector<SIM_PROBE> all = m_probes;
+
+        if( m_cable )
+            all.push_back( *m_cable );
+
+        for( const auto& probe : all )
         {
             MARK_SPOT spot;
             bool      found = false;
@@ -1123,9 +1147,9 @@ void CANVAS_LINK::relocate()
             if( !found )
             {
                 PROBLEM query;
-                query.nets = { probe.Current() ? probe.Through() : probe.net };
-                query.nearRef = probe.Current() ? probe.Part() : probe.net;
-                const LOCATOR& locate = probe.Current() ? m_partLocator : m_probeLocator;
+                query.nets = { probe.OnPart() ? probe.Through() : probe.net };
+                query.nearRef = probe.OnPart() ? probe.Part() : probe.net;
+                const LOCATOR& locate = probe.OnPart() ? m_partLocator : m_probeLocator;
                 const auto     spots = locate ? locate( query ) : std::vector<MARK_SPOT>();
 
                 if( spots.empty() )
@@ -1403,6 +1427,15 @@ PROBE_TARGET CANVAS_LINK::pick( const wxPoint& aClient, char aTip ) const
     KIGFX::VIEW*   view = m_frame->GetCanvas()->GetView();
     const VECTOR2D world = view->ToWorld( VECTOR2D( aClient.x, aClient.y ) );
 
+    // Un cable se enchufa en la pieza que está justo debajo, no en la pata más cercana.
+    if( aTip == 'u' || aTip == 's' )
+    {
+        PROBE_TARGET part = m_picker( world, 0, true );
+        part.net = part.net.substr( 0, part.net.find( '|' ) );
+        part.point = part.box.GetCenter();
+        return part;
+    }
+
     return m_picker( world, 14 * view->ToWorld( 1.0 ), aTip == 'a' );
 }
 
@@ -1437,6 +1470,10 @@ wxString CANVAS_LINK::DragProbe( const SIM_PROBE& aProbe, const wxPoint& aScreen
         return wxEmptyString;
 
     const wxString name = U( NetLabel( m_dragTarget.net ) );
+
+    if( aProbe.Cable() )
+        return wxString::Format( T( "Enchufar en %s" ), name );
+
     return m_dragTarget.part ? wxString::Format( T( "Corriente de %s" ), name ) : name;
 }
 
@@ -1600,7 +1637,12 @@ void CANVAS_LINK::onLeftUp( wxMouseEvent& aEvent )
                     m_frame->GetCanvas()->ClientToScreen( aEvent.GetPosition() ) );
 
             // Soltarla donde no hay nada la deja donde estaba.
-            if( after && OnProbeMoved )
+            if( after && after->Cable() )
+            {
+                if( OnCableMoved )
+                    OnCableMoved( *after );
+            }
+            else if( after && OnProbeMoved )
                 OnProbeMoved( before, *after );
         }
         else
