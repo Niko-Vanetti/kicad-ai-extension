@@ -114,6 +114,14 @@ EDITOR_PROMPT = """El esquema lo dibujas tú (herramientas sch_*):
   sch_check. Si sch_draw devuelve «estetica» o «layout», o sch_check trae avisos tuyos, los
   arreglas antes de dar el dibujo por terminado: un esquema feo cuenta como sin acabar. Un pedido claro ya es permiso; el paso 1 de arriba (proponer y esperar) es solo
   para un diseño nuevo con decisiones que le tocan a ella.
+- Una placa se organiza siempre con hojas jerárquicas. Lo primero es sch_hierarchy: en la hoja
+  principal queda un cuadro «Placa», con todo el circuito dentro, y fuera de él solo un cuadro por cada
+  conexión física con la persona: alimentación, USB, borneras, motores. Cada cuadro se llama por su
+  función («USB UART», «USB Full Speed»), no por el conector, y lleva dentro el conector con sus
+  protecciones. Luego entras en cada cuadro con open y lo dibujas entero, con una etiqueta hier por
+  cada pin, hasta que ninguno quede vacío. Solo un circuito de prueba de unas pocas piezas, sin
+  conectores, va directo en la hoja. Si el esquema ya existe plano, lo pasas a esta forma cuando la
+  persona lo pida o cuando te encargue terminarlo; si ella ya lo tiene con sus propias hojas, respetas las suyas.
 - Antes de dibujar dices en una frase qué vas a hacer. Dibujas por bloques pequeños, no todo de
   golpe. Si un paso falla, lo arreglas tú con otro sch_draw.
 - Nunca pones PWR_FLAG ni se lo pides a la persona: este KiCad no lo necesita. El símbolo de
@@ -162,6 +170,11 @@ def system_prompt(manager: bool = False) -> str:
     return "\n\n".join((SYSTEM_PROMPT, MANAGER_PROMPT if manager else EDITOR_PROMPT, TALK_PROMPT))
 
 
+STOPPED_NOTE = "[Paré tu respuesta anterior antes de que terminaras.]"
+INTERRUPTED = ("[Te escribo mientras trabajabas. Ten en cuenta este mensaje y sigue con lo que hacías desde "
+               "donde ibas, sin repetir lo que ya está hecho, salvo que aquí te pida otra cosa.]")
+
+
 class ChatController:
     """Una conversación activa. El servidor crea una por ventana de chat."""
 
@@ -185,7 +198,9 @@ class ChatController:
         self._session: Session | None = None
         self._lock = threading.Lock()
         self._turn: threading.Thread | None = None      # quien está contestando
-        self._after_stop = False
+        self._note = ""             # cómo acabó la respuesta anterior, si no acabó sola
+        self._in_round = False      # hay herramientas trabajando
+        self._interrupt = False     # cortar en cuanto acaben
         self.provider_id: str | None = None
         self._turn_lock = threading.Lock()
         self._stopped: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
@@ -216,12 +231,22 @@ class ChatController:
             self.narrator.begin()
             self._turn = me
             narrator, text = self.narrator, self._with_live_context(text)
-            if self._after_stop:
-                text = "[Paré tu respuesta anterior antes de que terminaras.]\n\n" + text
-                self._after_stop = False
+            if self._note:
+                text, self._note = f"{self._note}\n\n{text}", ""
+            self._in_round = self._interrupt = False
             for event in self._session.send(text):
                 if self._turn is not me:        # la persona paró: no se sigue ni se cobra más
                     return
+                if event.get("type") in ("tool_call", "round"):
+                    with self._turn_lock:
+                        self._in_round = event["type"] == "tool_call"
+                        cut = self._interrupt and not self._in_round
+                    if cut:
+                        self._note = INTERRUPTED
+                        yield from narrator.close()
+                        return
+                    if event["type"] == "round":
+                        continue
                 if event.get("type") == "done":
                     yield from narrator.close()
                 yield narrator.follow(event)
@@ -231,7 +256,14 @@ class ChatController:
                     self._turn = None
                     self._lock.release()
 
-    def stop(self) -> None:
+    def interrupt(self) -> bool:
+        """La persona quiere decir algo ya. True: la respuesta acaba sola en cuanto terminen las
+        herramientas en marcha, sin dejar nada a medias. False: se puede parar ahora mismo."""
+        with self._turn_lock:
+            self._interrupt = self._turn is not None and self._in_round
+            return self._interrupt
+
+    def stop(self, note: str = STOPPED_NOTE) -> None:
         """Para la respuesta en marcha sin esperarla. La conversación sigue donde estaba."""
         with self._turn_lock:
             thread, self._turn = self._turn, None
@@ -241,7 +273,7 @@ class ChatController:
             self._stopped.add(thread)
             self._session = self._session.stopped()
             self.narrator = self.narrator.next()
-            self._after_stop = True
+            self._note = note
             self._lock.release()
 
     def _execute(self, name: str, args: dict):
@@ -255,7 +287,7 @@ class ChatController:
         except Exception as exc:
             # La ruta de una placa que aún no se ha hecho: la IA la supone por el nombre del proyecto.
             if not any(str(v).endswith(".kicad_pcb") and not os.path.exists(v) for v in args.values()):
-                narrator.failed(name, exc)
+                narrator.failed(name, args, exc)
                 raise
             result = self._without_board(FileNotFoundError("Esa placa no existe todavía."))
         narrator.finished(name, args, result)
@@ -298,6 +330,7 @@ class ChatController:
         return self._bridge
 
     def reset(self) -> None:
+        self._note = ""
         if self._session is not None:
             self._session.reset()
 

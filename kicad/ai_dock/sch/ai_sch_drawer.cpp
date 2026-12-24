@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <base_units.h>
+#include <drawing_sheet/ds_proxy_undo_item.h>
 #include <io/io_mgr.h>
 #include <lib_id.h>
 #include <lib_symbol.h>
@@ -43,11 +44,13 @@
 #include <sch_shape.h>
 #include <sch_sheet.h>
 #include <sch_sheet_path.h>
+#include <sch_sheet_pin.h>
 #include <sch_symbol.h>
 #include <sch_text.h>
 #include <schematic.h>
 #include <tool/actions.h>
 #include <tool/tool_manager.h>
+#include <tools/sch_actions.h>
 #include <tools/sch_line_wire_bus_tool.h>
 #include <trigo.h>
 #include <view/view.h>
@@ -126,6 +129,24 @@ json Box( BOX2I aBox )
 }
 
 
+const char* TypeName( LABEL_FLAG_SHAPE aShape )
+{
+    return aShape == LABEL_FLAG_SHAPE::L_INPUT    ? "input"
+           : aShape == LABEL_FLAG_SHAPE::L_OUTPUT ? "output"
+           : aShape == LABEL_FLAG_SHAPE::L_BIDI   ? "bidirectional"
+                                                  : "passive";
+}
+
+
+LABEL_FLAG_SHAPE TypeOf( const wxString& aName )
+{
+    return aName == wxS( "input" )           ? LABEL_FLAG_SHAPE::L_INPUT
+           : aName == wxS( "output" )        ? LABEL_FLAG_SHAPE::L_OUTPUT
+           : aName == wxS( "bidirectional" ) ? LABEL_FLAG_SHAPE::L_BIDI
+                                             : LABEL_FLAG_SHAPE::L_UNSPECIFIED;
+}
+
+
 class SCH_HANDS
 {
 public:
@@ -161,6 +182,15 @@ public:
 
         if( op == "block" )
             return addBlock( aOrder );
+
+        if( op == "page" )
+            return page( aOrder );
+
+        if( op == "sheet" )
+            return putSheet( aOrder );
+
+        if( op == "open" )
+            return open( S( aOrder, "name" ) );
 
         if( op == "edit" )
             return edit( aOrder );
@@ -280,6 +310,7 @@ private:
         const SCH_SHEET_PATH& sheet = m_frame->GetCurrentSheet();
         json symbols = json::array(), wires = json::array(), labels = json::array();
         json junctions = json::array(), refs = json::array(), others = json::array();
+        json extras = json::array(); // lo que la IA no dibuja, pero va con lo que tiene al lado
 
         for( SCH_ITEM* item : screen()->Items() )
         {
@@ -294,7 +325,10 @@ private:
                 SCH_LINE* line = static_cast<SCH_LINE*>( item );
 
                 if( !line->IsWire() )
+                {
+                    extras.push_back( { { "id", id }, { "box", Box( item->GetBoundingBox() ) } } );
                     break;
+                }
 
                 SCH_CONNECTION* conn = line->Connection( &sheet );
                 wires.push_back( { { "id", id },
@@ -328,15 +362,14 @@ private:
                 junctions.push_back( { { "id", id }, { "at", Point( item->GetPosition() ) } } );
                 break;
 
+            case SCH_SHEET_T: others.push_back( describe( static_cast<SCH_SHEET*>( item ) ) ); break;
+
             case SCH_TEXT_T:
             case SCH_TEXTBOX_T:
-            case SCH_SHEET_T:
             case SCH_BITMAP_T:
             case SCH_TABLE_T:
                 others.push_back( { { "id", id },
-                                    { "kind", item->Type() == SCH_SHEET_T  ? "sheet"
-                                              : item->Type() == SCH_TEXT_T ? "text"
-                                                                           : "other" },
+                                    { "kind", item->Type() == SCH_TEXT_T ? "text" : "other" },
                                     { "text", item->Type() == SCH_TEXT_T
                                                       ? U( static_cast<SCH_TEXT*>( item )->GetText() )
                                                       : "" },
@@ -349,12 +382,32 @@ private:
                                     { "box", Box( item->GetBoundingBox() ) } } );
                 break;
 
+            case SCH_NO_CONNECT_T:
+            case SCH_BUS_WIRE_ENTRY_T:
+            case SCH_BUS_BUS_ENTRY_T:
+            case SCH_DIRECTIVE_LABEL_T:
+            case SCH_RULE_AREA_T:
+                extras.push_back( { { "id", id }, { "box", Box( item->GetBoundingBox() ) } } );
+                break;
+
             default: break;
             }
         }
 
         for( const wxString& ref : usedRefs() )
             refs.push_back( U( ref ) );
+
+        // Las hojas del proyecto y lo que la hoja abierta tiene que entregar a la de arriba.
+        json sheets = json::array(), ports = json::array();
+
+        for( SCH_SHEET_PATH& path : m_frame->Schematic().Hierarchy() )
+            sheets.push_back( U( path.PathHumanReadable() ) );
+
+        if( SCH_SHEET* own = sheet.Last() )
+        {
+            for( const SCH_SHEET_PIN* pin : own->GetPins() )
+                ports.push_back( { { "name", U( pin->GetText() ) }, { "type", TypeName( pin->GetShape() ) } } );
+        }
 
         const PAGE_INFO& page = screen()->GetPageSettings();
 
@@ -367,7 +420,31 @@ private:
                  { "labels", labels },
                  { "junctions", junctions },
                  { "others", others },
-                 { "refs", refs } };
+                 { "extras", extras },
+                 { "refs", refs },
+                 { "sheets", sheets },
+                 { "ports", ports } };
+    }
+
+    json describe( SCH_SHEET* aSheet ) const
+    {
+        json pins = json::array();
+
+        for( const SCH_SHEET_PIN* pin : aSheet->GetPins() )
+        {
+            pins.push_back( { { "name", U( pin->GetText() ) },
+                              { "type", TypeName( pin->GetShape() ) },
+                              { "at", Point( pin->GetPosition() ) } } );
+        }
+
+        return { { "id", U( aSheet->m_Uuid.AsString() ) },
+                 { "kind", "sheet" },
+                 { "text", U( aSheet->GetName() ) },
+                 { "file", U( aSheet->GetFileName() ) },
+                 { "empty", !aSheet->GetScreen() || aSheet->GetScreen()->Items().empty() },
+                 { "pins", pins },
+                 { "body", Box( aSheet->GetBodyBoundingBox() ) },
+                 { "box", Box( aSheet->GetBoundingBox() ) } };
     }
 
     /// Copia de lo que se ve, con lo no guardado, para simular o revisar sin tocar el archivo.
@@ -792,7 +869,19 @@ private:
         if( kind == wxS( "global" ) )
             label = new SCH_GLOBALLABEL( pos, text );
         else if( kind == wxS( "hier" ) )
+        {
             label = new SCH_HIERLABEL( pos, text );
+
+            // Con la misma flecha que su pin en el cuadro de la hoja de arriba.
+            if( SCH_SHEET* own = m_frame->GetCurrentSheet().Last() )
+            {
+                for( const SCH_SHEET_PIN* pin : own->GetPins() )
+                {
+                    if( pin->GetText() == text )
+                        label->SetShape( pin->GetShape() );
+                }
+            }
+        }
         else
             label = new SCH_LABEL( pos, text );
 
@@ -844,6 +933,267 @@ private:
 
         push( commit, wxS( "bloque " ) + title );
         return { { "ids", json::array( { U( frame->m_Uuid.AsString() ), U( text->m_Uuid.AsString() ) } ) } };
+    }
+
+    /// Cambia el tamaño de la hoja, como en «Ajustes de página» de KiCad.
+    json page( const json& aOrder )
+    {
+        PAGE_INFO info;
+
+        if( !info.SetType( S( aOrder, "size" ), false ) )
+            throw ORDER_ERROR{ wxS( "Ese tamaño de hoja no existe." ) };
+
+        PICKED_ITEMS_LIST undoCmd;
+        undoCmd.PushItem( ITEM_PICKER( screen(), new DS_PROXY_UNDO_ITEM( m_frame ),
+                                       UNDO_REDO::PAGESETTINGS ) );
+        undoCmd.SetDescription( wxS( "Trace: hoja " ) + S( aOrder, "size" ) );
+        m_frame->SaveCopyInUndoList( undoCmd, UNDO_REDO::PAGESETTINGS, false );
+
+        m_frame->SetPageSettings( info );
+        m_frame->GetCanvas()->DisplaySheet( screen() );
+        m_frame->GetCanvas()->Refresh();
+        m_frame->OnModify();
+        return { { "page", json::array( { info.GetWidthMM(), info.GetHeightMM() } ) } };
+    }
+
+    /// Abre una hoja del proyecto, como un doble clic en su cuadro. «/» es la principal.
+    json open( const wxString& aName )
+    {
+        SCH_SHEET_LIST sheets = m_frame->Schematic().Hierarchy();
+        SCH_SHEET_PATH* found = nullptr;
+
+        for( SCH_SHEET_PATH& path : sheets )
+        {
+            const wxString human = path.PathHumanReadable();
+
+            if( human == aName || ( human != wxS( "/" ) && path.Last()->GetName().CmpNoCase( aName ) == 0 ) )
+            {
+                found = &path;
+                break;
+            }
+        }
+
+        if( !found )
+            throw ORDER_ERROR{ wxString::Format( wxS( "No hay ninguna hoja «%s»." ), aName ) };
+
+        if( !( *found == m_frame->GetCurrentSheet() ) )
+        {
+            unlight();
+            m_frame->GetToolManager()->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, found );
+        }
+
+        return { { "sheet", U( m_frame->GetCurrentSheet().PathHumanReadable() ) } };
+    }
+
+    /// Un nombre de archivo sencillo y libre para la hoja, junto a la que está abierta.
+    wxFileName newSheetFile( const wxString& aName ) const
+    {
+        wxFileName here( m_frame->Prj().AbsolutePath( screen()->GetFileName() ) );
+
+        if( here.GetFullName().IsEmpty() || !here.IsAbsolute() )
+            throw ORDER_ERROR{ wxS( "Guarda el esquemático una primera vez." ) };
+
+        const wxString from = wxString::FromUTF8( "áéíóúüñÁÉÍÓÚÜÑ" ), to = wxS( "aeiouunAEIOUUN" );
+        wxString       base;
+
+        for( const wxUniChar c : aName )
+        {
+            const int k = from.Find( c );
+            const wxUniChar one = k == wxNOT_FOUND ? c : to[k];
+
+            if( one.IsAscii() && wxIsalnum( one ) )
+                base += one;
+            else if( !base.IsEmpty() && !base.EndsWith( wxS( "_" ) ) )
+                base += '_';
+        }
+
+        while( base.EndsWith( wxS( "_" ) ) )
+            base.RemoveLast();
+
+        if( base.IsEmpty() )
+            base = wxS( "Hoja" );
+
+        for( int n = 1;; ++n )
+        {
+            wxFileName file( here.GetPath(), n == 1 ? base : wxString::Format( wxS( "%s_%d" ), base, n ),
+                             wxS( "kicad_sch" ) );
+            SCH_SCREEN* used = nullptr;
+
+            if( !file.FileExists() && !m_frame->Schematic().Root().SearchHierarchy( file.GetFullPath(), &used ) )
+                return file;
+        }
+    }
+
+    /// Pone (o cambia) el cuadro de una hoja jerárquica con sus pines. `take`: lo de esta hoja
+    /// que pasa a vivir dentro del cuadro nuevo.
+    json putSheet( const json& aOrder )
+    {
+        const wxString name = S( aOrder, "name" );
+        const VECTOR2I pos = Iu( N( aOrder, "x" ), N( aOrder, "y" ) );
+        const VECTOR2I size = Iu( N( aOrder, "w" ), N( aOrder, "h" ) );
+
+        if( name.IsEmpty() || size.x <= 0 || size.y <= 0 )
+            throw ORDER_ERROR{ wxS( "La hoja necesita un nombre y un tamaño." ) };
+
+        SCH_SHEET* sheet = nullptr;
+
+        for( SCH_ITEM* item : screen()->Items().OfType( SCH_SHEET_T ) )
+        {
+            if( static_cast<SCH_SHEET*>( item )->GetName().CmpNoCase( name ) == 0 )
+                sheet = static_cast<SCH_SHEET*>( item );
+        }
+
+        SCH_COMMIT commit( m_frame->GetToolManager() );
+        const bool isNew = !sheet;
+        json       moved = json::object();
+
+        unlight();
+
+        if( isNew )
+        {
+            const wxFileName file = newSheetFile( name );
+
+            sheet = new SCH_SHEET( m_frame->GetCurrentSheet().Last(), pos, size );
+            sheet->SetParent( screen() );
+            sheet->SetName( name );
+            sheet->SetFileName( file.GetFullName() );
+            sheet->SetBorderWidth( schIUScale.mmToIU( 0.25 ) );
+            m_frame->InitSheet( sheet, file.GetFullPath() );
+        }
+        else
+        {
+            commit.Modify( sheet, screen() );
+            sheet->SetPositionIgnoringPins( pos );
+            sheet->Resize( size );
+        }
+
+        // El nombre del archivo no le dice nada a quien mira el dibujo.
+        sheet->GetField( FIELD_T::SHEET_FILENAME )->SetVisible( false );
+
+        std::vector<SCH_SHEET_PIN*> old = sheet->GetPins();
+        std::set<wxString>          names;
+
+        if( auto it = aOrder.find( "pins" ); it != aOrder.end() && it->is_array() )
+        {
+            for( const json& one : *it )
+            {
+                const wxString text = S( one, "name" );
+                const VECTOR2I at( S( one, "side" ) == wxS( "right" ) ? pos.x + size.x : pos.x,
+                                   schIUScale.mmToIU( N( one, "y" ) ) );
+                SCH_SHEET_PIN* pin = nullptr;
+
+                for( SCH_SHEET_PIN*& had : old )
+                {
+                    if( had && had->GetText() == text )
+                    {
+                        std::swap( pin, had );
+                        break;
+                    }
+                }
+
+                if( !pin )
+                {
+                    pin = new SCH_SHEET_PIN( sheet, at, text );
+                    sheet->AddPin( pin );
+                }
+
+                pin->SetSide( at.x == pos.x ? SHEET_SIDE::LEFT : SHEET_SIDE::RIGHT );
+                pin->SetTextY( at.y );
+                pin->SetShape( TypeOf( S( one, "type" ) ) );
+                names.insert( text );
+            }
+        }
+
+        for( SCH_SHEET_PIN* pin : old )
+        {
+            if( pin )
+                sheet->RemovePin( pin );
+        }
+
+        sheet->AutoplaceFields( screen(), AUTOPLACE_AUTO );
+
+        if( isNew )
+        {
+            take( commit, sheet, aOrder, names, moved );
+            m_frame->AddToScreen( sheet, screen() );
+            commit.Added( sheet, screen() );
+            m_frame->Schematic().RefreshHierarchy();
+        }
+        else
+        {
+            m_frame->UpdateItem( sheet, false, true );
+        }
+
+        push( commit, wxS( "hoja " ) + name );
+
+        if( isNew )
+            m_frame->SetSheetNumberAndCount();
+
+        json out = describe( sheet );
+        out["moved"] = moved;
+        return out;
+    }
+
+    /// Lleva elementos de esta hoja a la de dentro de un cuadro nuevo, en el mismo sitio. Las
+    /// etiquetas que se llaman como un pin del cuadro pasan a ser las de ese pin.
+    void take( SCH_COMMIT& aCommit, SCH_SHEET* aSheet, const json& aOrder,
+               const std::set<wxString>& aNames, json& aMoved )
+    {
+        auto it = aOrder.find( "take" );
+
+        if( it == aOrder.end() || !it->is_array() || it->empty() )
+            return;
+
+        SCH_SCREEN*    inside = aSheet->GetScreen();
+        SCH_SHEET_PATH current = m_frame->GetCurrentSheet();
+        SCH_SHEET_PATH path = current;
+        path.push_back( aSheet );
+
+        m_frame->GetToolManager()->RunAction( ACTIONS::selectionClear );
+        inside->SetPageSettings( screen()->GetPageSettings() );
+
+        for( const json& one : *it )
+        {
+            SCH_ITEM* item = one.is_string() ? find( KIID( wxString::FromUTF8( one.get<std::string>() ) ) )
+                                             : nullptr;
+
+            if( !item || item->Type() == SCH_SHEET_T )
+                continue;
+
+            SCH_LABEL_BASE* label = dynamic_cast<SCH_LABEL_BASE*>( item );
+            SCH_ITEM*       copy = nullptr;
+
+            if( label && item->Type() != SCH_HIER_LABEL_T && aNames.count( label->GetText() ) )
+            {
+                SCH_HIERLABEL* port = new SCH_HIERLABEL( label->GetPosition(), label->GetText() );
+                port->SetSpinStyle( label->GetSpinStyle() );
+
+                for( const SCH_SHEET_PIN* pin : aSheet->GetPins() )
+                {
+                    if( pin->GetText() == label->GetText() )
+                        port->SetShape( pin->GetShape() );
+                }
+
+                copy = port;
+            }
+            else
+            {
+                copy = item->Duplicate( false );
+            }
+
+            copy->SetParent( inside );
+
+            if( copy->Type() == SCH_SYMBOL_T )
+            {
+                static_cast<SCH_SYMBOL*>( copy )->SetRef(
+                        &path, static_cast<SCH_SYMBOL*>( item )->GetRef( &current ) );
+            }
+
+            inside->Append( copy );
+            aMoved[U( item->m_Uuid.AsString() )] = U( copy->m_Uuid.AsString() );
+            item->SetFlags( STRUCT_DELETED );
+            aCommit.Remove( item, screen() );
+        }
     }
 
     json edit( const json& aOrder )

@@ -5,20 +5,22 @@
 
 from __future__ import annotations
 
+import itertools
 import json
+import re
 import subprocess
 import tempfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from . import spots, wiring
+from . import spots, tree, wiring
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped
-from .sheet import LiveSheet, SheetError
+from .sheet import PAGES, LiveSheet, SheetError
 from .spots import grow as _grow, room, touch as _touch
 from .wiring import Cell, cell
 
-_ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete", "block", "clear")
+_ACTIONS = ("open", "page", "place", "power", "connect", "label", "set", "move", "disconnect", "delete", "block", "clear")
 
 
 def _mm(box) -> list[float]:
@@ -76,6 +78,14 @@ def describe(state: dict) -> dict:
         out["unconnected_pins"] = loose
     if state["labels"]:
         out["labels"] = sorted({la["text"] for la in state["labels"]})
+    boxes_in = {o["text"]: [p["name"] for p in o.get("pins", [])] + (["(vacía)"] if o.get("empty") else [])
+                for o in state["others"] if o["kind"] == "sheet" and o.get("text")}
+    if boxes_in:
+        out["cuadros"] = boxes_in
+    if len(state.get("sheets", [])) > 1:
+        out["hojas"] = state["sheets"]
+    if ports := tree.ports_left(state):
+        out["faltan_etiquetas_hier"] = ports
     return out
 
 
@@ -185,6 +195,8 @@ def tidiness_report(state: dict) -> list[str]:
     for box in spots.title_block(state["page"]):
         out += [f"{ref} está dentro del cajetín" for ref, _key, body in bodies if _touch(body, box)]
         out += [f"{who} está dentro del cajetín" for who, _key, b in names if _touch(b, box)]
+    out += [f"{ref} se sale del marco de la hoja" for ref, _key, body in bodies
+            if not spots.on_page(_grow(body, -1), state["page"])]
     out += _odd_nets(state)
     for f in (o["box"] for o in state["others"] if o["kind"] == "frame"):
         out += [f"el marco de un bloque corta a {ref}" for ref, _key, b in bodies if _touch(b, f)
@@ -236,6 +248,11 @@ def say(step: dict) -> str:
     if do == "place":
         what = " ".join(x for x in (ref, value) if x) or str(step.get("lib", "")).split(":")[-1]
         return f"Poniendo {what}"
+    if do == "open":
+        title = str(step.get("title") or "/").strip()
+        return "Volviendo a la hoja principal" if title == "/" else f"Entrando en {title}"
+    if do == "page":
+        return f"Cambiando la hoja a {step.get('size', '')}"
     if do == "power":
         return f"Poniendo {step.get('name', '')} en {step.get('pin', '')}"
     if do == "connect":
@@ -264,11 +281,81 @@ def _need(step: dict, *names: str) -> list:
     return [step[n] for n in names]
 
 
-def run_step(sheet: LiveSheet, step: dict) -> dict:
+# Lo que va colgado de su línea, en vertical. Una bobina o un fusible van en serie, tumbados.
+_HANGS = re.compile(r"^(R|C|LED|D_TVS|D_Zener|Varistor|Thermistor)(_|$)")
+
+
+def _facing(steps: list[dict], step: dict, state: dict) -> Callable[[dict], float | None]:
+    """Con qué giro queda mejor una pieza de dos pines, por lo que los demás pasos cuelgan de ella:
+    la masa abajo, la alimentación arriba y, si va entre dos piezas, cada pin hacia la suya."""
+    groups: dict[str, set[str]] = {}
+
+    def group(pin: str) -> set[str]:
+        return groups.setdefault(pin, {pin})
+
+    rails: dict[str, int] = {}
+    for s in steps:
+        if s.get("do") == "connect" and s.get("from") and s.get("to"):
+            both = group(str(s["from"]).lower()) | group(str(s["to"]).lower())
+            for pin in both:
+                groups[pin] = both
+        elif s.get("do") == "power" and s.get("pin") and s.get("name"):
+            rails[str(s["pin"]).lower()] = 1 if spots.is_ground(str(s["name"])) else -1
+    here = {f"{s['ref']}.{p[key]}".lower(): (p["at"], p["net"]) for s in state["symbols"]
+            for p in s["pins"] for key in ("name", "num")}
+    planned = {str(s["ref"]).lower(): (s["x"], s["y"]) for s in steps
+               if s.get("do") == "place" and s.get("ref") and s.get("x") is not None and s.get("y") is not None}
+
+    def look(part: dict, pin: dict) -> tuple[int, list]:
+        mine = {f"{part['ref']}.{pin[key]}".lower() for key in ("name", "num")}
+        net = set().union(*(groups.get(m, {m}) for m in mine))
+        down = next((rails[n] for n in net if n in rails), 0)
+        spots_at = []
+        for n in net - mine:
+            if n in here:
+                at, name = here[n]
+                name = name.split("/")[-1]
+                down = down or ((1 if spots.is_ground(name) else -1) if name and spots.is_rail(name) else 0)
+                spots_at.append(at)
+            elif n.partition(".")[0] in planned:
+                spots_at.append(planned[n.partition(".")[0]])
+        return down, spots_at
+
+    def rot(part: dict) -> float | None:
+        if len(part["pins"]) != 2 or part.get("mirror"):
+            return None
+        a, b = part["pins"]
+        way = round(b["at"][0] - a["at"][0], 2), round(b["at"][1] - a["at"][1], 2)
+        if bool(way[0]) == bool(way[1]):
+            return None
+        (da, near_a), (db, near_b) = look(part, a), look(part, b)
+        want = None
+        if da != db and _HANGS.match(part["lib"].split(":")[-1]) and part["lib"].startswith("Device:"):
+            want = 0, 1 if db > da else -1
+        elif not da and not db and near_a and near_b:
+            ends = [[sum(p[k] for p in near) / len(near) for k in (0, 1)] for near in (near_a, near_b)]
+            along = 0 if way[0] else 1
+            if (ends[1][along] - ends[0][along]) * way[along] < -10 * abs(way[along]):
+                want = (-1 if way[0] > 0 else 1, 0) if way[0] else (0, -1 if way[1] > 0 else 1)
+        if want is None:
+            return None
+        turn, v = 0, ((way[0] > 0) - (way[0] < 0), (way[1] > 0) - (way[1] < 0))
+        while v != want:
+            v, turn = (v[1], -v[0]), turn + 90      # un cuarto de vuelta a la izquierda en pantalla
+        return (part["rot"] + turn) % 360 if turn else None
+    return rot
+
+
+def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> dict:
     do = step.get("do")
+    if do in ("place", "power", "label", "connect", "block") and tree.only_boxes(sheet.state):
+        raise SheetError(f"La hoja principal solo lleva cuadros: entra antes con open en «{tree.MAIN}» o en el "
+                         "cuadro que toque.")
+    if do == "page":
+        return {"note": sheet.page(*_need(step, "size"))}
     if do == "place":
         lib, x, y = _need(step, "lib", "x", "y")
-        done, note = sheet.place(lib, float(x), float(y), **{
+        done, note = sheet.place(lib, float(x), float(y), _facing(steps or [], step, sheet.state), **{
             k: step.get(k) for k in ("ref", "value", "rot", "mirror", "unit", "footprint", "fields")})
         out = {"ref": done["ref"], "at": done["at"],
                "pins": {p["num"]: p["at"] for p in done["pins"]}}
@@ -314,15 +401,85 @@ def bring_models(state: dict) -> None:
         ensure_models(folder, names, LocalLibrary())
 
 
+LOOSE_PARTS = 14    # piezas nuestras sin marco a partir de las que se cierra el bloque antes de seguir
+MESS = 4            # y cosas feas sin arreglar
+
+
+def unfinished(link: EditorLink, state: dict) -> dict[str, list[str]]:
+    """Lo que falta para que la parte dibujada por la IA quede limpia: piezas sin marco y lo feo."""
+    framed = {r.strip().lower() for refs in link.blocks.values() for r in refs}
+    ours = [s for s in state["symbols"] if not s["power"] and link.ours.get(s["id"]) == tuple(s["at"])]
+    out = {"sin_marco": sorted(s["ref"] for s in ours if s["ref"].lower() not in framed),
+           "arreglar": [m for m in tidiness_report(state) if m not in (link.old_mess or set())]}
+    return {k: v for k, v in out.items() if v}
+
+
+def _first_tidy(link: EditorLink, state: dict, steps: list[dict]) -> None:
+    """No se amontonan piezas nuevas sobre un dibujo a medias: antes se cierra lo que hay.
+
+    Como mucho dos veces seguidas: si la IA no sabe arreglarlo, no se queda atascada."""
+    left = unfinished(link, state)
+    soon = {str(r).strip().lower() for s in steps if s.get("do") == "block" for r in s.get("refs") or []}
+    alone = [r for r in left.get("sin_marco", []) if r.lower() not in soon]
+    ugly = left.get("arreglar", [])
+    if not any(s.get("do") == "place" for s in steps) or link.refused >= 2 \
+            or (len(alone) <= LOOSE_PARTS and len(ugly) <= MESS):
+        link.refused = 0
+        return
+    link.refused += 1
+    what = []
+    if len(alone) > LOOSE_PARTS:
+        what.append("enmarca con block, un marco por función: " + ", ".join(alone[:40]))
+    if len(ugly) > MESS:
+        what.append("arregla (move con otro sitio u otro rot, o page si no cabe): " + "; ".join(ugly[:15]))
+    raise SheetError("Antes de poner más piezas, deja limpio lo dibujado. " + ". ".join(what))
+
+
 def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None) -> dict:
     sheet = LiveSheet(link) if pause_s is None else LiveSheet(link, pause_s)
     start = sheet.state
     done, failed, notes, placed = 0, [], [], []
+
+    def enter(i: int) -> list[dict]:
+        """Los pasos que van en la hoja que se acaba de abrir."""
+        here = list(itertools.takewhile(lambda s: s.get("do") != "open", steps[i:]))
+        if link.old_mess is None:
+            link.old_mess = set(tidiness_report(start))
+        _first_tidy(link, start, here)
+        return here
+
+    def leave() -> None:
+        # Lo que nuestros pasos dejaron suelto: el ERC lo marcaría.
+        if not tree.only_boxes(sheet.refresh()):
+            notes.extend(f"Limpieza: {n}" for n in sheet.tidy(start))
+            sheet.polish()
+            notes.extend(f"Bloques: {n}" for n in sheet.reframe())
+
+    here = enter(0)
     try:
         for i, step in enumerate(steps, start=1):
             link.progress(f"{say(step)} · {i} de {len(steps)}")
+            if step.get("do") == "open":
+                try:
+                    if i > 1:
+                        leave()
+                    sheet.open(*_need(step, "title"))
+                    start = sheet.state
+                    here = enter(i)
+                    done += 1
+                    continue
+                except (EditorBusy, EditorStopped):
+                    raise
+                except (SheetError, EditorError) as err:
+                    # Sin entrar en su hoja, lo que sigue caería donde no es.
+                    failed.append({"step": i, "what": say(step) + " y lo que seguía", "error": str(err)})
+                    sheet.refresh()
+                    start = sheet.state
+                    break
             try:
-                out = run_step(sheet, step)
+                out = run_step(sheet, step, here)
+                if "ref" in out and sheet.crowded() and (grown := sheet.grow_page()):
+                    notes.append(grown)
                 done += 1
                 if "ref" in out:
                     placed.append(out)
@@ -333,17 +490,16 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
             except (SheetError, EditorError) as err:
                 failed.append({"step": i, "what": say(step), "error": str(err)})
                 sheet.refresh()
-        # Lo que nuestros pasos dejaron suelto: el ERC lo marcaría.
-        notes += [f"Limpieza: {n}" for n in sheet.tidy(start)]
-        sheet.polish()
-        notes += [f"Bloques: {n}" for n in sheet.reframe()]
+        leave()
     except EditorBusy as err:
         failed.append({"step": done + len(failed) + 1, "what": "el resto", "error": str(err)})
     finally:
         sheet.finish()
     after = describe(sheet.refresh())
     bring_models(sheet.state)
-    out: dict[str, Any] = {"done": done, "of": len(steps)}
+    out: dict[str, Any] = {"done": done, "of": len(steps), "sheet": after["sheet"]}
+    if after.get("faltan_etiquetas_hier"):
+        out["faltan_etiquetas_hier"] = after["faltan_etiquetas_hier"]
     if placed:
         out["placed"] = placed
     if notes:
@@ -437,7 +593,8 @@ _STEP = {"type": "object", "properties": {
     "kind": {"type": "string", "enum": ["local", "global", "hier"]},
     "pins": {"type": "array", "items": {"type": "string"}, "description": "disconnect: pines a soltar"},
     "refs": {"type": "array", "items": {"type": "string"}, "description": "delete y block: piezas"},
-    "title": {"type": "string", "description": "block: título del marco, p. ej. Fuente 3,3 V"}},
+    "size": {"type": "string", "enum": [p[0] for p in PAGES], "description": "page: tamaño de la hoja"},
+    "title": {"type": "string", "description": "block: título del marco, p. ej. Fuente 3,3 V. open: title del cuadro, o / para la hoja principal"}},
     "required": ["do"]}
 
 
@@ -462,10 +619,39 @@ def register_draw_tools(tool: Callable, link: EditorLink,
         return {"symbols": [{k: r[k] for k in ("lib_id", "value", "description", "footprint", "sim")
                              if r.get(k)} for r in found["hits"]]}
 
+    @tool("sch_hierarchy",
+          "Monta la hoja principal con hojas jerárquicas de KiCad: un cuadro «Placa», donde va todo el "
+          "circuito, y fuera, a los lados, un cuadro por cada cosa con la que se conecta o interactúa la "
+          "persona: alimentación, USB, borneras, motores, botones o pantalla con cable. El cuadro se llama por "
+          "su función («USB UART», «USB Full Speed», «Alimentación 12 V»), nunca por el conector, porque dentro lleva "
+          "el conector y el circuito que lo acompaña (protección, ESD, resistencias CC, filtro). Medidas, sitio y cables los "
+          "calcula la herramienta. Crea las hojas vacías; después entras en cada una con el paso open de "
+          "sch_draw. Si la hoja principal ya tenía el circuito dibujado, pasa entero a «Placa», y lo de un "
+          "marco (block) al cuadro que lo nombre. Para añadir cuadros o señales, llámala otra vez con la "
+          "lista completa. GND no se pone como señal: va con su símbolo dentro de cada hoja.",
+          {"outside": {"type": "array", "description": "Los cuadros de fuera", "items": {
+              "type": "object", "properties": {
+                  "title": {"type": "string", "description": "Función, corta: USB UART"},
+                  "side": {"type": "string", "enum": ["left", "right"],
+                           "description": "Opcional: sin esto, lo que entra a la izquierda y lo que sale a la derecha"},
+                  "signals": {"type": "array", "items": {"type": "object", "properties": {
+                      "name": {"type": "string", "description": "Nombre de la red, sin repetir entre cuadros"},
+                      "way": {"type": "string", "enum": ["entra", "sale", "ambos"],
+                              "description": "Visto desde la placa"}}, "required": ["name", "way"]}},
+                  "block": {"type": "string", "description": "Título del marco ya dibujado que pasa a este cuadro"}},
+              "required": ["title", "signals"]}}}, ["outside"])
+    def _(args) -> Any:
+        link.progress("Montando la hoja principal")
+        sheet = LiveSheet(link)
+        try:
+            return tree.build(sheet, args["outside"])
+        finally:
+            link.do("finish")
+
     @tool("sch_draw",
           "Dibuja en el esquema abierto, a la vista de la persona, un paso tras otro: pone piezas, "
           "las une con cables (el recorrido lo busca la herramienta), pone alimentación y "
-          "etiquetas, cambia valores, mueve, suelta y borra; «block» enmarca unas piezas con su título; «clear» vacía la hoja entera, para "
+          "etiquetas, cambia valores, mueve, suelta y borra; «open» entra en la hoja de un cuadro y lo que sigue se dibuja ahí; «page» cambia el tamaño de la hoja; «block» enmarca unas piezas con su título; «clear» vacía la hoja entera, para "
           "empezar de cero cuando la persona lo pide. Cada paso se deshace con Ctrl+Z. No "
           "guarda el archivo. Colocación: entrada a la izquierda y salida a la derecha; "
           "alimentación arriba y masa abajo; deja 10 mm o más entre piezas y sitio para los "
@@ -481,7 +667,13 @@ def register_draw_tools(tool: Callable, link: EditorLink,
           "esquina de abajo a la derecha, 110x35 mm), y al acabar cada uno ponle su marco con "
           "block: un bloque por función. Una "
           "resistencia o un condensador en rot 0 va en vertical "
-          "(pin 1 arriba) y en rot 90 en horizontal. Pon primero las piezas y después únelas. Si "
+          "(pin 1 arriba) y en rot 90 en horizontal. Gira cada pieza (rot 0, 90, 180, 270, o mirror) "
+          "para que sus pines miren a lo que se unen y el cable salga recto: la masa abajo, la "
+          "alimentación arriba, lo que va en serie tumbado. Los pasivos van siempre con el símbolo "
+          "pequeño (Device:R_Small, C_Small, L_Small, LED_Small, Fuse_Small…). Antes de empezar, "
+          "calcula el sitio: con un chip de más de 60 pines o más de cuatro bloques empieza con "
+          "page A3 o A2. Haz un bloque entero (piezas, cables, etiquetas y marco) antes de pasar al "
+          "siguiente; con mucho sin enmarcar o sin arreglar no deja poner más. Pon primero las piezas y después únelas. Si "
           "la respuesta trae «layout», esas redes cruzan otras o dan vueltas: recoloca y une otra "
           "vez. Si trae «estetica», corrígelo también, y repite hasta que no salga: el esquema tiene "
           "que verse limpio.",
@@ -504,6 +696,13 @@ def register_draw_tools(tool: Callable, link: EditorLink,
             from ..sim.panel import components_of
             lost = missing(components_of(copy, None))
         out = {"violations": found, "count": len(found)}
+        state = LiveSheet(link).state
+        if left := unfinished(link, state):
+            out["dibujo_sin_acabar"] = {k: v[:20] for k, v in left.items()}
+        if empty := [o["text"] for o in state["others"] if o["kind"] == "sheet" and o.get("empty")]:
+            out["cuadros_vacios"] = empty
+        if ports := tree.ports_left(state):
+            out["faltan_etiquetas_hier"] = ports
         if lost:
             out["faltan"] = lost
             out["next"] = "Pon tú las piezas de «faltan»: las exige el datasheet del integrado."

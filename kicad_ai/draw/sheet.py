@@ -5,11 +5,12 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Callable
 
 from . import spots, wiring
-from .link import EditorError, EditorLink
+from .link import EditorBusy, EditorError, EditorLink, EditorStopped, EditorTimeout
 from .spots import grow as _grow, net_name, room, touch as _touch
 from .wiring import GRID, Box, Cell, Point, cell, mm, snap
 
@@ -17,6 +18,19 @@ PAUSE_S = 0.12      # entre pasos, para que se pueda seguir con la vista
 ROOMY = 180.0, 120.0    # hasta este tamaño (mm) el circuito entero se lee en pantalla
 FRAMES = 5          # dibujos intermedios de un cable que crece
 NUDGE = 6           # celdas que se corre una pieza recién puesta para que su cable salga recto
+
+
+PAGES = (("A4", 297, 210), ("A3", 420, 297), ("A2", 594, 420), ("A1", 841, 594), ("A0", 1189, 841))
+CROWDED = 0.35      # parte de la hoja que pueden ocupar las piezas con su aire; con más, se amontonan
+_SMALL = re.compile(r"^Device:((?:R|C|L|D|LED|Crystal|Fuse|Polyfuse|FerriteBead|Resonator)(?:_(?:Polarized|"
+                    r"Trim|Potentiometer|Schottky|Zener|TVS|Current-regulator|Ferrite|Iron|Coupled|GND\d+))*)"
+                    r"((?:_(?:US|Filled|Series_2C|\d{4}))*)$")
+
+
+def small(lib: str) -> str:
+    """El símbolo pequeño equivalente (mismos pines): Device:R -> Device:R_Small."""
+    m = _SMALL.match(lib)
+    return f"Device:{m[1]}_Small{m[2]}" if m else lib
 
 
 class SheetError(ValueError):
@@ -39,6 +53,7 @@ class LiveSheet:
 
     def refresh(self) -> dict:
         self.state = self.link.do("state")
+        self.link.sheet = self.state["sheet"]
         return self.state
 
     def _pause(self, times: float = 1.0) -> None:
@@ -115,29 +130,84 @@ class LiveSheet:
         step = 2 * GRID
         places = sorted(((dx, dy) for dx in range(-18, 19) for dy in range(-18, 19)),
                         key=lambda d: (d[0] ** 2 + d[1] ** 2, abs(d[1])))
-        width, height = self.state["page"]
         for dx, dy in places:
             x, y = dx * step, dy * step
             moved = at(box)
-            inside = moved[0] > 10 and moved[1] > 10 and moved[2] < width - 10 and moved[3] < height - 10
-            if (inside or (dx, dy) == (0, 0)) and not any(_touch(moved, b) for b in around) \
+            if spots.on_page(moved, self.state["page"]) and not any(_touch(moved, b) for b in around) \
                     and not any(_touch(at(t), b) for t in own for b in about):
                 return x, y
         return None
 
-    def place(self, lib: str, x: float, y: float, **options) -> tuple[dict, str]:
-        """Pone una pieza. Si cae encima de algo, la corre al hueco más cercano."""
+    # ---- hoja ----
+
+    def open(self, title: str) -> str:
+        """Entra en la hoja de un cuadro; «/» vuelve a la principal."""
+        want = title.strip()
+        now = self.link.do("open", name="/" if want.lower() in ("/", "principal", "") else want)
+        self.touched = self.seen = None
+        self.refresh()
+        self._pause(3)
+        return str(now.get("sheet") or self.state["sheet"])
+
+    def page(self, size: str) -> str:
+        """Cambia el tamaño de la hoja."""
+        size = size.strip().upper()
+        if size not in [p[0] for p in PAGES]:
+            raise SheetError(f"Hoja {size}: valen {', '.join(p[0] for p in PAGES)}.")
+        self.link.do("page", size=size)
+        self.refresh()
+        width, height = self.state["page"]
+        return f"la hoja ahora es {size} ({width:.0f}x{height:.0f} mm): reparte los bloques por toda ella"
+
+    def grow_page(self, right: float = 0, bottom: float = 0) -> str:
+        """Pasa a la siguiente hoja más grande donde quepa ese punto. Vacío si no se pudo."""
+        width, height = self.state["page"]
+        for name, w, h in PAGES:
+            if w > width + 1 and h > height + 1 and w - spots.EDGE > right and h - spots.EDGE > bottom:
+                try:
+                    note = self.page(name)
+                except EditorError:
+                    return ""
+                return note if self.state["page"][0] > width else ""
+        return ""
+
+    def crowded(self) -> bool:
+        width, height = self.state["page"]
+        boxes = [_grow(room(s), 7.5) for s in self.state["symbols"] if not s["power"]]
+        return sum((b[2] - b[0]) * (b[3] - b[1]) for b in boxes) > CROWDED * width * height
+
+    def _new(self, lib: str, x: float, y: float, order: dict) -> dict:
+        """El símbolo, en su versión pequeña si la biblioteca la trae."""
+        if small(lib) != lib:
+            try:
+                return self.link.do("symbol", lib=small(lib), x=snap(x), y=snap(y), **order)
+            except (EditorBusy, EditorStopped, EditorTimeout):
+                raise
+            except EditorError:
+                pass
+        return self.link.do("symbol", lib=lib, x=snap(x), y=snap(y), **order)
+
+    def place(self, lib: str, x: float, y: float, facing: Callable[[dict], float | None] | None = None,
+              **options) -> tuple[dict, str]:
+        """Pone una pieza. Si cae encima de algo, la corre al hueco más cercano. `facing` dice con
+        qué giro queda mejor, vista la pieza."""
         order = {k: v for k, v in options.items() if v not in (None, "")}
-        done = self.link.do("symbol", lib=lib, x=snap(x), y=snap(y), **order)
+        done = self._new(lib, x, y, order)
         self._pause()
         note = ""
+        if facing and (rot := facing(done)) is not None:
+            done = self.link.do("edit", id=done["id"], rot=rot)
+            note = f"la giré a {rot:g}° para que su alimentación o su masa salga recta"
+        box = room(done)
+        if box[2] > self.state["page"][0] - spots.EDGE or box[3] > self.state["page"][1] - spots.EDGE:
+            note = "; ".join(filter(None, (note, self.grow_page(box[2], box[3]))))
         # Tocar solo con la punta de un pin es conectar, no estorbar.
         shift = self._free_shift(done, inset=0.2)
         if shift and shift != (0, 0):
             at = done["at"]
             done = self.link.do("edit", id=done["id"], x=snap(at[0] + shift[0]),
                                 y=snap(at[1] + shift[1]))
-            note = "la corrí a un hueco libre"
+            note = "; ".join(filter(None, (note, "la corrí a un hueco libre")))
         self.link.ours[done["id"]] = tuple(done["at"])
         self.refresh()
         self.show(_grow(room(done), 5))
@@ -171,7 +241,7 @@ class LiveSheet:
         """Vacía la hoja. Las hojas que cuelgan de ella se quedan: borrarlas perdería su dibujo."""
         s = self.refresh()
         ids = [i["id"] for key in ("symbols", "wires", "labels", "junctions") for i in s[key]] \
-            + [o["id"] for o in s["others"] if o["kind"] != "sheet"]
+            + [o["id"] for o in s["others"] if o["kind"] != "sheet"] + [o["id"] for o in s.get("extras", [])]
         kept = len(s["others"]) - sum(o["kind"] != "sheet" for o in s["others"])
         if ids:
             self.link.do("delete", ids=ids)
@@ -672,20 +742,19 @@ class LiveSheet:
                   if o["kind"] == "frame" and o["id"] not in old]
         seen = spots.Occupied(self.state, ids)
         others = [(s["ref"], s["body"]) for s in self.state["symbols"] if s["id"] not in ids]
-        width, height = self.state["page"]
 
         def around(by: float) -> Box:
             return inner[0] - by, inner[1] - by - 4, inner[2] + by, inner[3] + by
 
         def fits(b: Box) -> bool:
-            return b[0] > 11 and b[1] > 11 and b[2] < width - 11 and b[3] < height - 11 \
+            return spots.on_page(b, self.state["page"]) \
                 and not any(_touch(b, f) for f in frames) and not any(_touch(b, o) for o in seen.boxes)
 
         box = next((b for b in map(around, (5.0, 3.0, 1.5)) if fits(b)), None)
         if box is None:
             box = around(3.0)
             parts = [s for s in group["symbols"].values() if not s["power"]]
-            if not leaves and all(self._is_ours(s) for s in parts):
+            while not leaves and all(self._is_ours(s) for s in parts):
                 step = 2 * GRID
                 far = sorted(((dx * step, dy * step) for dx in range(-110, 111) for dy in range(-75, 76)),
                              key=lambda d: d[0] ** 2 + d[1] ** 2)
@@ -695,6 +764,9 @@ class LiveSheet:
                 if shift:
                     self._shift(group, *shift)
                     box = box[0] + shift[0], box[1] + shift[1], box[2] + shift[0], box[3] + shift[1]
+                if shift or not self.grow_page():
+                    break
+                seen = spots.Occupied(self.state, ids)      # el cajetín se fue a otra esquina
         self.link.blocks[title] = list(refs)
         self._frame(title, box)
         hit = [ref for ref, b in others if _touch(box, b)]

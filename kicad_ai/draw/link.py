@@ -44,7 +44,27 @@ class EditorLink:
         self.on_progress: Callable[[str], None] | None = None
         # Piezas que puso la IA y dónde las dejó: si ya no están ahí, las movió la persona.
         self.ours: dict[str, tuple[float, float]] = {}
-        self.blocks: dict[str, list[str]] = {}      # título del marco y sus piezas
+        self.sheet = "/"                            # la hoja abierta la última vez que se miró
+        self._blocks: dict[str, dict[str, list[str]]] = {}
+        self._old_mess: dict[str, set[str]] = {}
+        self.refused = 0                            # veces seguidas que se le pidió ordenar antes de seguir
+
+    def blocks_of(self, sheet: str) -> dict[str, list[str]]:
+        return self._blocks.setdefault(sheet, {})
+
+    @property
+    def blocks(self) -> dict[str, list[str]]:
+        """En la hoja abierta: título de cada marco y sus piezas."""
+        return self.blocks_of(self.sheet)
+
+    @property
+    def old_mess(self) -> set[str] | None:
+        """Lo feo que ya estaba en la hoja abierta antes de que dibujara la IA."""
+        return self._old_mess.get(self.sheet)
+
+    @old_mess.setter
+    def old_mess(self, value: set[str]) -> None:
+        self._old_mess[self.sheet] = value
 
     def attach(self, send: Callable[[int, dict], None] | None) -> None:
         """`send(llamada, orden)` lleva la orden al panel. None: no hay editor."""

@@ -256,9 +256,22 @@ Cada trabajo de la IA es un paso con icono animado según lo que hace (buscar en
 componentes, leer un datasheet, calcular, simular, enrutar, dibujar), lo que está mirando, cuánto tardó
 y qué encontró. En el esquema dibuja pieza a pieza a la vista; cada paso se deshace con Ctrl+Z.
 
+Para que la hoja no se amontone, la herramienta usa los símbolos pequeños, gira cada pasivo (masa abajo,
+alimentación arriba), agranda la hoja si las piezas no respiran y no deja poner más mientras haya muchas sin
+marco o cosas encimadas sin arreglar.
+
 Mientras contesta, el botón de enviar es el de **parar** (también Esc): la respuesta se corta en el
 momento, no se dibuja nada más y la conversación sigue donde estaba. El **modelo** se elige en la misma
 caja donde se escribe: sus modelos a un clic y, en el mismo menú, el proveedor y la cuenta.
+
+Un paso que no sale bien dice de qué clase es: en **rojo**, «Fallo: …», solo si algo falló de verdad; en
+**ámbar**, «Devuelto a la IA para que lo corrija», si un control rechazó lo que ella pidió (pasa a «Corregido»
+cuando lo consigue); en **gris**, lo que buscó y no está. Ante la duda es rojo.
+
+Lo que se escribe mientras trabaja queda **en cola**, encima de la caja, y sale solo cuando la IA acaba.
+**Enviar ahora** (o Intro con la caja vacía) la interrumpe: si está pensando, al momento; si tiene un paso
+en marcha, en cuanto lo termina, para no dejar un dibujo a medias. Luego sigue con lo que hacía. Si la
+persona para la respuesta, o si falla, lo que esperaba vuelve a la caja.
 
 El texto se **copia** arrastrando y con Ctrl+C, con el icono de cada mensaje, o entero con el botón
 derecho. Lo que falló queda escrito en esta computadora, en `~/.kicad-ai/registro` (los últimos siete

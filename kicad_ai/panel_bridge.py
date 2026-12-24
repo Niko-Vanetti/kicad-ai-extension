@@ -14,6 +14,7 @@ Peticiones (entrada):
      "schematic_path": "proyecto.kicad_sch"}
     {"id": 5, "cmd": "reset"}
     {"id": 20, "cmd": "stop"}                            (para la respuesta en marcha)
+    {"id": 21, "cmd": "interrupt"}   (la corta sin dejar un paso a medias, para enviar otro mensaje)
     {"id": 6, "cmd": "problems", "board_path": "proyecto.kicad_pcb"}
     {"id": 7, "cmd": "simulate", "schematic": "proyecto.kicad_sch", "analysis": "auto",
      "probes": ["/salida"], "auto": false, "kicad_cli": "ruta/a/kicad-cli", "source": "original.kicad_sch"}
@@ -125,7 +126,7 @@ class PanelBridge:
         self._write({"id": request_id, **event})
 
     def busy(self) -> bool:
-        return self._worker is not None and self._worker.is_alive()
+        return self._turn is not None and self._worker is not None and self._worker.is_alive()
 
     # ---- peticiones -------------------------------------------------------
 
@@ -163,6 +164,9 @@ class PanelBridge:
                 self._send(rid, str(request.get("text", "")).strip(), request)
             elif cmd == "stop":
                 self._stop_send()
+                self._reply(rid, {"type": "ok"})
+            elif cmd == "interrupt":
+                self._interrupt_send()
                 self._reply(rid, {"type": "ok"})
             elif cmd == "canvas_result":
                 editor = getattr(self.controller(), "editor", None)
@@ -278,7 +282,11 @@ class PanelBridge:
             except Exception as exc:
                 say({**_error(exc), **self._retire_model(exc)})
             finally:
-                say({"type": "done"})
+                with self._turn_lock:
+                    if self._turn is turn:      # libre antes del «done»: el panel puede enviar ya el siguiente
+                        self._turn = None
+                        log.add({"type": "done"})
+                        self._reply(rid, {"type": "done"})
 
         self._worker = threading.Thread(target=run, name="kicad-ai-chat", daemon=True)
         self._worker.start()
@@ -294,7 +302,13 @@ class PanelBridge:
         retire(provider, model)
         return {"retired": model}
 
-    def _stop_send(self) -> None:
+    def _interrupt_send(self) -> None:
+        """La persona envía algo ya: se corta la espera, pero un paso en marcha se deja acabar."""
+        from .agent import INTERRUPTED
+        if (ask := getattr(self.controller(), "interrupt", None)) is None or not ask():
+            self._stop_send(INTERRUPTED)
+
+    def _stop_send(self, *note: str) -> None:
         """Para la respuesta: el panel recibe su «done» ya, aunque la red siga ocupada."""
         with self._turn_lock:
             if self._turn is None or not self.busy():
@@ -302,7 +316,7 @@ class PanelBridge:
             self._turn, self._worker = None, None
             self._reply(self._turn_id, {"type": "done"})
         if stop := getattr(self.controller(), "stop", None):
-            stop()
+            stop(*note)
 
     def _problems(self, rid, request: dict) -> None:
         if self._checker is not None and self._checker.is_alive():

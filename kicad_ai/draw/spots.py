@@ -13,6 +13,7 @@ from . import wiring
 from .wiring import DIRS, GRID, Box, Cell, Obstacles, cell, mm
 
 BEND = 6            # un codo se nota más que seis pasos de cable
+EDGE = 13.0         # mm: el marco de la hoja va a 12
 EXIT = 4            # tapar la salida de un pin que aún no tiene cable
 NEAR = 20           # celdas: dos sitios de la misma red más cerca que esto van con cable
 CHAR = 1.12         # ancho de una letra del esquemático (texto de 1,27 mm)
@@ -26,6 +27,10 @@ def grow(box, by: float) -> Box:
 
 def touch(a, b) -> bool:
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def on_page(box, page) -> bool:
+    return box[0] > EDGE and box[1] > EDGE and box[2] < page[0] - EDGE and box[3] < page[1] - EDGE
 
 
 def room(symbol: dict) -> Box:
@@ -115,7 +120,7 @@ class Occupied:
         self.page = state["page"]
 
     def free(self, box: Box) -> bool:
-        inside = box[0] > 10 and box[1] > 10 and box[2] < self.page[0] - 10 and box[3] < self.page[1] - 10
+        inside = on_page(box, self.page)
         return inside and not any(touch(box, b) for b in self.boxes) \
             and not any(touch(box, w) for w in self.wires)
 

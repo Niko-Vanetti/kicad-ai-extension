@@ -1,0 +1,144 @@
+# KiCad AI - asistente de diseño electrónico para KiCad
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""La hoja principal con el cuadro «Placa» y los de fuera."""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
+
+from fakesheet import FakeEditor  # noqa: E402
+from kicad_ai.draw import spots, tree  # noqa: E402
+from kicad_ai.draw.sheet import LiveSheet, SheetError  # noqa: E402
+from kicad_ai.draw.tools import describe, draw_steps  # noqa: E402
+
+
+def sig(way, *names):
+    return [{"name": n, "way": way} for n in names]
+
+
+CAR = [{"title": "Alimentación 12 V", "signals": sig("entra", "+12V")},
+       {"title": "USB Full Speed", "signals": sig("ambos", "USB_DP", "USB_DM") + sig("entra", "VBUS")},
+       {"title": "Motores", "signals": sig("sale", *(f"M{i}_{s}" for i in range(1, 5) for s in "AB"))}]
+
+
+def box(s):
+    return s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"]
+
+
+class Arrange(unittest.TestCase):
+    def test_straight_wires_from_pin_to_pin(self):
+        plan = tree.arrange(tree._ask(CAR)[0])
+        ends = {(round(x, 4), y) for s in plan["sheets"] for p in s["pins"]
+                for x, y in [(s["x"] + (s["w"] if p["side"] == "right" else 0), p["y"])]}
+        self.assertEqual(len(plan["wires"]), 12)
+        for a, b in plan["wires"]:
+            self.assertEqual(a[1], b[1])
+            self.assertTrue({(round(a[0], 4), a[1]), (round(b[0], 4), b[1])} <= ends)
+
+    def test_small_apart_and_with_room_for_the_names(self):
+        plan = tree.arrange(tree._ask(CAR)[0])
+        sheets = plan["sheets"]
+        for i, a in enumerate(sheets):
+            self.assertGreaterEqual(a["w"], len(a["name"]) * spots.CHAR)
+            for b in sheets[i + 1:]:
+                self.assertFalse(spots.touch(spots.grow(box(a), 2), spots.grow(box(b), 2)))
+        main = sheets[-1]
+        self.assertEqual(main["name"], "Placa")
+        self.assertLessEqual(main["h"], 9 * tree.P)             # lo justo para los ocho cables de motores
+        self.assertLess(main["w"], 45)
+        self.assertEqual({s["name"]: s["x"] < main["x"] for s in sheets[:-1]},
+                         {"Alimentación 12 V": True, "USB Full Speed": True, "Motores": False})
+
+    def test_types_face_each_other(self):
+        sheets = {s["name"]: {p["name"]: p["type"] for p in s["pins"]}
+                  for s in tree.arrange(tree._ask(CAR)[0])["sheets"]}
+        self.assertEqual((sheets["Motores"]["M1_A"], sheets["Placa"]["M1_A"]), ("input", "output"))
+        self.assertEqual((sheets["Alimentación 12 V"]["+12V"], sheets["Placa"]["+12V"]), ("output", "input"))
+
+    def test_the_columns_are_balanced(self):
+        many = [{"title": f"Bornera {i}", "signals": sig("entra", f"IN{i}")} for i in range(6)]
+        left, right = tree._sides(tree._ask(many)[0])
+        self.assertEqual((len(left), len(right)), (3, 3))
+
+    def test_what_is_wrong_is_said(self):
+        for bad in ([], [{"title": "Placa", "signals": []}], [{"title": "", "signals": []}],
+                    [{"title": "A", "signals": sig("entra", "X")}, {"title": "B", "signals": sig("sale", "X")}]):
+            with self.assertRaises(SheetError):
+                tree._ask(bad)
+        boxes, notes = tree._ask([{"title": "A", "signals": sig("entra", "GND", "+5V")},
+                                  {"title": "B", "signals": sig("entra", "+5V")}])
+        self.assertEqual([len(b["signals"]) for b in boxes], [1, 0])
+        self.assertEqual(len(notes), 2)
+
+
+class Build(unittest.TestCase):
+    def setUp(self):
+        self.ed = FakeEditor()
+
+    def draw(self, *steps):
+        return draw_steps(self.ed.link, list(steps), pause_s=0)
+
+    def build(self, boxes):
+        return tree.build(LiveSheet(self.ed.link, 0), boxes)
+
+    def test_empty_sheet_and_draw_inside(self):
+        out = self.build(CAR)
+        self.assertEqual(out["page"], "A4")
+        self.assertEqual(len(self.ed.wires), 12)
+        for b in self.ed.boxes.values():
+            self.assertTrue(spots.on_page(b["box"], self.ed.page))
+        out = self.draw({"do": "place", "lib": "Device:R", "x": 50, "y": 50})
+        self.assertIn("solo lleva cuadros", out["failed"][0]["error"])
+        out = self.draw({"do": "open", "title": "Alimentación 12 V"},
+                        {"do": "place", "lib": "Device:R", "ref": "R1", "x": 50.8, "y": 50.8},
+                        {"do": "label", "pin": "R1.1", "text": "+12V", "kind": "hier"},
+                        {"do": "open", "title": "Motores"},
+                        {"do": "place", "lib": "Device:R", "ref": "R2", "x": 50.8, "y": 50.8})
+        self.assertNotIn("failed", out)
+        self.assertEqual(out["sheet"], "/Motores/")
+        self.assertEqual(len(out["faltan_etiquetas_hier"]), 8)
+        self.draw({"do": "open", "title": "Alimentación 12 V"})
+        self.assertNotIn("faltan_etiquetas_hier", describe(self.ed.state()))
+        self.assertEqual([i["ref"] for i in self.ed.items.values()], ["R1"])
+        self.draw({"do": "open", "title": "/"})
+        self.assertEqual(len(self.ed.wires), 12)            # salir y entrar no borra los de fuera
+
+    def test_a_sheet_that_does_not_exist_stops_the_rest(self):
+        self.build(CAR)
+        out = self.draw({"do": "open", "title": "Nada"}, {"do": "place", "lib": "Device:R", "x": 50, "y": 50})
+        self.assertEqual((out["done"], len(out["failed"]), len(self.ed.items)), (0, 1, 0))
+
+    def flat(self):
+        self.draw({"do": "place", "lib": "Device:R", "ref": "R1", "x": 50.8, "y": 50.8},
+                  {"do": "label", "pin": "R1.1", "text": "VBAT"},
+                  {"do": "power", "name": "GND", "pin": "R1.2"},
+                  {"do": "block", "title": "Entrada", "refs": ["R1"]},
+                  {"do": "place", "lib": "Device:R", "ref": "R2", "x": 152.4, "y": 101.6},
+                  {"do": "label", "pin": "R2.1", "text": "VBAT"},
+                  {"do": "power", "name": "GND", "pin": "R2.2"},
+                  {"do": "block", "title": "Carga", "refs": ["R2"]})
+
+    def test_a_flat_drawing_moves_inside(self):
+        self.flat()
+        out = self.build([{"title": "Alimentación", "signals": [], "block": "Entrada"}])
+        self.assertEqual(out["sheets"], {"Alimentación": ["VBAT"], "Placa": ["VBAT"]})
+        self.assertEqual((len(self.ed.items), len(self.ed.others), len(self.ed.wires)), (0, 0, 1))
+        for title, ref in (("Alimentación", "R1"), ("Placa", "R2")):
+            self.draw({"do": "open", "title": title})
+            self.assertEqual([i["ref"] for i in self.ed.items.values() if i["ref"][0] == "R"], [ref])
+            self.assertEqual([la["kind"] for la in self.ed.labels.values()], ["hier"])
+            self.assertEqual(len(self.ed.link.blocks), 1)       # el marco sigue siendo suyo
+            self.assertNotIn("faltan_etiquetas_hier", describe(self.ed.state()))
+
+    def test_again_with_one_more_box(self):
+        self.build(CAR)
+        with self.assertRaisesRegex(SheetError, "no los nombraste"):
+            self.build(CAR[:2])
+        self.build([*CAR, {"title": "Botones", "signals": sig("entra", "START")}])
+        self.assertEqual((len(self.ed.boxes), len(self.ed.wires)), (5, 13))
+
+
+if __name__ == "__main__":
+    unittest.main()

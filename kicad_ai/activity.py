@@ -8,11 +8,15 @@ sus argumentos. Al terminar se resume el resultado con datos que de verdad devol
 
 from __future__ import annotations
 
+import dis
+import re
 import threading
 from collections import defaultdict, deque
 from pathlib import PurePath
 from typing import Any, Iterator
 from urllib.parse import urlparse
+
+from providers.base import tool_error
 
 # Prefijo -> (tipo de trabajo, título). Gana el primero que coincida.
 _KINDS = (
@@ -30,6 +34,7 @@ _KINDS = (
     ("sch_look", "read", "Mirando el esquema"),
     ("sch_find_symbol", "parts", "Buscando un símbolo"),
     ("sch_draw", "draw", "Dibujando en el esquema"),
+    ("sch_hierarchy", "draw", "Montando la hoja principal"),
     ("sch_undo", "draw", "Deshaciendo en el esquema"),
     ("datasheet_topics", "sheet", "Listando todo lo que pide el datasheet"),
     ("sch_check", "check", "Pasando el ERC"),
@@ -182,7 +187,7 @@ def summarize(name: str, args: Any, result: Any) -> str:
         return {"started": "encargo pasado a su chat",
                 "waiting": "su chat está ocupado: el encargo espera en su caja"}.get(
                     str(result.get("task")), "abierto")
-    if result.get("saved") is False:        # la pieza se hizo, pero todavía no vale
+    if _unfinished(result):                 # la pieza se hizo, pero todavía no vale
         missing = len(result.get("missing") or [])
         wrong = sum(not c.get("passed", True) for c in result.get("checks") or [] if isinstance(c, dict))
         return "aún no vale: " + (f"{missing} {'punto' if missing == 1 else 'puntos'} del datasheet sin hacer" if missing
@@ -192,6 +197,8 @@ def summarize(name: str, args: Any, result: Any) -> str:
         return _short("en …/" + "/".join(parts[-2:])) if parts else ""
     if name.startswith("calc_"):
         return " · ".join(_quantities(result, skip=args))
+    if name == "sch_hierarchy" and isinstance(sheets := result.get("sheets"), dict):
+        return ", ".join(sheets)
     if name == "sch_draw" and isinstance(done := result.get("done"), (list, int)):
         count = done if isinstance(done, int) else len(done)
         failed = len(result.get("failed") or [])
@@ -207,28 +214,88 @@ def summarize(name: str, args: Any, result: Any) -> str:
     return ""
 
 
+def _unfinished(result: Any) -> bool:
+    return isinstance(result, dict) and result.get("saved") is False \
+        and bool(result.get("missing") or result.get("checks"))
+
+
+_WEB = {401: "esa página pide entrar con una cuenta", 403: "esa página no deja que la lea un programa",
+        404: "esa página no existe", 410: "esa página ya no existe"}
+_ABSENT = re.compile(r"(no encuentro|no está en la biblioteca|no existe|la placa no tiene)", re.I)
+
+
+def _raised_here(error: BaseException) -> bool:
+    """La herramienta rechazó algo a propósito (un `raise` nuestro), no reventó por su cuenta."""
+    tb = error.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    if tb is None or not str(tb.tb_frame.f_globals.get("__name__", "")).startswith("kicad_ai"):
+        return False
+    return dis.opname[tb.tb_frame.f_code.co_code[tb.tb_lasti]] == "RAISE_VARARGS"
+
+
+def outcome(name: str, args: Any, error: BaseException) -> str:
+    """Qué clase de tropiezo es, para no enseñar todo como un fallo:
+
+    "missing": lo que buscaba no está. "retry": la IA lo pidió mal, se le dice y ella lo corrige.
+    "error": algo falló de verdad. Ante la duda, "error": un fallo no se disimula."""
+    values = [v for v in args.values() if isinstance(v, str)] if isinstance(args, dict) else []
+    if getattr(error, "code", None) in _WEB:
+        return "missing"
+    if isinstance(error, FileNotFoundError):
+        # Solo si es el archivo que pidió la IA: que falte un programa sí es un fallo.
+        return "missing" if any(v and (v in str(error) or PurePath(v).name in str(error)) for v in values) \
+            else "error"
+    if isinstance(error, ArithmeticError) and name.startswith("calc_"):
+        return "retry"
+    if not _raised_here(error):
+        return "error"
+    text = tool_error(error)
+    if _ABSENT.match(text):
+        return "missing"
+    if isinstance(error, (ValueError, KeyError)) or type(error).__name__ in ("SchematicError", "PcbError") \
+            or text.startswith("Ya existe"):
+        return "retry"
+    return "error"
+
+
+def _about(name: str, args: Any) -> tuple | None:
+    """Sobre qué trabaja la llamada, para saber si un intento posterior es el mismo."""
+    if not isinstance(args, dict):
+        return None
+    keys = (*_QUERY, "id", "base_id", "name", *_ADDRESS, *_FILES)
+    found = next((args[k] for k in keys if isinstance(args.get(k), str) and args[k]), None)
+    return (name, found) if found else None
+
+
 class Narrator:
     """Convierte los eventos de un proveedor en pasos numerados con su detalle y su resultado."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._summaries: dict[str, deque] = defaultdict(deque)
-        self._open: list[tuple[int, str]] = []
+        self._open: list[tuple[int, str, tuple | None]] = []
+        self._retries: dict[tuple, list[int]] = {}      # lo devuelto a la IA y aún sin corregir
         self._last = 0
 
     def finished(self, name: str, args: dict, result: Any) -> None:
         """Una herramienta de KiCad acabó (puede ser en el hilo del servidor MCP)."""
         with self._lock:
-            self._summaries[name].append(summarize(name, args, result))
+            self._summaries[name].append((summarize(name, args, result),
+                                          "retry" if _unfinished(result) or (
+                                              name == "firmware_write_code" and isinstance(result, dict)
+                                              and result.get("error")) else ""))
 
-    def failed(self, name: str, error: BaseException) -> None:
+    def failed(self, name: str, args: dict, error: BaseException) -> None:
         with self._lock:
-            self._summaries[name].append(_short(error))
+            self._summaries[name].append((
+                _WEB.get(getattr(error, "code", None)) or _short(tool_error(error)), outcome(name, args, error)))
 
     def begin(self) -> None:
         with self._lock:
             self._summaries.clear()
         self._open.clear()
+        self._retries.clear()
 
     def next(self) -> "Narrator":
         """Otro narrador que sigue la numeración: el de una respuesta parada ya no cuenta."""
@@ -245,22 +312,31 @@ class Narrator:
         kind, name = event.get("type"), str(event.get("name") or "")
         if kind == "tool_call":
             self._last += 1
-            self._open.append((self._last, name))
+            self._open.append((self._last, name, _about(name, event.get("input"))))
             return {"type": "tool_call", "name": name, "step": self._last,
                     **describe(name, event.get("input"))}
         if kind == "tool_result":
-            found = next((i for i, (_, n) in enumerate(self._open) if n == name),
+            found = next((i for i, (_, n, _) in enumerate(self._open) if n == name),
                          0 if self._open else None)
-            step = self._open.pop(found)[0] if found is not None else 0
+            step, _, about = self._open.pop(found) if found is not None else (0, "", None)
             with self._lock:
                 waiting = self._summaries.get(name)
-                text = waiting.popleft() if waiting else ""
-            return {**event, "step": step, "summary": text}
+                # Sin apunte, la herramienta no llegó a correr: la IA escribió mal la llamada.
+                text, how = waiting.popleft() if waiting else \
+                    ("", "") if event.get("ok", True) else ("la llamada llegó mal escrita", "retry")
+            out = {**event, "step": step, "summary": text}
+            if how:
+                out["outcome"] = how
+            if about and how == "retry":
+                self._retries.setdefault(about, []).append(step)
+            elif about and event.get("ok", True) and (fixed := self._retries.pop(about, None)):
+                out["fixes"] = fixed
+            return out
         return event
 
     def close(self) -> Iterator[dict]:
         """Pasos que el proveedor dejó sin cerrar."""
-        for step, name in self._open:
+        for step, name, _ in self._open:
             yield {"type": "tool_result", "name": name, "step": step, "ok": True, "summary": ""}
         self._open.clear()
 

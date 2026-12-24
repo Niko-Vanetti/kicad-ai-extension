@@ -239,13 +239,15 @@ void CHAT_VIEW::SetStepDetail( int aStep, const wxString& aDetail )
 }
 
 
-void CHAT_VIEW::EndStep( int aStep, bool aOk, const wxString& aSummary )
+void CHAT_VIEW::EndStep( int aStep, CHAT_MESSAGE::STATE aState, const wxString& aSummary )
 {
     if( CHAT_MESSAGE* msg = findStep( aStep ) )
     {
-        msg->state = aOk ? CHAT_MESSAGE::STATE::DONE : CHAT_MESSAGE::STATE::FAILED;
+        if( msg->state == CHAT_MESSAGE::STATE::RUNNING )
+            msg->until = wxGetUTCTimeMillis();
+
+        msg->state = aState;
         msg->summary = aSummary;
-        msg->until = wxGetUTCTimeMillis();
         changed();
     }
 }
@@ -257,7 +259,7 @@ void CHAT_VIEW::EndAllSteps( bool aStopped )
     {
         if( msg.role == CHAT_MESSAGE::ROLE::TOOL && msg.state == CHAT_MESSAGE::STATE::RUNNING )
         {
-            msg.state = aStopped ? CHAT_MESSAGE::STATE::FAILED : CHAT_MESSAGE::STATE::DONE;
+            msg.state = aStopped ? CHAT_MESSAGE::STATE::MISSING : CHAT_MESSAGE::STATE::DONE;
             msg.until = wxGetUTCTimeMillis();
 
             if( aStopped )
@@ -481,8 +483,18 @@ void CHAT_VIEW::relayout()
 
 void CHAT_VIEW::onSize( wxSizeEvent& aEvent )
 {
+    // Si se veía el final, se sigue viendo aunque la caja o la cola le quiten sitio.
+    int viewY = 0;
+    CalcUnscrolledPosition( 0, 0, nullptr, &viewY );
+    const bool follow = viewY + m_lastHeight >= m_contentHeight - FromDIP( 24 );
+    m_lastHeight = GetClientSize().y;
+
     clearSelection();   // las líneas se parten por otro sitio
     relayout();
+
+    if( follow )
+        scrollToEnd();
+
     Refresh();
     aEvent.Skip();
 }
@@ -564,6 +576,11 @@ void CHAT_VIEW::paintStep( wxGraphicsContext* aGc, const LAYOUT_ITEM& aItem, boo
     const wxRect&       rc = aItem.bubble;
     const bool          running = msg.state == CHAT_MESSAGE::STATE::RUNNING;
     const bool          failed = msg.state == CHAT_MESSAGE::STATE::FAILED;
+    const bool          quiet = msg.state == CHAT_MESSAGE::STATE::RETRY
+                                || msg.state == CHAT_MESSAGE::STATE::MISSING;
+    const wxColour      tint = failed ? theme.Error()
+                               : msg.state == CHAT_MESSAGE::STATE::RETRY ? theme.Warn()
+                                                                         : theme.Muted();
     const double        side = FromDIP( 20 );
     const wxLongLong    end = running ? wxGetUTCTimeMillis() : msg.until;
     const double        seconds = std::max( 0.0, ( end - msg.since ).ToDouble() / 1000.0 );
@@ -577,8 +594,7 @@ void CHAT_VIEW::paintStep( wxGraphicsContext* aGc, const LAYOUT_ITEM& aItem, boo
     }
 
     DrawActivity( aGc, msg.activity, wxRect2DDouble( rc.x, rc.y, side, side ),
-                  running ? seconds : -1.0, failed ? theme.Error() : theme.Muted(),
-                  failed ? theme.Error() : running ? theme.Accent() : theme.Muted() );
+                  running ? seconds : -1.0, tint, running ? theme.Accent() : tint );
 
     wxClientDC dc( this );
     dc.SetFont( theme.Font() );
@@ -611,7 +627,9 @@ void CHAT_VIEW::paintStep( wxGraphicsContext* aGc, const LAYOUT_ITEM& aItem, boo
         ty += smallH;
     }
 
-    aGc->SetFont( theme.SmallFont(), failed ? theme.Error() : theme.Text() );
+    aGc->SetFont( theme.SmallFont(), failed  ? theme.Error()
+                                        : quiet ? theme.Muted()
+                                                : theme.Text() );
 
     for( const wxString& line : aItem.summary )
     {
@@ -1109,6 +1127,12 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     m_send->SetSquare( FromDIP( 30 ) );
     m_send->SetToolTip( T( "Enviar (Intro). Mayús + Intro para otra línea." ) );
 
+    m_stop = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST,
+                              ICON::STOP );
+    m_stop->SetSquare( FromDIP( 30 ) );
+    m_stop->SetToolTip( T( "Parar la respuesta (Esc)" ) );
+    m_stop->Hide();
+
     // El modelo se elige donde se escribe, junto a enviar.
     m_modelButton = new FLAT_BUTTON( m_input, wxID_ANY,
                                      ChipLabel( wxString::FromUTF8( m_provider ),
@@ -1119,13 +1143,20 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     wxSizer* footer = m_input->GetFooterSizer();
     footer->Add( m_modelButton, 0, wxALIGN_CENTER_VERTICAL );
     footer->AddStretchSpacer();
+    footer->Add( m_stop, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
     footer->Add( m_send, 0, wxALIGN_CENTER_VERTICAL );
+
+    m_queueBox = new wxPanel( chat );
+    m_queueBox->SetBackgroundColour( chat->GetBackgroundColour() );
+    m_queueBox->SetSizer( new wxBoxSizer( wxVERTICAL ) );
+    m_queueBox->Hide();
 
     wxBoxSizer* top = new wxBoxSizer( wxVERTICAL );
     top->Add( problems, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( CARD_GAP ) );
     top->Add( chat, 1, wxEXPAND | wxALL, FromDIP( CARD_GAP ) );
     problems->Show( !aManager );
     chat->Body()->Add( m_view, 1, wxEXPAND );
+    chat->Body()->Add( m_queueBox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 7 ) );
     chat->Body()->Add( m_input, 0, wxEXPAND | wxALL, FromDIP( 7 ) );
     SetSizer( top );
 
@@ -1134,11 +1165,18 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     m_send->Bind( wxEVT_BUTTON,
                   [this]( wxCommandEvent& )
                   {
-                      if( m_busy )
+                      if( m_busy && ( !m_answering || m_input->GetTextCtrl()->IsEmpty() ) )
                           stopAnswer();
                       else
                           Send();
                   } );
+    m_stop->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { stopAnswer(); } );
+    m_input->GetTextCtrl()->Bind( wxEVT_TEXT,
+                                  [this]( wxCommandEvent& aEvent )
+                                  {
+                                      updateSend();
+                                      aEvent.Skip();
+                                  } );
     m_input->GetTextCtrl()->Bind( wxEVT_KEY_DOWN, &AI_CHAT_PANEL::onKeyDown, this );
 
     m_problemList->SetStatus( T( "Abre o guarda la placa del proyecto para revisarla." ) );
@@ -1301,10 +1339,207 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
 {
     m_busy = aBusy;
     m_view->SetBusy( aBusy );
-    m_send->SetIcon( aBusy ? ICON::STOP : ICON::SEND );
-    m_send->SetToolTip( aBusy ? T( "Parar la respuesta (Esc)" )
-                              : T( "Enviar (Intro). Mayús + Intro para otra línea." ) );
     m_modelButton->Enable( !aBusy );
+    updateSend();
+}
+
+
+void AI_CHAT_PANEL::updateSend()
+{
+    const bool queues = m_busy && m_answering && !m_input->GetTextCtrl()->IsEmpty();
+    const bool stops = m_busy && !queues;
+
+    m_send->SetIcon( stops ? ICON::STOP : ICON::SEND );
+    m_send->SetToolTip( stops    ? T( "Parar la respuesta (Esc)" )
+                        : queues ? T( "Poner en la cola (Intro)" )
+                                 : T( "Enviar (Intro). Mayús + Intro para otra línea." ) );
+
+    if( m_stop->IsShown() != queues )
+    {
+        m_stop->Show( queues );
+        m_input->Layout();
+    }
+}
+
+
+// ---- Cola de mensajes ---------------------------------------------------------
+
+namespace
+{
+
+wxString JoinMessages( const std::vector<wxString>& aTexts )
+{
+    wxString out;
+
+    for( const wxString& text : aTexts )
+    {
+        if( !text.IsEmpty() )
+            out << ( out.IsEmpty() ? wxS( "" ) : wxS( "\n\n" ) ) << text;
+    }
+
+    return out;
+}
+
+
+/// Un mensaje que espera: su texto en una línea y, a la derecha, lo que se puede hacer con él.
+class QUEUE_ROW : public wxPanel
+{
+public:
+    QUEUE_ROW( wxWindow* aParent, const wxString& aText, const wxColour& aColour ) :
+            wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                     wxBORDER_NONE | wxTAB_TRAVERSAL | wxFULL_REPAINT_ON_RESIZE )
+    {
+        const THEME& theme = THEME::Get();
+        SetBackgroundStyle( wxBG_STYLE_PAINT );
+        SetBackgroundColour( theme.Bg2() );
+
+        wxString line = aText;
+        line.Replace( wxS( "\n" ), wxS( " " ) );
+
+        wxStaticText* label = new wxStaticText( this, wxID_ANY, wxEmptyString, wxDefaultPosition,
+                                                wxDefaultSize,
+                                                wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE );
+        label->SetFont( theme.Font() );
+        label->SetForegroundColour( aColour );
+        label->SetBackgroundColour( theme.Bg2() );
+        label->SetLabelText( line );
+        label->SetMinSize( wxSize( FromDIP( 40 ), label->GetCharHeight() ) );
+        label->SetToolTip( aText );
+
+        wxBoxSizer* sizer = new wxBoxSizer( wxHORIZONTAL );
+        sizer->AddSpacer( FromDIP( 10 ) );
+        sizer->Add( label, 1, wxALIGN_CENTER_VERTICAL );
+        sizer->AddSpacer( FromDIP( 4 ) );
+        SetSizer( sizer );
+        SetMinSize( wxSize( -1, FromDIP( 34 ) ) );
+
+        Bind( wxEVT_PAINT,
+              [this]( wxPaintEvent& )
+              {
+                  wxAutoBufferedPaintDC dc( this );
+                  dc.SetBackground( wxBrush( GetParent()->GetBackgroundColour() ) );
+                  dc.Clear();
+
+                  std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+                  const wxSize                       size = GetClientSize();
+
+                  if( gc )
+                      FillRoundRect( gc.get(), wxRect2DDouble( 0, 0, size.x, size.y ), FromDIP( 8 ),
+                                     THEME::Get().Bg2(), THEME::Get().Line() );
+              } );
+    }
+
+    FLAT_BUTTON* AddButton( const wxString& aLabel, ICON aIcon, const wxString& aTip )
+    {
+        FLAT_BUTTON* button = new FLAT_BUTTON( this, wxID_ANY, aLabel, FLAT_BUTTON::KIND::GHOST,
+                                               aIcon );
+
+        if( aLabel.IsEmpty() )
+            button->SetSquare( FromDIP( 26 ) );
+
+        button->SetToolTip( aTip );
+        GetSizer()->Add( button, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
+        return button;
+    }
+};
+
+} // namespace
+
+
+void AI_CHAT_PANEL::enqueue( const wxString& aText )
+{
+    m_queue.push_back( aText );
+    showQueue();
+}
+
+
+void AI_CHAT_PANEL::showQueue()
+{
+    const THEME& theme = THEME::Get();
+    wxSizer*     sizer = m_queueBox->GetSizer();
+    const size_t shown = 4;     // la cola no se come la conversación
+
+    m_queueBox->Freeze();
+    sizer->Clear( true );
+
+    if( !m_urgent.IsEmpty() )
+    {
+        sizer->Add( MakeSectionLabel( m_queueBox, T( "Se envía al acabar este paso" ) ), 0,
+                    wxLEFT | wxBOTTOM, FromDIP( 4 ) );
+        sizer->Add( new QUEUE_ROW( m_queueBox, m_urgent, theme.Muted() ), 0, wxEXPAND | wxBOTTOM,
+                    FromDIP( 4 ) );
+    }
+
+    if( !m_queue.empty() )
+        sizer->Add( MakeSectionLabel( m_queueBox, T( "En cola" ) ), 0, wxLEFT | wxBOTTOM,
+                    FromDIP( 4 ) );
+
+    for( size_t i = 0; i < std::min( m_queue.size(), shown ); ++i )
+    {
+        QUEUE_ROW* row = new QUEUE_ROW( m_queueBox, m_queue[i], theme.Text() );
+        const int  index = static_cast<int>( i );
+
+        // El botón se borra al rehacer la cola: se espera a que acabe su propio clic.
+        row->AddButton( T( "Enviar ahora" ), ICON::NONE,
+                        T( "La IA deja lo que hace, lee este mensaje y sigue" ) )
+                ->Bind( wxEVT_BUTTON, [this, index]( wxCommandEvent& )
+                        { CallAfter( [this, index]() { sendNow( index ); } ); } );
+        row->AddButton( wxEmptyString, ICON::CLOSE, T( "Quitar de la cola" ) )
+                ->Bind( wxEVT_BUTTON,
+                        [this, index]( wxCommandEvent& )
+                        {
+                            CallAfter(
+                                    [this, index]()
+                                    {
+                                        if( index < static_cast<int>( m_queue.size() ) )
+                                            m_queue.erase( m_queue.begin() + index );
+
+                                        showQueue();
+                                        m_input->GetTextCtrl()->SetFocus();
+                                    } );
+                        } );
+        sizer->Add( row, 0, wxEXPAND | wxBOTTOM, FromDIP( 4 ) );
+    }
+
+    if( m_queue.size() > shown )
+        sizer->Add( MakeLabel( m_queueBox,
+                               wxString::Format( T( "y %d más" ),
+                                                 static_cast<int>( m_queue.size() - shown ) ),
+                               theme.Muted(), theme.SmallFont() ),
+                    0, wxLEFT, FromDIP( 4 ) );
+
+    m_queueBox->Show( !m_queue.empty() || !m_urgent.IsEmpty() );
+    m_queueBox->Layout();
+    m_queueBox->InvalidateBestSize();
+    m_queueBox->Thaw();
+    m_queueBox->GetParent()->Layout();
+}
+
+
+void AI_CHAT_PANEL::sendNow( int aIndex )
+{
+    // Pudo acabar mientras tanto: entonces la cola ya salió sola.
+    if( !m_answering || m_stopped || m_queue.empty() || aIndex >= static_cast<int>( m_queue.size() ) )
+        return;
+
+    const bool asked = !m_urgent.IsEmpty();
+
+    if( aIndex < 0 )
+    {
+        m_urgent = JoinMessages( { m_urgent, JoinMessages( m_queue ) } );
+        m_queue.clear();
+    }
+    else
+    {
+        m_urgent = JoinMessages( { m_urgent, m_queue[aIndex] } );
+        m_queue.erase( m_queue.begin() + aIndex );
+    }
+
+    showQueue();
+    m_input->GetTextCtrl()->SetFocus();
+
+    if( !asked )
+        m_engine->Request( { { "cmd", "interrupt" } }, nullptr );   // el «done» lo envía
 }
 
 
@@ -1729,11 +1964,26 @@ void AI_CHAT_PANEL::pickModel( const PROVIDER_INFO& aProvider )
 
 void AI_CHAT_PANEL::Send()
 {
-    if( m_busy )
-        return;
-
     wxString text = m_input->GetValue();
     text.Trim( true ).Trim( false );
+
+    if( m_busy )
+    {
+        // Preparando la IA, el texto de la caja es el que está a punto de salir.
+        if( !m_answering )
+            return;
+
+        if( text.IsEmpty() )
+        {
+            sendNow( -1 );      // Intro otra vez: que lo lea ya
+            return;
+        }
+
+        m_input->Clear();
+        updateSend();
+        enqueue( text );
+        return;
+    }
 
     if( text.IsEmpty() )
         return;
@@ -1812,12 +2062,16 @@ void AI_CHAT_PANEL::stopAnswer()
 }
 
 
-void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
+void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
 {
     m_answering = true;
     m_stopped = false;
+    m_failed = false;
     m_view->Add( { CHAT_MESSAGE::ROLE::USER, aText } );
-    m_input->Clear();
+
+    if( aFromBox )
+        m_input->Clear();
+
     setBusy( true );
     m_hasAnswer = false;
     m_turnUsedTools = false;
@@ -1878,10 +2132,36 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                     const bool ok = aEvent.value( "ok", true );
                     wxString   summary = WStr( aEvent, "summary" );
 
-                    if( !ok && summary.IsEmpty() )
-                        summary = T( "No salió bien; la IA lo sabe y puede corregirse." );
+                    // Un fallo, algo que no está y un error de la IA que ella corrige no son lo mismo.
+                    const std::string   how = Str( aEvent, "outcome" );
+                    CHAT_MESSAGE::STATE state = ok ? CHAT_MESSAGE::STATE::DONE
+                                                   : CHAT_MESSAGE::STATE::FAILED;
 
-                    m_view->EndStep( aEvent.value( "step", 0 ), ok, summary );
+                    if( how == "retry" )
+                    {
+                        state = CHAT_MESSAGE::STATE::RETRY;
+
+                        if( !ok )
+                            summary = T( "Devuelto a la IA para que lo corrija: " ) + summary;
+                    }
+                    else if( how == "missing" )
+                    {
+                        state = CHAT_MESSAGE::STATE::MISSING;
+                    }
+                    else if( !ok )
+                    {
+                        summary = summary.IsEmpty() ? T( "Falló sin decir por qué" )
+                                                    : T( "Fallo: " ) + summary;
+                    }
+
+                    m_view->EndStep( aEvent.value( "step", 0 ), state, summary );
+
+                    for( const nlohmann::json& step : aEvent.value( "fixes", nlohmann::json::array() ) )
+                    {
+                        if( step.is_number_integer() )
+                            m_view->EndStep( step.get<int>(), CHAT_MESSAGE::STATE::DONE,
+                                             T( "Corregido por la IA en otro intento" ) );
+                    }
                 }
                 else if( type == "tool_progress" )
                 {
@@ -1891,6 +2171,7 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                 {
                     showError( m_provider, aEvent );
                     m_hasAnswer = false;
+                    m_failed = m_failed || type == "error";
 
                     // La API negó el modelo: no se vuelve a ofrecer.
                     if( const std::string gone = Str( aEvent, "retired" ); !gone.empty() )
@@ -1909,9 +2190,27 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                     if( m_stopped )
                         m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, T( "Paraste la respuesta." ) } );
 
+                    // Lo que esperaba sale ahora. Tras parar o fallar vuelve a la caja: decide la persona.
+                    wxString next = m_urgent;
+
+                    if( m_stopped || m_failed || next.IsEmpty() )
+                    {
+                        next = JoinMessages( { m_urgent, JoinMessages( m_queue ) } );
+                        m_queue.clear();
+                    }
+
+                    m_urgent.clear();
+
+                    if( ( m_stopped || m_failed ) && !next.IsEmpty() )
+                    {
+                        m_input->SetValue( JoinMessages( { next, m_input->GetValue() } ) );
+                        next.clear();
+                    }
+
                     m_answering = false;
                     m_stopped = false;
                     setBusy( false );
+                    showQueue();
                     m_hasAnswer = false;
 
                     // Si la IA usó herramientas pudo cambiar la placa: se revisa otra vez.
@@ -1919,6 +2218,9 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                         RefreshProblems();
 
                     m_turnUsedTools = false;
+
+                    if( !next.IsEmpty() )
+                        sendToEngine( next, false );
                 }
             } );
 }
@@ -2603,9 +2905,14 @@ void AI_CHAT_PANEL::Ask( const wxString& aText )
     if( aText.IsEmpty() )
         return;
 
-    // Si la IA está ocupada, el pedido espera en la caja hasta que la persona lo envíe.
     if( OnNeedVisible )
         OnNeedVisible();
+
+    if( m_answering )
+    {
+        enqueue( aText );
+        return;
+    }
 
     m_input->SetValue( aText );
 

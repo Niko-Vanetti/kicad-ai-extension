@@ -157,6 +157,7 @@ class OpenAICompatSession(Session):
                     {"type": "text", "text": "Imagen que devolvió la herramienta:"},
                     *({"type": "image_url", "image_url": {
                         "url": f"data:{i['media_type']};base64,{i['data']}"}} for i in pictures)]})
+            yield {"type": "round"}      # todo lo hecho ya está en el historial: aquí se puede interrumpir
         else:
             yield {"type": "notice", "text": "Paré tras demasiados pasos seguidos."}
         yield {"type": "done"}

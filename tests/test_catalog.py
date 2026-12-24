@@ -3,9 +3,17 @@
 import json
 import os
 
+import pytest
+
 from kicad_ai.components import catalog as catalog_module
 from kicad_ai.components.catalog import SymbolCatalog, parse_symbols
 from kicad_ai.modules.kicad_libs import LibIndex
+
+@pytest.fixture(autouse=True)
+def _own_home(tmp_path, monkeypatch):
+    """Las piezas que la persona tenga en su biblioteca KiCad_AI no cuentan aquí."""
+    monkeypatch.setenv("KICAD_AI_HOME", str(tmp_path / "home"))
+
 
 DEVICE = '''(kicad_symbol_lib
 \t(version 20241209)

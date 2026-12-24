@@ -232,7 +232,7 @@ class Responses(unittest.TestCase):
         s = self.session([done(think, self.CALL),
                           [{"type": "response.output_text.delta", "delta": "Son 4"}, *done()]])
         events = list(s.send("mide"))
-        self.assertEqual([e["type"] for e in events], ["tool_call", "tool_result", "text", "done"])
+        self.assertEqual([e["type"] for e in events], ["tool_call", "tool_result", "round", "text", "done"])
         first, second = self.sent[0][1], self.sent[1][1]
         self.assertEqual((first["store"], first["stream"]), (False, True))
         self.assertEqual(first["tools"][0]["type"], "namespace")

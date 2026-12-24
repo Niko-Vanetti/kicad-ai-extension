@@ -108,7 +108,7 @@ class ProviderTests(unittest.TestCase):
         session = AnthropicSession("sistema", self.specs, self.execute, client=client)
         events = list(session.send("hola"))
         types = [e["type"] for e in events]
-        self.assertEqual(types, ["tool_call", "tool_result", "text", "done"])
+        self.assertEqual(types, ["tool_call", "tool_result", "round", "text", "done"])
         first = client.calls[0]
         self.assertEqual(first["model"], "claude-opus-5-5")
         self.assertEqual(first["thinking"], {"type": "adaptive"})
@@ -137,7 +137,7 @@ class ProviderTests(unittest.TestCase):
                                       base_url="https://example.invalid/v1", model="m",
                                       api_key="k", transport=transport)
         events = list(session.send("¿qué redes hay?"))
-        self.assertEqual([e["type"] for e in events], ["tool_call", "tool_result", "text", "done"])
+        self.assertEqual([e["type"] for e in events], ["tool_call", "tool_result", "round", "text", "done"])
         self.assertEqual(sent[1]["messages"][-1]["role"], "tool")
 
     def test_catalog(self):
