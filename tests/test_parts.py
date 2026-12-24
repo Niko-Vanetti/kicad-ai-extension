@@ -121,6 +121,8 @@ def test_chip_is_simulated_shared_and_reused(kit, tmp_path):
         "values": {**VALUES, "ron_hs": 0.05}, "sources": {k: "p. 2" for k in VALUES},
         "datasheet_url": "https://www.ti.com/lit/gpn/mb-2"})
     assert other["validated"] and other["derived_from"]["changed"] == ["ron_hs"]
+    cites = [t["source"] for t in handlers["component_get"]({"id": "chip/ej/mb-2"})["model"]["tests"]]
+    assert all("p. 2" in c or "MB-1" in c for c in cites) and any("p. 2" in c for c in cites)
 
     folder = tmp_path / "proyecto"
     folder.mkdir()
