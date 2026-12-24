@@ -209,7 +209,7 @@ Usa una placa de prueba que puedas romper.
   sin cruzar, CC1 y CC2 con 5,1 kΩ, EN con su RC, cristal y flash. Pide
   `firmware_upload_check` con el `.kicad_sch`.
   Esperado: «subida posible por USB-Serial/JTAG». Luego cruza D+ y D-, o quita
-  el cristal: falla y dice qué falta. No crea símbolos ni bibliotecas.
+  el cristal: falla y dice qué falta.
 - [ ] **6.6 Subida desde la PCB terminada.** `firmware_upload_check` con el
   `.kicad_pcb` del mismo proyecto, ya ruteado y con las zonas rellenas.
   Esperado: sube por el conector o por los pads de prueba. Borra una pista de

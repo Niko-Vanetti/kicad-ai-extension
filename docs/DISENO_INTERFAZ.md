@@ -56,8 +56,9 @@ de su tipo:
   Mayús).
 - **Buscar pieza** o **Buscar solución**, en la ventanita o en la lista, le
   pide a la IA que busque la pieza adecuada para ese sitio en tus bibliotecas
-  de KiCad, de extensiones o propias. La IA no crea bibliotecas ni componentes
-  nuevos por su cuenta.
+  de KiCad, de extensiones o propias. Si la pieza no está en
+  ninguna, la IA la crea desde su datasheet en la biblioteca `KiCad_AI`; las
+  oficiales no se tocan.
 - Las marcas se dibujan encima del lienzo y no se guardan en el archivo.
 
 ## Lista de problemas

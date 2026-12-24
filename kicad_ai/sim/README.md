@@ -79,7 +79,8 @@ archivo no se desincroniza.
   función y net).
 - El simulador no crea componentes, símbolos, huellas ni bibliotecas. Usa los
   de KiCad, de las extensiones o del usuario. Un componente sin modelo sale en
-  la lista «sin modelo» y se le añaden los campos `Sim.*` al mismo símbolo.
+  la lista «sin modelo» (la IA puede crearlo desde su datasheet, ver
+  `docs/componentes.md`) y se le añaden los campos `Sim.*` al mismo símbolo.
 - Las demos (`session.py`) arman su circuito en código para poder probar el
   simulador sin un proyecto abierto.
 

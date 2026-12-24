@@ -257,7 +257,7 @@ KiCad 10 o, si no la encuentra, el programa `ngspice` (ruta propia en
   línea de transmisión con el retardo del stackup.
 - Descargas electrostáticas: busca dónde poner el TVS en la pista entre el pad
   que se toca y el integrado.
-- No crea componentes ni bibliotecas: usa el esquemático tal como está y los
+- El simulador no cambia el dibujo: usa el esquemático tal como está y los
   campos de simulación de KiCad 10 (`Sim.*`).
 
 Detalle en `kicad_ai/sim/README.md`.
