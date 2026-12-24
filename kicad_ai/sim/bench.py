@@ -171,7 +171,7 @@ class Bench:
         if self.schematic:
             circuit = Circuit.from_schematic(base / self.schematic, kicad_cli=kicad_cli)
         elif self.netlist:
-            circuit = Circuit.from_spice((base / self.netlist).read_text(errors="replace"))
+            circuit = Circuit.from_spice((base / self.netlist).read_text(encoding="utf-8", errors="replace"))
         elif self.parts:
             circuit = Circuit(title=self.title or "circuito")
             for part in self.parts:

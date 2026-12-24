@@ -286,8 +286,8 @@ class GhCli(GitHubBackend):
     @staticmethod
     def _gh(args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:
         exe = shutil.which("gh") or r"C:\Program Files\GitHub CLI\gh.exe"
-        return subprocess.run([exe, *args], input=stdin, capture_output=True, text=True,
-                              encoding="utf-8", timeout=60,
+        return subprocess.run([exe, *args], input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=60,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     @classmethod

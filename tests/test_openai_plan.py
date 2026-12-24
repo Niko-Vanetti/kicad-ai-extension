@@ -311,6 +311,11 @@ class Catalog(Home):
         self.assertIn("no aceptó la clave", explain("Gemini", 400, "API key not valid"))
         self.assertIn("no tiene saldo", explain("OpenAI", 429, '{"code": "insufficient_quota"}'))
         self.assertIn("límite de uso", explain("OpenAI", 429, "slow down"))
+        for body in ('[{"error": {"code": 404, "message": "not found", "status": "X"}}]',
+                     '{"error": {"message": "not found"}}', '{"error": "not found"}',
+                     "<html><b>not</b>\n found</html>"):
+            self.assertTrue(explain("G", 404, body).endswith("(404): not found"), body)
+        self.assertIn("(500): []", explain("G", 500, "[]"))
 
 
 if __name__ == "__main__":

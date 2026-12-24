@@ -96,7 +96,7 @@ Runner = Callable[[list[str]], str]
 
 
 def _default_runner(cmd: list[str]) -> str:
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     return out.stdout + out.stderr
 
 

@@ -124,7 +124,7 @@ def _netlist(source: Path, mgr: FirmwareManager) -> Path:
     out = mgr.workdir / "netlists" / (source.stem + ".net")
     out.parent.mkdir(parents=True, exist_ok=True)
     done = subprocess.run(export_netlist_command(cli, source, out), capture_output=True,
-                          text=True, timeout=120)
+                          text=True, encoding="utf-8", errors="replace", timeout=120)
     if done.returncode != 0:
         raise FirmwareError("kicad-cli no pudo exportar la netlist del esquema:\n"
                             + done.stderr[-1500:])

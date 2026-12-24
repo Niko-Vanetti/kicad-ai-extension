@@ -462,13 +462,13 @@ def run_cli(deck: str, program: str | None = None) -> SimResult:
     with tempfile.TemporaryDirectory() as tmp:
         cir = Path(tmp) / "circuito.cir"
         raw = Path(tmp) / "salida.raw"
-        cir.write_text(deck)
+        cir.write_text(deck, encoding="utf-8")
         proc = subprocess.run([exe, "-b", "-r", str(raw), str(cir)], cwd=tmp,
-                              capture_output=True, text=True, timeout=120,
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
                               env={**os.environ, "SPICE_ASCIIRAWFILE": "1"})
         if not raw.exists():
             raise SimulationError((proc.stdout + proc.stderr)[-2000:])
-        result = _parse_ascii_raw(raw.read_text(errors="replace"))
+        result = _parse_ascii_raw(raw.read_text(encoding="utf-8", errors="replace"))
         result.log = (proc.stdout + proc.stderr).splitlines()
         return result
 

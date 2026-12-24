@@ -59,7 +59,7 @@ class LiveSession:
         if not self.events.exists():
             return {}
         levels: dict[int, int] = {}
-        for _t, gpio, level in _PIN_RE.findall(self.events.read_text(errors="replace")):
+        for _t, gpio, level in _PIN_RE.findall(self.events.read_text(encoding="utf-8", errors="replace")):
             levels[int(gpio)] = int(level)
         return levels
 

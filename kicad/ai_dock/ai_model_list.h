@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -129,6 +130,11 @@ inline std::vector<PICK_ROW> FilterRows( const std::vector<PICK_ROW>& aRows, con
     if( words.empty() )
         return aRows;
 
+    std::string typed;
+
+    for( const std::string& word : words )
+        typed += ( typed.empty() ? "" : " " ) + word;
+
     std::vector<PICK_ROW> out;
     const PICK_ROW*       header = nullptr;
     std::vector<std::pair<std::string, std::string>> seen;
@@ -168,7 +174,17 @@ inline std::vector<PICK_ROW> FilterRows( const std::vector<PICK_ROW>& aRows, con
             out.push_back( *header );
 
         header = nullptr;
-        out.push_back( row );
+
+        // «2.5 flash» es Gemini 2.5 Flash antes que Gemini 2.5 Flash Lite.
+        const std::string label = LowerAscii( row.label );
+        const bool        exact = row.kind == PICK_ROW::KIND::MODEL && label.size() >= typed.size()
+                           && label.compare( label.size() - typed.size(), typed.size(), typed ) == 0;
+        auto              at = out.end();
+
+        while( exact && std::prev( at )->kind == PICK_ROW::KIND::MODEL )
+            --at;
+
+        out.insert( at, row );
     }
 
     return out;

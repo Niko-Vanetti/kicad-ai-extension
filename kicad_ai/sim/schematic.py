@@ -173,8 +173,8 @@ class Schematic:
             out = Path(tmp) / "netlist.net"
             subprocess.run([exe, "sch", "export", "netlist", "--format", "kicadsexpr",
                             "--output", str(out), str(sch_path)],
-                           check=True, capture_output=True, text=True, timeout=120)
-            return cls.from_netlist(out.read_text(errors="replace"))
+                           check=True, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            return cls.from_netlist(out.read_text(encoding="utf-8", errors="replace"))
 
     # ---- consultas ----
     def pin(self, ref: str, pin_or_function: str) -> Pin | None:

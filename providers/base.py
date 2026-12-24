@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
@@ -53,7 +54,21 @@ def explain(name: str, status: int, body: str) -> str:
         text = f"{name} tiene un problema ahora mismo. Prueba en unos minutos."
     else:
         text = f"{name} no aceptó la petición."
-    return f"{text}\nDetalle ({status}): {body.strip()[:300]}"
+    return f"{text}\nDetalle ({status}): {_message(body)[:300]}"
+
+
+def _message(body: str) -> str:
+    """La frase de un error de API: cada una la envuelve a su manera en JSON."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return " ".join(re.sub(r"<[^>]*>", " ", body).split())
+    while isinstance(data, (list, dict)) and data:
+        if isinstance(data, list):
+            data = data[0]
+        else:
+            data = next((data[k] for k in ("error", "message", "detail", "code") if data.get(k)), None)
+    return data if isinstance(data, str) else " ".join(body.split())
 
 
 @dataclass(frozen=True)

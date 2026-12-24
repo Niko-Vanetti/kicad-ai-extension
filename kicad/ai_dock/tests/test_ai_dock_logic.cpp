@@ -1005,6 +1005,12 @@ static void testModelList()
     CHECK( FilterRows( rows, "gemini helium" ).size() == 2 );
     CHECK( FilterRows( rows, "clave" ).size() == 2 );
     CHECK( FilterRows( rows, "nada de esto" ).empty() );
+
+    const std::vector<PICK_ROW> flash = { { KIND::HEADER, "Gemini" },
+                                          { KIND::MODEL, "Gemini 2.5 Flash Lite", "", "gemini", "a" },
+                                          { KIND::MODEL, "Gemini 2.5 Flash", "", "gemini", "b" } };
+    CHECK( FilterRows( flash, "2.5  FLASH" )[1].value == "b" ); // lo que se escribió entero, primero
+    CHECK( FilterRows( flash, "gemini" )[1].value == "a" );
     CHECK( NextPickable( rows, -1, 1 ) == 1 );
     CHECK( NextPickable( rows, 4, 1 ) == 7 );
     CHECK( NextPickable( rows, 1, -1 ) == 7 );

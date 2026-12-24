@@ -178,8 +178,8 @@ class Circuit:
             out = Path(tmp) / "circuito.cir"
             subprocess.run([exe, "sch", "export", "netlist", "--format", "spice",
                             "--output", str(out), str(sch_path)],
-                           check=True, capture_output=True, text=True, timeout=120)
-            netlist = out.read_text(errors="replace")
+                           check=True, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            netlist = out.read_text(encoding="utf-8", errors="replace")
             return cls.from_spice(models_from(netlist, sch_path, source) if source else netlist)
 
     # ---- salida ----

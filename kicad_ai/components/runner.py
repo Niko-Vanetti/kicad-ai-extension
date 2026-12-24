@@ -43,7 +43,7 @@ class NgspiceCLI:
     def version(self) -> str:
         if self._version is None:
             out = subprocess.run([self.executable, "--version"], capture_output=True,
-                                 text=True, timeout=self.timeout_s).stdout
+                                 text=True, encoding="utf-8", errors="replace", timeout=self.timeout_s).stdout
             m = re.search(r"ngspice-(\S+)", out)
             self._version = m.group(1) if m else "desconocida"
         return self._version
@@ -53,7 +53,7 @@ class NgspiceCLI:
             path = Path(tmp) / "check.cir"
             path.write_text(netlist, encoding="utf-8")
             proc = subprocess.run([self.executable, "-b", str(path)], capture_output=True,
-                                  text=True, timeout=self.timeout_s, cwd=tmp)
+                                  text=True, encoding="utf-8", errors="replace", timeout=self.timeout_s, cwd=tmp)
         values = {}
         for key, raw in _KAI.findall(proc.stdout):
             try:

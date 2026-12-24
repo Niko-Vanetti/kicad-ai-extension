@@ -179,8 +179,8 @@ class LiveMcu:
                 env[key] = os.environ[key]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.Popen([str(exe)], cwd=workdir, env=env, stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                encoding="utf-8", errors="replace", bufsize=1,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                bufsize=1,
                                 creationflags=flags)
         mcu = cls(proc, tgt, workdir, timeout_s=timeout_s)
         # El arranque (app_main en t = 0) corre antes de la primera orden.
