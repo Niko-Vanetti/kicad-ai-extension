@@ -263,6 +263,21 @@ El texto se **copia** arrastrando y con Ctrl+C, con el icono de cada mensaje, o 
 derecho. Lo que falló queda escrito en esta computadora, en `~/.kicad-ai/registro` (los últimos siete
 días), para poder buscar la causa; no se envía a ningún sitio.
 
+### El chat de la ventana principal
+
+A la derecha de los lanzadores, en el espacio que quedaba vacío. La persona escribe qué quiere
+construir y no toca «Nuevo proyecto»: Trace PCB elige el nombre, crea el proyecto con su esquema y
+su placa, lo abre, abre el editor de esquemas y le pasa el encargo entero al chat de allí, que es
+quien tiene manos para dibujar.
+
+- Los proyectos nuevos van en la carpeta de proyectos de KiCad, salvo que la persona diga otra.
+- Nunca se escribe sobre un proyecto que ya existe.
+- Al cambiar de proyecto con algo sin guardar pregunta KiCad, como siempre. Si la persona cancela,
+  la IA lo sabe y no insiste.
+- El chat ocupa lo que sobra al lado de los lanzadores; si se mueve el separador, manda ese ancho.
+- Se oculta y se recupera en Ver > Paneles > Trace PCB.
+- El motor no se arranca hasta el primer mensaje, para no gastar memoria al abrir KiCad.
+
 ## Así se ve la fase 7: Componentes
 
 La búsqueda «regulador 3.3» sobre las 22.942 piezas de las bibliotecas de

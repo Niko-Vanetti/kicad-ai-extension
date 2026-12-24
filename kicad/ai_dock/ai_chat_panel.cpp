@@ -192,16 +192,12 @@ void CHAT_VIEW::SetBusy( bool aBusy )
 }
 
 
-const std::vector<wxString>& CHAT_VIEW::Examples()
+void CHAT_VIEW::SetWelcome( const wxString& aSubtitle, const std::vector<wxString>& aExamples )
 {
-    static const std::vector<wxString> examples = {
-        T( "Revisa la placa completa y dime todo lo que esté mal" ),
-        T( "Calcula las resistencias de pull-up del bus I²C" ),
-        T( "Busca un diodo TVS para proteger el conector USB" ),
-        T( "Simula 5 ms con los motores en marcha" ),
-    };
-
-    return examples;
+    m_subtitle = aSubtitle;
+    m_examples = aExamples;
+    relayout();
+    Refresh();
 }
 
 
@@ -370,7 +366,7 @@ void CHAT_VIEW::relayout()
         const int room = GetClientSize().y - 2 * margin - lineH - FromDIP( 44 );
         y = 0;
 
-        for( const wxString& example : Examples() )
+        for( const wxString& example : m_examples )
         {
             int lines = static_cast<int>( Wrap( dc, example, textW ).size() );
             int h = lines * lineH + 2 * padY;
@@ -521,10 +517,9 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
     aGc->DrawText( T( "¿Qué diseñamos hoy?" ), ( aSize.x - tw ) / 2.0, top );
     top += static_cast<int>( th ) + FromDIP( 6 );
 
-    wxString subtitle = T( "Pídeme una revisión, un cálculo o una pieza." );
     aGc->SetFont( theme.Font(), theme.Muted() );
-    aGc->GetTextExtent( subtitle, &tw, &th );
-    aGc->DrawText( subtitle, std::max( 0.0, ( aSize.x - tw ) / 2.0 ), top );
+    aGc->GetTextExtent( m_subtitle, &tw, &th );
+    aGc->DrawText( m_subtitle, std::max( 0.0, ( aSize.x - tw ) / 2.0 ), top );
     top += subtitleH + FromDIP( 14 );
 
     wxClientDC dc( this );
@@ -550,7 +545,7 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
         aGc->SetFont( theme.Font(), theme.Text() );
         int ty = rc.y + FromDIP( 8 );
 
-        for( const wxString& line : Wrap( dc, Examples()[i], rc.width - FromDIP( 40 ) ) )
+        for( const wxString& line : Wrap( dc, m_examples[i], rc.width - FromDIP( 40 ) ) )
         {
             aGc->DrawText( line, rc.x + FromDIP( 32 ), ty );
             ty += lineH;
@@ -870,7 +865,7 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
     {
         wxCommandEvent evt( wxEVT_BUTTON, GetId() );
         evt.SetEventObject( this );
-        evt.SetString( Examples()[hit] );
+        evt.SetString( m_examples[hit] );
         ProcessWindowEvent( evt );
         return;
     }
@@ -1103,9 +1098,10 @@ void CHAT_VIEW::onRightUp( wxMouseEvent& aEvent )
 
 // ---------------------------------------------------------------- AI_CHAT_PANEL
 
-AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
+AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
         wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                 wxBORDER_NONE | wxTAB_TRAVERSAL )
+                 wxBORDER_NONE | wxTAB_TRAVERSAL, CHAT_WINDOW_NAME ),
+        m_manager( aManager )
 {
     const THEME& theme = THEME::Get();
     SetBackgroundColour( theme.Well() );
@@ -1117,7 +1113,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     m_problemList = new PROBLEM_LIST( problems );
     problems->Body()->Add( m_problemList, 1, wxEXPAND );
 
-    CARD* chat = new CARD( this, T( "Chat" ), FromDIP( 200 ), 3 );
+    CARD* chat = new CARD( this, aManager ? T( "Trace PCB" ) : T( "Chat" ), FromDIP( 200 ), 3 );
 
     m_engine = std::make_unique<AI_ENGINE>();
     loadSettings();
@@ -1129,6 +1125,23 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     chat->Head()->Add( newChat, 0, wxALIGN_CENTER_VERTICAL );
 
     m_view = new CHAT_VIEW( chat );
+
+    if( aManager )
+    {
+        m_view->SetWelcome( T( "Creo el proyecto y empiezo el esquema." ),
+                            { T( "Hazme una placa con un ESP32 y un sensor de temperatura" ),
+                              T( "Crea un proyecto para un cargador USB-C de una celda de litio" ),
+                              T( "Abre el último proyecto en el que trabajé" ),
+                              T( "Revisa la placa del proyecto abierto y dime qué está mal" ) } );
+    }
+    else
+    {
+        m_view->SetWelcome( T( "Pídeme una revisión, un cálculo o una pieza." ),
+                            { T( "Revisa la placa completa y dime todo lo que esté mal" ),
+                              T( "Calcula las resistencias de pull-up del bus I²C" ),
+                              T( "Busca un diodo TVS para proteger el conector USB" ),
+                              T( "Simula 5 ms con los motores en marcha" ) } );
+    }
 
     // Caja de texto con el botón de enviar.
     m_input = new TEXT_BOX( chat, T( "Escribe a Trace PCB…" ), true );
@@ -1151,8 +1164,9 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     footer->Add( m_send, 0, wxALIGN_CENTER_VERTICAL );
 
     wxBoxSizer* top = new wxBoxSizer( wxVERTICAL );
-    top->Add( problems, 0, wxEXPAND | wxALL, FromDIP( CARD_GAP ) );
-    top->Add( chat, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( CARD_GAP ) );
+    top->Add( problems, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( CARD_GAP ) );
+    top->Add( chat, 1, wxEXPAND | wxALL, FromDIP( CARD_GAP ) );
+    problems->Show( !aManager );
     chat->Body()->Add( m_view, 1, wxEXPAND );
     chat->Body()->Add( m_input, 0, wxEXPAND | wxALL, FromDIP( 7 ) );
     SetSizer( top );
@@ -1204,7 +1218,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     wxFileName build( m_engine->EngineDir(), wxS( "release.txt" ) );
     build.AppendDir( wxS( "kicad_ai" ) );
 
-    if( build.FileExists() )
+    if( build.FileExists() && !aManager )   // ahí no se arranca el motor hasta que se escribe
     {
         m_engine->Request( { { "cmd", "update" },
                              { "settings", std::string( PATHS::GetUserSettingsPath().ToUTF8() ) } },
@@ -1229,6 +1243,27 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
                       m_input->SetValue( aEvent.GetString() );
                       m_input->GetTextCtrl()->SetFocus();
                   } );
+
+    if( aManager )
+    {
+        m_drawer = MakeDrawer( MANAGER_NAME, aManager );
+        return;
+    }
+
+    // Un encargo que llega del chat de la ventana principal.
+    Bind( wxEVT_MENU,
+          [this]( wxCommandEvent& aEvent )
+          {
+              if( !m_configured && !m_busy )
+              {
+                  loadSettings();   // allí pudo elegirse la IA con este editor ya abierto
+                  updateChip();
+              }
+
+              aEvent.SetInt( m_busy ? 2 : 1 );
+              Ask( aEvent.GetString() );
+          },
+          CHAT_TASK_ID );
 }
 
 
@@ -1498,7 +1533,7 @@ void AI_CHAT_PANEL::withProviders( std::function<void()> aThen, std::function<vo
         return;
     }
 
-    m_engine->Request( { { "cmd", "hello" } },
+    m_engine->Request( { { "cmd", "hello" }, { "window", m_manager ? "manager" : "editor" } },
             [this, aThen, aFailed]( const nlohmann::json& aEvent )
             {
                 if( Str( aEvent, "type" ) != "hello" )
@@ -1602,7 +1637,8 @@ void AI_CHAT_PANEL::configure( const std::string& aProvider, const std::string& 
         return;
     }
 
-    nlohmann::json request = { { "cmd", "configure" }, { "provider", aProvider } };
+    nlohmann::json request = { { "cmd", "configure" }, { "provider", aProvider },
+                               { "window", m_manager ? "manager" : "editor" } };
 
     if( !aModel.empty() )
         request["model"] = aModel;
@@ -1891,7 +1927,7 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
     m_turnUsedTools = false;
 
     // La IA tiene que saber qué archivos están abiertos aunque KiCad no le conteste.
-    wxFileName schematic( m_frame ? m_frame->Prj().GetProjectFullName() : wxString() );
+    wxFileName schematic( projectFile() );
 
     if( !schematic.GetName().IsEmpty() )
         schematic.SetExt( wxS( "kicad_sch" ) );
@@ -1984,6 +2020,19 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
 
 void AI_CHAT_PANEL::onCanvasOrder( const nlohmann::json& aEvent )
 {
+    // Cambiar de proyecto puede abrir ventanas de KiCad: se hace fuera de la lectura del motor.
+    if( m_manager && !m_inOrder )
+    {
+        CallAfter(
+                [this, aEvent]()
+                {
+                    m_inOrder = true;
+                    onCanvasOrder( aEvent );
+                    m_inOrder = false;
+                } );
+        return;
+    }
+
     nlohmann::json result = { { "ok", false }, { "error", "Este editor no se puede dibujar." } };
 
     if( auto it = aEvent.find( "order" ); m_drawer && it != aEvent.end() && it->is_object() )
@@ -2308,18 +2357,23 @@ void AI_CHAT_PANEL::DetachCanvas()
 }
 
 
+wxString AI_CHAT_PANEL::projectFile() const
+{
+    const EDA_BASE_FRAME* frame = m_manager ? m_manager : m_frame;
+    return frame ? frame->Prj().GetProjectFullName() : wxString();
+}
+
+
 wxString AI_CHAT_PANEL::boardPath() const
 {
-    if( !m_frame )
-        return wxEmptyString;
+    if( m_frame )
+    {
+        if( wxFileName current( m_frame->GetCurrentFileName() ); current.GetExt() == wxS( "kicad_pcb" ) )
+            return current.GetFullPath();
+    }
 
-    wxFileName current( m_frame->GetCurrentFileName() );
-
-    if( current.GetExt() == wxS( "kicad_pcb" ) )
-        return current.GetFullPath();
-
-    // En el esquemático, la placa del mismo proyecto.
-    wxFileName project( m_frame->Prj().GetProjectFullName() );
+    // En el esquemático y en la ventana principal, la placa del mismo proyecto.
+    wxFileName project( projectFile() );
 
     if( !project.IsOk() || project.GetName().IsEmpty() )
         return wxEmptyString;
@@ -2360,6 +2414,9 @@ long long AI_CHAT_PANEL::reviewStamp( const wxString& aBoard ) const
 
 void AI_CHAT_PANEL::RefreshProblems()
 {
+    if( m_manager )
+        return;     // sin lista de problemas
+
     if( m_checking )
     {
         m_checkAgain = true;

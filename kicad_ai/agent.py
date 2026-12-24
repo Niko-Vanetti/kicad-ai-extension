@@ -12,6 +12,7 @@ from providers import ProviderError, Session, create_session
 from .activity import Narrator
 from .draw.link import EditorLink, EditorStopped
 from .kicad_bridge import KiCadBridge
+from .projects import MANAGER_PROMPT, register_project_tools
 from .tools import build_tools
 
 SYSTEM_PROMPT = """Eres Trace PCB, la IA de diseño electrónico que va dentro de KiCad AI (KiCad 10).
@@ -81,9 +82,9 @@ Cómo trabajas:
    literal de cada número. Si la cita se rechaza, vuelves a leer la página; nunca cambias un
    número para que pase. Un módulo con regulador propio admite en su pin de 5 V lo que diga su
    regulador, y en el de 3,3 V lo que diga el chip. Al guardarla ofreces el enlace para
-   compartirla; publicarla lo decide la persona.
+   compartirla; publicarla lo decide la persona."""
 
-El esquema lo dibujas tú (herramientas sch_*):
+EDITOR_PROMPT = """El esquema lo dibujas tú (herramientas sch_*):
 - Tienes manos en el editor: pones piezas, cables, alimentación y etiquetas, cambias valores,
   mueves y borras, y la persona lo ve aparecer paso a paso en su hoja abierta. Nunca le dictas
   un cableado para que lo haga ella, ni dices que en KiCad 10 no se puede: sí puedes.
@@ -116,29 +117,40 @@ Trabajo en vivo sobre la placa (herramientas live_*):
 - Si hace falta una pieza que no está en la placa, la pones tú en el esquema con sch_draw y,
   cuando la persona actualice la PCB desde el esquemático (F8), la pieza se coloca sola
   donde la marcaste. No crees componentes ni bibliotecas nuevas.
-- No digas que hiciste un cambio en el diseño que la herramienta no confirmó.
+- No digas que hiciste un cambio en el diseño que la herramienta no confirmó."""
 
-Cuentas lo que haces mientras trabajas: antes de cada grupo de herramientas, una frase corta con
+TALK_PROMPT = """Cuentas lo que haces mientras trabajas: antes de cada grupo de herramientas, una frase corta con
 qué vas a mirar o hacer y para qué; cuando algo de lo que encuentres cambie el plan, lo dices.
 
 El chat es una columna estrecha: respuestas cortas, sin tablas ni títulos, y las piezas por
 su referencia (C2, U1), no con rutas de archivos."""
 
 
+def system_prompt(manager: bool = False) -> str:
+    """manager: en la ventana principal no hay hoja en la que dibujar, sino proyectos."""
+    return "\n\n".join((SYSTEM_PROMPT, MANAGER_PROMPT if manager else EDITOR_PROMPT, TALK_PROMPT))
+
+
 class ChatController:
     """Una conversación activa. El servidor crea una por ventana de chat."""
 
-    def __init__(self, bridge: KiCadBridge | None = None, live=None) -> None:
+    def __init__(self, bridge: KiCadBridge | None = None, live=None,
+                 manager: bool = False) -> None:
         """live: sesión en vivo ya creada (por ejemplo la de demostración). Sin ella,
-        se crea al primer uso contra el KiCad abierto."""
+        se crea al primer uso contra el KiCad abierto.
+        manager: es el chat de la ventana principal, que crea y abre proyectos."""
         self._bridge = bridge or KiCadBridge()
         self._live = live
         self._open_files: dict[str, str] = {}
         self.editor = EditorLink()
         self.narrator = Narrator()
         self._tools, self._run = build_tools(
-            self._bridge, self.live_session, editor=self.editor,
-            project=lambda: self._open_files.get("Esquema") or self._open_files.get("Placa", ""))
+            self._bridge, None if manager else self.live_session,
+            editor=None if manager else self.editor,
+            project=lambda: self._open_files.get("Esquema") or self._open_files.get("Placa", ""),
+            projects=(lambda tool: register_project_tools(tool, self.editor, self.set_open_files))
+            if manager else None)
+        self._prompt = system_prompt(manager)
         self._session: Session | None = None
         self._lock = threading.Lock()
         self._turn: threading.Thread | None = None      # quien está contestando
@@ -155,7 +167,7 @@ class ChatController:
     def configure(self, provider_id: str, model: str | None = None,
                   api_key: str | None = None) -> None:
         from .user_rules import system_rules
-        session = create_session(provider_id, SYSTEM_PROMPT + system_rules(), self._tools, self._execute,
+        session = create_session(provider_id, self._prompt + system_rules(), self._tools, self._execute,
                                  api_key=api_key or None, model=model or None)
         with self._lock:
             old, self._session = self._session, session

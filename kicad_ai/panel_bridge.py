@@ -40,6 +40,8 @@ o error). Cada paso lleva "step", y al empezar "activity" (el tipo de trabajo, q
 anima), "label" y "detail"; al acabar, "summary" (ver kicad_ai/activity.py). Mientras responde, la IA puede pedir cambios en el lienzo: llega un
 evento {"type": "canvas", "call": 3, "order": {...}} y el panel lo hace y contesta
 con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
+Con "window": "manager" en la primera petición es el chat de la ventana principal, cuyas
+órdenes crean y abren proyectos (ver kicad_ai/projects.py).
 "problems" revisa la placa abierta en KiCad (o el archivo si KiCad no la
 tiene abierta) en otro hilo, así que puede llegar mientras el chat responde.
 "simulate" corre el esquemático con ngspice, también en otro hilo, y devuelve
@@ -108,13 +110,14 @@ class PanelBridge:
         self._flasher: threading.Thread | None = None
         self._placer: threading.Thread | None = None
         self._board_loader = None
+        self._manager = False                   # el chat de la ventana principal de KiCad
 
     # ---- utilidades -------------------------------------------------------
 
     def controller(self):
         if self._controller is None:
             from .agent import ChatController
-            self._controller = ChatController()
+            self._controller = ChatController(manager=self._manager)
         return self._controller
 
     def _reply(self, request_id: Any, event: dict) -> None:
@@ -129,6 +132,7 @@ class PanelBridge:
         """Atiende una petición. Devuelve False cuando hay que terminar."""
         cmd = request.get("cmd")
         rid = request.get("id")
+        self._manager = self._manager or request.get("window") == "manager"
 
         if cmd == "quit":
             self._stop_live()

@@ -31,10 +31,17 @@
 
 #include <compare>
 
+class EDA_BASE_FRAME;
 class EDA_DRAW_FRAME;
 
 namespace AI_DOCK
 {
+
+/// Con este nombre y este evento la ventana principal encuentra el chat de un editor y le pasa un
+/// encargo: el texto va en GetString() y en GetInt() vuelve 1 si empezó o 2 si espera en la caja.
+inline const wxString CHAT_WINDOW_NAME = wxS( "KiCadAI_Chat" );
+constexpr int         CHAT_TASK_ID = 29341;
+
 
 /// Un mensaje de la conversación.
 struct CHAT_MESSAGE
@@ -99,8 +106,8 @@ public:
 
     const std::vector<CHAT_MESSAGE>& Messages() const { return m_messages; }
 
-    /// Ejemplos que se ven con la conversación vacía.
-    static const std::vector<wxString>& Examples();
+    /// Lo que se ve con la conversación vacía.
+    void SetWelcome( const wxString& aSubtitle, const std::vector<wxString>& aExamples );
 
 private:
     struct LAYOUT_ITEM
@@ -150,6 +157,8 @@ private:
     bool atEnd() const;
     void paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize );
 
+    wxString                  m_subtitle;
+    std::vector<wxString>     m_examples;
     std::vector<CHAT_MESSAGE> m_messages;
     std::vector<LAYOUT_ITEM>  m_layout;
     std::vector<wxRect>       m_exampleRects;
@@ -199,7 +208,8 @@ struct PROVIDER_INFO
 class AI_CHAT_PANEL : public wxPanel
 {
 public:
-    explicit AI_CHAT_PANEL( wxWindow* aParent );
+    /// aManager: es el de la ventana principal, sin lista de problemas y con manos para proyectos.
+    explicit AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager = nullptr );
     ~AI_CHAT_PANEL() override;
 
     CHAT_VIEW* GetChatView() const { return m_view; }
@@ -282,6 +292,8 @@ private:
     void                 loadSettings();
     void                 saveSettings() const;
 
+    /// Archivo del proyecto abierto, o vacío.
+    wxString projectFile() const;
     wxString boardPath() const;
     wxString  schematicPath() const; ///< vacío fuera del editor de esquemas
     long long reviewStamp( const wxString& aBoard ) const;
@@ -302,6 +314,7 @@ private:
     bool                       m_configured = false; ///< el motor ya tiene ese proveedor
     bool                       m_busy = false;
     bool                       m_answering = false; ///< el motor ya tiene la pregunta
+    bool                       m_inOrder = false;   ///< cambiando de proyecto
     bool                       m_stopped = false;   ///< la persona paró esta respuesta
     int                        m_sendTurn = 0;      ///< cambia al parar antes de enviar
     std::map<std::string, std::vector<std::string>> m_models; ///< modelos ya pedidos, por proveedor
@@ -314,6 +327,7 @@ private:
     PROBLEM_LIST*                m_problemList = nullptr;
     std::unique_ptr<CANVAS_LINK> m_canvas;
     EDA_DRAW_FRAME*              m_frame = nullptr;
+    EDA_BASE_FRAME*              m_manager = nullptr; ///< solo en la ventana principal
     DRAWER                       m_drawer;    ///< las manos de la IA en este editor
     wxString                     m_editor;
     std::vector<PROBLEM>         m_allProblems;

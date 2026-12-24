@@ -964,6 +964,20 @@ void TestWrapGaps()
 }
 
 
+void TestProjects()
+{
+    CHECK( SafeProjectName( "Sensor temperatura" ) == "Sensor temperatura" );
+    CHECK( SafeProjectName( " ../..\\malo:1* " ) == "malo_1_" );
+    CHECK( SafeProjectName( "Señal v1.2." ) == "Señal v1.2" );
+    CHECK( SafeProjectName( ".." ).empty() );
+    CHECK( SafeProjectName( " / " ).empty() );
+
+    CHECK( ManagerChatWidth( 1500, 500, 300, 900 ) == 900 );
+    CHECK( ManagerChatWidth( 1100, 500, 300, 900 ) == 600 );
+    CHECK( ManagerChatWidth( 600, 500, 300, 900 ) == 300 );
+}
+
+
 int main()
 {
     SIM_RESULT result;
@@ -1009,6 +1023,7 @@ int main()
     TestSwitchFinger();
     TestFootprintPack();
     TestWrapGaps();
+    TestProjects();
 
     if( g_failures )
     {

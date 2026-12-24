@@ -36,6 +36,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -2491,6 +2492,35 @@ inline std::string PlainFromMarkdown( const std::string& aText )
     }
 
     return out;
+}
+
+
+/// Un nombre que valga para la carpeta y los archivos de un proyecto en cualquier sistema.
+/// Vacío si no queda nada aprovechable.
+inline std::string SafeProjectName( const std::string& aName )
+{
+    std::string out;
+
+    for( char c : aName )
+    {
+        const bool bad = static_cast<unsigned char>( c ) < 0x20
+                         || std::string_view( "\\/:*?\"<>|" ).find( c ) != std::string_view::npos;
+        out += bad ? '_' : c;
+    }
+
+    const size_t first = out.find_first_not_of( " ._" );
+
+    if( first == std::string::npos )
+        return "";
+
+    return out.substr( first, out.find_last_not_of( " ." ) - first + 1 );
+}
+
+
+/// Ancho del chat de la ventana principal: lo que sobra al lado de los lanzadores.
+inline int ManagerChatWidth( int aRoom, int aLauncher, int aMin, int aMax )
+{
+    return std::clamp( aRoom - aLauncher, aMin, aMax );
 }
 
 
