@@ -142,7 +142,7 @@ def build_chip(mpn: str, manufacturer: str, values: dict, pin_map: dict[str, str
     model = {"name": make_model_name(mpn), "kind": "subckt", "spice_type": "SUBCKT",
              "function": function, "pins": list(dict.fromkeys(pin_map.values())),
              "params": {**{k: float(v) for k, v in (assumed or {}).items()}, **numbers},
-             "body": list(body or []), "tests": list(tests or []), "estimates": list(estimates or [])}
+             "body": [b for b in body or [] if not str(b).lstrip().startswith("*")], "tests": list(tests or []), "estimates": list(estimates or [])}
     if base is not None:            # un pin que la nueva no saca sigue siendo nodo del cuerpo
         model["pins"] += [p for p in base.model["pins"] if p not in model["pins"]]
     if found := problems(model, values, pin_map) + weak_tests(model["tests"]):

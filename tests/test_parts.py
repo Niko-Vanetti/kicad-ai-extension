@@ -105,7 +105,7 @@ def test_symbols_do_not_step_on_each_other(kit):
 def test_chip_is_simulated_shared_and_reused(kit, tmp_path):
     handlers, _, queue = kit
     handlers["part_make"](PART)
-    out = handlers["component_build"](CHIP)
+    out = handlers["component_build"]({**CHIP, "body": ["* comentario", *BODY]})
     assert out["validated"] and out["symbol"] == "KiCad_AI:MB-1"
     text = shelf.symbols_file().read_text(encoding="utf-8")
     assert "Sim.Library" in text and "1=p_1 2=p_2" in text
@@ -256,3 +256,13 @@ def test_drawing_brings_the_models_to_the_project(kit, tmp_path):
     draw_steps(editor.link, [{"do": "place", "lib": "Device:R", "ref": "R1", "x": 50, "y": 50, "fields": {
         "Sim.Library": MODELS_FILE, "Sim.Name": "KAI_MB_1"}}], pause_s=0)
     assert spice_of(_record()) in (tmp_path / MODELS_FILE).read_text(encoding="utf-8")
+
+
+def test_a_model_that_never_ends_is_cut(monkeypatch):
+    import subprocess as sp
+
+    def slow(*args, **kwargs):
+        raise sp.TimeoutExpired("ngspice", 25)
+    monkeypatch.setattr(chip.subprocess, "run", slow)
+    rows = chip.run_tests(_record().model, VALUES)
+    assert len(rows) == 3 and all("no convergió" in r["error"] and not r["passed"] for r in rows)

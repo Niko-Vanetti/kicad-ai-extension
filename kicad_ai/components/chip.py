@@ -14,13 +14,20 @@ archivos, incluya otros modelos o mande órdenes a ngspice.
 from __future__ import annotations
 
 import ast
+import json
 import math
 import operator
+import os
 import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 FAMILY = "chip"
 MIN_TESTS = 3
+LIMIT_S = 25
 _NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,30}$")
 _LINE = re.compile(r"(?i)^(?:[rcldvibegs][a-z0-9_]*\s+\S|\.param\s+[a-z]\w*\s*=|"
                    r"\.func\s+[a-z]\w*\s*\(|"
@@ -41,7 +48,8 @@ GUIDE = {
         "nombre que quieras. Los valores se usan entre llaves: {ron_hs}. Los pines con varios "
         "números (OUT en 5,6,8,9) son un solo nodo. La tierra del modelo es su pin GND, no 0.",
         "Vale: R, C, L, D, V, I, B, E, G, S y .model de D, SW, NMOS, PMOS, NPN, PNP. En B: "
-        "V={...} o I={...} con v(a,b), i(Vx), u(), min, max, abs, tanh, limit y a ? b : c.",
+        "V={...} o I={...} con v(a,b), i(Vx), u(), min, max, abs, tanh y a ? b : c. Para acotar, min(max(x, a), b): "
+        "limit() no existe en ngspice.",
         "Entradas lógicas: 'Bx on GND V={v(IN,GND)>1.2 ? 1 : 0}' y detrás un RC corto (1k y "
         "10p) para que ngspice converja. Un interruptor de potencia: 'Bhs VM OUT "
         "I={v(VM,OUT)*(v(on,GND)>0.5 ? 1/{ron_hs} : 1n)}', o S con .model SW. Añade los diodos "
@@ -241,22 +249,53 @@ def measure(result, test: dict) -> float:
     raise ValueError(f"take no conoce «{take}»")
 
 
-def run_tests(model: dict, values: dict, simulate=None) -> list[dict]:
-    if simulate is None:
-        from ..sim.engine import simulate
+def _alone(job: str) -> dict:
+    """Una prueba en su propio proceso: un modelo que no converge no se puede parar desde
+    dentro de ngspice, y aquí se corta sin dejar colgado el chat."""
+    root = str(Path(__file__).resolve().parents[2])
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8",
+           "PYTHONPATH": os.pathsep.join(filter(None, [root, os.environ.get("PYTHONPATH")]))}
+    try:
+        done = subprocess.run([sys.executable, "-m", "kicad_ai.components.chip"], input=job, env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=LIMIT_S,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return {"error": f"ngspice no convergió en {LIMIT_S} s. Suaviza lo que salta de golpe (un RC de "
+                         "1k y 10p tras cada comparación, tanh en vez de ? :) y no dejes nodos sin camino "
+                         "a GND"}
+    try:
+        return json.loads(done.stdout.splitlines()[-1])
+    except (IndexError, ValueError):
+        return {"error": (done.stderr or "ngspice se cerró").strip()[-400:]}
+
+
+def _job() -> None:
+    from ..sim.engine import simulate
+    job = json.load(sys.stdin)
+    try:
+        out = {"value": measure(simulate(deck(job["model"], job["values"], job["test"])), job["test"])}
+    except Exception as err:  # noqa: BLE001  (el fallo de una prueba se le cuenta a la IA)
+        out = {"error": str(err)[-600:]}
+    print("\n" + json.dumps(out))
+
+
+def run_tests(model: dict, values: dict) -> list[dict]:
+    jobs = [json.dumps({"model": model, "values": values, "test": t}) for t in model["tests"]]
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(_alone, jobs))
     rows = []
-    for t in model["tests"]:
+    for t, out in zip(model["tests"], results):
         want = number(t["expect"], values)
         slack = max(abs(want) * float(t.get("tol_pct", 5)) / 100, float(t.get("tol_abs") or 0))
         row: dict[str, Any] = {"name": str(t.get("name", "")), "description": t.get("source", ""),
                                "target": want, "tolerance_pct": float(t.get("tol_pct", 5))}
-        try:
-            got = measure(simulate(deck(model, values, t), limit_s=20), t)
+        if "error" in out:
+            row.update(simulated=None, error=out["error"], passed=False)
+        else:
+            got = out["value"]
             row.update(simulated=float(f"{got:.6g}"), passed=abs(got - want) <= slack + 1e-12)
             if want:
                 row["error_pct"] = round((got - want) / want * 100, 2)
-        except Exception as err:  # noqa: BLE001  (el fallo de una prueba se le cuenta a la IA)
-            row.update(simulated=None, error=str(err)[-600:], passed=False)
         rows.append(row)
     return rows
 
@@ -290,3 +329,7 @@ def similar(function: str, pins: list[str], entries: list[dict], limit: int = 5)
 
 def spice_text(rec_model: dict, pin_map: dict) -> str:
     return wrapped(rec_model["name"], rec_model, pin_map)
+
+
+if __name__ == "__main__":
+    _job()
