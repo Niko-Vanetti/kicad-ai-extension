@@ -11,6 +11,8 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -251,6 +253,16 @@ class PanelBridgeTests(unittest.TestCase):
         events = run([{"id": 3, "cmd": "send", "text": "hola"}], controller)
         self.assertEqual([e["type"] for e in events], ["error", "done"])
         self.assertIn("Elige un proveedor", events[0]["text"])
+
+    def test_a_denied_model_is_named_so_the_panel_drops_it(self):
+        from providers.base import HttpError
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, KICAD_AI_HOME=home):
+            for provider, retired in (("gemini", "viejo-1"), ("ollama", None)):
+                controller = FakeController(fail=HttpError(404, "", "no está"))
+                controller.provider_id = provider
+                controller._session = SimpleNamespace(_model="viejo-1")
+                events = run([{"id": 3, "cmd": "send", "text": "hola"}], controller)
+                self.assertEqual(events[0].get("retired"), retired)
 
     def test_empty_message_and_bad_json_are_reported(self):
         events = run(["{no es json", {"id": 4, "cmd": "send", "text": "   "},

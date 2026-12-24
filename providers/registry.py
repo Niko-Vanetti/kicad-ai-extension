@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -88,7 +89,37 @@ def create_session(provider_id: str, system_prompt: str, tools: list[ToolSpec],
     raise ProviderError(f"Tipo de proveedor no soportado: {kind}")
 
 
+RETIRED_DAYS = 7                            # después se vuelve a ofrecer, por si la cuenta cambió
+
+
+def _retired_path() -> Path:
+    return Path(os.environ.get("KICAD_AI_HOME") or Path.home() / ".kicad-ai") / "modelos_retirados.json"
+
+
+def _retired() -> dict[str, float]:
+    try:
+        data = json.loads(_retired_path().read_text(encoding="utf-8"))
+        return {k: v for k, v in data.items() if 0 <= time.time() - v < RETIRED_DAYS * 86400}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def retire(provider_id: str, model: str) -> None:
+    """Un modelo que la API ofrece en su lista y luego niega con un 404: no se enseña más."""
+    path = _retired_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**_retired(), f"{provider_id}/{model}": time.time()}), encoding="utf-8")
+    except OSError:
+        pass                                # solo es comodidad: sin disco, se sigue igual
+
+
 def list_models(provider_id: str, api_key: str | None = None) -> list[str]:
+    gone = _retired()
+    return [m for m in _all_models(provider_id, api_key) if f"{provider_id}/{m}" not in gone]
+
+
+def _all_models(provider_id: str, api_key: str | None) -> list[str]:
     entry = get_entry(provider_id)
     key = api_key or (os.environ.get(entry["env_key"]) if entry.get("env_key") else None)
     if entry["kind"] == "anthropic":

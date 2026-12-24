@@ -1935,6 +1935,13 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                 {
                     showError( m_provider, aEvent );
                     m_hasAnswer = false;
+
+                    // La API negó el modelo: no se vuelve a ofrecer.
+                    if( const std::string gone = Str( aEvent, "retired" ); !gone.empty() )
+                    {
+                        if( auto it = m_models.find( m_provider ); it != m_models.end() )
+                            std::erase( it->second, gone );
+                    }
                 }
                 else if( type == "done" )
                 {

@@ -49,7 +49,10 @@ def explain(name: str, status: int, body: str) -> str:
     elif status == 429:
         text = f"Llegaste al límite de uso de {name}. Espera un momento y prueba otra vez."
     elif status == 404:
-        text = f"{name} no tiene ese modelo o tu cuenta no puede usarlo. Elige otro modelo."
+        # Muchas veces la propia API dice cuál usar en su lugar.
+        other = re.search(r"\b(?:use|try|migrate to|switch to) (?:models/)?(?=[\w.-]*\d)([a-z][\w.]*-[\w.-]*\w)", _message(body))
+        advice = f"Su sustituto es {other[1]}: elígelo" if other else "Elige otro modelo"
+        text = f"{name} ya no tiene ese modelo o tu cuenta no puede usarlo. {advice} en el botón del modelo."
     elif status >= 500:
         text = f"{name} tiene un problema ahora mismo. Prueba en unos minutos."
     else:

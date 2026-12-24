@@ -275,12 +275,23 @@ class PanelBridge:
                         continue
                     say(_plain(event))
             except Exception as exc:
-                say(_error(exc))
+                say({**_error(exc), **self._retire_model(exc)})
             finally:
                 say({"type": "done"})
 
         self._worker = threading.Thread(target=run, name="kicad-ai-chat", daemon=True)
         self._worker.start()
+
+    def _retire_model(self, exc: BaseException) -> dict:
+        """Si la API negó el modelo, lo quita de la lista y se lo dice al panel."""
+        from providers.registry import get_entry, retire
+        model = getattr(getattr(self.controller(), "_session", None), "_model", "")
+        provider = self.controller().provider_id
+        if getattr(exc, "status", 0) != 404 or not model or not provider \
+                or get_entry(provider).get("auth") not in ("api_key", "chatgpt_login"):
+            return {}                       # uno local se puede instalar después
+        retire(provider, model)
+        return {"retired": model}
 
     def _stop_send(self) -> None:
         """Para la respuesta: el panel recibe su «done» ya, aunque la red siga ocupada."""

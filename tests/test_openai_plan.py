@@ -316,6 +316,19 @@ class Catalog(Home):
                      "<html><b>not</b>\n found</html>"):
             self.assertTrue(explain("G", 404, body).endswith("(404): not found"), body)
         self.assertIn("(500): []", explain("G", 500, "[]"))
+        gone = explain("Gemini", 404, "models/x-2.5 is no longer available. Please use gemini-3.5-flash-lite.")
+        self.assertIn("Su sustituto es gemini-3.5-flash-lite:", gone)
+        self.assertIn("Elige otro modelo", explain("G", 404, "please use up-to-date models"))
+
+    def test_a_model_the_api_denied_is_not_offered_again(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, KICAD_AI_HOME=home), \
+                mock.patch("providers.openai_compat.list_models", return_value=["gemini-2", "gemini-3"]):
+            registry.retire("gemini", "gemini-2")
+            self.assertEqual(registry.list_models("gemini", "k"), ["gemini-3"])
+            with mock.patch("time.time", return_value=time.time() + 8 * 86400):
+                self.assertEqual(len(registry.list_models("gemini", "k")), 2)
+            (Path(home) / "modelos_retirados.json").write_text("[1", encoding="utf-8")
+            self.assertEqual(len(registry.list_models("gemini", "k")), 2)
 
 
 if __name__ == "__main__":
