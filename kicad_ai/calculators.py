@@ -9,6 +9,13 @@ E24 = [1.0, 1.1, 1.2, 1.3, 1.5, 1.6, 1.8, 2.0, 2.2, 2.4, 2.7, 3.0,
        3.3, 3.6, 3.9, 4.3, 4.7, 5.1, 5.6, 6.2, 6.8, 7.5, 8.2, 9.1]
 
 
+def _positive(**values: float) -> None:
+    """Falla nombrando la magnitud que no puede ser cero ni negativa."""
+    for name, value in values.items():
+        if not value > 0:
+            raise ValueError(f"{name.replace('_', ' ')} debe ser mayor que cero (llegó {value:g})")
+
+
 def nearest_e24(value: float) -> float:
     if value <= 0:
         raise ValueError("El valor debe ser positivo")
@@ -20,6 +27,7 @@ def nearest_e24(value: float) -> float:
 def led_resistor(supply_v: float, led_vf: float, led_ma: float) -> dict:
     if supply_v <= led_vf:
         raise ValueError("La tensión de alimentación debe superar la del LED")
+    _positive(la_corriente_del_LED=led_ma, la_tensión_del_LED=led_vf)
     current = led_ma / 1000
     ideal = (supply_v - led_vf) / current
     chosen = nearest_e24(ideal)
@@ -34,6 +42,7 @@ def led_resistor(supply_v: float, led_vf: float, led_ma: float) -> dict:
 
 
 def voltage_divider(vin: float, r_top: float, r_bottom: float) -> dict:
+    _positive(la_resistencia_superior=r_top, la_resistencia_inferior=r_bottom)
     vout = vin * r_bottom / (r_top + r_bottom)
     return {
         "vout_v": round(vout, 4),
@@ -48,6 +57,8 @@ def ipc2221_trace_width(current_a: float, temp_rise_c: float = 10.0,
 
     IPC-2152 es más exacta; la fase de cálculos la añade con sus curvas.
     """
+    _positive(la_corriente=current_a, el_aumento_de_temperatura=temp_rise_c,
+              el_espesor_de_cobre=copper_oz)
     k = 0.048 if external else 0.024
     area_mils2 = (current_a / (k * temp_rise_c ** 0.44)) ** (1 / 0.725)
     thickness_mils = 1.378 * copper_oz
@@ -62,17 +73,28 @@ def ipc2221_trace_width(current_a: float, temp_rise_c: float = 10.0,
 def microstrip_impedance(width_mm: float, height_mm: float,
                          er: float = 4.3, thickness_mm: float = 0.035) -> dict:
     """Impedancia de una microcinta (fórmula IPC-2141, válida para 0.1 < w/h < 2)."""
+    _positive(el_ancho=width_mm, la_altura=height_mm, el_espesor=thickness_mm)
+    if er < 1:
+        raise ValueError(f"La permitividad relativa no puede bajar de 1 (llegó {er:g})")
+    ratio = width_mm / height_mm
+    if 5.98 * height_mm <= 0.8 * width_mm + thickness_mm:
+        raise ValueError(f"Con ancho/altura = {ratio:.3g} esta fórmula no vale (0,1 a 2): la "
+                         "pista es demasiado ancha para esa altura")
     z0 = 87 / math.sqrt(er + 1.41) * math.log(
         5.98 * height_mm / (0.8 * width_mm + thickness_mm)
     )
     eeff = (er + 1) / 2 + (er - 1) / 2 / math.sqrt(1 + 12 * height_mm / width_mm)
     delay_ps_per_mm = math.sqrt(eeff) / 0.299792458
-    return {
+    out = {
         "z0_ohm": round(z0, 2),
         "effective_er": round(eeff, 3),
         "delay_ps_per_mm": round(delay_ps_per_mm, 3),
         "formula": "Z0 = 87/sqrt(er+1.41) * ln(5.98h/(0.8w+t)) (IPC-2141)",
     }
+    if not 0.1 <= ratio <= 2:
+        out["warning"] = (f"Ancho/altura = {ratio:.3g}: la fórmula solo es fiable entre 0,1 y 2. "
+                          "Pide la impedancia al fabricante o usa la calculadora de KiCad.")
+    return out
 
 
 # IPC-2221, tabla 6-1: separación mínima en mm por tensión de pico entre conductores.
@@ -130,8 +152,9 @@ def critical_length(rise_ns: float, delay_ps_per_mm: float = 6.0) -> dict:
 def i2c_pullup(vdd: float, bus_pf: float, rise_ns: float = 300.0, vol: float = 0.4,
                iol_ma: float = 3.0) -> dict:
     """Intervalo de pull-up para I2C (NXP UM10204 y TI SLVA689)."""
-    if bus_pf <= 0 or iol_ma <= 0:
-        raise ValueError("La capacidad y la corriente deben ser positivas")
+    _positive(la_capacidad_del_bus=bus_pf, la_corriente_IOL=iol_ma, el_tiempo_de_subida=rise_ns)
+    if vdd <= vol:
+        raise ValueError(f"La tensión del bus debe superar los {vol:g} V del nivel bajo")
     r_min = (vdd - vol) / (iol_ma / 1000)
     r_max = rise_ns * 1e-9 / (0.8473 * bus_pf * 1e-12)
     return {"r_min_ohm": round(r_min), "r_max_ohm": round(r_max), "possible": r_min <= r_max,
@@ -147,6 +170,8 @@ def snap_fit(length_mm: float, root_thickness_mm: float, deflection_mm: float,
     probeta). Con uso repetido se toma el 60 %."""
     if min(length_mm, root_thickness_mm, allowable_strain_pct) <= 0:
         raise ValueError("Largo, espesor y deformación admisible deben ser positivos")
+    if deflection_mm < 0:
+        raise ValueError("La flexión no puede ser negativa")
     k = 1.09 if tapered else 0.67
     strain = deflection_mm * root_thickness_mm / (k * length_mm ** 2) * 100
     limit = allowable_strain_pct * (0.6 if repeated else 1.0)

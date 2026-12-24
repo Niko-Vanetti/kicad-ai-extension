@@ -19,9 +19,9 @@ sys.path.insert(0, str(ROOT))
 from kicad_ai import calculators, server  # noqa: E402
 from kicad_ai.agent import ChatController  # noqa: E402
 from kicad_ai.tools import build_tools  # noqa: E402
-from providers import ToolSpec, get_catalog  # noqa: E402
+from providers import get_catalog  # noqa: E402
 from providers.anthropic_api import AnthropicSession  # noqa: E402
-from providers.base import validate_input  # noqa: E402
+from providers.base import ToolSpec, run_tool, validate_input  # noqa: E402
 from providers.openai_compat import OpenAICompatSession  # noqa: E402
 
 
@@ -177,6 +177,40 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(events[-1]["type"], "done")
         self.assertIn("Usa 300 ohm.", "".join(e.get("text", "") for e in events if e["type"] == "text"))
 
+
+class AbsurdInput(unittest.TestCase):
+    """Lo que manda un modelo despistado o una persona que prueba cosas raras."""
+
+    SPEC = ToolSpec("x", "", {"type": "object", "required": ["n"], "properties": {
+        "n": {"type": "number"}, "mode": {"type": "string", "enum": ["a", "b"]},
+        "pins": {"type": "array", "items": {"type": "object", "required": ["num"],
+                                            "properties": {"num": {"type": "string"}}}}}})
+
+    def test_says_exactly_what_is_wrong(self):
+        for data, text in (({"n": float("nan")}, "finito"), ({"n": 1, "mode": "z"}, "a, b"),
+                           ({"n": 1, "pins": [None]}, "pins[0]"),
+                           ({"n": 1, "pins": [{}]}, "pins[0].num"),
+                           ({"n": 1, "pins": [{"num": 3}]}, "pins[0].num")):
+            self.assertIn(text, validate_input(self.SPEC, data))
+        self.assertIsNone(validate_input(self.SPEC, {"n": 1, "mode": "a", "pins": [{"num": "1"}]}))
+
+    def test_raw_python_errors_never_reach_the_model(self):
+        def boom(_name, _args):
+            return 1 / 0
+        ok, text, _ = run_tool(self.SPEC, {"n": 0}, boom)
+        self.assertFalse(ok)
+        self.assertNotIn("division", text)
+        self.assertIn("unidades", text)
+
+    def test_calculators_refuse_impossible_values(self):
+        for call in (lambda: calculators.voltage_divider(5, -10, 100),
+                     lambda: calculators.led_resistor(5, 2, 0),
+                     lambda: calculators.ipc2221_trace_width(-1),
+                     lambda: calculators.microstrip_impedance(10, 0.1),
+                     lambda: calculators.i2c_pullup(0.2, 100)):
+            self.assertRaises(ValueError, call)
+        self.assertIn("warning", calculators.microstrip_impedance(1, 0.4))
+        self.assertNotIn("warning", calculators.microstrip_impedance(0.3, 0.2))
 
 if __name__ == "__main__":
     unittest.main()

@@ -220,6 +220,8 @@ def register_part_tools(tool: Callable, link=None, project: Callable[[], str] | 
         pdf = args.get("datasheet_path")
         if not pdf:
             raise ValueError("Falta datasheet_path: el PDF oficial (datasheet_download)")
+        if not cad.get("pins"):
+            raise ValueError("Faltan los pines: lista vacía")
         numbers = [n for p in clean_pins(cad["pins"]) for n in p["num"]]
         cad["board"] = board.clean(args.get("board"), numbers, pdf)
         out = shelf.make(args["mpn"], cad, LibIndex(folder()), args["datasheet_url"])

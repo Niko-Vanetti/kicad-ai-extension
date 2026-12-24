@@ -269,6 +269,8 @@ MODEL_PICKER::MODEL_PICKER( wxWindow* aAnchor, std::function<void( const PICK_RO
 
     Bind( wxEVT_PAINT, &MODEL_PICKER::onPaint, this );
     Bind( wxEVT_CHAR_HOOK, &MODEL_PICKER::onCharHook, this );
+    // Si el sistema no manda la tecla por la ventana, llega por la caja.
+    m_search->GetTextCtrl()->Bind( wxEVT_KEY_DOWN, &MODEL_PICKER::onCharHook, this );
     m_search->GetTextCtrl()->Bind( wxEVT_TEXT,
                                    [this]( wxCommandEvent& e )
                                    {

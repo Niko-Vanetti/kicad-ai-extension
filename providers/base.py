@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
@@ -62,31 +63,66 @@ class ToolSpec:
     input_schema: dict = field(default_factory=lambda: {"type": "object", "properties": {}})
 
 
-def validate_input(spec: ToolSpec, data: Any) -> str | None:
-    """Comprobación ligera contra el JSON Schema de la herramienta.
+_TYPES = {"string": str, "number": (int, float), "integer": int,
+          "boolean": bool, "object": dict, "array": list}
 
-    Devuelve None si es válido, o un mensaje de error. Cubre lo que usamos:
-    objeto, campos obligatorios y tipos básicos.
-    """
+
+def _invalid(value: Any, schema: dict, where: str) -> str | None:
+    """Primer desacuerdo entre un valor y su esquema, con el sitio exacto, o None."""
+    kind = schema.get("type", "")
+    expected = _TYPES.get(kind) if isinstance(kind, str) else None
+    label = f"El campo '{where}'" if where else "La entrada"
+    if expected and (not isinstance(value, expected) or
+                     (kind in ("number", "integer") and isinstance(value, bool))):
+        return f"{label} debe ser de tipo {kind}"
+    if isinstance(value, float) and not math.isfinite(value):
+        return f"{label} debe ser un número finito"
+    options = schema.get("enum")
+    if options and value not in options and value != "":
+        return f"{label} debe ser uno de: {', '.join(map(str, options))}"
+    if isinstance(value, dict):
+        for name in schema.get("required", []):
+            if name not in value:
+                return f"Falta el campo obligatorio '{where + '.' if where else ''}{name}'"
+        props = schema.get("properties", {})
+        extra = schema.get("additionalProperties")
+        for name, item in value.items():
+            inner = f"{where}.{name}" if where else str(name)
+            if name not in props and extra is False:
+                return f"Campo desconocido '{inner}'"
+            sub = props.get(name, extra if isinstance(extra, dict) else {})
+            problem = _invalid(item, sub, inner)
+            if problem:
+                return problem
+    elif isinstance(value, list):
+        items = schema.get("items")
+        for index, item in enumerate(value):
+            problem = _invalid(item, items if isinstance(items, dict) else {}, f"{where}[{index}]")
+            if problem:
+                return problem
+    return None
+
+
+def validate_input(spec: ToolSpec, data: Any) -> str | None:
+    """Comprueba la entrada contra el JSON Schema de la herramienta, también por dentro.
+
+    Devuelve None si es válida, o un mensaje que dice qué campo está mal. Cubre lo que
+    usamos: tipos, obligatorios, opciones cerradas, campos desconocidos y números finitos."""
     if not isinstance(data, dict):
         return "La entrada debe ser un objeto JSON"
-    schema = spec.input_schema
-    for name in schema.get("required", []):
-        if name not in data:
-            return f"Falta el campo obligatorio '{name}'"
-    types = {"string": str, "number": (int, float), "integer": int,
-             "boolean": bool, "object": dict, "array": list}
-    for name, value in data.items():
-        prop = schema.get("properties", {}).get(name)
-        if prop is None:
-            if schema.get("additionalProperties") is False:
-                return f"Campo desconocido '{name}'"
-            continue
-        expected = types.get(prop.get("type", ""))
-        if expected and (not isinstance(value, expected) or
-                         (prop.get("type") in ("number", "integer") and isinstance(value, bool))):
-            return f"El campo '{name}' debe ser de tipo {prop['type']}"
-    return None
+    return _invalid(data, spec.input_schema, "")
+
+
+def tool_error(exc: Exception) -> str:
+    """El error dicho de forma que quien llamó pueda corregirlo."""
+    text = str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)
+    if isinstance(exc, KeyError) and " " not in text:
+        return f"Falta o no existe '{text}'"
+    if isinstance(exc, (ZeroDivisionError, OverflowError)) or "math domain" in text \
+            or "type complex" in text:
+        return ("Con esos números no hay resultado: alguno es cero, negativo o demasiado "
+                "grande para lo que representa. Revisa los valores y sus unidades")
+    return text
 
 
 def run_tool(spec: ToolSpec, data: Any, executor: ToolExecutor) -> tuple[bool, str, list[dict]]:
@@ -100,7 +136,7 @@ def run_tool(spec: ToolSpec, data: Any, executor: ToolExecutor) -> tuple[bool, s
     try:
         result = executor(spec.name, data)
     except Exception as exc:  # el modelo recibe el error y puede corregirse
-        return False, json.dumps({"error": type(exc).__name__, "detail": str(exc)}, ensure_ascii=False), []
+        return False, json.dumps({"error": type(exc).__name__, "detail": tool_error(exc)}, ensure_ascii=False), []
     if isinstance(result, str):
         return True, result, []
     images = []
