@@ -250,7 +250,8 @@ private:
         KIWAY_PLAYER* player = m_frame->Kiway().Player( aBoard ? FRAME_PCB_EDITOR : FRAME_SCH, false );
 
         if( !player || !player->IsShown() )
-            throw PROJECT_ERROR{ T( "El editor no se abrió." ) };
+            throw PROJECT_ERROR{ T( "El editor no se abrió: KiCad no pudo leer el archivo. No hay nada abierto; "
+                                    "díselo a la persona y no sigas como si lo estuviera." ) };
 
         json out = project();
 

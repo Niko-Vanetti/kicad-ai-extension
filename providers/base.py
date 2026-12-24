@@ -15,6 +15,7 @@ import copy
 import json
 import math
 import re
+import ssl
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
@@ -60,6 +61,29 @@ def explain(name: str, status: int, body: str) -> str:
     if status == 404 and other:
         return text                         # el resto solo repite lo mismo en inglés
     return f"{text}\nDetalle ({status}): {_message(body)[:300]}"
+
+
+class Unreachable(ProviderError):
+    """No se llegó a la API o se cortó a media respuesta."""
+
+
+def passing(exc: ProviderError) -> bool:
+    """Si es un tropiezo del servicio que se pasa solo: vale la pena repetir en unos segundos."""
+    if isinstance(exc, HttpError):
+        low = str(exc).lower().replace(" ", "")
+        return exc.status in (408, 429, 500, 502, 503, 504, 529) and "saldo" not in low and "perday" not in low
+    return isinstance(exc, Unreachable)
+
+
+def unreachable(name: str, reason: Any, local: bool = False) -> ProviderError:
+    """No se llegó a la API: qué mirar, sin el mensaje del sistema operativo."""
+    if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+        return Unreachable(f"{name} tardó demasiado en contestar. Prueba otra vez.")
+    if isinstance(reason, ssl.SSLError):
+        return Unreachable(f"No pude conectar de forma segura con {name}. Mira la fecha del equipo y si un "
+                           f"antivirus o la red revisa las conexiones.\nDetalle: {reason}")
+    return Unreachable(f"No pude conectar con {name}. " + (
+        "¿Está abierto en este equipo?" if local else "Revisa tu conexión a internet y vuelve a enviarlo."))
 
 
 def _message(body: str) -> str:

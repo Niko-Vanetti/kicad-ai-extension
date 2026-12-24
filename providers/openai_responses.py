@@ -14,7 +14,7 @@ import urllib.request
 from typing import Callable, Iterator
 
 from .base import (Event, HttpError, LoginRequired, ProviderError, Session, ToolExecutor, ToolSpec,
-                   explain, run_tool)
+                   explain, run_tool, unreachable)
 from .chatgpt_login import AGAIN, USAGE_URL
 
 API = "https://api.openai.com/v1"
@@ -51,7 +51,7 @@ def _open(url: str, key: str, payload: dict | None = None):
         raise HttpError(exc.code, code, PLAN_ERRORS.get(code)
                         or explain("OpenAI", exc.code, body)) from exc
     except (urllib.error.URLError, TimeoutError) as exc:
-        raise ProviderError(f"No pude conectar con OpenAI: {getattr(exc, 'reason', exc)}") from exc
+        raise unreachable("OpenAI", getattr(exc, "reason", exc)) from exc
 
 
 def stream(url: str, key: str, payload: dict) -> Iterator[dict]:

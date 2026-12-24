@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from .base import LoginRequired, ProviderError
+from .base import LoginRequired, ProviderError, unreachable
 
 ISSUER = "https://auth.openai.com"
 AUTHORIZE = ISSUER + "/api/accounts/authorize"
@@ -162,7 +162,7 @@ def _post(url: str, form: dict) -> dict:
         code = error.get("code") if isinstance(error, dict) else error
         raise _TokenError(str(code or ""), exc.code) from exc
     except (urllib.error.URLError, TimeoutError) as exc:
-        raise ProviderError(f"No pude conectar con OpenAI: {getattr(exc, 'reason', exc)}") from exc
+        raise unreachable("OpenAI", getattr(exc, "reason", exc)) from exc
 
 
 def _keys() -> list[dict]:

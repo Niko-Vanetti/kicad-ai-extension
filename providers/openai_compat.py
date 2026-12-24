@@ -7,16 +7,19 @@ desde la ventana del chat, y se queda en memoria: no se escribe en disco.
 
 from __future__ import annotations
 
+import http.client
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Iterator
 
-from .base import (STOPPED, Event, HttpError, ProviderError, Session, ToolExecutor, ToolSpec, explain,
-                   run_tool)
+from .base import (STOPPED, Event, HttpError, ProviderError, Session, ToolExecutor, ToolSpec,
+                   Unreachable, explain, passing, run_tool, unreachable)
 
 MAX_STEPS = 40
+WAITS = (3, 10, 30)                         # segundos entre intentos si el servicio tropieza
 NAMES = {"generativelanguage.googleapis.com": "Gemini", "api.openai.com": "OpenAI"}
 
 
@@ -25,6 +28,8 @@ def _request(url: str, api_key: str | None, payload: dict | None = None, timeout
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     data = json.dumps(payload).encode() if payload is not None else None
+    host = urllib.parse.urlparse(url).hostname or "El proveedor"
+    name = NAMES.get(host, host)
     req = urllib.request.Request(url, data=data, headers=headers,
                                  method="POST" if data else "GET")
     try:
@@ -32,11 +37,10 @@ def _request(url: str, api_key: str | None, payload: dict | None = None, timeout
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors="replace")
-        host = urllib.parse.urlparse(url).hostname or "El proveedor"
-        name = NAMES.get(host, host)
         raise HttpError(exc.code, "", explain(name, exc.code, body)) from exc
-    except urllib.error.URLError as exc:
-        raise ProviderError(f"No pude conectar con {url}: {exc.reason}") from exc
+    except (OSError, http.client.HTTPException) as exc:         # URLError, corte a media respuesta, espera
+        raise unreachable(name, getattr(exc, "reason", exc),
+                          host in ("localhost", "127.0.0.1")) from exc
 
 
 def list_models(models_url: str, api_key: str | None) -> list[str]:
@@ -92,21 +96,34 @@ class OpenAICompatSession(Session):
                 found = True
         return found
 
+    def _ask(self, payload: dict, step: int) -> Iterator[Event]:
+        """Pide la respuesta. Un tropiezo del servicio no tira un trabajo de muchos pasos."""
+        for wait in WAITS:
+            try:
+                return self._transport(self._url, self._key, payload)
+            except ProviderError as exc:
+                # Sin conexión al empezar se dice ya; a mitad de un trabajo se espera a que vuelva.
+                if not passing(exc) or (step == 0 and isinstance(exc, Unreachable)):
+                    raise
+                yield {"type": "notice", "text": f"{str(exc).split('. ')[0]}. Lo intento otra vez en {wait} s."}
+                time.sleep(wait)
+        return self._transport(self._url, self._key, payload)
+
     def send(self, user_text: str) -> Iterator[Event]:
         self._messages.append({"role": "user", "content": user_text})
-        for _ in range(MAX_STEPS):
+        for step in range(MAX_STEPS):
             payload = {"model": self._model, "messages": self._messages}
             if self._tools:
                 payload["tools"] = self._tools
             try:
-                data = self._transport(self._url, self._key, payload)
-            except ProviderError:
+                data = yield from self._ask(payload, step)
+            except HttpError as exc:
                 # Un modelo sin visión rechaza la petición entera: se sigue sin las imágenes.
-                if not self._drop_images():
+                if exc.status not in (400, 404, 415, 422) or not self._drop_images():
                     raise
                 yield {"type": "notice", "text": "Este modelo no acepta imágenes; sigo con el "
                                                  "texto del datasheet."}
-                data = self._transport(self._url, self._key, payload)
+                data = yield from self._ask(payload, step)
             choice = (data.get("choices") or [{}])[0]
             message = choice.get("message") or {}
             self._messages.append(message)
