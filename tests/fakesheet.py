@@ -5,11 +5,16 @@ from __future__ import annotations
 import math
 
 from kicad_ai.draw.link import EditorLink
+from kicad_ai.draw import names as lettering
 from kicad_ai.draw.spots import label_box
 
 # cuerpo (x0, y0, x1, y1) y pines {número: (nombre, x, y)} en rotación 0
 LIBS = {
     "Device:R": ((-1.02, -2.54, 1.02, 2.54), {"1": ("", 0, -3.81), "2": ("", 0, 3.81)}, "R"),
+    "Device:C_Small": ((-1.0, -0.5, 1.0, 0.5), {"1": ("", 0, -2.54), "2": ("", 0, 2.54)}, "C"),
+    "Test:Chip": ((-7.62, -7.62, 7.62, 7.62), {
+        "1": ("VDD", -10.16, -5.08), "2": ("CFG", -10.16, 0), "3": ("GND", 0, 10.16),
+        "4": ("OUT", 10.16, -5.08), "5": ("VM", 0, -10.16)}, "U"),
     "Device:C": ((-2.03, -0.76, 2.03, 0.76), {"1": ("", 0, -3.81), "2": ("", 0, 3.81)}, "C"),
     "Device:D": ((-1.27, -1.27, 1.27, 1.27), {"1": ("K", -3.81, 0), "2": ("A", 3.81, 0)}, "D"),
     "Simulation_SPICE:VSIN": ((-2.54, -2.54, 2.54, 2.54),
@@ -104,6 +109,10 @@ class FakeEditor:
             return {"ok": True, **self._symbol(self.items[key])}
         if op == "edit":
             item = self.items[o["id"]]
+            if any(k in o for k in ("x", "rot")):
+                item.pop("names", None)
+            if "names" in o:
+                item["names"] = o["names"]
             for k in ("x", "y", "rot", "value"):
                 if k in o:
                     item[k] = o[k]
@@ -141,6 +150,13 @@ class FakeEditor:
             px, py = _turn(x, y, i["rot"])
             placed.append({"num": num, "name": name or num, "net": "",
                            "at": [round(i["x"] + px, 4), round(i["y"] + py, 4)]})
+        out = self._bare(i, cs, placed)
+        if put := i.get("names"):
+            out["texts"] = [list(lettering.text_box(tuple(at), {"Reference": i["ref"], "Value": i["value"]}[k],
+                                                    put["size"])) for k, at in put["at"].items()]
+        return out
+
+    def _bare(self, i: dict, cs: list, placed: list) -> dict:
         return {"id": i["id"], "ref": i["ref"], "value": i["value"], "lib": i["lib"], "unit": 1,
                 "units": 1, "power": i["lib"].startswith("power:"), "at": [i["x"], i["y"]],
                 "rot": i["rot"], "mirror": "", "texts": [[i["x"] + t[0], i["y"] + t[1], i["x"] + t[2], i["y"] + t[3]]

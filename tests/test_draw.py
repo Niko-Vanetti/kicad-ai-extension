@@ -556,8 +556,8 @@ class DrawTests(unittest.TestCase):
         with mock.patch.dict(LIBS, {"Device:R_Small": ((-0.8, -1.3, 0.8, 1.3), {
                 "1": ("", 0, -2.54), "2": ("", 0, 2.54)}, "R")}):
             draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 100, "y": 100},
-                 {"do": "place", "lib": "Device:C", "ref": "C1", "x": 120, "y": 100})
-            self.assertEqual([i["lib"] for i in ed.items.values()], ["Device:R_Small", "Device:C"])
+                 {"do": "place", "lib": "Device:D", "ref": "D1", "x": 120, "y": 100})
+            self.assertEqual([i["lib"] for i in ed.items.values()], ["Device:R_Small", "Device:D"])
 
     def test_a_part_turns_to_leave_ground_down_and_power_up(self):
         def down_of(rot, *steps):

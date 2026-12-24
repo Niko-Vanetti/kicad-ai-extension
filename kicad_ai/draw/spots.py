@@ -86,9 +86,11 @@ def label_box(at, text: str, kind: str, side: str) -> Box:
 def power_boxes(at, name: str, down: int) -> list[Box]:
     """El dibujo de un símbolo de alimentación y su nombre."""
     x, y = at
-    half = len(name.split(":")[-1]) * CHAR / 2 + 0.2
+    name = name.split(":")[-1]
+    half = len(name) * CHAR / 2 + 0.2
+    # La masa va sin letrero: su dibujo ya lo dice.
     return [(x - w, min(y + down * a, y + down * b), x + w, max(y + down * a, y + down * b))
-            for w, a, b in ((1.6, 0.1, 3.0), (half, 3.9, 6.1))]
+            for w, a, b in ((1.6, 0.1, 3.0), (half, 3.9, 6.1))[:1 if name == "GND" else 2]]
 
 
 def _leg(symbol: dict, pin: dict) -> Box:

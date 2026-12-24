@@ -1,0 +1,153 @@
+# KiCad AI - asistente de diseño electrónico para KiCad
+# Copyright (C) 2026 Niko Vanetti y colaboradores
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Dónde va la referencia y el valor de cada pieza: pegados a ella, pequeños y sin nada encima.
+
+En una pieza de dos pines van a un lado (o arriba y abajo si está tumbada). Si a la derecha estorban,
+a la izquierda: así dos condensadores gemelos caben juntos, con las letras hacia fuera."""
+
+from __future__ import annotations
+
+from typing import Iterable, Iterator
+
+from . import spots, wiring
+from .spots import grow, touch
+from .wiring import Box
+
+SMALL, NORMAL = 1.0, 1.27       # mm de letra: pasivos y todo lo demás
+LETTER = 0.95                   # ancho de una letra respecto a su altura
+GAP = 0.6                       # aire entre la pieza y sus letras
+Names = dict[str, tuple[float, float, str]]     # campo -> x, y, lado desde el que se escribe
+
+
+def wide(text: str, size: float = SMALL) -> float:
+    return len(text) * size * LETTER
+
+
+def text_box(spot: tuple[float, float, str], text: str, size: float) -> Box:
+    x, y, side = spot
+    long, tall = wide(text, size), size * 0.65
+    left = x if side == "left" else x - long if side == "right" else x - long / 2
+    return left, y - tall, left + long, y + tall
+
+
+def two_pins(s: dict) -> bool:
+    return not s["power"] and len(s["pins"]) == 2
+
+
+def upright(s: dict) -> bool:
+    a, b = (p["at"] for p in s["pins"])
+    return abs(a[0] - b[0]) < abs(a[1] - b[1])
+
+
+def beside(s: dict, side: str, size: float = SMALL, far: float = 0) -> Names:
+    """Las dos líneas, una encima de otra, a la derecha o a la izquierda."""
+    b, y, line = s["body"], (s["body"][1] + s["body"][3]) / 2, size * 0.8
+    x, way = (b[2] + GAP + far, "left") if side == "right" else (b[0] - GAP - far, "right")
+    return {"Reference": (x, y - line, way), "Value": (x, y + line, way)}
+
+
+def _options(s: dict, size: float) -> Iterator[Names]:
+    b, line = s["body"], size * 1.6
+    x = (b[0] + b[2]) / 2
+    top, low = b[1] - GAP - size * 0.65, b[3] + GAP + size * 0.65
+    if two_pins(s) and upright(s):
+        for far in (0, 1.27, 2.54):
+            yield beside(s, "right", size, far)
+            yield beside(s, "left", size, far)
+        return
+    if two_pins(s):
+        yield {"Reference": (x, top, "center"), "Value": (x, low, "center")}
+    for far in (0, 1.27, 2.54, 5.08):
+        yield {"Reference": (x, top - line - far, "center"), "Value": (x, top - far, "center")}
+        yield {"Reference": (x, low + far, "center"), "Value": (x, low + line + far, "center")}
+        if not two_pins(s):
+            # Con un cable que sale por el centro: a un lado de él.
+            for dx, way in ((1.27, "left"), (-1.27, "right")):
+                yield {"Reference": (x + dx, top - line - far, way), "Value": (x + dx, top - far, way)}
+                yield {"Reference": (x + dx, low + far, way), "Value": (x + dx, low + line + far, way)}
+            yield beside(s, "right", size, far + 3)
+            yield beside(s, "left", size, far + 3)
+
+
+def boxes(s: dict, names: Names, size: float) -> list[Box]:
+    words = {"Reference": s["ref"], "Value": s["value"]}
+    return [text_box(at, words[k], size) for k, at in names.items() if words[k]]
+
+
+def clutter(state: dict, but: str) -> tuple[list[Box], list[Box]]:
+    """Lo que no puede tapar un nombre: dibujos y cables, y los demás nombres."""
+    solid = [grow(o["body"], 0.1) for o in state["symbols"] if o["id"] != but] \
+        + [spots._leg(o, p) for o in state["symbols"] if o["id"] != but for p in o["pins"]] \
+        + [spots.line(w["a"], w["b"], 0.25) for w in state["wires"]] \
+        + [o["box"] for o in state["others"] if o["kind"] != "frame"] \
+        + [side for o in state["others"] if o["kind"] == "frame" for side in _edges(o["box"])] \
+        + spots.title_block(state["page"])
+    words = [grow(t, -0.25) for o in state["symbols"] if o["id"] != but for t in o["texts"]] \
+        + [grow(la["box"], -0.3) for la in state["labels"]]
+    return solid, words
+
+
+def _edges(b: Box) -> list[Box]:
+    return [(b[0] - .1, b[1], b[0] + .1, b[3]), (b[2] - .1, b[1], b[2] + .1, b[3]),
+            (b[0], b[1] - .1, b[2], b[1] + .1), (b[0], b[3] - .1, b[2], b[3] + .1)]
+
+
+def best(state: dict, s: dict) -> tuple[Names, float, int] | None:
+    """El primer sitio limpio, o el que menos estorba: (sitio, letra, estorbos)."""
+    size = SMALL if two_pins(s) else NORMAL
+    solid, words = clutter(state, s["id"])
+    solid.append(s["body"])
+    found = None
+    for names in _options(s, size):
+        mine = boxes(s, names, size)
+        if not all(spots.on_page(b, state["page"]) for b in mine):
+            continue
+        bad = sum(touch(b, o) for b in mine for o in solid) * 3 + sum(touch(b, o) for b in mine for o in words)
+        if found is None or bad < found[2]:
+            found = names, size, bad
+        if not bad:
+            break
+    return found
+
+
+def messy(state: dict, s: dict) -> int:
+    """Cuántas cosas tapan ahora los nombres de una pieza."""
+    solid, words = clutter(state, s["id"])
+    mine = [grow(t, -0.3) for t in s["texts"]]
+    return sum(touch(b, o) for b in mine for o in solid) * 3 + sum(touch(b, o) for b in mine for o in words)
+
+
+def mark(s: dict) -> tuple:
+    """Dónde están ahora las letras de una pieza."""
+    return tuple(tuple(round(v, 2) for v in t) for t in s["texts"])
+
+
+def order(names: Names, size: float) -> dict:
+    return {"size": size, "at": {k: [round(x, 4), round(y, 4), side] for k, (x, y, side) in names.items()}}
+
+
+def arrange(link, state: dict, which: Iterable[dict]) -> int:
+    """Recoloca los nombres de esas piezas si tapan algo o aún no se pusieron. Devuelve cuántas cambió
+    y deja `state` al día."""
+    changed = 0
+    for turn in range(2):
+        moved = 0
+        for s in which:
+            # Si KiCad las recolocó al mover la pieza, ya no están donde las dejamos.
+            same = link.named.get(s["id"]) == mark(s)
+            now = messy(state, s)
+            if same and not now:
+                continue
+            new = best(state, s)
+            if new is None or (same and new[2] >= now) or (not two_pins(s) and not now):
+                continue
+            names, size, _bad = new
+            done = link.do("edit", id=s["id"], names=order(names, size))
+            s["texts"] = done["texts"]
+            link.named[s["id"]] = mark(s)
+            moved += 1
+        changed += moved
+        if not moved:
+            break
+    return changed

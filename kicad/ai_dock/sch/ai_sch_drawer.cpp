@@ -748,6 +748,47 @@ private:
         }
     }
 
+    /// Pone la referencia y el valor donde dice la orden: {"size": mm, "at": {campo: [x, y, lado]}}.
+    /// El lado es el que se ve en pantalla, con la pieza girada o no.
+    void putNames( SCH_SYMBOL* aSymbol, const json& aOrder )
+    {
+        auto it = aOrder.find( "names" );
+
+        if( it == aOrder.end() || !it->is_object() || !it->contains( "at" ) )
+            return;
+
+        const int       size = schIUScale.mmToIU( N( *it, "size", 1.27 ) );
+        const EDA_ANGLE angle = aSymbol->GetTransform().y1 ? ANGLE_VERTICAL : ANGLE_HORIZONTAL;
+
+        for( SCH_FIELD& field : aSymbol->GetFields() )
+        {
+            auto spot = ( *it )["at"].find( U( field.GetCanonicalName() ) );
+
+            if( spot == ( *it )["at"].end() || !spot->is_array() || spot->size() != 3 )
+                continue;
+
+            const std::string side = ( *spot )[2].get<std::string>();
+            field.SetTextSize( VECTOR2I( size, size ) );
+            field.SetTextAngle( angle );
+            field.SetVertJustify( GR_TEXT_V_ALIGN_CENTER );
+            field.SetPosition( Iu( ( *spot )[0].get<double>(), ( *spot )[1].get<double>() ) );
+            field.SetEffectiveHorizJustify( side == "left"    ? GR_TEXT_H_ALIGN_LEFT
+                                            : side == "right" ? GR_TEXT_H_ALIGN_RIGHT
+                                                              : GR_TEXT_H_ALIGN_CENTER );
+        }
+
+        aSymbol->SetFieldsAutoplaced( AUTOPLACE_NONE );
+        hideGround( aSymbol );
+    }
+
+    /// El dibujo de la masa ya se entiende solo. Con varias masas (AGND, PGND) sí hace falta el nombre.
+    void hideGround( SCH_SYMBOL* aSymbol )
+    {
+        if( aSymbol->IsPower()
+            && aSymbol->GetValue( false, &m_frame->GetCurrentSheet(), false ) == wxS( "GND" ) )
+            aSymbol->GetField( FIELD_T::VALUE )->SetVisible( false );
+    }
+
     json addSymbol( const json& aOrder )
     {
         LIB_ID libId;
@@ -806,6 +847,9 @@ private:
 
         m_frame->AddToScreen( placed, screen() );
         placed->AutoplaceFields( screen(), AUTOPLACE_AUTO );
+
+        hideGround( placed );
+
         commit.Added( placed, screen() );
         joinAt( commit, placed->GetConnectionPoints() );
         push( commit, wxS( "poner " ) + placed->GetRef( &current ) );
@@ -1233,6 +1277,7 @@ private:
             joinAt( commit, symbol->GetConnectionPoints() );
         }
 
+        putNames( symbol, aOrder );
         m_frame->UpdateItem( symbol, false, true );
         push( commit, wxS( "cambiar " ) + symbol->GetRef( &m_frame->GetCurrentSheet() ) );
         light( symbol );

@@ -159,9 +159,12 @@ def _split(sheet: LiveSheet, boxes: list[dict], notes: list[str]) -> dict[str, l
     for b in boxes:
         if not b["block"]:
             continue
-        frame = sheet._framed(b["block"])
+        want, all_titles = b["block"].lower(), titles_of(state)
+        close = [t for t in all_titles if t.lower() == want] or [t for t in all_titles if want in t.lower()]
+        frame = sheet._framed(close[0]) if len(close) == 1 else None
         if not frame:
-            raise SheetError(f"No hay ningún marco titulado «{b['block']}» en la hoja.")
+            raise SheetError(f"No sé qué marco es «{b['block']}». Los de la hoja son: "
+                             + (", ".join(f"«{t}»" for t in all_titles) or "ninguno") + ".")
         box = next(iter(frame.values()))
         for w in state["wires"]:
             ends = [_inside({"at": w[k]}, box) for k in "ab"]
@@ -255,6 +258,17 @@ def build(sheet: LiveSheet, outside: list[dict]) -> dict[str, Any]:
                 "se pone nada más."}
     if notes:
         out["notes"] = notes
+    return out
+
+
+def titles_of(state: dict) -> dict[str, list[str]]:
+    """Los marcos con título de la hoja y las piezas que hay dentro de cada uno."""
+    out = {}
+    for t in state["others"]:
+        for f in state["others"]:
+            if t["kind"] == "text" and f["kind"] == "frame" and t.get("text") \
+                    and abs(f["box"][0] - t["box"][0]) < 4 and abs(f["box"][1] - t["box"][1]) < 4:
+                out[t["text"]] = [s["ref"] for s in state["symbols"] if not s["power"] and _inside(s, f["box"])]
     return out
 
 

@@ -44,6 +44,7 @@ class EditorLink:
         self.on_progress: Callable[[str], None] | None = None
         # Piezas que puso la IA y dónde las dejó: si ya no están ahí, las movió la persona.
         self.ours: dict[str, tuple[float, float]] = {}
+        self.named: dict[str, tuple] = {}           # piezas con sus nombres ya colocados, y cómo estaban
         self.sheet = "/"                            # la hoja abierta la última vez que se miró
         self._blocks: dict[str, dict[str, list[str]]] = {}
         self._old_mess: dict[str, set[str]] = {}

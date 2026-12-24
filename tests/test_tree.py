@@ -122,7 +122,10 @@ class Build(unittest.TestCase):
 
     def test_a_flat_drawing_moves_inside(self):
         self.flat()
-        out = self.build([{"title": "Alimentación", "signals": [], "block": "Entrada"}])
+        self.assertEqual(describe(self.ed.state())["marcos"], {"Entrada": ["R1"], "Carga": ["R2"]})
+        with self.assertRaisesRegex(SheetError, "«Entrada», «Carga»"):
+            self.build([{"title": "Alimentación", "signals": [], "block": "Batería"}])
+        out = self.build([{"title": "Alimentación", "signals": [], "block": "entra"}])
         self.assertEqual(out["sheets"], {"Alimentación": ["VBAT"], "Placa": ["VBAT"]})
         self.assertEqual((len(self.ed.items), len(self.ed.others), len(self.ed.wires)), (0, 0, 1))
         for title, ref in (("Alimentación", "R1"), ("Placa", "R2")):

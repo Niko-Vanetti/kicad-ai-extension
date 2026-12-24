@@ -15,12 +15,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import spots, tree, wiring
+from .attach import attach
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped
 from .sheet import PAGES, LiveSheet, SheetError
 from .spots import grow as _grow, room, touch as _touch
 from .wiring import Cell, cell
 
-_ACTIONS = ("open", "page", "place", "power", "connect", "label", "set", "move", "disconnect", "delete", "block", "clear")
+_ACTIONS = ("open", "page", "place", "attach", "power", "connect", "label", "set", "move", "disconnect", "delete", "block", "letters", "clear")
 
 
 def _mm(box) -> list[float]:
@@ -80,6 +81,8 @@ def describe(state: dict) -> dict:
         out["labels"] = sorted({la["text"] for la in state["labels"]})
     boxes_in = {o["text"]: [p["name"] for p in o.get("pins", [])] + (["(vacía)"] if o.get("empty") else [])
                 for o in state["others"] if o["kind"] == "sheet" and o.get("text")}
+    if titles := tree.titles_of(state):
+        out["marcos"] = titles
     if boxes_in:
         out["cuadros"] = boxes_in
     if len(state.get("sheets", [])) > 1:
@@ -198,6 +201,7 @@ def tidiness_report(state: dict) -> list[str]:
     out += [f"{ref} se sale del marco de la hoja" for ref, _key, body in bodies
             if not spots.on_page(_grow(body, -1), state["page"])]
     out += _odd_nets(state)
+    out += _far_caps(state)
     for f in (o["box"] for o in state["others"] if o["kind"] == "frame"):
         out += [f"el marco de un bloque corta a {ref}" for ref, _key, b in bodies if _touch(b, f)
                 and not (f[0] <= b[0] and f[1] <= b[1] and b[2] <= f[2] and b[3] <= f[3])]
@@ -213,6 +217,37 @@ def tidiness_report(state: dict) -> list[str]:
             if 0.01 < dy <= 10 and dx <= 30:
                 out.append(f"{a['ref']} y {b['ref']} van a {hung[a['id']][0]} y no están en la misma fila")
     return list(dict.fromkeys(out))
+
+
+NEAR_CHIP = 25.0    # mm: un desacoplo más lejos no se entiende de quién es
+
+
+def _far_caps(state: dict) -> list[str]:
+    """Condensadores de una alimentación a masa que están en el bloque de un chip, pero lejos de él."""
+    out = []
+    frames = [o["box"] for o in state["others"] if o["kind"] == "frame"]
+
+    def within(s: dict, f) -> bool:
+        return f[0] <= s["at"][0] <= f[2] and f[1] <= s["at"][1] <= f[3]
+
+    def rails(s: dict) -> set[str]:
+        return {spots.net_name(o) for p in s["pins"] for o, _p in wiring.cluster_at(state, cell(p["at"])).pins
+                if o["power"]}
+
+    chips = [s for s in state["symbols"] if s["ref"].startswith("U") and len(s["pins"]) > 3]
+    for s in state["symbols"]:
+        if not s["ref"].startswith("C") or len(s["pins"]) != 2:
+            continue
+        frame = next((f for f in frames if within(s, f)), None)
+        mine = rails(s)
+        if frame is None or len(mine) < 2 or not any(map(spots.is_ground, mine)):
+            continue
+        close = [(max(room(u)[0] - s["at"][0], s["at"][0] - room(u)[2], 0)
+                  + max(room(u)[1] - s["at"][1], s["at"][1] - room(u)[3], 0), u["ref"])
+                 for u in chips if within(u, frame) and mine <= rails(u)]
+        if close and min(close)[0] > NEAR_CHIP:
+            out.append(f"{s['ref']} es el desacoplo de {min(close)[1]} y está lejos: pégalo a su pin con attach")
+    return out
 
 
 def _odd_nets(state: dict) -> list[str]:
@@ -253,6 +288,9 @@ def say(step: dict) -> str:
         return "Volviendo a la hoja principal" if title == "/" else f"Entrando en {title}"
     if do == "page":
         return f"Cambiando la hoja a {step.get('size', '')}"
+    if do == "attach":
+        refs = ", ".join(str(p.get("ref") or p.get("value") or "") for p in step.get("parts") or [])
+        return f"Pegando {refs} a {step.get('pin', '')}"
     if do == "power":
         return f"Poniendo {step.get('name', '')} en {step.get('pin', '')}"
     if do == "connect":
@@ -269,6 +307,8 @@ def say(step: dict) -> str:
         return "Quitando " + ", ".join(step.get("refs") or [])
     if do == "block":
         return f"Enmarcando {step.get('title', '')}"
+    if do == "letters":
+        return "Colocando las letras de cada pieza"
     if do == "clear":
         return "Vaciando la hoja"
     return str(do)
@@ -348,7 +388,7 @@ def _facing(steps: list[dict], step: dict, state: dict) -> Callable[[dict], floa
 
 def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> dict:
     do = step.get("do")
-    if do in ("place", "power", "label", "connect", "block") and tree.only_boxes(sheet.state):
+    if do in ("place", "attach", "power", "label", "connect", "block") and tree.only_boxes(sheet.state):
         raise SheetError(f"La hoja principal solo lleva cuadros: entra antes con open en «{tree.MAIN}» o en el "
                          "cuadro que toque.")
     if do == "page":
@@ -362,7 +402,11 @@ def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> d
         if step.get("ref") and done["ref"] != step["ref"]:
             note = f"{step['ref']} ya existía; quedó como {done['ref']}. " + note
         return {**out, "note": note.strip()} if note else out
-    if do == "power":
+    if do == "attach":
+        pin, parts = _need(step, "pin", "parts")
+        done = attach(sheet, pin, parts, step.get("to") or "GND")
+        note = "; ".join(filter(None, (f"quedaron {', '.join(done['refs'])}", done["note"])))
+    elif do == "power":
         note = sheet.power(*_need(step, "name", "pin"))
     elif do == "connect":
         note = sheet.connect(*_need(step, "from", "to"))
@@ -383,6 +427,8 @@ def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> d
         note = sheet.delete(*_need(step, "refs"))
     elif do == "block":
         note = sheet.block(*_need(step, "title", "refs"))
+    elif do == "letters":
+        note = sheet.letter_all()
     elif do == "clear":
         note = sheet.clear()
     else:
@@ -452,7 +498,9 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
         # Lo que nuestros pasos dejaron suelto: el ERC lo marcaría.
         if not tree.only_boxes(sheet.refresh()):
             notes.extend(f"Limpieza: {n}" for n in sheet.tidy(start))
+            sheet.letter()
             sheet.polish()
+            sheet.letter()
             notes.extend(f"Bloques: {n}" for n in sheet.reframe())
 
     here = enter(0)
@@ -586,8 +634,10 @@ _STEP = {"type": "object", "properties": {
     "fields": {"type": "object", "description": "Otros campos: {'Sim.Params': 'dc=0 ampl=5 f=1k'}"},
     "new_ref": {"type": "string"},
     "from": {"type": "string", "description": "connect: pin, p. ej. R1.2 o D1.K"},
-    "to": {"type": "string", "description": "connect: pin"},
-    "pin": {"type": "string", "description": "power y label: pin al que va"},
+    "to": {"type": "string", "description": "connect: pin. attach: a qué van las piezas, GND (por defecto) o +3V3…"},
+    "pin": {"type": "string", "description": "power, label y attach: pin al que va"},
+    "parts": {"type": "array", "description": "attach: piezas de dos pines, nuevas (lib, ref, value) o ya puestas (ref)",
+              "items": {"type": "object", "properties": {k: {"type": "string"} for k in ("lib", "ref", "value", "footprint")}}},
     "name": {"type": "string", "description": "power: GND, +5V, +3V3, VCC..."},
     "text": {"type": "string", "description": "label: nombre de la red"},
     "kind": {"type": "string", "enum": ["local", "global", "hier"]},
@@ -651,10 +701,16 @@ def register_draw_tools(tool: Callable, link: EditorLink,
     @tool("sch_draw",
           "Dibuja en el esquema abierto, a la vista de la persona, un paso tras otro: pone piezas, "
           "las une con cables (el recorrido lo busca la herramienta), pone alimentación y "
-          "etiquetas, cambia valores, mueve, suelta y borra; «open» entra en la hoja de un cuadro y lo que sigue se dibuja ahí; «page» cambia el tamaño de la hoja; «block» enmarca unas piezas con su título; «clear» vacía la hoja entera, para "
+          "etiquetas, cambia valores, mueve, suelta y borra; «open» entra en la hoja de un cuadro y lo que sigue se dibuja ahí; «page» cambia el tamaño de la hoja; «block» enmarca unas piezas con su título; «letters» limpia las letras de un dibujo que ya estaba (ninguna debajo de un cable, GND sin letrero) "
+          "sin mover piezas: úsalo al arreglar un esquema que no acabas de dibujar tú; «clear» vacía la hoja entera, para "
           "empezar de cero cuando la persona lo pide. Cada paso se deshace con Ctrl+Z. No "
           "guarda el archivo. Colocación: entrada a la izquierda y salida a la derecha; "
-          "alimentación arriba y masa abajo; deja 10 mm o más entre piezas y sitio para los "
+          "alimentación arriba y masa abajo. Lo que va de un pin a masa o a la alimentación (desacoplos, "
+          "TVS y condensadores de una entrada, colgados todos juntos del fusible o del conector, pull-ups, resistencias CC, de configuración) va siempre con «attach», no con place: lo pega a su pin, "
+          "en una fila, con las letras hacia fuera, y ya lo une todo. Un desacoplo va siempre al lado del "
+          "pin de su chip: ponlos todos juntos en un solo attach, justo después de poner el chip; el "
+          "símbolo de la tensión va después, con power en ese pin. Las letras de cada pieza las coloca la "
+          "herramienta. Deja 10 mm o más entre piezas y sitio para los "
           "textos; alinea los pines que se unen en la misma fila o columna; un puente de diodos "
           "va en un cuadrado de 2x2; las piezas gemelas (cargas, pull-ups, desacoplos) "
           "van en la misma fila, a la misma distancia y con su masa a la misma altura; "

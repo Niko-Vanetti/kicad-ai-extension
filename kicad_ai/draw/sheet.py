@@ -9,7 +9,7 @@ import re
 import time
 from typing import Callable
 
-from . import spots, wiring
+from . import names, spots, wiring
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped, EditorTimeout
 from .spots import grow as _grow, net_name, room, touch as _touch
 from .wiring import GRID, Box, Cell, Point, cell, mm, snap
@@ -202,6 +202,10 @@ class LiveSheet:
         if box[2] > self.state["page"][0] - spots.EDGE or box[3] > self.state["page"][1] - spots.EDGE:
             note = "; ".join(filter(None, (note, self.grow_page(box[2], box[3]))))
         # Tocar solo con la punta de un pin es conectar, no estorbar.
+        self.link.ours[done["id"]] = tuple(done["at"])
+        self.refresh()
+        self.letter(near=done)
+        done = next(s for s in self.state["symbols"] if s["id"] == done["id"])
         shift = self._free_shift(done, inset=0.2)
         if shift and shift != (0, 0):
             at = done["at"]
@@ -213,6 +217,23 @@ class LiveSheet:
         self.show(_grow(room(done), 5))
         self._pause()
         return done, note
+
+    def letter(self, near: dict | None = None) -> int:
+        """Coloca los nombres de las piezas que puso la IA; con `near`, solo los de su alrededor."""
+        area = _grow(room(near), 15) if near else None
+        return names.arrange(self.link, self.state, [
+            s for s in self.state["symbols"] if not s["power"] and self._is_ours(s)
+            and (area is None or _touch(room(s), area))])
+
+    def letter_all(self) -> str:
+        """Limpia las letras de toda la hoja, también de lo que no puso la IA. Las piezas no se mueven."""
+        for s in self.state["symbols"]:
+            if s["power"] and net_name(s) == "GND" and s["texts"]:
+                self.link.do("edit", id=s["id"], names={"size": names.NORMAL, "at": {}})
+        self.refresh()
+        count = names.arrange(self.link, self.state, [s for s in self.state["symbols"] if not s["power"]])
+        self.refresh()
+        return f"recoloqué las letras de {count} piezas" if count else ""
 
     def change(self, ref: str, value: str | None = None, fields: dict | None = None,
                new_ref: str | None = None, footprint: str | None = None) -> None:
