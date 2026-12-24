@@ -26,6 +26,8 @@
 #ifndef AI_DOCK_LOGIC_H
 #define AI_DOCK_LOGIC_H
 
+#include "ai_dock_markdown.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -259,6 +261,10 @@ inline std::string StepTime( double aSeconds )
 /// Nombre de una red como lo escribe KiCad: el simulador cambia «Net-(D1-A)» por «Net-_D1-A_».
 inline std::string NetLabel( const std::string& aNet )
 {
+    // La corriente de una pieza por una de sus redes: «U1|/OUT».
+    if( const size_t bar = aNet.find( '|' ); bar != std::string::npos )
+        return aNet.substr( 0, bar ) + " · " + NetLabel( aNet.substr( bar + 1 ) );
+
     const size_t start = aNet.find( "Net-_" );
 
     if( start == std::string::npos || aNet.back() != '_' || aNet.size() < start + 7 )
@@ -1011,7 +1017,8 @@ struct SIM_VALUE
 /// Una sonda clavada en el esquema: mide el voltaje de una red o la corriente de una pieza.
 struct SIM_PROBE
 {
-    std::string net;              ///< la red, o la referencia de la pieza si mide corriente
+    std::string net;              ///< la red; si mide corriente, la pieza («R1») o la pieza y
+                                  ///< la red por la que entra («U1|/OUT»)
     size_t      channel = 0;      ///< color de su curva
     char        tip = 'o';        ///< 'o' voltaje, 'a' corriente, '+' y '-' del multímetro
     bool        placed = false;   ///< la persona la soltó en (x, y)
@@ -1020,6 +1027,15 @@ struct SIM_PROBE
     bool        hidden = false;   ///< su curva no se dibuja
 
     bool Current() const { return tip == 'a'; }
+
+    /// De una sonda de corriente, la pieza y la red (vacía si solo tiene un camino).
+    std::string Part() const { return net.substr( 0, net.find( '|' ) ); }
+
+    std::string Through() const
+    {
+        const size_t bar = net.find( '|' );
+        return bar == std::string::npos ? std::string() : net.substr( bar + 1 );
+    }
 };
 
 
@@ -2309,68 +2325,7 @@ inline TRACE_FRAME TraceLoaderFrame( double aSeconds )
 /// Quita las marcas de Markdown de un renglón: **negrita**, *cursiva*, `código` y enlaces.
 inline std::string PlainInline( const std::string& aLine )
 {
-    auto word = []( char c )
-    {
-        return std::isalnum( static_cast<unsigned char>( c ) ) || static_cast<unsigned char>( c ) >= 0x80;
-    };
-
-    std::string out;
-    size_t      i = 0;
-
-    while( i < aLine.size() )
-    {
-        const char c = aLine[i];
-
-        if( c == '`' )
-        {
-            size_t end = aLine.find( '`', i + 1 );
-
-            if( end != std::string::npos )
-            {
-                out += aLine.substr( i + 1, end - i - 1 );   // el código va tal cual
-                i = end + 1;
-                continue;
-            }
-        }
-        else if( c == '*' )
-        {
-            const size_t      n = aLine.compare( i, 2, "**" ) == 0 ? 2 : 1;
-            const std::string mark( n, '*' );
-            const size_t      from = i + n;
-            const size_t      end = aLine.find( mark, from + 1 );
-
-            // Solo si abre pegada a una palabra: «3 * 4» y «2*3*4» se quedan como están.
-            if( from < aLine.size() && aLine[from] != ' ' && ( i == 0 || !word( aLine[i - 1] ) )
-                && end != std::string::npos && aLine[end - 1] != ' ' )
-            {
-                out += PlainInline( aLine.substr( from, end - from ) );
-                i = end + n;
-                continue;
-            }
-        }
-        else if( c == '[' )
-        {
-            size_t close = aLine.find( "](", i + 1 );
-            size_t end = close == std::string::npos ? close : aLine.find( ')', close );
-
-            if( end != std::string::npos )
-            {
-                const std::string url = aLine.substr( close + 2, end - close - 2 );
-
-                if( url.rfind( "http", 0 ) == 0 || url.rfind( "file:", 0 ) == 0 )
-                {
-                    out += PlainInline( aLine.substr( i + 1, close - i - 1 ) );
-                    i = end + 1;
-                    continue;
-                }
-            }
-        }
-
-        out += c;
-        ++i;
-    }
-
-    return out;
+    return RunsText( InlineRuns( aLine ) );
 }
 
 
@@ -2417,7 +2372,7 @@ inline std::vector<std::string> WrapGaps( const std::string& aText,
 
 
 /**
- * Texto de la IA listo para el chat, que no dibuja Markdown: sin marcas, con
+ * Texto de la IA listo para copiar fuera del chat: sin marcas de Markdown, con
  * viñetas de verdad y las tablas en renglones separados por puntos.
  */
 inline std::string PlainFromMarkdown( const std::string& aText )

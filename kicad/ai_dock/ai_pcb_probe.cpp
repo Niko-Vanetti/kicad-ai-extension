@@ -5,6 +5,7 @@
 #include <pad.h>
 #include <pcb_edit_frame.h>
 #include <pcb_track.h>
+#include <set>
 
 namespace AI_DOCK
 {
@@ -38,11 +39,12 @@ LOCATOR PadLocator( EDA_DRAW_FRAME* aFrame )
     };
 }
 
-/// Lo que hay bajo la sonda en la placa: un pad o una pista.
+/// Lo que hay bajo la sonda en la placa: un pad o una pista. La corriente es la del pad, o la
+/// del pad más cercano de esa pista.
 PICKER CopperPicker( EDA_DRAW_FRAME* aFrame )
 {
     auto* frame = dynamic_cast<PCB_EDIT_FRAME*>( aFrame );
-    return [frame]( const VECTOR2D& aAt, double aSlack )
+    return [frame]( const VECTOR2D& aAt, double aSlack, bool aCurrent )
     {
         PROBE_TARGET found;
         if( !frame || !frame->GetBoard() )
@@ -77,6 +79,43 @@ PICKER CopperPicker( EDA_DRAW_FRAME* aFrame )
                 const SEGMENT_HIT hit = NearestOnSegment( aAt.x, aAt.y, a.x, a.y, b.x, b.y );
                 take( track->GetNetname(), VECTOR2D( hit.x, hit.y ) );
             }
+        }
+
+        if( aCurrent )
+        {
+            PROBE_TARGET part;
+            double       nearest = 0;
+
+            for( auto* footprint : frame->GetBoard()->Footprints() )
+            {
+                std::set<wxString> nets;
+
+                for( auto* pad : footprint->Pads() )
+                {
+                    if( !pad->GetNetname().IsEmpty() )
+                        nets.insert( pad->GetNetname() );
+                }
+
+                for( auto* pad : footprint->Pads() )
+                {
+                    const std::string net( pad->GetNetname().ToUTF8() );
+                    const VECTOR2D    point( pad->GetPosition() );
+                    const double      distance = ( point - found.point ).EuclideanNorm();
+
+                    if( found.net.empty() || net != found.net || ( part.part && distance >= nearest ) )
+                        continue;
+
+                    const std::string ref( footprint->GetReference().ToUTF8() );
+                    part.part = true;
+                    part.net = nets.size() > 2 ? ref + "|" + net : ref;
+                    part.point = point;
+                    part.box = BOX2D( VECTOR2D( footprint->GetBoundingBox( false ).GetOrigin() ),
+                                      VECTOR2D( footprint->GetBoundingBox( false ).GetSize() ) );
+                    nearest = distance;
+                }
+            }
+
+            return part;
         }
 
         for( auto* track : frame->GetBoard()->Tracks() )

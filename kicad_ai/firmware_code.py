@@ -131,7 +131,9 @@ def register_firmware_code_tools(tool: Callable, source: Callable[[], str], edit
           "si hay un ESP32 con código en el proyecto, su programa corre a la vez que el circuito. "
           "Úsala al terminar un circuito o cuando pida verlo funcionar.",
           {"probes": {"type": "array", "items": {"type": "string"},
-                      "description": "Redes que se ven, por ejemplo [\"SALIDA\"]"}})
+                      "description": "Lo que se ve: redes para su voltaje (\"SALIDA\") y corrientes como "
+                                     "\"i(R1)\" o, en piezas de más de dos patas, \"i(U1|SALIDA)\", la que "
+                                     "entra en U1 por esa red"}})
     def _(args: dict) -> Any:
         if editor is None or not editor.ready:
             raise ValueError("Abre el esquema en KiCad AI para ver la simulación.")
@@ -141,10 +143,23 @@ def register_firmware_code_tools(tool: Callable, source: Callable[[], str], edit
             raise ValueError("La hoja no tiene ningún circuito que simular todavía.")
         known = {n.rsplit("/", 1)[-1].lower(): n for n in sorted(nets)}
         asked = [str(p) for p in args.get("probes") or []]
-        shown = [p for p in asked if p.rsplit("/", 1)[-1].lower() in known]
+        legs = {s["ref"].lower(): (s["ref"], {p["net"] for p in s["pins"] if p["net"]})
+                for s in state["symbols"]}
+
+        def probe(name: str) -> str | None:
+            current = re.fullmatch(r"i\(([^|]+)(?:\|(.+))?\)", name.strip(), re.I)
+            if not current:
+                return name if name.rsplit("/", 1)[-1].lower() in known else None
+            ref, own = legs.get(current[1].strip().lower(), ("", set()))
+            if len(own) <= 2:
+                return f"i({ref})" if own else None
+            net = known.get((current[2] or "").rsplit("/", 1)[-1].strip().lower())
+            return f"i({ref}|{net})" if net in own else None
+        found = {p: probe(p) for p in asked}
+        shown = [p for p in found.values() if p]
         editor.do("simulate", probes=shown)
         out = {"started": True, "where": "panel Herramientas, pestaña Simulador"}
-        if missing := [p for p in asked if p not in shown]:
+        if missing := [p for p in asked if not found[p]]:
             out["no_existen"] = missing
             out["redes"] = sorted(known.values())[:40]
         return out

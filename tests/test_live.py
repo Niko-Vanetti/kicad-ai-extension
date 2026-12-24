@@ -13,11 +13,13 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from kicad_ai import server  # noqa: E402
+from kicad_ai.activity import summarize  # noqa: E402
 from kicad_ai.agent import ChatController  # noqa: E402
 from kicad_ai.live import http as live_http  # noqa: E402
 from kicad_ai.live.fake import demo_board, seed_demo  # noqa: E402
@@ -224,6 +226,44 @@ class ToolAndHttpTests(unittest.TestCase):
         self.assertIn("[Contexto en vivo de KiCad]", text)
         self.assertIn("U1", text)
         self.assertIn("La persona cambió C5", text)
+
+    def test_no_board_open_is_an_answer_not_a_failure(self):
+        """Con solo el esquema abierto nadie atiende la placa: la IA lo sabe y sigue."""
+        from kipy.errors import ApiError
+
+        from kicad_ai.kicad_bridge import KiCadBridge
+        from kicad_ai.live.kipy_board import KipyBoard
+
+        class OnlySchematic:
+            def get_board(self):
+                raise ApiError("KiCad returned error: no handler available for request of type "
+                               "kiapi.common.commands.GetOpenDocuments")
+
+        with mock.patch("kipy.KiCad") as kicad:
+            kicad.return_value.get_version.side_effect = ApiError("no handler available: GetVersion")
+            kicad.return_value.ping.side_effect = ApiError("no handler available: Ping")
+            fresh = ChatController(bridge=KiCadBridge(), live=LiveSession(KipyBoard()))
+            for name in ("live_context", "kicad_board_summary"):
+                self.assertIn("la placa no está abierta",
+                              summarize(name, {}, fresh._execute(name, {})))
+
+            # La IA adivina la ruta de una placa que aún no se ha hecho.
+            for name in ("audit_board", "layout_check"):
+                missing = fresh._execute(name, {"pcb_path": "C:/nada/nada.kicad_pcb"})
+                self.assertEqual(summarize(name, {}, missing), "todavía no hay placa")
+            with self.assertRaises(FileNotFoundError):
+                fresh._execute("sim_load_schematic", {"path": "C:/nada/nada.kicad_sch"})
+
+        bridge, board = KiCadBridge(), KipyBoard()
+        bridge._kicad = board._kicad = OnlySchematic()
+        controller = ChatController(bridge=bridge, live=LiveSession(board))
+        for name in ("kicad_board_summary", "live_context", "kicad_list_nets", "audit_board"):
+            controller.narrator.begin()
+            controller.narrator.follow({"type": "tool_call", "name": name, "input": {}})
+            result = controller._execute(name, {})
+            step = controller.narrator.follow({"type": "tool_result", "name": name, "ok": True})
+            self.assertEqual(step["summary"], "la placa no está abierta", name)
+            self.assertNotIn("handler", json.dumps(result, ensure_ascii=False))
 
     def test_server_live_page_needs_token(self):
         s = LiveSession(demo_board())

@@ -18,6 +18,14 @@ class KiCadUnavailable(RuntimeError):
     """KiCad no está abierto, el servidor de API está apagado o kipy falta."""
 
 
+class NoBoard(KiCadUnavailable):
+    """KiCad responde, pero no hay ninguna placa abierta. No es un fallo: es el estado normal
+    de quien trabaja solo con el esquema."""
+
+    def __init__(self) -> None:
+        super().__init__("No hay ninguna placa abierta en KiCad.")
+
+
 def _nm_to_mm(value: int) -> float:
     return round(value / 1_000_000, 4)
 
@@ -46,13 +54,24 @@ class KiCadBridge:
                 "Preferencias > Plugins > Habilitar servidor de API."
             ) from exc
         except ApiError as exc:          # solo el esquemático abierto: nadie atiende la placa
-            raise KiCadUnavailable("No hay ninguna placa abierta en KiCad: abre el editor "
-                                   "de PCB.") from exc
+            raise NoBoard() from exc
         self._kicad = kicad
         return kicad
 
     def _board(self):
-        return self._connect().get_board()
+        kicad = self._connect()
+        from kipy.errors import ApiError, ConnectionError as KiConnectionError
+        from kipy.proto.common import ApiStatusCode
+        try:
+            return kicad.get_board()
+        except ApiError as exc:
+            if exc.code == ApiStatusCode.AS_BUSY:
+                raise KiCadUnavailable("KiCad está ocupado: hay una ventana o una herramienta "
+                                       "abierta en la placa.") from exc
+            raise NoBoard() from exc
+        except KiConnectionError as exc:
+            self._kicad = None
+            raise KiCadUnavailable("KiCad dejó de responder.") from exc
 
     # ---- Lecturas -------------------------------------------------------
 

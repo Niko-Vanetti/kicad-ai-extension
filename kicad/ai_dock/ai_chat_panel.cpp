@@ -33,6 +33,7 @@
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
+#include <wx/utils.h>
 
 namespace AI_DOCK
 {
@@ -51,21 +52,6 @@ std::vector<wxString> Wrap( wxDC& aDc, const wxString& aText, int aWidth )
 
     for( const std::string& line : WrapText( std::string( aText.ToUTF8() ), aWidth, measure ) )
         out.push_back( wxString::FromUTF8( line ) );
-
-    return out;
-}
-
-
-std::vector<wxString> Gaps( const wxString& aText, const std::vector<wxString>& aLines )
-{
-    std::vector<std::string> lines;
-    std::vector<wxString>    out;
-
-    for( const wxString& line : aLines )
-        lines.push_back( std::string( line.ToUTF8() ) );
-
-    for( const std::string& gap : WrapGaps( std::string( aText.ToUTF8() ), lines ) )
-        out.push_back( wxString::FromUTF8( gap ) );
 
     return out;
 }
@@ -95,7 +81,8 @@ bool Copy( const wxString& aText )
 
 CHAT_VIEW::CHAT_VIEW( wxWindow* aParent ) :
         wxScrolledCanvas( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                          wxBORDER_NONE | wxVSCROLL | wxFULL_REPAINT_ON_RESIZE )
+                          wxBORDER_NONE | wxVSCROLL | wxFULL_REPAINT_ON_RESIZE ),
+        m_fonts( this )
 {
     SetBackgroundStyle( wxBG_STYLE_PAINT );
     SetBackgroundColour( THEME::Get().Bg0() );
@@ -340,6 +327,7 @@ void CHAT_VIEW::ClearMessages()
 
 void CHAT_VIEW::relayout()
 {
+    std::vector<LAYOUT_ITEM> before = std::move( m_layout );
     m_layout.clear();
     m_exampleRects.clear();
 
@@ -347,6 +335,9 @@ void CHAT_VIEW::relayout()
 
     if( width <= 0 )
         return;
+
+    if( m_fonts.Check() )
+        before.clear();
 
     wxClientDC dc( this );
     dc.SetFont( THEME::Get().Font() );
@@ -390,23 +381,37 @@ void CHAT_VIEW::relayout()
         LAYOUT_ITEM         item;
         item.messageIndex = i;
 
+        // Colocar un texto largo cuesta: solo se repite si cambió. Una respuesta solo crece.
+        auto place = [&]( int aWidth )
+        {
+            const bool markdown = msg.role == CHAT_MESSAGE::ROLE::ASSISTANT;
+            item.length = msg.text.length();
+            item.fit = aWidth;
+            item.partial = markdown && m_busy && i + 1 == m_messages.size();
+
+            if( i < before.size() && before[i].length == item.length && before[i].fit == item.fit
+                && before[i].partial == item.partial )
+            {
+                item.text = std::move( before[i].text );
+            }
+            else
+            {
+                item.text = markdown ? RICH_TEXT::Markdown( m_fonts, msg.text, aWidth, item.partial )
+                                     : RICH_TEXT::Plain( m_fonts, msg.text, aWidth );
+            }
+        };
+
         switch( msg.role )
         {
         case CHAT_MESSAGE::ROLE::USER:
         {
             int maxText = std::max( FromDIP( 60 ), ( width - 2 * margin ) * 82 / 100 - 2 * padX );
-            item.lines = Wrap( dc, msg.text, maxText );
+            place( maxText );
 
-            int textW = 0;
-
-            for( const wxString& line : item.lines )
-                textW = std::max( textW, dc.GetTextExtent( line ).x );
-
-            int bw = textW + 2 * padX;
-            int bh = static_cast<int>( item.lines.size() ) * lineH + 2 * padY;
+            int bw = item.text.Width() + 2 * padX;
+            int bh = item.text.Height() + 2 * padY;
             item.bubble = wxRect( width - margin - bw, y, bw, bh );
             item.origin = item.bubble.GetPosition() + wxPoint( padX, padY );
-            item.gaps = Gaps( msg.text, item.lines );
             item.copy = wxRect( width - margin - copySide, y + bh + FromDIP( 2 ), copySide, copySide );
             break;
         }
@@ -414,12 +419,10 @@ void CHAT_VIEW::relayout()
         case CHAT_MESSAGE::ROLE::ASSISTANT:
         {
             int indent = FromDIP( 24 );
-            wxString text = Plain( msg.text );
-            item.lines = Wrap( dc, text, width - 2 * margin - indent );
-            int bh = static_cast<int>( item.lines.size() ) * lineH;
+            place( width - 2 * margin - indent );
+            int bh = item.text.Height();
             item.bubble = wxRect( margin + indent, y, width - 2 * margin - indent, bh );
             item.origin = item.bubble.GetPosition();
-            item.gaps = Gaps( text, item.lines );
             item.copy = wxRect( margin + indent - FromDIP( 3 ), y + bh + FromDIP( 2 ), copySide,
                                 copySide );
             break;
@@ -449,11 +452,10 @@ void CHAT_VIEW::relayout()
 
         case CHAT_MESSAGE::ROLE::NOTICE:
         {
-            item.lines = Wrap( dc, msg.text, width - 2 * margin - 2 * padX - FromDIP( 3 ) );
-            int bh = static_cast<int>( item.lines.size() ) * lineH + 2 * padY;
+            place( width - 2 * margin - 2 * padX - FromDIP( 3 ) );
+            int bh = item.text.Height() + 2 * padY;
             item.bubble = wxRect( margin, y, width - 2 * margin, bh );
             item.origin = item.bubble.GetPosition() + wxPoint( padX + FromDIP( 3 ), padY );
-            item.gaps = Gaps( msg.text, item.lines );
             break;
         }
         }
@@ -646,12 +648,6 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
     gc->PushState();
     gc->Translate( 0, -viewY );
 
-    wxClientDC mdc( this );
-    mdc.SetFont( theme.Font() );
-    const int lineH = mdc.GetCharHeight() + FromDIP( 3 );
-    const int padX = FromDIP( 11 );
-    const int padY = FromDIP( 8 );
-
     for( size_t index = 0; index < m_layout.size(); ++index )
     {
         const LAYOUT_ITEM&  item = m_layout[index];
@@ -661,17 +657,11 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
         if( std::max( rc.GetBottom(), item.copy.GetBottom() ) < viewY || rc.y > viewY + size.y )
             continue;
 
-        int ty = rc.y;
-        int tx = rc.x;
-
         switch( msg.role )
         {
         case CHAT_MESSAGE::ROLE::USER:
             FillRoundRect( gc.get(), wxRect2DDouble( rc.x, rc.y, rc.width, rc.height ), FromDIP( 10 ),
                            theme.UserBubble() );
-            gc->SetFont( theme.Font(), theme.Text() );
-            tx += padX;
-            ty += padY;
             break;
 
         case CHAT_MESSAGE::ROLE::ASSISTANT:
@@ -680,7 +670,6 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
             DrawIcon( gc.get(), ICON::TRACE,
                       wxRect2DDouble( rc.x - FromDIP( 22 ), rc.y + FromDIP( 1 ), side, side ),
                       theme.Text() );
-            gc->SetFont( theme.Font(), theme.Text() );
             break;
         }
 
@@ -699,21 +688,12 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
             gc->SetBrush( wxBrush( theme.Warn() ) );
             gc->SetPen( *wxTRANSPARENT_PEN );
             gc->DrawRectangle( rc.x, rc.y + FromDIP( 6 ), FromDIP( 3 ), rc.height - FromDIP( 12 ) );
-            gc->SetFont( theme.Font(), theme.Muted() );
-            tx += padX + FromDIP( 3 );
-            ty += padY;
             break;
         }
 
+        item.text.Paint( m_fonts, gc.get(), item.origin,
+                         msg.role == CHAT_MESSAGE::ROLE::NOTICE ? theme.Muted() : theme.Text() );
         paintSelection( gc.get(), index );
-        gc->SetFont( theme.Font(), msg.role == CHAT_MESSAGE::ROLE::NOTICE ? theme.Muted()
-                                                                          : theme.Text() );
-
-        for( const wxString& line : item.lines )
-        {
-            gc->DrawText( line, tx, ty );
-            ty += lineH;
-        }
 
         if( !item.copy.IsEmpty() )
         {
@@ -779,13 +759,18 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
         const wxPoint pos = CalcUnscrolledPosition( aEvent.GetPosition() );
         int           copy = -1;
         bool          text = false;
+        std::string   link;
 
         for( size_t i = 0; i < m_layout.size() && !aEvent.Leaving(); ++i )
         {
             if( m_layout[i].copy.Contains( pos ) )
                 copy = static_cast<int>( i );
 
-            text |= !m_layout[i].gaps.empty() && m_layout[i].bubble.Contains( pos );
+            if( !m_layout[i].text.Empty() && m_layout[i].bubble.Contains( pos ) )
+            {
+                text = true;
+                link = m_layout[i].text.LinkAt( pos - m_layout[i].origin );
+            }
         }
 
         if( m_selecting )
@@ -802,6 +787,10 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
 
                 if( HasCapture() )
                     ReleaseMouse();
+
+                // Un enlace se abre al pulsarlo; arrastrando desde él se selecciona, como siempre.
+                if( m_anchor == m_caret && !link.empty() && link == m_pressedLink )
+                    wxLaunchDefaultBrowser( wxString::FromUTF8( link ) );
             }
 
             Refresh();
@@ -826,6 +815,7 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
             else
             {
                 m_anchor = m_caret = textAt( pos );
+                m_pressedLink = link;
                 m_selecting = true;
 
                 if( !HasCapture() )
@@ -836,7 +826,7 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
             return;
         }
 
-        SetCursor( copy >= 0 ? wxCursor( wxCURSOR_HAND )
+        SetCursor( copy >= 0 || !link.empty() ? wxCursor( wxCURSOR_HAND )
                    : text    ? wxCursor( wxCURSOR_IBEAM )
                              : wxNullCursor );
 
@@ -880,51 +870,29 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
 }
 
 
-int CHAT_VIEW::lineHeight() const
-{
-    wxClientDC dc( const_cast<CHAT_VIEW*>( this ) );
-    dc.SetFont( THEME::Get().Font() );
-    return dc.GetCharHeight() + FromDIP( 3 );
-}
-
-
 CHAT_VIEW::TEXT_POS CHAT_VIEW::textAt( const wxPoint& aPos ) const
 {
-    TEXT_POS  out;
-    const int lineH = lineHeight();
+    TEXT_POS out;
 
     for( size_t i = 0; i < m_layout.size(); ++i )
     {
         const LAYOUT_ITEM& item = m_layout[i];
 
-        if( item.gaps.empty() )
+        if( item.text.Empty() )
             continue;       // los pasos de la IA no se seleccionan
 
         if( aPos.y < item.bubble.y && i > 0 )
             break;          // entre dos mensajes: el final del de arriba
 
-        const int row = std::clamp( ( aPos.y - item.origin.y ) / lineH, 0,
-                                    static_cast<int>( item.lines.size() ) - 1 );
-        out = { i, static_cast<size_t>( row ), item.lines[row].length() };
-
         if( aPos.y > item.bubble.GetBottom() )
-            continue;
-
-        wxClientDC dc( const_cast<CHAT_VIEW*>( this ) );
-        dc.SetFont( THEME::Get().Font() );
-        wxArrayInt widths;
-        dc.GetPartialTextExtents( item.lines[row], widths );
-        const int x = aPos.x - item.origin.x;
-
-        for( size_t col = 0; col < widths.size(); ++col )
         {
-            if( x < ( ( col ? widths[col - 1] : 0 ) + widths[col] ) / 2 )
-            {
-                out.col = col;
-                break;
-            }
+            const size_t last = item.text.Rows() - 1;
+            out = { i, last, item.text.Text( last ).length() };
+            continue;
         }
 
+        const RICH_TEXT::SPOT spot = item.text.SpotAt( m_fonts, aPos - item.origin );
+        out = { i, spot.row, spot.col };
         break;
     }
 
@@ -947,30 +915,21 @@ void CHAT_VIEW::paintSelection( wxGraphicsContext* aGc, size_t aItem ) const
         return;
 
     const LAYOUT_ITEM& item = m_layout[aItem];
-    const int          lineH = lineHeight();
     const wxColour     accent = THEME::Get().Accent();
 
-    wxClientDC dc( const_cast<CHAT_VIEW*>( this ) );
-    dc.SetFont( THEME::Get().Font() );
     aGc->SetPen( *wxTRANSPARENT_PEN );
     aGc->SetBrush( wxBrush( wxColour( accent.Red(), accent.Green(), accent.Blue(), 90 ) ) );
 
-    for( size_t row = 0; row < item.lines.size(); ++row )
+    for( size_t row = 0; row < item.text.Rows(); ++row )
     {
         const TEXT_POS begin{ aItem, row, 0 };
-        const TEXT_POS end{ aItem, row, item.lines[row].length() };
+        const TEXT_POS end{ aItem, row, item.text.Text( row ).length() };
 
         if( end < from || to < begin )
             continue;
 
-        const size_t a = std::max( begin, from ).col;
-        const size_t b = std::min( end, to ).col;
-        const int    x0 = dc.GetTextExtent( item.lines[row].Left( a ) ).x;
-        const int    x1 = dc.GetTextExtent( item.lines[row].Left( b ) ).x;
-
-        if( x1 > x0 )
-            aGc->DrawRectangle( item.origin.x + x0, item.origin.y + static_cast<int>( row ) * lineH,
-                                x1 - x0, lineH );
+        item.text.PaintRange( m_fonts, aGc, item.origin, row, std::max( begin, from ).col,
+                              std::min( end, to ).col );
     }
 }
 
@@ -985,22 +944,19 @@ wxString CHAT_VIEW::selectedText() const
     {
         const LAYOUT_ITEM& item = m_layout[i];
 
-        if( item.gaps.empty() )
-            continue;
-
-        for( size_t row = 0; row < item.lines.size(); ++row )
+        for( size_t row = 0; row < item.text.Rows(); ++row )
         {
             const TEXT_POS begin{ i, row, 0 };
-            const TEXT_POS end{ i, row, item.lines[row].length() };
+            const TEXT_POS end{ i, row, item.text.Text( row ).length() };
 
             if( end < from || to < begin )
                 continue;
 
             if( !out.IsEmpty() )
-                out += row ? item.gaps[row] : wxString( wxS( "\n\n" ) );
+                out += row ? item.text.Gap( row ) : wxString( wxS( "\n\n" ) );
 
             const size_t a = std::max( begin, from ).col;
-            out += item.lines[row].Mid( a, std::min( end, to ).col - a );
+            out += item.text.Text( row ).Mid( a, std::min( end, to ).col - a );
         }
     }
 

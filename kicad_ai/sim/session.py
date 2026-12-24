@@ -9,6 +9,7 @@ import threading
 from dataclasses import dataclass, field
 
 from .circuit import Circuit
+from .currents import Meters
 from .engine import SimResult, simulate
 from .firmware_link import McuAttachment, McuPins, RecordedPins, attach, live_callbacks
 from .instruments import fmt_si, oscilloscope, setup_hold
@@ -49,6 +50,8 @@ class SimSession:
     on_board: bool = False
     recommendations: list[dict] = field(default_factory=list)
     current_maps: list[dict] = field(default_factory=list)
+    refs: list[str] = field(default_factory=list)   # las piezas del esquema, para nombrarlas
+    meters: Meters | None = None                    # los amperímetros del último circuito escrito
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     # ---- propiedades por net ----
@@ -88,7 +91,8 @@ class SimSession:
             for ref, mapping in prename.items():
                 rename.setdefault(ref, {}).update(mapping)
             extra = list(extra) + pextra
-        return circuit.to_spice(self.analysis, extra, rename)
+        self.meters = Meters(circuit, self.refs)
+        return circuit.to_spice(self.analysis, extra, rename, meters=self.meters)
 
     def run(self) -> SimResult:
         with self._lock:
@@ -98,6 +102,7 @@ class SimSession:
             self.result = simulate(self.deck(), external=external, on_step=on_step,
                                    prefer=self.prefer, compat=self.compat,
                                    folder=self.folder, limit_s=self.limit_s)
+            self.result.vectors = self.meters.named(self.result.vectors)
             return self.result
 
     def view(self, mode: str, **opts) -> dict:

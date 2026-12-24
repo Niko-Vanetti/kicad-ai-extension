@@ -176,6 +176,8 @@ def summarize(name: str, args: Any, result: Any) -> str:
         return ""
     if error := result.get("error"):
         return _short(error)
+    if result.get("board_open") is False or (name == "live_context" and result.get("placa_abierta") is False):
+        return "todavía no hay placa" if "no existe" in str(result.get("why")) else "la placa no está abierta"
     if name == "project_editor":
         return {"started": "encargo pasado a su chat",
                 "waiting": "su chat está ocupado: el encargo espera en su caja"}.get(

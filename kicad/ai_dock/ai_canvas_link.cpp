@@ -1114,16 +1114,17 @@ void CANVAS_LINK::relocate()
             if( probe.placed && m_picker )
             {
                 const VECTOR2D     at( probe.x, probe.y );
-                const PROBE_TARGET under = m_picker( at, 0.3 * m_frame->GetIuScale().IU_PER_MM );
-                found = under.part == probe.Current() && SameNet( under.net, probe.net );
+                const PROBE_TARGET under = m_picker( at, 0.3 * m_frame->GetIuScale().IU_PER_MM,
+                                                     probe.Current() );
+                found = SameNet( under.net, probe.net );
                 spot.center = at;
             }
 
             if( !found )
             {
                 PROBLEM query;
-                query.nets = { probe.net };
-                query.nearRef = probe.net;
+                query.nets = { probe.Current() ? probe.Through() : probe.net };
+                query.nearRef = probe.Current() ? probe.Part() : probe.net;
                 const LOCATOR& locate = probe.Current() ? m_partLocator : m_probeLocator;
                 const auto     spots = locate ? locate( query ) : std::vector<MARK_SPOT>();
 
@@ -1235,7 +1236,7 @@ void CANVAS_LINK::redraw()
                             : KIGFX::COLOR4D( 0.6, 0.6, 0.6, 0.8 );
         ghost.mark.kind = ISSUE_KIND::SIGNAL;
         ghost.mark.spot.center = over ? m_dragTarget.point : m_dragPoint;
-        ghost.mark.probe = m_dragTarget.part ? 'a' : m_drag->tip == 'a' ? 'o' : m_drag->tip;
+        ghost.mark.probe = m_drag->tip;
     }
 
     for( size_t i = 0; i < m_spots.size(); ++i )
@@ -1401,13 +1402,8 @@ PROBE_TARGET CANVAS_LINK::pick( const wxPoint& aClient, char aTip ) const
 
     KIGFX::VIEW*   view = m_frame->GetCanvas()->GetView();
     const VECTOR2D world = view->ToWorld( VECTOR2D( aClient.x, aClient.y ) );
-    PROBE_TARGET   target = m_picker( world, 14 * view->ToWorld( 1.0 ) );
 
-    // Las puntas del multímetro solo miden voltaje.
-    if( target.part && ( aTip == '+' || aTip == '-' ) )
-        return {};
-
-    return target;
+    return m_picker( world, 14 * view->ToWorld( 1.0 ), aTip == 'a' );
 }
 
 
@@ -1456,7 +1452,6 @@ std::optional<SIM_PROBE> CANVAS_LINK::DropProbe( const wxPoint& aScreen )
     {
         dropped = m_drag;
         dropped->net = m_dragTarget.net;
-        dropped->tip = m_dragTarget.part ? 'a' : m_drag->tip == 'a' ? 'o' : m_drag->tip;
         dropped->placed = true;
         dropped->x = m_dragTarget.point.x;
         dropped->y = m_dragTarget.point.y;

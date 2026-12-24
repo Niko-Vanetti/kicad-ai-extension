@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import subprocess
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 GROUND_NAMES = {"0", "gnd", "/gnd", "gnd!"}
@@ -185,14 +185,19 @@ class Circuit:
     # ---- salida ----
     def to_spice(self, analysis: str, extra: list[str] | None = None,
                  rename: dict[str, dict[str, str]] | None = None,
-                 save_currents: bool = True) -> str:
+                 save_currents: bool = True, meters=None) -> str:
         """Netlist completo. `rename` cambia nodos de componentes concretos:
         {ref: {nodo_viejo: nodo_nuevo}}; así se intercalan las líneas de
-        transmisión sin tocar el resto del circuito."""
+        transmisión sin tocar el resto del circuito. `meters` mide la corriente de cada
+        pieza (currents.Meters)."""
         rename = rename or {}
         out = [f"* {self.title}"]
         out += self.directives
-        out += [p.to_line(rename.get(p.ref) or rename.get(p.component)) for p in self.parts]
+        for part in self.parts:
+            moved = rename.get(part.ref) or rename.get(part.component) or {}
+            nodes = [moved.get(n, n) for n in part.nodes]
+            out.append((meters.tap(part, nodes) if meters else replace(part, nodes=nodes)).to_line())
+        out += meters.lines if meters else []
         out += extra or []
         if save_currents:
             out.append(".options savecurrents")

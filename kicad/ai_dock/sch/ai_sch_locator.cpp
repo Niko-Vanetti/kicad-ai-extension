@@ -19,6 +19,7 @@
 #include <ai_canvas_link.h>
 
 #include <algorithm>
+#include <limits>
 
 #include <base_units.h>
 #include <sch_connection.h>
@@ -343,6 +344,20 @@ LOCATOR PartLocator( EDA_DRAW_FRAME* aFrame )
             spot.hasBox = true;
 
             std::vector<SCH_PIN*> pins = symbol->GetPins( &sheet );
+
+            // Una sonda de corriente va en la pata de su red, no en medio de la pieza.
+            for( const SCH_PIN* pin : pins )
+            {
+                SCH_CONNECTION* conn = pin->Connection( &sheet );
+
+                if( !query.nets.empty() && !query.nets.front().empty() && conn
+                    && SameNet( std::string( conn->Name().ToUTF8() ), query.nets.front() ) )
+                {
+                    spot.center = VECTOR2D( pin->GetPosition() );
+                    break;
+                }
+            }
+
             std::sort( pins.begin(), pins.end(),
                        []( const SCH_PIN* a, const SCH_PIN* b )
                        {
@@ -382,12 +397,13 @@ LOCATOR PartLocator( EDA_DRAW_FRAME* aFrame )
 }
 
 
-/// Lo que hay bajo la sonda: primero cables, pines y etiquetas; si no, la pieza.
+/// Lo que hay bajo la sonda: el cable, el pin o la etiqueta más cercanos y, sobre una pieza, su
+/// pata más próxima. La de corriente mide siempre en una pata.
 PICKER MakePicker( EDA_DRAW_FRAME* aFrame )
 {
     auto* frame = dynamic_cast<SCH_EDIT_FRAME*>( aFrame );
 
-    return [frame]( const VECTOR2D& aAt, double aSlack )
+    return [frame]( const VECTOR2D& aAt, double aSlack, bool aCurrent )
     {
         PROBE_TARGET best;
 
@@ -469,29 +485,84 @@ PICKER MakePicker( EDA_DRAW_FRAME* aFrame )
             }
         }
 
-        if( best.net.empty() && under )
+        if( best.net.empty() && under && under->IsPower() )
         {
-            if( under->IsPower() )
+            // El símbolo de +5V o de GND es su red.
+            for( SCH_PIN* pin : under->GetPins( &sheet ) )
             {
-                // El símbolo de +5V o de GND es su red.
-                for( SCH_PIN* pin : under->GetPins( &sheet ) )
-                {
-                    best.net = netOf( pin );
-                    best.point = VECTOR2D( pin->GetPosition() );
-                }
-            }
-            else
-            {
-                const BOX2I box = under->GetBodyAndPinsBoundingBox();
-                best.part = true;
-                best.net = std::string( under->GetRef( &sheet ).ToUTF8() );
-                best.box = BOX2D( VECTOR2D( box.GetOrigin() ), VECTOR2D( box.GetSize() ) );
-                best.box.Normalize();
-                best.point = best.box.GetCenter();
+                best.net = netOf( pin );
+                best.point = VECTOR2D( pin->GetPosition() );
             }
         }
 
-        if( !best.part && !best.net.empty() )
+        // La pata más cercana a un punto, de una pieza o de una red.
+        SCH_SYMBOL* owner = nullptr;
+        SCH_PIN*    leg = nullptr;
+
+        auto nearestLeg = [&]( const VECTOR2D& aFrom, const SCH_SYMBOL* aOnly, const std::string& aNet,
+                               double aLimit )
+        {
+            for( SCH_ITEM* item : screen->Items().OfType( SCH_SYMBOL_T ) )
+            {
+                SCH_SYMBOL* symbol = static_cast<SCH_SYMBOL*>( item );
+
+                if( symbol->IsPower() || ( aOnly && symbol != aOnly ) )
+                    continue;
+
+                for( SCH_PIN* pin : symbol->GetPins( &sheet ) )
+                {
+                    const double      distance = ( VECTOR2D( pin->GetPosition() ) - aFrom ).EuclideanNorm();
+                    const std::string net = netOf( pin );
+
+                    if( distance < aLimit && !net.empty() && ( aNet.empty() || SameNet( net, aNet ) ) )
+                    {
+                        owner = symbol;
+                        leg = pin;
+                        aLimit = distance;
+                    }
+                }
+            }
+        };
+
+        const double anywhere = std::numeric_limits<double>::max();
+
+        if( aCurrent )
+        {
+            nearestLeg( aAt, nullptr, "", aSlack );
+
+            if( !leg && under && !under->IsPower() )
+                nearestLeg( aAt, under, "", anywhere );
+
+            if( !leg && !best.net.empty() )
+                nearestLeg( best.point, nullptr, best.net, anywhere );
+
+            best = PROBE_TARGET();
+
+            if( !leg )
+                return best;
+
+            const BOX2I       box = owner->GetBodyAndPinsBoundingBox();
+            const std::string ref( owner->GetRef( &sheet ).ToUTF8() );
+            best.part = true;
+            best.net = owner->GetAllLibPins().size() > 2 ? ref + "|" + netOf( leg ) : ref;
+            best.box = BOX2D( VECTOR2D( box.GetOrigin() ), VECTOR2D( box.GetSize() ) );
+            best.box.Normalize();
+            best.point = VECTOR2D( leg->GetPosition() );
+            return best;
+        }
+
+        if( best.net.empty() && under )
+        {
+            nearestLeg( aAt, under, "", anywhere );
+
+            if( leg )
+            {
+                best.net = netOf( leg );
+                best.point = VECTOR2D( leg->GetPosition() );
+            }
+        }
+
+        if( !best.net.empty() )
         {
             for( SCH_ITEM* item : screen->Items().OfType( SCH_LINE_T ) )
             {

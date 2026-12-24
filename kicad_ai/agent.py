@@ -11,7 +11,8 @@ from providers import ProviderError, Session, create_session
 
 from .activity import Narrator
 from .draw.link import EditorLink, EditorStopped
-from .kicad_bridge import KiCadBridge
+from .kicad_bridge import KiCadBridge, NoBoard
+from .live.adapter import BoardGone
 from .projects import MANAGER_PROMPT, register_project_tools
 from .tools import build_tools
 
@@ -120,7 +121,7 @@ EDITOR_PROMPT = """El esquema lo dibujas tú (herramientas sch_*):
 - Si pide quitar el esquema y empezar de cero, lo vacías con el paso clear de sch_draw y sigues; no
   hace falta que guarde ni que borre ella. Nunca dejas un encargo a medias por un fallo de una
   herramienta: la repites y, si vuelve a fallar, dices cuál y qué parte quedó sin hacer.
-- Las sondas de sim_show son redes que existen en la hoja (las de sch_look); no inventas nombres.
+- Las sondas de sim_show son redes que existen en la hoja (las de sch_look), o la corriente de una pieza con i(R1) o i(U1|red); no inventas nombres.
 - Cada paso se deshace con Ctrl+Z y no se guarda el archivo: eso lo decide la persona.
 
 Trabajo en vivo sobre la placa (herramientas live_*):
@@ -144,8 +145,16 @@ Trabajo en vivo sobre la placa (herramientas live_*):
 TALK_PROMPT = """Cuentas lo que haces mientras trabajas: antes de cada grupo de herramientas, una frase corta con
 qué vas a mirar o hacer y para qué; cuando algo de lo que encuentres cambie el plan, lo dices.
 
-El chat es una columna estrecha: respuestas cortas, sin tablas ni títulos, y las piezas por
-su referencia (C2, U1), no con rutas de archivos."""
+El chat dibuja Markdown en una columna estrecha. Las frases mientras trabajas van en una línea, sin formato.
+La respuesta final se tiene que poder leer de un vistazo:
+- Empieza por lo importante en una o dos frases. Si es corta, con eso basta: nada de títulos.
+- Si trata varios temas, un título `##` corto por tema, con párrafos de dos o tres frases y una línea en blanco entre ellos.
+- Listas con `-` para cosas sueltas y numeradas para pasos en orden o preguntas. Una idea por punto.
+- **Negrita** en lo que decide (un valor, una conclusión) y al empezar cada punto de una lista larga, para nombrar de qué va.
+- `Código` solo para nombres de pines, redes, archivos y funciones. Los valores (3,3 V, 10 kΩ) y las piezas (R2) van como texto normal.
+- Tabla solo para comparar, de hasta tres columnas y celdas cortas. Los programas, en un bloque de código.
+- Si necesitas que la persona decida algo, las preguntas van al final, numeradas y con la opción que recomiendas.
+Las piezas, por su referencia (C2, U1), no con rutas de archivos."""
 
 
 def system_prompt(manager: bool = False) -> str:
@@ -241,11 +250,24 @@ class ChatController:
         narrator = self.narrator
         try:
             result = self._run(name, args)
+        except (NoBoard, BoardGone) as exc:
+            result = self._without_board(exc)
         except Exception as exc:
-            narrator.failed(name, exc)
-            raise
+            # La ruta de una placa que aún no se ha hecho: la IA la supone por el nombre del proyecto.
+            if not any(str(v).endswith(".kicad_pcb") and not os.path.exists(v) for v in args.values()):
+                narrator.failed(name, exc)
+                raise
+            result = self._without_board(FileNotFoundError("Esa placa no existe todavía."))
         narrator.finished(name, args, result)
         return result
+
+    def _without_board(self, why: Exception) -> dict:
+        """Trabajar solo con el esquema es lo normal: se dice, no se enseña como un fallo."""
+        saved = self._open_files.get("Placa")
+        return {"board_open": False, "why": str(why),
+                "note": (f"La placa guardada es {saved}: las herramientas con pcb_path o path la leen sin abrirla. "
+                         if saved else "El proyecto todavía no tiene una placa guardada. ")
+                + "Sigue con el esquema; no hace falta mencionárselo a la persona salvo que su encargo sea de la placa."}
 
     def live_session(self):
         from .live import get_session

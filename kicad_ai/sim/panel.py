@@ -241,7 +241,8 @@ def _label(key: str, names: dict[str, str] | None = None) -> tuple[str, str]:
         inner = key[2:-1]
         return names.get(inner, inner), "V"
     if key.startswith("i(") and key.endswith(")"):
-        return key[2:-1].upper(), "A"
+        ref, bar, net = key[2:-1].partition("|")
+        return ref.upper() + bar + ("GND" if net == "0" else names.get(net, net)), "A"
     return key, ""
 
 
@@ -254,7 +255,7 @@ def _is_ground(net: str) -> bool:
 
 
 # Nodos de dentro de un subcircuito («xu1.10», «d.xu1.d1») o de un dispositivo («q1#base»).
-_INNER_RE = re.compile(r"^(?:[a-z]\.)?x\w*\.|#|_mando(?:_\w+)?$", re.I)
+_INNER_RE = re.compile(r"^(?:[a-z]\.)?x\w*\.|#|^kaisense_|_mando(?:_\w+)?$", re.I)
 
 
 def default_probes(result: SimResult) -> list[str]:
@@ -280,12 +281,27 @@ def _spice_name(net: str) -> str:
 def _probe_key(result: SimResult, probe: str) -> str | None:
     probe = probe.strip()
     low = probe.lower()
+    if low.startswith("i(") and low.endswith(")") and low not in result.vectors:
+        return _current_key(result, low[2:-1])
     for cand in (low, f"v({low})", f"i({low})", f"v(/{low})"):
         if cand in result.vectors:
             return cand
     plain = _spice_name(low)
     return next((k for k in result.vectors if k.startswith("v(")
                  and _spice_name(k[2:-1]) in (plain, "/" + plain)), None)
+
+
+def _current_key(result: SimResult, wanted: str) -> str | None:
+    """La corriente de una pieza, `r1`, o la que le entra por una red, `u1|/out`."""
+    ref, _, net = wanted.partition("|")
+    plain = _spice_name(net)
+    for key in result.vectors:
+        if key.startswith(f"i({ref}|"):
+            own = key[2:-1].partition("|")[2]
+            # Sin red vale la primera: en una pieza de dos patas es la única que hay.
+            if not net or _spice_name(own) in (plain, "/" + plain) or _is_ground(net) and _is_ground(own):
+                return key
+    return f"i({ref})" if f"i({ref})" in result.vectors else None
 
 
 def panel_result(result: SimResult, analysis: str, probes: list[str] | None = None,
@@ -447,6 +463,7 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
     session.limit_s = LIMIT_S
     session.compat = model_mode(path)
     session.folder = str(path.parent)
+    session.refs = list(components)
     return Ready(session, netlist, workbook_analysis(path) or analysis_in(netlist), from_bench,
                  assumed, [p for p in probes or [] if p],
                  bench_path.name if bench_path.is_file() else "", switches, relays, motion,

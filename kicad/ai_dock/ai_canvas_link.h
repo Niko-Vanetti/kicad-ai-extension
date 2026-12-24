@@ -91,15 +91,16 @@ bool RegisterRevealer( const wxString& aEditor, REVEALER_FACTORY aFactory );
 /// Lo que hay bajo la punta de una sonda.
 struct PROBE_TARGET
 {
-    std::string net;            ///< la red, o la referencia de la pieza; vacío: nada
-    bool        part = false;   ///< una pieza: se mide su corriente
+    std::string net;            ///< lo que pide la sonda (SIM_PROBE::net); vacío: nada
+    bool        part = false;   ///< es la corriente de una pieza
     VECTOR2D    point;          ///< donde se clava la punta
     BOX2D       box;            ///< la pieza
     std::vector<std::pair<VECTOR2D, VECTOR2D>> wires; ///< los cables de esa red a la vista
 };
 
-/// Busca la red o la pieza más cercana a un punto, sin pasar de cierta distancia.
-using PICKER = std::function<PROBE_TARGET( const VECTOR2D&, double )>;
+/// Busca lo que mediría una sonda en un punto, sin pasar de cierta distancia: la red más cercana
+/// o, si aCurrent, la pieza y la pata por la que se mide su corriente.
+using PICKER = std::function<PROBE_TARGET( const VECTOR2D&, double, bool aCurrent )>;
 using PICKER_FACTORY = std::function<PICKER( EDA_DRAW_FRAME* )>;
 
 bool RegisterPicker( const wxString& aEditor, PICKER_FACTORY aFactory );

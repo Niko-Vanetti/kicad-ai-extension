@@ -21,6 +21,7 @@ from typing import Callable
 from . import engine
 from .circuit import Circuit
 from .controls import take_controls, take_source
+from .currents import Meters
 from .damage import Damage
 from .engine import SimResult, SimulationError
 from .panel import (_INNER_RE, PanelSimError, Ready, _is_ground, _label, _probe_key, default_probes,
@@ -98,9 +99,6 @@ class LiveSim:
                      and not _INNER_RE.search(n)}
         self.pulled = {relay.ref: False for relay in ready.relays}
         self._told: dict[str, bool] = {}
-        # De un relé solo interesa la corriente de su bobina.
-        self.currents = {f"i({p.ref.lower()})" for p in circuit.parts
-                         if p.kind not in "sb" or p.component not in self.pulled}
         waves = [w for p in circuit.parts if (w := take_source(p)) and w.kind == "wave"]
         self.window = min(max(window or screen_time(circuit, waves, ready.analysis),
                               WINDOWS[0]), WINDOWS[1])
@@ -206,7 +204,7 @@ class LiveSim:
     def _fit(self) -> None:
         """Ajusta la pantalla al ritmo de la señal del programa: ni 50 ondas ni media."""
         recent = [p for p in self._seen if p[0] >= self.now - 4 * self.window]
-        found = [c for k in self.keys if (c := cycle_time([(t, v.get(k, 0.0)) for t, v in recent]))]
+        found = [c for k in self.keys if (c := cycle_time([(t, self.meters.read(v, k)) for t, v in recent]))]
         if found:
             cycle = max(found)
             wanted = max(FIT_CYCLES * cycle, FIT_CYCLES * CYCLE_POINTS / 2 * self.step)
@@ -221,8 +219,15 @@ class LiveSim:
         self._fit_at = self.now + self.window / 2
 
     # ---- lo que ve el panel -----------------------------------------------
+    @property
+    def meters(self) -> Meters:
+        return self.ready.session.meters
+
+    def _sample(self) -> SimResult:
+        return SimResult("tran", self.meters.named({k: [v] for k, v in self._seen[-1][1].items()}))
+
     def _choose(self) -> None:
-        sample = SimResult("tran", {k: [v] for k, v in self._seen[-1][1].items()})
+        sample = self._sample()
         keys = [_probe_key(sample, p) for p in self.probes]
         self.missing = [p for p, k in zip(self.probes, keys) if not k]
         self.keys = list(dict.fromkeys(k for k in keys if k))
@@ -230,8 +235,7 @@ class LiveSim:
             self.keys = default_probes(sample)
 
     def _announce(self) -> None:
-        sample = self._seen[-1][1]
-        shown = [k for k in sorted(sample) if k in self.currents
+        shown = [k for k in sorted(self._sample().vectors) if k in self.meters.currents
                  or k.startswith("v(") and k[2:-1] in self.nets]
         self.emit({"type": "sim_start", "title": self.title, "window": self.window,
                    "traces": [dict(zip(("name", "unit"), _label(k, self.names)))
@@ -268,7 +272,7 @@ class LiveSim:
 
     def _send(self, points) -> None:
         self.emit({"type": "sim_data", "t": [float(f"{t:.10g}") for t, _ in points],
-                   "v": [[float(f"{v.get(k, 0.0):.5g}") for _, v in points] for k in self.keys]})
+                   "v": [[float(f"{self.meters.read(v, k):.5g}") for _, v in points] for k in self.keys]})
 
     # ---- órdenes ----------------------------------------------------------
     def command(self, action: str, request: dict) -> None:

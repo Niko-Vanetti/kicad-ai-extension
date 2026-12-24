@@ -16,6 +16,7 @@
 
 #include "ai_canvas_ops.h"
 #include "ai_dock_widgets.h"
+#include "ai_rich_text.h"
 #include "ai_model_list.h"
 
 #include <functional>
@@ -114,13 +115,16 @@ public:
 private:
     struct LAYOUT_ITEM
     {
-        size_t                messageIndex;
+        size_t                messageIndex = 0;
         wxRect                bubble;
-        std::vector<wxString> lines;
-        std::vector<wxString> detail;    ///< solo en los pasos de la IA
+        std::vector<wxString> lines;     ///< en los pasos de la IA: título, datos y resultado
+        std::vector<wxString> detail;
         std::vector<wxString> summary;
-        std::vector<wxString> gaps;      ///< lo que separaba cada línea de la anterior
+        RICH_TEXT             text;      ///< en todos los demás
         wxPoint               origin;    ///< dónde empieza el texto
+        size_t                length = 0;    ///< con cuántas letras se colocó, en qué ancho y
+        int                   fit = 0;       ///< si aún llegaba: si nada cambia, vale otra vez
+        bool                  partial = false;
         wxRect                copy;      ///< botón de copiar el mensaje; vacío si no lleva
     };
 
@@ -145,7 +149,6 @@ private:
     wxString selectedText() const;
     wxString messageText( const CHAT_MESSAGE& aMessage ) const;
     wxString allText() const;
-    int      lineHeight() const;
     void     clearSelection();
     void     paintSelection( wxGraphicsContext* aGc, size_t aItem ) const;
 
@@ -163,6 +166,8 @@ private:
     std::vector<wxString>     m_examples;
     std::vector<CHAT_MESSAGE> m_messages;
     std::vector<LAYOUT_ITEM>  m_layout;
+    mutable RICH_FONTS        m_fonts;
+    std::string               m_pressedLink;   ///< enlace sobre el que se bajó el botón
     std::vector<wxRect>       m_exampleRects;
     int                       m_hoverExample = -1;
     int                       m_contentHeight = 0;
