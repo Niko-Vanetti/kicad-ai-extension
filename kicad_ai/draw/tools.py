@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from . import wiring
 from .link import EditorBusy, EditorError, EditorLink
-from .sheet import LiveSheet, SheetError, room
+from .sheet import LiveSheet, SheetError, _grow, _touch, room
 from .wiring import Cell, cell
 
 MODEL_FILES = {".mod", ".lib", ".sub", ".cir", ".inc", ".sp", ".spice", ".ibs", ".va"}
@@ -137,6 +137,52 @@ def layout_report(state: dict) -> dict[str, Any]:
     return out
 
 
+def _rail(state: dict, symbol: dict) -> tuple[str, int] | None:
+    """El símbolo de alimentación del que cuelga una pieza de dos pines, y en qué lado."""
+    for side, pin in enumerate(sorted(symbol["pins"], key=lambda p: (p["at"][1], p["at"][0]))):
+        near = [s["value"] or s["lib"].split(":")[-1] for s, _p in wiring.cluster_at(state, cell(pin["at"])).pins if s["power"]]
+        if near:
+            return near[0], side
+    return None
+
+
+def tidiness_report(state: dict) -> list[str]:
+    """Lo que una persona ve feo de un vistazo: nombres encima de piezas o cables, cables que
+    atraviesan una pieza y piezas gemelas que casi están en fila."""
+    out: list[str] = []
+    symbols = state["symbols"]
+    parts = [s for s in symbols if not s["power"]]
+    bodies = [(s["ref"] if not s["power"] else s["value"], s["id"], s["body"]) for s in symbols]
+    names = [(f"la etiqueta {la['text']}", la["id"], la["box"]) for la in state["labels"]] \
+        + [(f"el texto de {s['ref']}", s["id"], t) for s in parts for t in s["texts"]]
+    # Las cajas de KiCad llevan un margen alrededor de la letra.
+    names = [(who, key, _grow(box, -0.4)) for who, key, box in names]
+    for k, (who, key, box) in enumerate(names):
+        out += [f"{who} está encima de {ref}" for ref, other, body in bodies
+                if other != key and _touch(box, body)]
+        out += [f"{who} está encima de {other}" for other, other_key, b in names[k + 1:]
+                if other_key != key and _touch(box, b)]
+    for w in state["wires"]:
+        (ax, ay), (bx, by) = w["a"], w["b"]
+        line = (min(ax, bx) - 0.01, min(ay, by) - 0.01, max(ax, bx) + 0.01, max(ay, by) + 0.01)
+        out += [f"un cable atraviesa {ref}" for ref, _key, body in bodies
+                if _touch(line, _grow(body, -0.3))]
+        # Un nombre se apoya en su propio cable; cortado por otro no se lee.
+        out += [f"un cable tacha {who}" for who, _key, b in names if _touch(line, _grow(b, -0.3))]
+    pairs = [s for s in parts if len(s["pins"]) == 2]
+    hung = {s["id"]: _rail(state, s) for s in pairs}
+    for k, a in enumerate(pairs):
+        for b in pairs[k + 1:]:
+            if a["lib"] != b["lib"] or hung[a["id"]] is None or hung[a["id"]] != hung[b["id"]]:
+                continue
+            if any(s["pins"][0]["at"][0] != s["pins"][1]["at"][0] for s in (a, b)):
+                continue                        # solo las que cuelgan en vertical
+            dx, dy = abs(a["at"][0] - b["at"][0]), abs(a["at"][1] - b["at"][1])
+            if 0.01 < dy <= 10 and dx <= 30:
+                out.append(f"{a['ref']} y {b['ref']} van a {hung[a['id']][0]} y no están en la misma fila")
+    return list(dict.fromkeys(out))
+
+
 def say(step: dict) -> str:
     """Lo que se lee en el chat mientras se hace un paso."""
     do = step.get("do")
@@ -243,6 +289,10 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                          "cruces": sum(v["cruces"] for v in messy.values()) // 2,
                          "esquinas_de_mas": sum(v["esquinas_de_mas"] for v in messy.values()),
                          "consejo": "Recoloca las piezas de esas redes y vuelve a unirlas."}
+    if ugly := tidiness_report(sheet.state):
+        out["estetica"] = {"arreglar": ugly[:20],
+                           "consejo": "Mueve esas piezas o etiquetas antes de dar el dibujo por "
+                                      "terminado. Lo que ya estaba así antes, solo si te lo piden."}
     if after.get("unconnected_pins"):
         out["unconnected_pins"] = after["unconnected_pins"]
     out["saved"] = False
@@ -345,10 +395,14 @@ def register_draw_tools(tool: Callable, link: EditorLink) -> None:
           "guarda el archivo. Colocación: entrada a la izquierda y salida a la derecha; "
           "alimentación arriba y masa abajo; deja 10 mm o más entre piezas y sitio para los "
           "textos; alinea los pines que se unen en la misma fila o columna; un puente de diodos "
-          "va en un cuadrado de 2x2. Una resistencia o un condensador en rot 0 va en vertical "
+          "va en un cuadrado de 2x2; las piezas gemelas (cargas, pull-ups, desacoplos) "
+          "van en la misma fila, a la misma distancia y con su masa a la misma altura; "
+          "si dos salidas van a cargas vecinas, la de fuera pasa por arriba y la de dentro por "
+          "abajo, sin cruzarse; ningún nombre queda encima de una pieza o de otro cable. Una "
+          "resistencia o un condensador en rot 0 va en vertical "
           "(pin 1 arriba) y en rot 90 en horizontal. Pon primero las piezas y después únelas. Si "
           "la respuesta trae «layout», esas redes cruzan otras o dan vueltas: recoloca y une otra "
-          "vez.",
+          "vez. Si trae «estetica», corrígelo también: el esquema tiene que verse limpio.",
           {"steps": {"type": "array", "items": _STEP}}, ["steps"])
     def _(args) -> Any:
         return draw_steps(link, args["steps"])

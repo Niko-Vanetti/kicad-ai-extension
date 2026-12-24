@@ -183,6 +183,7 @@ private:
     std::optional<SIM_PROBE>    m_drag;       ///< la sonda que se está arrastrando
     PROBE_TARGET                m_dragTarget;
     VECTOR2D                    m_dragPoint;
+    int                         m_edits = 0;     ///< para notar que se editó el dibujo
     int                         m_dragFrom = -1; ///< índice en m_probeSpots si ya estaba puesta
     wxPoint                     m_dragStart;
     LOCATOR                     m_partLocator;
