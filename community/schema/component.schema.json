@@ -2,7 +2,7 @@
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "component.schema.json",
  "title": "Componente simulado de la base comunitaria KiCad AI",
- "description": "Modelo de simulación de una pieza que ya existe en las bibliotecas de KiCad. No define símbolos ni footprints nuevos. Las reglas que JSON Schema no puede expresar (cada valor con su página del datasheet, id = familia/fabricante/mpn, simulación en ngspice) las comprueba tools/validate.py.",
+ "description": "Modelo de simulación de una pieza de fabricante y, si KiCad no la trae, los datos con los que se crean su símbolo, su huella y su 3D. Las reglas que JSON Schema no puede expresar (cada valor con su página del datasheet, id = familia/fabricante/mpn, medidas de la huella, simulación en ngspice) las comprueba tools/validate.py.",
  "type": "object",
  "additionalProperties": false,
  "required": [
@@ -35,7 +35,8 @@
     "npn",
     "pnp",
     "opamp",
-    "ldo"
+    "ldo",
+    "chip"
    ]
   },
   "mpn": {
@@ -99,6 +100,40 @@
      "items": {
       "type": "string"
      }
+    },
+    "function": {
+     "type": "string",
+     "description": "chip: qué hace la pieza, en genérico"
+    },
+    "pins": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "chip: nodos del modelo"
+    },
+    "body": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 200,
+     "description": "chip: líneas SPICE; solo elementos que calculan"
+    },
+    "tests": {
+     "type": "array",
+     "minItems": 3,
+     "maxItems": 40,
+     "items": {
+      "type": "object",
+      "required": [
+       "drive",
+       "measure",
+       "expect",
+       "source"
+      ]
+     },
+     "description": "chip: qué se conecta, qué se mide y qué dice el datasheet que debe salir"
     }
    }
   },
@@ -223,6 +258,70 @@
   "origin": {
    "const": "fabricante",
    "description": "Solo piezas de fabricante; las propias no se comparten"
+  },
+  "cad": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "pins",
+    "footprint",
+    "body"
+   ],
+   "description": "Con qué se crean el símbolo, la huella y el 3D. No es un dibujo copiado: son la tabla de pines y las medidas del datasheet",
+   "properties": {
+    "description": {
+     "type": "string"
+    },
+    "prefix": {
+     "type": "string"
+    },
+    "package": {
+     "type": "string"
+    },
+    "pins": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "object",
+      "required": [
+       "num",
+       "name",
+       "type"
+      ]
+     }
+    },
+    "footprint": {
+     "type": "object",
+     "description": "kicad: la que ya trae KiCad; lcsc: número de LCSC con dibujo público; pads: copiada del plano"
+    },
+    "measures": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "body": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "w": {
+       "type": "number"
+      },
+      "l": {
+       "type": "number"
+      },
+      "h": {
+       "type": "number"
+      },
+      "standoff": {
+       "type": "number"
+      }
+     }
+    }
+   }
   }
  }
 }

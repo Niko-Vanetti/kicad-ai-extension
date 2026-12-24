@@ -133,6 +133,11 @@ class LibIndex:
             self.sym.update(parse_lib_table(cfg / "sym-lib-table", self.vars))
             self.fp.update(parse_lib_table(cfg / "fp-lib-table", self.vars))
         self._scan_stock()
+        from ..parts import shelf               # lo que creó la IA, aunque KiCad aún no lo liste
+        if shelf.symbols_file().is_file():
+            self.sym.setdefault(shelf.NICK, shelf.symbols_file())
+        if shelf.footprints_dir().is_dir():
+            self.fp.setdefault(shelf.NICK, shelf.footprints_dir())
         if self.project_dir:
             self.sym.update(parse_lib_table(self.project_dir / "sym-lib-table", self.vars))
             self.fp.update(parse_lib_table(self.project_dir / "fp-lib-table", self.vars))

@@ -350,6 +350,27 @@ class NgspiceShared:
                 if not self._dead:
                     self._cmd("destroy all")
 
+    def script(self, deck: str) -> list[str]:
+        """Corre un circuito que trae su propio bloque .control y devuelve lo que escribió."""
+        body, orders, inside = [], [], False
+        for line in deck.splitlines():
+            word = line.strip().lower()
+            if word in (".control", ".endc"):
+                inside = word == ".control"
+            else:
+                (orders if inside else body).append(line)
+        release = NgspiceShared._release
+        if release is not None:
+            release()
+        with self._lock:
+            self._load("\n".join(body), None, None, "", None)
+            for order in filter(None, map(str.strip, orders)):
+                # El circuito entra en minúsculas; las órdenes hay que ponerlas igual.
+                self._cmd(order if order.lower().startswith("echo") else order.lower())
+                if self._dead:
+                    raise SimulationError("\n".join(self._log[-15:]))
+            return list(self._log)
+
     def run(self, deck: str, external: ExternalSource | None = None,
             on_step: StepObserver | None = None, compat: str = "",
             folder: str | None = None, limit_s: float | None = None) -> SimResult:

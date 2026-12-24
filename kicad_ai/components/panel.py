@@ -2,8 +2,8 @@
 
 Busca en las bibliotecas que el usuario ya tiene (ver catalog.py), dice si
 cada pieza ya se puede simular y lleva la cola de subidas a la base
-comunitaria. Nada de aquí crea símbolos ni bibliotecas: la pieza que se
-coloca en el esquema es siempre la de su biblioteca de origen.
+comunitaria. La pieza que se coloca en el esquema es siempre la de su
+biblioteca de origen.
 """
 
 from __future__ import annotations
@@ -149,8 +149,9 @@ def _community_message(exc: BaseException) -> str:
     return "La base comunitaria no responde ahora; se vuelve a intentar en unos minutos"
 
 
-def shares(queue=None, policy=None) -> dict:
+def shares(queue=None, policy=None, backend_factory=None) -> dict:
     from .agent_tools import SHARE_POLICY, SHARE_QUEUE
+    from .community import backend_from_env
     queue = queue or SHARE_QUEUE
     policy = policy or SHARE_POLICY
     items = []
@@ -165,7 +166,8 @@ def shares(queue=None, policy=None) -> dict:
             "validated": s["validated"], "result": s.get("result"),
         })
         items[-1].update(_share_outcome(s["status"], s.get("result") or {}))
-    return {"shares": items, "policy": policy.get()}
+    return {"shares": items, "policy": policy.get(),
+            "by_link": (backend_factory or backend_from_env)().by_link}
 
 
 def _short_folder(saved) -> str:
@@ -182,14 +184,20 @@ def _short_folder(saved) -> str:
 
 
 def _share_outcome(status: str, result: dict) -> dict:
-    """Lo que la fila y su nota dicen de verdad: sin cuenta de GitHub el modelo
-    solo se guarda en el equipo, y eso no es «subido»."""
+    """Lo que la fila y su nota dicen de verdad: un enlace preparado o un archivo
+    guardado en el equipo no es «subido»."""
+    if status == "ready":
+        paste = result.get("paste", "")
+        return {"state": "ready", "publish": result["publish"], "paste": paste,
+                "note": ("El modelo es largo: se copia solo y lo pegas en la página. "
+                         if paste else "Se abre con el modelo ya escrito. ")
+                        + "Entra con tu cuenta y pulsa «Commit changes» y «Propose changes»."}
     if status == "sent" and result.get("pull_request"):
         return {"state": "sent", "note": "Quedó como propuesta en la base comunitaria; "
                                          "alguien la revisa antes de aceptarla."}
     if status == "sent" and result.get("saved"):
         return {"state": "saved", "saved": str(result["saved"]),
-                "note": "No hay una cuenta de GitHub conectada, así que lo guardé en "
+                "note": "No hay una base comunitaria configurada, así que lo guardé en "
                         + _short_folder(result["saved"]) + " para subirlo a mano."}
     if status == "failed":
         return {"state": "failed", "note": "No se pudo subir: " + str(result.get("error", ""))}

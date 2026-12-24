@@ -1,9 +1,10 @@
 # Cómo contribuir a la base de componentes
 
 Gracias por compartir. Lo más fácil es hacerlo desde la extensión: al crear
-el modelo de una pieza de fabricante, la extensión abre el PR por ti (con tu
-token de GitHub) o deja el archivo listo en `~/.kicad-ai/para-subir`. También
-puedes abrirlo a mano siguiendo estas reglas.
+el modelo de una pieza de fabricante, la extensión abre el PR por ti si en tu
+equipo hay una sesión de GitHub (`gh auth login`). Si no, te da un enlace con
+el archivo ya escrito, que propones con tu cuenta. También puedes abrirlo a
+mano siguiendo estas reglas.
 
 ## Reglas de un registro
 
@@ -13,9 +14,9 @@ puedes abrirlo a mano siguiendo estas reglas.
    figura del datasheet ("p. 3, tabla 5"). Un valor sin fuente no entra.
 3. **Nada copiado del fabricante**: ni el PDF ni su modelo SPICE. Solo la
    dirección del datasheet y su SHA-256.
-4. **Sin piezas nuevas de KiCad**: enlaza símbolos y footprints que ya existen
-   (`Biblioteca:Nombre`). Si tu símbolo es de una extensión o tuyo, pon su
-   nombre igual; el orden de pines va en `kicad.pin_map`.
+4. **Primero, lo que KiCad ya trae**: si hay símbolo o huella en sus
+   bibliotecas, se enlazan (`Biblioteca:Nombre`). Si no, `cad` lleva la tabla
+   de pines, los pads y al menos tres medidas del plano que cuadren con ellos.
 5. **El modelo tiene que cuadrar**: `tools/validate.py --simular` vuelve a
    simular cada comprobación en ngspice y falla si se sale de la tolerancia.
 6. **Sin datos personales**: ni rutas de tu ordenador, ni correos, ni claves.
@@ -35,6 +36,8 @@ mantiene en un solo sitio.
 
 - La CI comprueba formato, fuentes, privacidad y simulación. Sin CI verde no
   se revisa.
+- Lo que sube quien mantiene la base entra solo si la CI pasa y únicamente toca
+  `parts/`. Lo de los demás lo mira antes una persona.
 - Cada familia tiene revisores en `CODEOWNERS`. Un revisor de la familia
   aprueba el PR; con su aprobación el registro pasa de `auto` a `revisado`.
 - Para `medido`, adjunta en el PR tus medidas (foto del osciloscopio o CSV) y

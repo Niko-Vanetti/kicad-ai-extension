@@ -70,7 +70,9 @@ def rank_equivalents(family: str, specs: dict[str, float], entries: Iterable[dic
 
 
 def index_entry(rec: ComponentRecord) -> dict:
-    return {"id": rec.id, "family": rec.family, "mpn": rec.mpn,
+    chip = {"function": rec.model.get("function", ""), "pins": rec.model.get("pins", [])} \
+        if rec.family == "chip" else {}
+    return {**chip, "id": rec.id, "family": rec.family, "mpn": rec.mpn,
             "manufacturer": rec.manufacturer, "aliases": rec.aliases,
             "package": rec.package, "version": rec.version, "status": rec.status,
             "polarity": rec.values.get("polarity"), "key_specs": rec.key_specs(),

@@ -1,4 +1,4 @@
-# Regenera index.json cuando entra una pieza nueva en main.
+# Regenera index.json y los archivos de kicad/ cuando entra una pieza nueva en main.
 name: Índice
 on:
   push:
@@ -19,13 +19,17 @@ jobs:
         with:
           repository: Niko-Vanetti/kicad-ai-extension
           path: extension
-      - run: PYTHONPATH=extension python tools/build_index.py
+      - run: |
+          export PYTHONPATH=extension
+          python tools/build_index.py
+          python tools/build_files.py
       - name: Guardar el índice si cambió
         run: |
-          if ! git diff --quiet index.json; then
+          git add index.json
+          if [ -d kicad ]; then git add -A kicad; fi
+          if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add index.json
-            git commit -m "Actualiza index.json"
+            git commit -m "Actualiza el índice y los archivos de KiCad"
             git push
           fi

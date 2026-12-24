@@ -741,6 +741,16 @@ _add(Family("ldo", "Regulador lineal LDO de salida fija", "subckt", "SUBCKT", "S
             checks_ldo, render_subckt=render_ldo))
 
 
+def _no_formula(*_args):
+    raise ValueError("La familia chip no tiene fórmula: su modelo va en body y sus pruebas en tests")
+
+
+# Cualquier otro integrado: el modelo lo escribe la IA (ver chip.py).
+_add(Family("chip", "Integrado con su comportamiento escrito desde el datasheet (drivers de motor, "
+            "convertidores, sensores, puertas, comparadores...)", "subckt", "SUBCKT", "SUBCKT", "",
+            [], [], [], _no_formula, _no_formula, render_subckt=_no_formula))
+
+
 def get_family(family_id: str) -> Family:
     try:
         return FAMILIES[family_id]

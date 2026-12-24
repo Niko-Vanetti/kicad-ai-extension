@@ -304,6 +304,17 @@ def run_step(sheet: LiveSheet, step: dict) -> dict:
     return {"note": note} if note else {}
 
 
+def bring_models(state: dict) -> None:
+    """Las piezas simuladas con un subcircuito nuestro necesitan su archivo junto al esquema."""
+    from ..components.kicad_link import MODELS_FILE, ensure_models
+    from ..components.library import LocalLibrary
+    names = {s["fields"].get("Sim.Name", "") for s in state["symbols"]
+             if s["fields"].get("Sim.Library") == MODELS_FILE} - {""}
+    folder = Path(state.get("file") or "").parent
+    if names and folder.is_absolute() and folder.is_dir():
+        ensure_models(folder, names, LocalLibrary())
+
+
 def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None) -> dict:
     sheet = LiveSheet(link) if pause_s is None else LiveSheet(link, pause_s)
     start = sheet.state
@@ -332,6 +343,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
     finally:
         sheet.finish()
     after = describe(sheet.refresh())
+    bring_models(sheet.state)
     out: dict[str, Any] = {"done": done, "of": len(steps)}
     if placed:
         out["placed"] = placed

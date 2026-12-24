@@ -15,6 +15,7 @@
 #include <eda_base_frame.h>
 #include <project.h>
 
+#include <wx/clipbrd.h>
 #include <wx/filename.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
@@ -221,10 +222,12 @@ wxWindow* COMPONENTS_PAGE::buildShareColumn()
     CARD*        col = MakeSection( this, T( "Por compartir" ), FromDIP( 220 ) );
 
     m_shareList = new ROW_LIST( col, T( "Nada por compartir. Los modelos que cree la IA esperan "
-                                        "aquí a que pulses Subir." ) );
+                                        "aquí a que los propongas." ) );
     m_shareInfo = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
 
     m_upload = new FLAT_BUTTON( col, wxID_ANY, T( "Subir" ), FLAT_BUTTON::KIND::PRIMARY );
+    m_openGitHub = new FLAT_BUTTON( col, wxID_ANY, T( "Abrir en GitHub" ),
+                                    FLAT_BUTTON::KIND::PRIMARY );
     m_discard = new FLAT_BUTTON( col, wxID_ANY, T( "Descartar" ), FLAT_BUTTON::KIND::GHOST );
     m_askEach = new FLAT_BUTTON( col, wxID_ANY, T( "Preguntar cada vez" ),
                                  FLAT_BUTTON::KIND::CHIP );
@@ -235,6 +238,7 @@ wxWindow* COMPONENTS_PAGE::buildShareColumn()
 
     wxBoxSizer* decide = new wxBoxSizer( wxHORIZONTAL );
     decide->Add( m_upload, 0, wxRIGHT, FromDIP( 6 ) );
+    decide->Add( m_openGitHub, 0, wxRIGHT, FromDIP( 6 ) );
     decide->Add( m_discard, 0 );
 
     wxBoxSizer* policy = new wxBoxSizer( wxHORIZONTAL );
@@ -245,8 +249,9 @@ wxWindow* COMPONENTS_PAGE::buildShareColumn()
     vs->Add( m_shareList, 1, wxEXPAND );
     vs->Add( m_shareInfo, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
     vs->Add( decide, 0, wxTOP, FromDIP( 6 ) );
-    vs->Add( MakeLabel( col, T( "Tus modelos de fabricante:" ), theme.Dim(), theme.SmallFont() ),
-             0, wxTOP, FromDIP( 10 ) );
+    m_policyTitle = MakeLabel( col, T( "Tus modelos de fabricante:" ), theme.Dim(),
+                               theme.SmallFont() );
+    vs->Add( m_policyTitle, 0, wxTOP, FromDIP( 10 ) );
     vs->Add( policy, 0, wxTOP, FromDIP( 4 ) );
 
     m_shareList->OnRowClicked = [this]( int aRow )
@@ -255,11 +260,17 @@ wxWindow* COMPONENTS_PAGE::buildShareColumn()
         showShares( { { "shares", m_shares }, { "policy", nullptr }, { "keep_policy", true } } );
     };
     m_upload->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { decideShare( true ); } );
+    m_openGitHub->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { openShare(); } );
     m_discard->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { decideShare( false ); } );
     m_askEach->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { setPolicy( "ask" ); } );
     m_always->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { setPolicy( "auto" ); } );
 
     m_upload->Hide();
+    m_openGitHub->Hide();
+    // Aparecen solo si hay un token puesto: con el enlace siempre decide la persona.
+    m_policyTitle->Hide();
+    m_askEach->Hide();
+    m_always->Hide();
     m_discard->Hide();
     m_shareInfo->Hide();
     return col;
@@ -649,6 +660,11 @@ void COMPONENTS_PAGE::showShares( const nlohmann::json& aEvent )
 
     if( !aEvent.value( "keep_policy", false ) )
     {
+        const bool byLink = aEvent.value( "by_link", true );
+        m_policyTitle->Show( !byLink );
+        m_askEach->Show( !byLink );
+        m_always->Show( !byLink );
+
         const nlohmann::json policy = aEvent.value( "policy", nlohmann::json() );
         const std::string    value = policy.is_string() ? policy.get<std::string>() : "";
         m_askEach->SetLabel( value == "ask" ? T( "✓ Preguntar cada vez" )
@@ -665,6 +681,7 @@ void COMPONENTS_PAGE::showShares( const nlohmann::json& aEvent )
         const std::string status = s.value( "status", "" );
         const std::string outcome = s.value( "state", status );
         wxString          state = status == "waiting_for_user" ? T( "Espera tu permiso" )
+                                  : outcome == "ready"         ? T( "Listo para proponer" )
                                   : outcome == "sent"          ? T( "Propuesto a la base" )
                                   : outcome == "saved"         ? T( "Guardado en tu equipo" )
                                   : status == "rejected"       ? T( "Descartado" )
@@ -672,13 +689,13 @@ void COMPONENTS_PAGE::showShares( const nlohmann::json& aEvent )
                                                                : T( "Subiendo…" );
         const wxColour colour = status == "waiting_for_user" ? theme.Warn()
                                 : outcome == "sent"          ? theme.Ok()
-                                : outcome == "saved"         ? theme.Accent()
+                                : outcome == "saved" || outcome == "ready" ? theme.Accent()
                                 : status == "failed"         ? theme.Error()
                                                              : theme.Dim();
         // El nombre ocupa toda la fila; el estado y la familia van debajo.
         rows.push_back( { colour, W( s.value( "title", "" ) ),
                           state + wxS( " · " ) + W( s.value( "family", "" ) ), wxEmptyString,
-                          status != "waiting_for_user" } );
+                          status != "waiting_for_user" && status != "ready" } );
         m_shareIds.push_back( s.value( "request_id", "" ) );
         m_shareStatus.push_back( status );
     }
@@ -691,7 +708,7 @@ void COMPONENTS_PAGE::showShares( const nlohmann::json& aEvent )
     {
         for( size_t i = 0; i < m_shareStatus.size(); ++i )
         {
-            if( m_shareStatus[i] == "waiting_for_user" )
+            if( m_shareStatus[i] == "waiting_for_user" || m_shareStatus[i] == "ready" )
             {
                 m_shareSelected = static_cast<int>( i );
                 break;
@@ -704,11 +721,13 @@ void COMPONENTS_PAGE::showShares( const nlohmann::json& aEvent )
 
     wxString info;
     bool     waiting = false;
+    bool     ready = false;
 
     if( m_shareSelected >= 0 )
     {
         const nlohmann::json& s = m_shares[m_shareSelected];
         waiting = m_shareStatus[m_shareSelected] == "waiting_for_user";
+        ready = m_shareStatus[m_shareSelected] == "ready";
 
         auto join = []( const nlohmann::json& aList )
         {
@@ -727,27 +746,50 @@ void COMPONENTS_PAGE::showShares( const nlohmann::json& aEvent )
         info << T( "Va a " ) << W( s.value( "path_in_database", "" ) );
 
         // Antes de decidir importa qué sale de tu equipo; después, qué pasó.
-        if( waiting )
+        if( waiting || ready )
         {
             info << wxS( "\n" ) << T( "Se envía: " )
                  << join( s.value( "what_is_sent", nlohmann::json::array() ) ) << wxS( ".\n" )
                  << T( "No se envía: " )
                  << join( s.value( "what_is_not_sent", nlohmann::json::array() ) ) << wxS( "." );
         }
-        else if( const std::string note = s.value( "note", "" ); !note.empty() )
-        {
+
+        if( const std::string note = s.value( "note", "" ); !waiting && !note.empty() )
             info << wxS( "\n" ) << W( note );
-        }
     }
 
     SetWrappedLabel( m_shareInfo, info,
                      ColumnTextWidth( m_shareCol ) );
     m_shareInfo->Show( !info.IsEmpty() );
-    m_upload->Show( waiting || m_deciding );
-    m_discard->Show( waiting || m_deciding );
+    m_upload->Show( waiting );
+    m_openGitHub->Show( ready );
+    m_discard->Show( waiting || ready );
     m_upload->Enable( waiting && !m_deciding );
-    m_discard->Enable( waiting && !m_deciding );
+    m_discard->Enable( ( waiting || ready ) && !m_deciding );
     m_shareCol->Layout();
+}
+
+
+void COMPONENTS_PAGE::openShare()
+{
+    if( m_shareSelected < 0 || m_shareSelected >= static_cast<int>( m_shares.size() ) )
+        return;
+
+    const nlohmann::json& s = m_shares[m_shareSelected];
+    const std::string     url = s.value( "publish", "" );
+
+    // Lo manda el motor, pero de aquí solo se sale hacia GitHub.
+    if( url.rfind( "https://github.com/", 0 ) != 0 )
+        return;
+
+    if( const std::string text = s.value( "paste", "" ); !text.empty() && wxTheClipboard->Open() )
+    {
+        wxTheClipboard->SetData( new wxTextDataObject( W( text ) ) );
+        wxTheClipboard->Flush();
+        wxTheClipboard->Close();
+    }
+
+    wxLaunchDefaultBrowser( W( url ) );
 }
 
 

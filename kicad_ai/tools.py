@@ -48,7 +48,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
     from .firmware_code import register_firmware_code_tools
     register_firmware_code_tools(tool, project, editor)
     # Componentes simulados desde datasheets (kicad_ai/components)
-    register_component_tools(tool)
+    from .parts.tools import refresh, register_part_tools
+    register_part_tools(tool, editor, project)
+    register_component_tools(tool, refresh=lambda: refresh(editor, project), project=project)
     # Reglas de diseño propias de la persona, leídas de su computadora (kicad_ai/user_rules)
     from .user_rules import register_rule_tools
     register_rule_tools(tool)

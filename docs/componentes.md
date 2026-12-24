@@ -1,9 +1,25 @@
 # Componentes simulados desde datasheets
 
 La IA lee el datasheet de una pieza, saca sus valores y crea un modelo de
-simulación que cuadra con él en ngspice. El modelo se engancha al símbolo que
-ya tienes en KiCad: la extensión no crea símbolos, footprints ni bibliotecas
-nuevas.
+simulación que cuadra con él en ngspice. Si KiCad ya trae la pieza, el modelo
+se engancha a su símbolo. Si no, la IA crea también el símbolo, la huella y el
+3D, en una biblioteca aparte (`KiCad_AI`, en `~/.kicad-ai/biblioteca`).
+
+## Una pieza que KiCad no trae
+
+1. `part_find` mira las bibliotecas de KiCad, la base compartida y LCSC/EasyEDA.
+2. `part_make` crea el símbolo desde la tabla de pines. La huella es, por este
+   orden, la de KiCad, la de EasyEDA o la copiada del plano del datasheet; en
+   los dos últimos casos tienen que cuadrar al menos tres medidas del plano, y la
+   IA ve la imagen para compararla. El 3D es el publicado o uno hecho con las
+   medidas del cuerpo.
+3. `component_search` con `function` y `pins` busca integrados que funcionen
+   igual. Con uno parecido, `component_build` con `base_id` reutiliza su modelo y
+   sus pruebas con los valores nuevos.
+4. Sin nada parecido, la IA escribe el comportamiento (familia `chip`) y sus
+   pruebas. Solo se guarda si todas pasan en ngspice.
+5. El símbolo queda con su simulación puesta, el proyecto recibe
+   `kicad-ai-models.lib` y la pieza se comparte.
 
 ## Flujo
 
@@ -22,7 +38,7 @@ registro JSON en ~/.kicad-ai/components     → component_sim_fields: campos Sim
    ▼
 ventana Componentes: el usuario ve qué se envía y pulsa Subir
    ▼
-PR a la base comunitaria (o archivo exportado si no hay token)
+PR a la base comunitaria (o enlace a GitHub con el archivo ya escrito)
 ```
 
 Antes de leer un datasheet la IA busca la pieza (`component_search`) en la
@@ -38,6 +54,7 @@ difieren, cada uno con su página.
 | MOSFET N y P de potencia | `VDMOS` de ngspice | `Sim.Device=NMOS/PMOS`, `Sim.Type=VDMOS` |
 | BJT NPN y PNP | Gummel-Poon | `Sim.Device=NPN/PNP`, `Sim.Type=GUMMELPOON` |
 | Amplificador operacional | subcircuito de un polo con slew y salida a raíles | `Sim.Device=SUBCKT`, `Sim.Library=kicad-ai-models.lib` |
+| Cualquier otro integrado (`chip`) | subcircuito escrito desde su datasheet, con sus pruebas | `Sim.Device=SUBCKT`, `Sim.Library=kicad-ai-models.lib` |
 | Regulador LDO | subcircuito con dropout y corriente de reposo | `Sim.Device=SUBCKT`, `Sim.Library=kicad-ai-models.lib` |
 
 Los valores que pide cada familia están en `community/familias/README.md`.
@@ -72,11 +89,11 @@ El simulador de la extensión puede usar estos modelos igual: `SpiceRunner` en
   ventana, con el token de la sesión.
 - No se deja subir un registro que no cuadró en ngspice, que tenga rutas,
   correos o algo parecido a una clave, o que no diga la página de cada valor.
-- Con `KICAD_AI_COMMUNITY_REPO` y un token de GitHub del usuario
-  (`KICAD_AI_GITHUB_TOKEN`), la extensión abre el PR desde un fork del usuario.
-  `KICAD_AI_COMMUNITY_REPO` ya apunta a la base por defecto.
-  Sin token, guarda el archivo en `~/.kicad-ai/para-subir` para subirlo a
-  mano.
+- Si en el equipo hay una sesión de GitHub abierta con su programa oficial
+  (`gh auth login`), la extensión abre el PR con ella; la clave nunca sale de
+  `gh`. También vale un token en `KICAD_AI_GITHUB_TOKEN`.
+- Sin sesión, la ventana Componentes ofrece «Abrir en GitHub»: la página de la
+  base con el archivo ya escrito, para proponerlo con tu cuenta.
 
 ## Variables de entorno
 
@@ -87,3 +104,4 @@ El simulador de la extensión puede usar estos modelos igual: `SpiceRunner` en
 | `KICAD_AI_COMMUNITY_INDEX` | Dirección https (o carpeta) de la base; vacía la desactiva. Por defecto la de kicad-ai-components |
 | `KICAD_AI_COMMUNITY_REPO` | Repositorio `dueño/nombre` donde abrir los PR. Por defecto `Niko-Vanetti/kicad-ai-components` |
 | `KICAD_AI_GITHUB_TOKEN` | Token del usuario para abrir el PR |
+| `KICAD_AI_GH` | `0` para no usar la sesión de `gh` |
