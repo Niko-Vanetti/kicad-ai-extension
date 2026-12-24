@@ -81,6 +81,8 @@ def check_file(path: Path, simulate: bool, runner) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")    # la consola de Windows no sabe escribir ✓ ni ✗
     ap = argparse.ArgumentParser()
     ap.add_argument("--simular", action="store_true")
     ap.add_argument("files", nargs="*")
