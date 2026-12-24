@@ -6,9 +6,10 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-from . import easyeda, shelf
+from ..components import coverage
+from . import board, easyeda, shelf
 from .footprint import picture
-from .symbol import TYPES
+from .symbol import TYPES, clean_pins
 
 _XY = {"type": "number"}
 _PINS = {"type": "array", "description": "Todos los pines, de la tabla de pines del datasheet",
@@ -31,13 +32,52 @@ _FOOTPRINT = {
             "shape": {"type": "string", "enum": ["rect", "roundrect", "oval", "circle", "polygon"]},
             "x": _XY, "y": {"type": "number", "description": "mm desde el centro; crece hacia abajo"},
             "w": _XY, "h": _XY, "rot": _XY, "drill": _XY,
+            "zone": {"type": "string", "enum": ["solid", "relief"], "description": "solid en los pads de calor o de "
+                     "mucha corriente; relief donde el datasheet pide alivio térmico"},
+            "paste": {"type": "object", "description": "Pasta por ventanas, del plano «solder paste»: {grid: [3, 2], "
+                      "cover: 0.7} o {windows: [[x, y, w, h], ...]}"},
             "points": {"type": "array", "description": "polygon: [[x, y], ...] en mm",
                        "items": {"type": "array", "items": {"type": "number"}}},
             "row": {"type": "object", "description": "Una fila de pads iguales (w, h y shape van en el pad): el "
                     "número y el centro del primero, cuántos son y lo que avanza cada uno",
                     "properties": {"first": {"type": "integer"}, "count": {"type": "integer"},
                                    "step": {"type": "integer"}, "x": _XY, "y": _XY,
-                                   "dx": _XY, "dy": _XY}}}}}}}
+                                   "dx": _XY, "dy": _XY}}}}},
+        "vias": {"type": "array", "description": "Vías térmicas y de potencia dentro de la huella (con pads o lcsc)",
+                 "items": {"type": "object", "required": ["pad", "drill"], "properties": {
+                     "pad": {"type": "string"}, "drill": _XY, "size": _XY,
+                     "points": {"type": "array", "description": "Los sitios que marca el plano: [[x, y], ...]",
+                                "items": {"type": "array", "items": {"type": "number"}}},
+                     "pitch": {"type": "number", "description": "Si el datasheet solo da la separación, llena el pad"}}}}}}
+_CITE = {"covers": {"type": "array", "items": {"type": "string", "enum": sorted(coverage.BOARD_TOPICS)}},
+         "quote": {"type": "string", "description": "Frase o rótulo literal del datasheet"}, "page": {"type": "integer"}}
+_PADS = {"type": "array", "items": {"type": "string"}, "description": "Números de pad"}
+_BOARD = {
+    "type": "object",
+    "description": "Todo lo que el datasheet exige alrededor de la pieza. Viaja con ella: el esquema avisa si falta una "
+                   "pieza externa y la placa se comprueba sola contra estas reglas.",
+    "properties": {
+        "external": {"type": "array", "description": "Una fila por pieza externa", "items": {
+            "type": "object", "required": ["part", "pins", "covers", "quote", "page"], "properties": {
+                "part": {"type": "string", "enum": sorted(board.PARTS)},
+                "value": {"type": "number", "description": "F, Ω o H. Si lo decide el diseño, usa depends"},
+                "depends": {"type": "string", "description": "Cómo se calcula su valor"},
+                "pins": {**_PADS, "description": "Los pads que une. Uno solo si el otro lado depende del diseño; pon "
+                                                 "primero el pad al que tiene que quedar pegada"},
+                "rating_v": {"type": "number"}, "max_mm": {"type": "number", "description": "Solo si el datasheet da "
+                                                           "la distancia; «lo más cerca posible» va sin número"},
+                "optional": {"type": "boolean"}, **_CITE}}},
+        "rules": {"type": "array", "items": {"type": "object", "required": ["kind", "pins", "value", "covers", "quote",
+                                                                            "page"], "properties": {
+            "kind": {"type": "string", "enum": sorted(board.KINDS), "description": "; ".join(
+                f"{k}: {v}" for k, v in board.KINDS.items())},
+            "pins": _PADS, "value": {"type": "number"}, "layers": {"type": "array", "items": {"type": "string"}}, **_CITE}}},
+        "notes": {"type": "array", "description": "Solo para " + ", ".join(sorted(board.NOTES_OK)), "items": {
+            "type": "object", "properties": {"text": {"type": "string"}, **_CITE}}},
+        "skip": {"type": "array", "description": "Lo que el datasheet nombra pero esta pieza no lleva, con la frase "
+                 "literal que lo dice", "items": {"type": "object", "required": ["topic", "skip", "quote"], "properties": {
+                     "topic": {"type": "string"}, "quote": {"type": "string"},
+                     "skip": {"type": "string", "enum": sorted(coverage.REASONS)}}}}}}
 _MEASURES = {"type": "array",
              "description": "Medidas del plano del datasheet con las que se comprueba la huella, al "
                             "menos tres: el paso {pads: ['1','2'], dx: 0, dy: 0.5, source: 'p. 60'}, la "
@@ -146,26 +186,46 @@ def register_part_tools(tool: Callable, link=None, project: Callable[[], str] | 
                        "créalo con part_make. Sin modelo de simulación: component_build.")
         return out
 
+    @tool("datasheet_topics",
+          "Todo lo que un datasheet dice que hace o necesita la pieza, con sus páginas: umbrales, límites, protecciones, "
+          "tiempos, piezas externas, vías, cobre, pasta. Es la lista que part_make (tipo board) y component_build (tipo "
+          "sim) te exigen completa. Pídela antes de crear una pieza.", {"path": {"type": "string"}}, ["path"])
+    def _(args):
+        return {"topics": coverage.topics(args["path"]), "skip": coverage.REASONS,
+                "never_skip": sorted(coverage.HARD)}
+
     @tool("part_make",
           "Crea para una pieza de fabricante lo que KiCad no trae: símbolo, huella y modelo 3D, en la "
           f"biblioteca {shelf.NICK} de este equipo (las de KiCad no se tocan). Todo sale del datasheet, "
           "nunca de memoria. La huella se comprueba con las medidas del plano y te la enseño para "
           "que la compares con él (datasheet_page_image): el pin 1, el orden y los pads grandes. Si "
-          "no hay 3D publicado, lo creo con las medidas del cuerpo. Repetirla corrige la pieza.",
+          "no hay 3D publicado, lo creo con las medidas del cuerpo. No da la pieza por hecha si falta algo de "
+          "lo que su datasheet pide para la placa (board y vias). Repetirla corrige la pieza.",
           {"mpn": {"type": "string", "description": "Número de pieza completo, con el encapsulado"},
            "description": {"type": "string", "description": "Qué es, en una línea"},
            "prefix": {"type": "string", "description": "Letra de la referencia: U, Q, J..."},
            "package": {"type": "string"}, "pins": _PINS, "footprint": _FOOTPRINT,
-           "measures": _MEASURES, "body": _BODY,
+           "measures": _MEASURES, "body": _BODY, "board": _BOARD,
+           "datasheet_path": {"type": "string", "description": "El PDF descargado: con él se comprueba cada cita"},
            "datasheet_url": {"type": "string", "description": "Enlace oficial del PDF"}},
-          ["mpn", "description", "pins", "footprint", "measures", "body", "datasheet_url"])
+          ["mpn", "description", "pins", "footprint", "measures", "body", "board", "datasheet_path",
+           "datasheet_url"])
     def _(args):
         from ..modules.kicad_libs import LibIndex
         cad = {k: args[k] for k in ("description", "prefix", "package", "pins", "footprint", "measures",
                                     "body") if args.get(k)}
+        pdf = args.get("datasheet_path")
+        if not pdf:
+            raise ValueError("Falta datasheet_path: el PDF oficial (datasheet_download)")
+        numbers = [n for p in clean_pins(cad["pins"]) for n in p["num"]]
+        cad["board"] = board.clean(args.get("board"), numbers, pdf)
         out = shelf.make(args["mpn"], cad, LibIndex(folder()), args["datasheet_url"])
         pads, body = out.pop("pads"), out.pop("body")
-        if out["ok"]:
+        out["missing"] = board.gaps(pdf, cad, pads, bool(cad["footprint"].get("kicad")))
+        if out["ok"] and out["missing"]:
+            out.update(ok=False, next="La pieza no está hecha: el datasheet pide lo de missing. Lee esas páginas (los "
+                                      "dibujos, con datasheet_page_image) y repite part_make con todo puesto.")
+        elif out["ok"]:
             shelf.save_cad(args["mpn"], cad)
             out["model_pins"] = shelf.model_pins(cad["pins"])
             if note := refresh(link, project):

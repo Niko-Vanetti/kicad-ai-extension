@@ -26,12 +26,23 @@ except ImportError:  # en CI se instala; en local es opcional
 
 from kicad_ai.components import find_runner
 from kicad_ai.components.builder import validate_record
+from kicad_ai.components.chip import unproven
 from kicad_ai.components.community import privacy_problems
+from kicad_ai.components.coverage import gaps
 from kicad_ai.components.record import ComponentRecord, part_id, validate_record_dict
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = json.loads((ROOT / "schema" / "component.schema.json").read_text(encoding="utf-8"))
 DATA_LICENSE = (ROOT / "LICENSE-DATA-ID").read_text().strip() if (ROOT / "LICENSE-DATA-ID").exists() else ""
+
+
+def incomplete(d: dict) -> list[str]:
+    """Sin el PDF delante: que haya cobertura y que ningún pin ni valor esté de adorno."""
+    model, pin_map = d["model"], d["kicad"]["pin_map"]
+    nc = {pin_map[n] for p in (d.get("cad") or {}).get("pins", []) if p["type"] == "no_connect"
+          for n in str(p["num"]).split(",") if n in pin_map}
+    out = [] if model.get("coverage") else ["falta coverage: qué hace el datasheet y qué prueba lo comprueba"]
+    return out + gaps(None, model, d["values"], pin_map, nc)
 
 
 def check_file(path: Path, simulate: bool, runner) -> list[str]:
@@ -53,6 +64,8 @@ def check_file(path: Path, simulate: bool, runner) -> list[str]:
         errors.append(f"el archivo debe estar en parts/{rec_id}.json")
     if DATA_LICENSE and d.get("license") != DATA_LICENSE:
         errors.append(f"license debe ser {DATA_LICENSE}")
+    if d["family"] == "chip":
+        errors += [f"cobertura: {e}" for e in incomplete(d)]
     if simulate:
         if runner is None:
             errors.append("ngspice no está instalado: no se pudo simular")
@@ -62,6 +75,8 @@ def check_file(path: Path, simulate: bool, runner) -> list[str]:
                 if not row["passed"]:
                     errors.append(f"{row['name']}: simulado {row.get('simulated') or row.get('error')} frente a "
                                   f"{row['target']} del datasheet (tolerancia {row['tolerance_pct']} %)")
+            if d["family"] == "chip" and not errors:
+                errors += [f"cobertura: {e}" for e in unproven(d["model"], d["values"])]
     return errors
 
 

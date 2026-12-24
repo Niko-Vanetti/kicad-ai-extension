@@ -13,6 +13,7 @@ from pathlib import Path
 from ..modules import sexpr
 from ..modules.sexpr import quote
 
+ZONES = {"solid": 2, "relief": 1}
 SHAPES = ("rect", "roundrect", "circle", "oval", "polygon")
 Point = tuple[float, float]
 
@@ -20,8 +21,10 @@ Point = tuple[float, float]
 def clean_pads(pads: list[dict]) -> list[dict]:
     """Desarrolla las filas y revisa cada pad.
 
-    pad: {num, x, y, w, h, shape, rot, drill, points}. points (polygon) son coordenadas de la
-    huella. Una fila: {row: {first, count, step, x, y, dx, dy}, w, h, shape}.
+    pad: {num, x, y, w, h, shape, rot, drill, points, zone, paste}. points (polygon) son
+    coordenadas de la huella. zone: solid (unido entero al cobre, para calor y corriente) o relief
+    (con alivio térmico). paste: ventanas de pasta [[x, y, w, h], ...] o {grid: [nx, ny], cover: 0.7}.
+    Una fila: {row: {first, count, step, x, y, dx, dy}, w, h, shape}.
     """
     out = []
     for pad in pads or []:
@@ -61,8 +64,71 @@ def _pad(pad: dict) -> dict:
         raise ValueError(f"Medidas del pad {num} fuera de lo razonable")
     if pad.get("drill"):
         out["drill"] = float(pad["drill"])
-    return {k: ([[round(a, 4), round(b, 4)] for a, b in v] if k == "points" else
+    if pad.get("zone"):
+        if pad["zone"] not in ZONES:
+            raise ValueError(f"zone del pad {num} es solid o relief")
+        out["zone"] = pad["zone"]
+    if pad.get("paste"):
+        out["paste"] = _windows(out, pad["paste"])
+    return {k: ([[round(n, 4) for n in row] for row in v] if k in ("points", "paste") else
                 round(v, 4) if isinstance(v, float) else v) for k, v in out.items()}
+
+
+def _windows(pad: dict, paste) -> list[list[float]]:
+    """Las ventanas de pasta: un pad grande con toda la pasta levanta la pieza y deja huecos."""
+    if isinstance(paste, dict) and paste.get("windows"):
+        paste = paste["windows"]
+    if isinstance(paste, dict):
+        nx, ny = (int(n) for n in paste.get("grid") or (0, 0))
+        cover = float(paste.get("cover", 0.7))
+        if not (1 <= nx <= 12 and 1 <= ny <= 12 and 0.3 <= cover <= 1):
+            raise ValueError("paste lleva grid [nx, ny] y cover entre 0.3 y 1")
+        k = math.sqrt(cover)
+        sx, sy = pad["w"] / nx, pad["h"] / ny
+        paste = [[pad["x"] - pad["w"] / 2 + sx * (i + 0.5), pad["y"] - pad["h"] / 2 + sy * (j + 0.5), sx * k, sy * k]
+                 for i in range(nx) for j in range(ny)]
+    out = [[float(n) for n in row] for row in paste]
+    shape = outline(pad)
+    for x, y, w, h in out:
+        if min(w, h) < 0.15 or not all(_inside((x + sx * w * 0.49, y + sy * h * 0.49), shape)
+                                       for sx in (-1, 1) for sy in (-1, 1)):
+            raise ValueError(f"una ventana de pasta del pad {pad['num']} se sale del pad o es más chica de 0,15 mm")
+    return out
+
+
+def add_vias(pads: list[dict], vias: list[dict] | None) -> list[dict]:
+    """Vías térmicas o de potencia dentro de la huella, con el número de su pad.
+
+    {pad, drill, size, points: [[x, y], ...]} copiadas del plano, o pitch para llenar el pad."""
+    out = list(pads)
+    for v in vias or []:
+        homes = [p for p in pads if p["num"] == str(v.get("pad"))]
+        drill = float(v.get("drill") or 0)
+        size = float(v.get("size") or drill + 0.25)
+        if not homes or not 0.1 <= drill <= 1 or size < drill + 0.2:
+            raise ValueError("cada vía necesita su pad, drill entre 0.1 y 1 mm y size al menos 0.2 mm mayor")
+        points = [(float(x), float(y)) for x, y in v.get("points") or []]
+        if not points:
+            pitch = float(v.get("pitch") or 0)
+            if pitch < size + 0.1:
+                raise ValueError("faltan points (los sitios del plano) o pitch, la separación entre vías")
+            for home in homes:
+                nx, ny = (max(1, int((home[k] - size) / pitch + 1e-6) + 1) for k in ("w", "h"))
+                points += [(home["x"] + (i - (nx - 1) / 2) * pitch, home["y"] + (j - (ny - 1) / 2) * pitch)
+                           for i in range(nx) for j in range(ny)]
+        shapes = [outline(p) for p in homes]
+        points = [q for q in points if v.get("points") or any(_inside(q, s) for s in shapes)]
+        if len(points) > 200 or not points:
+            raise ValueError("entre 1 y 200 vías por pad")
+        for x, y in points:
+            if not any(_inside((x, y), s) for s in shapes):
+                raise ValueError(f"la vía en ({x:g}, {y:g}) cae fuera del pad {v['pad']}")
+        for i, a in enumerate(points):
+            if any(math.dist(a, b) < drill + 0.2 for b in points[i + 1:]):
+                raise ValueError(f"hay vías del pad {v['pad']} a menos de 0,2 mm entre taladros")
+        out += [{"num": str(v["pad"]), "shape": "circle", "x": round(x, 4), "y": round(y, 4), "w": size, "h": size,
+                 "rot": 0.0, "drill": drill, "via": True} for x, y in points]
+    return out
 
 
 def outline(pad: dict) -> list[Point]:
@@ -181,7 +247,7 @@ def footprint_text(name: str, pads: list[dict], body: dict, description: str = "
              "\t\t(effects (font (size 0.8 0.8) (thickness 0.12)))\n\t)\n"
            + f"\t(property \"Value\" {quote(name)} (at 0 {bottom + 0.9:.3f} 0) (layer \"F.Fab\")\n"
              "\t\t(effects (font (size 0.8 0.8) (thickness 0.12)))\n\t)\n"
-           + f"\t(attr {'through_hole' if any(p.get('drill') for p in pads) else 'smd'})\n"]
+           + f"\t(attr {'through_hole' if any(p.get('drill') for p in pads if not p.get('via')) else 'smd'})\n"]
     # Serigrafía: el contorno del cuerpo, cortado donde hay pads, y una marca en el pin 1.
     s = 0.11
     for x1, y1, x2, y2 in ((-a - s, -b - s, a + s, -b - s), (a + s, -b - s, a + s, b + s),
@@ -234,6 +300,14 @@ def _clear(seg, shapes, margin: float = 0.2):
 
 def _pad_text(p: dict) -> str:
     hole = p.get("drill")
+    if p.get("via"):                            # sin abrir la máscara: queda tapada
+        return (f"\t(pad {quote(p['num'])} thru_hole circle (at {p['x']:.4f} {p['y']:.4f}) (size {p['w']:g} {p['h']:g}) "
+                f"(drill {hole:g}) (property pad_prop_heatsink) (layers \"*.Cu\") (zone_connect 2))\n")
+    zone = f"\t\t(zone_connect {ZONES[p['zone']]})\n" if p.get("zone") else ""
+    if p.get("paste"):
+        whole = _pad_text({k: v for k, v in p.items() if k != "paste"}).replace(' "F.Paste"', "")
+        return whole + "".join(f"\t(pad \"\" smd roundrect (at {x:.4f} {y:.4f}) (size {w:.4f} {h:.4f}) (layers \"F.Paste\") "
+                               f"(roundrect_rratio {min(0.25, 0.05 / min(w, h)):.4f}))\n" for x, y, w, h in p["paste"])
     layers = '"*.Cu" "*.Mask"' if hole else '"F.Cu" "F.Mask" "F.Paste"'
     head = f"\t(pad {quote(p['num'])} {'thru_hole' if hole else 'smd'} "
     if p["shape"] == "polygon":
@@ -242,14 +316,14 @@ def _pad_text(p: dict) -> str:
         pts = " ".join(f"(xy {x - ax:.4f} {y - ay:.4f})" for x, y in p["points"])
         return (head + f"custom (at {ax:.4f} {ay:.4f}) (size 0.1 0.1) (layers {layers})\n"
                 "\t\t(options (clearance outline) (anchor circle))\n\t\t(primitives\n"
-                f"\t\t\t(gr_poly (pts {pts}) (width 0) (fill yes))\n\t\t)\n\t)\n")
+                f"\t\t\t(gr_poly (pts {pts}) (width 0) (fill yes))\n\t\t)\n{zone}\t)\n")
     turn = f" {p['rot']:g}" if p["rot"] else ""
     extra = f" (drill {hole:g})" if hole else ""
     extra += f" (layers {layers})"
     if p["shape"] == "roundrect":
         extra += f" (roundrect_rratio {min(0.25, 0.05 / min(p['w'], p['h'])):.4f})"
     return head + (f"{p['shape']} (at {p['x']:.4f} {p['y']:.4f}{turn}) "
-                   f"(size {p['w']:.4f} {p['h']:.4f}){extra})\n")
+                   f"(size {p['w']:.4f} {p['h']:.4f}){extra}{zone.strip() and ' ' + zone.strip()})\n")
 
 
 def _anchor(poly: list[Point]) -> Point:

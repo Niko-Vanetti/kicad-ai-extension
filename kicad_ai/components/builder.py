@@ -114,7 +114,8 @@ def build_chip(mpn: str, manufacturer: str, values: dict, pin_map: dict[str, str
                function: str, body: list[str], tests: list[dict], package: str = "",
                datasheet: dict | None = None, assumed: dict | None = None,
                estimates: list[str] | None = None, base: ComponentRecord | None = None,
-               cad: dict | None = None, origin: str = "fabricante") -> ComponentRecord:
+               cad: dict | None = None, origin: str = "fabricante",
+               coverage: list[dict] | None = None) -> ComponentRecord:
     """Un integrado cualquiera: el cuerpo y las pruebas los escribe la IA. Con base, reutiliza
     los de una pieza que funciona igual y solo cambian los valores (y los pines, si difieren)."""
     from .chip import problems, weak_tests
@@ -135,6 +136,7 @@ def build_chip(mpn: str, manufacturer: str, values: dict, pin_map: dict[str, str
                              + ", ".join(lost))
         body, tests = body or base.model["body"], tests or _tests_from(base, sources)
         function = function or base.model["function"]
+        coverage = coverage or [c for c in base.model.get("coverage", []) if not c.get("skip")]
         estimates = list(estimates or base.model.get("estimates", []))
         if same := sorted(k for k in assumed if k not in given):
             estimates.append(f"Supuestos tomados de {base.mpn}, sin comprobar en este datasheet: "
@@ -147,7 +149,8 @@ def build_chip(mpn: str, manufacturer: str, values: dict, pin_map: dict[str, str
     model = {"name": make_model_name(mpn), "kind": "subckt", "spice_type": "SUBCKT",
              "function": function, "pins": list(dict.fromkeys(pin_map.values())),
              "params": {**{k: float(v) for k, v in (assumed or {}).items()}, **numbers},
-             "body": [b for b in body or [] if not str(b).lstrip().startswith("*")], "tests": list(tests or []), "estimates": list(estimates or [])}
+             "body": [b for b in body or [] if not str(b).lstrip().startswith("*")], "tests": list(tests or []), "estimates": list(estimates or []),
+             **({"coverage": [dict(c) for c in coverage]} if coverage else {})}
     if base is not None:            # un pin que la nueva no saca sigue siendo nodo del cuerpo
         model["pins"] += [p for p in base.model["pins"] if p not in model["pins"]]
     if found := problems(model, values, pin_map) + weak_tests(model["tests"]):

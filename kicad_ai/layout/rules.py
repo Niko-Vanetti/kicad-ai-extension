@@ -20,7 +20,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from ..sim.board import Board, _kid, _kids, _num, _rot
+from ..sim.board import Board, _kid, _kids, _net_of, _num, _rot
 
 PLACEMENT = {"near", "far", "same_side", "edge"}
 ROUTING = {"min_width", "clearance", "max_length", "max_vias", "layer", "thermal_vias"}
@@ -72,6 +72,14 @@ def load_rules(board_path: str | Path | None) -> list[dict]:
     if not board_path or not rules_path(board_path).is_file():
         return []
     return json.loads(rules_path(board_path).read_text(encoding="utf-8")).get("rules", [])
+
+
+def rules_of(board: Board, board_path: str | Path | None = None) -> list[dict]:
+    """Las guardadas para esta placa y las que traen sus piezas; si coinciden, manda la guardada."""
+    from ..parts.board import rules_for
+    saved = load_rules(board_path or board.source)
+    known = {(r["ref"], r["kind"], r.get("to", "")) for r in saved}
+    return saved + [r for r in rules_for(board) if (r["ref"], r["kind"], r.get("to", "")) not in known]
 
 
 def _squash(text: str) -> str:
@@ -431,6 +439,24 @@ def _thermal(board: Board, s: Shape, pad: str, need: float, fid: str, source: st
                    x=big["x"], y=big["y"], layer=s.layer, nets=[big["net"]])
 
 
+def _copper(board: Board, nets: set[str], layers: list[str]) -> tuple[float | None, list[str]]:
+    """Área de zona rellena de esas redes. None si hay zona pero está sin rellenar."""
+    total, seen, outlined = 0.0, [], False
+    names = {n[1]: n[2] for n in _kids(board.tree or [], "net") if len(n) > 2}
+    for zone in _kids(board.tree or [], "zone"):
+        if (_net_of(zone, names) or (_kid(zone, "net_name") or ["", ""])[1]) not in nets:
+            continue
+        outlined = True
+        for fill in _kids(zone, "filled_polygon"):
+            layer = (_kid(fill, "layer") or ["", ""])[1]
+            if layers and layer not in layers:
+                continue
+            pts = [(_num(q), _num(q, 2)) for q in _kids(_kid(fill, "pts") or [""], "xy")]
+            total += abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]))) / 2
+            seen.append(layer)
+    return (None if outlined and not seen else total), sorted(set(seen))
+
+
 def _saved(board: Board, found: dict[str, Shape], rule: dict, i: int) -> Finding:
     kind, ref, s = rule["kind"], rule["ref"], found.get(rule["ref"])
     src = rule["source"]
@@ -450,6 +476,16 @@ def _saved(board: Board, found: dict[str, Shape], rule: dict, i: int) -> Finding
 
     if s is None:
         return result(None, "Pieza que no está en la placa", f"No encuentro {ref}", "")
+    if kind == "external":
+        return result(False, "Falta una pieza que pide el datasheet", f"{ref}: no hay {rule['need']} entre "
+                      + " y ".join(rule["nets"]), rule["need"], nets=rule["nets"])
+    if kind == "copper":
+        area, layers = _copper(board, set(rule["nets"]), rule.get("layers") or [])
+        if area is None:
+            return result(None, "Cobre sin rellenar", f"{', '.join(rule['nets'])}: rellena las zonas (B) para medirlo",
+                          f"≥ {value:g} mm²", nets=rule["nets"])
+        return result(area >= value, "Poco cobre para el calor", f"{', '.join(rule['nets'])}: {area:.0f} mm² en "
+                      + (", ".join(layers) or "ninguna capa"), f"≥ {value:g} mm²", nets=rule["nets"])
     if kind == "thermal_vias":
         return _thermal(board, s, str(rule["pad"]), value, fid, source, bool(rule.get("verified")))
     if kind == "edge":

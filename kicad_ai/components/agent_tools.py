@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..parts import shelf
-from . import chip
+from . import chip, coverage
 from .builder import build_chip, build_component, derive_component
 from .community import CommunityIndex, SharePolicy, ShareQueue, offer_share
 from .datasheet import read_pdf_text
@@ -47,6 +47,12 @@ _CHIP = {
     "assumed": {"type": "object", "description": "chip: valores que el datasheet no da"},
     "estimates": {"type": "array", "items": {"type": "string"},
                   "description": "chip: qué se supuso y qué no hace el modelo"},
+    "coverage": {"type": "array", "description": "chip: una fila por cada tema tipo sim de datasheet_topics: {topic, "
+                 "value: el valor que manda en él, tests: [las pruebas que lo comprueban]}, o {topic, skip, quote}",
+                 "items": {"type": "object", "required": ["topic"], "properties": {
+                     "topic": {"type": "string"}, "value": {"type": "string"},
+                     "tests": {"type": "array", "items": {"type": "string"}},
+                     "skip": {"type": "string", "enum": sorted(coverage.REASONS)}, "quote": {"type": "string"}}}},
     "base_id": {"type": "string", "description": "chip: id de una pieza que funciona igual. Se "
                 "reutilizan su body y sus tests, y solo das los values del nuevo datasheet"}}
 _PROPIO = {"type": "boolean",
@@ -235,15 +241,29 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
             if not pin_map:
                 raise ValueError("Falta pin_map (número de pin -> nombre), o crea antes la pieza con "
                                  "part_make y el mismo mpn")
+            pdf = args.get("datasheet_path")
+            if origin == "fabricante" and not pdf:
+                raise ValueError("Falta datasheet_path: con el PDF se comprueba que no quede nada fuera")
             rec = build_chip(args["mpn"], args["manufacturer"], args["values"], pin_map,
                              args["sources"], args.get("function", ""), args.get("body"),
                              args.get("tests"), args.get("package", ""), ds, args.get("assumed"),
                              args.get("estimates"),
-                             _base(args["base_id"]) if args.get("base_id") else None, cad, origin)
+                             _base(args["base_id"]) if args.get("base_id") else None, cad, origin,
+                             args.get("coverage"))
             if not rec.validation["passed"]:
                 return {"saved": False, "checks": rec.validation["checks"],
                         "next": "Corrige el cuerpo del modelo (o el valor mal leído) y repite. No "
                                 "cambies lo que el datasheet dice que debe salir."}
+            nc = {pin_map[n] for p in (cad or {}).get("pins", []) if p["type"] == "no_connect"
+                  for n in str(p["num"]).split(",") if n in pin_map}
+            left = coverage.gaps(pdf, rec.model, rec.values, pin_map, nc)
+            if not left:
+                left = chip.unproven(rec.model, rec.values)
+            if left:
+                return {"saved": False, "missing": left, "checks": rec.validation["checks"],
+                        "next": "Las pruebas pasan, pero el modelo no hace todo lo que dice el datasheet. Añade al "
+                                "cuerpo y a las pruebas cada punto de missing (component_family_schema trae recetas "
+                                "probadas) y repite con todo."}
             return _save_and_share(rec)
         if not args.get("pin_map"):
             raise ValueError("Falta pin_map: número de pin -> pin del modelo")

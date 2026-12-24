@@ -31,6 +31,7 @@ _KINDS = (
     ("sch_find_symbol", "parts", "Buscando un símbolo"),
     ("sch_draw", "draw", "Dibujando en el esquema"),
     ("sch_undo", "draw", "Deshaciendo en el esquema"),
+    ("datasheet_topics", "sheet", "Listando todo lo que pide el datasheet"),
     ("sch_check", "check", "Pasando el ERC"),
     ("part_find", "parts", "Buscando la pieza"),
     ("part_make", "parts", "Creando símbolo, huella y 3D"),
