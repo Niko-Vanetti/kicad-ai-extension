@@ -106,7 +106,7 @@ def read_board(path: Path | None) -> dict[str, Any]:
         return out
     out["path"] = str(path)
     out["mtime"] = path.stat().st_mtime
-    tree = sexpr.parse(path.read_text(encoding="utf-8"))
+    tree = sexpr.parse(sexpr.without_fill(path.read_text(encoding="utf-8")))
     for f in sexpr.children(tree, "footprint"):
         module = sexpr.prop(f, FIELD_MODULE)
         part = sexpr.prop(f, FIELD_PART)

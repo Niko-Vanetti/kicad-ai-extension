@@ -23,11 +23,11 @@ from pathlib import Path
 from firmware import FirmwareManager
 from firmware.manager import FirmwareError
 from firmware.netlist import export_netlist_command
-from firmware.pcb import is_pcb_text
+from firmware.pcb import PcbData, is_pcb_text
 from firmware.pin_bridge import PinTrace
 from firmware.targets import all_targets, get_target
 from firmware.toolchain import ToolStatus, detect_tools, install_plan
-from firmware.upload import (PATH_NAMES, Board, check_upload, classify, find_mcus,
+from firmware.upload import (PATH_NAMES, Board, check_board, check_read_pcb, classify, find_mcus,
                              target_from_part)
 
 LEVELS = [("auto", "Automático"), ("qemu_gpio", "QEMU con pines"),
@@ -132,8 +132,8 @@ def _netlist(source: Path, mgr: FirmwareManager) -> Path:
     return out
 
 
-def _board(text: str) -> Board:
-    return Board.from_pcb(text)[0] if is_pcb_text(text) else Board.from_text(text)
+def _board(text: str) -> tuple[Board, PcbData | None]:
+    return Board.from_pcb(text) if is_pcb_text(text) else (Board.from_text(text), None)
 
 
 def _folder(source: Path, state: FwState) -> Path:
@@ -213,7 +213,7 @@ def overview(board_path: str = "", schematic_path: str = "", editor: str = "pcbn
     tools = mgr.tools()
     netlist = _netlist(source, mgr)
     text = netlist.read_text(encoding="utf-8")
-    board = _board(text)
+    board, copper = _board(text)
 
     mcus = []
     for ref in find_mcus(board):
@@ -248,7 +248,8 @@ def overview(board_path: str = "", schematic_path: str = "", editor: str = "pcbn
                                "ESP32.")
         return out
     try:
-        report = check_upload(text, target.id, mcu["ref"])
+        report = check_read_pcb(board, copper, target.id, mcu["ref"]) if copper else \
+            check_board(board, target.id, mcu["ref"])
         out["upload"] = {**report.to_dict(), "summary": report.summary()}
         for path in out["upload"]["paths"]:
             path["name"] = PATH_NAMES.get(path["path"], path["path"])

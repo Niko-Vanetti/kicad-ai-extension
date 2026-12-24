@@ -15,12 +15,12 @@ verdad antes de aceptar una subida.
 
 from __future__ import annotations
 
-import re
-
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from firmware.netlist import parse_sexpr as _trees
 
 SIM_FIELDS = ("Sim.Device", "Sim.Type", "Sim.Library", "Sim.Name", "Sim.Pins",
               "Sim.Params", "Sim.Enable")
@@ -32,33 +32,10 @@ _IMPLICIT = {"R", "C", "L"}
 # ---------------------------------------------------------------------------
 # Lector de expresiones S (el formato de los netlists de KiCad)
 
-# Una pieza por coincidencia: paréntesis, cadena (también sin cerrar al final) o símbolo.
-_SEXPR_TOKEN = re.compile(r'[()]|"((?:[^"\\]|\\.)*\\?)(?:"|\Z)|[^\s()"]+', re.S)
-_SEXPR_ESCAPE = re.compile(r"\\(.)", re.S)
-
-
-def parse_sexpr(text: str):
-    """Árbol de listas y cadenas. Una barra invertida en una cadena deja pasar el
-    carácter siguiente tal cual. Lee con una expresión regular en vez de carácter a
-    carácter: 5,8 MB de placa pasan de 1,5 s a 0,9 s con el mismo árbol."""
-    stack: list[list] = [[]]
-    top = stack[0]
-    for m in _SEXPR_TOKEN.finditer(text):
-        tok = m.group(0)
-        first = tok[0]
-        if first == "(":
-            top = []
-            stack.append(top)
-        elif first == ")":
-            done = stack.pop()
-            top = stack[-1]
-            top.append(done)
-        elif first == '"':
-            value = m.group(1)
-            top.append(_SEXPR_ESCAPE.sub(r"\1", value) if "\\" in value else value)
-        else:
-            top.append(tok)
-    return stack[0][0] if stack[0] else []
+def parse_sexpr(text: str) -> list:
+    """El primer árbol del archivo, como listas y cadenas."""
+    trees = _trees(text)
+    return trees[0] if trees else []
 
 
 def _children(node, name: str):

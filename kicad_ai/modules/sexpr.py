@@ -9,6 +9,7 @@ mismo contenido en todo lo demás.
 
 from __future__ import annotations
 
+import re
 from typing import Iterator, Union
 
 
@@ -19,18 +20,21 @@ class QStr(str):
 Node = Union[str, QStr, list]
 
 
+_ESC = {"n": "\n", "t": "\t", "r": "\r"}
+_ESCAPE = re.compile(r"\\(.)", re.S)
+_TOKEN = re.compile(r'[()]|"((?:[^"\\]|\\.)*)"|[^ \t\r\n()"]+|"', re.S)
+# El relleno de las zonas es casi todo el archivo de una placa y muchas lecturas no lo usan.
+_FILL = re.compile(r'\(filled_polygon\s*\(layer "[^"]*"\)\s*(?:\(island[^()]*\)\s*)?'
+                   r'\(pts(?:\s*\(xy [-\d. ]+\))*\s*\)\s*\)')
+
+
 def _unescape(raw: str) -> str:
-    out, i = [], 0
-    while i < len(raw):
-        ch = raw[i]
-        if ch == "\\" and i + 1 < len(raw):
-            nxt = raw[i + 1]
-            out.append({"n": "\n", "t": "\t", "r": "\r"}.get(nxt, nxt))
-            i += 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    return _ESCAPE.sub(lambda m: _ESC.get(m[1], m[1]), raw) if "\\" in raw else raw
+
+
+def without_fill(text: str) -> str:
+    """El texto de una placa sin el cobre ya rellenado de las zonas."""
+    return _FILL.sub("", text)
 
 
 def quote(text: str) -> str:
@@ -41,42 +45,33 @@ def parse(text: str) -> list:
     """Devuelve el primer nodo del archivo como listas anidadas."""
     stack: list[list] = []
     root: list | None = None
-    i, n = 0, len(text)
-    while i < n:
-        ch = text[i]
-        if ch in " \t\r\n":
-            i += 1
-        elif ch == "(":
+    top: list | None = None
+    for m in _TOKEN.finditer(text):
+        tok = m[0]
+        first = tok[0]
+        if first == "(":
             node: list = []
-            if stack:
-                stack[-1].append(node)
+            if top is not None:
+                top.append(node)
             stack.append(node)
-            i += 1
-        elif ch == ")":
-            if not stack:
-                raise ValueError(f"Paréntesis de más en la posición {i}")
+            top = node
+        elif first == ")":
+            if top is None:
+                raise ValueError(f"Paréntesis de más en la posición {m.start()}")
             done = stack.pop()
-            if not stack and root is None:
+            top = stack[-1] if stack else None
+            if top is None and root is None:
                 root = done
-            i += 1
-        elif ch == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            if j >= n:
+        elif first == '"':
+            if tok == '"':
                 raise ValueError("Texto entre comillas sin cerrar")
-            if not stack:
+            if top is None:
                 raise ValueError("Texto fuera de una lista")
-            stack[-1].append(QStr(_unescape(text[i + 1:j])))
-            i = j + 1
+            top.append(QStr(_unescape(m[1])))
+        elif top is None:
+            raise ValueError("Átomo fuera de una lista")
         else:
-            j = i
-            while j < n and text[j] not in ' \t\r\n()"':
-                j += 1
-            if not stack:
-                raise ValueError("Átomo fuera de una lista")
-            stack[-1].append(text[i:j])
-            i = j
+            top.append(tok)
     if stack:
         raise ValueError("Faltan paréntesis de cierre")
     if root is None:
