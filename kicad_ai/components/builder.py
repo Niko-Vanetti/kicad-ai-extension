@@ -4,6 +4,7 @@ comprobación contra los valores del datasheet."""
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -125,15 +126,19 @@ def build_chip(mpn: str, manufacturer: str, values: dict, pin_map: dict[str, str
     if base is not None:
         if base.family != "chip":
             raise ValueError(f"{base.id} no es de la familia chip")
+        given = set(assumed or {}) | set(values)
         lost = sorted((set(base.values) | set(base.model["params"])) - set(values) - set(assumed or {}))
         assumed = {**{k: base.model["params"][k] for k in lost
                       if k in base.model["params"] and k not in base.values}, **(assumed or {})}
         if lost := [k for k in lost if k not in assumed]:
             raise ValueError("Da también, del nuevo datasheet, los valores que usa la pieza base: "
                              + ", ".join(lost))
-        body, tests = body or base.model["body"], tests or base.model["tests"]
+        body, tests = body or base.model["body"], tests or _tests_from(base, sources)
         function = function or base.model["function"]
-        estimates = estimates or base.model.get("estimates", [])
+        estimates = list(estimates or base.model.get("estimates", []))
+        if same := sorted(k for k in assumed if k not in given):
+            estimates.append(f"Supuestos tomados de {base.mpn}, sin comprobar en este datasheet: "
+                             + ", ".join(same) + ".")
         derived = {"id": base.id, "version": base.version,
                    "changed": sorted(k for k, v in values.items() if base.values.get(k) != v)}
     if missing := [k for k in values if k not in sources]:
@@ -155,6 +160,18 @@ def build_chip(mpn: str, manufacturer: str, values: dict, pin_map: dict[str, str
         raise ValueError("; ".join(found))
     rec.validation = validate_record(rec.to_dict(), None)
     return rec
+
+
+def _tests_from(base: ComponentRecord, sources: dict) -> list[dict]:
+    """Las pruebas de la pieza base con las citas de la nueva: sus páginas son de otro datasheet."""
+    out = []
+    for test in base.model["tests"]:
+        used = [k for k in dict.fromkeys(re.findall(r"[A-Za-z_]\w*", str(test.get("expect", ""))))
+                if k in sources]
+        cite = ("; ".join(f"{k}: {sources[k]}" for k in used) if used
+                else f"mismo comportamiento que {base.mpn}")
+        out.append({**test, "source": cite})
+    return out
 
 
 def _clean_values(values: dict) -> dict:
