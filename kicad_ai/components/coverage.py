@@ -36,7 +36,7 @@ _SIM = (
      r"dead[- ]?time|shoot[- ]through|cross[- ]conduction"),
     ("rampa", "Rampa de la salida (slew rate, subida y bajada)",
      r"slew rate|(output )?(rise|fall) time|(rise|fall)ing time"),
-    ("retardo", "Retardo de la entrada a la salida", r"propagation delay|(turn[- ]?on|turn[- ]?off) delay"),
+    ("retardo", "Retardo de la entrada a la salida", r"propagation (delay|time)|(turn[- ]?on|turn[- ]?off) delay"),
     ("filtro", "Filtro o tiempo ciego", r"deglitch|blanking"),
     ("despertar", "Tiempo de arranque o de salida del reposo",
      r"wake[- ]?up|start[- ]?up time|(enable|turn[- ]?on) time"),
@@ -200,7 +200,7 @@ def parameters(path: str | Path) -> tuple:
 
 # Lo que cambia si la pieza se quema, regula o mide: solo falta si esta variante no lo tiene.
 HARD = {"encendido", "termica", "logica", "uvlo", "ovp", "ocp", "limite_corriente", "tsd", "reintento",
-        "tiempo_muerto", "rampa", "despertar", "medida", "fallo", "bomba", "configuracion", "referencia",
+        "tiempo_muerto", "rampa", "retardo", "despertar", "medida", "fallo", "bomba", "configuracion", "referencia",
         "caida", "oscilador"}
 REASONS = {"otra_variante": "el datasheet dice que lo tiene otra variante de la pieza",
            "comunicacion": "es el protocolo de un bus de datos",
@@ -278,8 +278,9 @@ def missing_parameters(path, model: dict, sources: dict) -> list[str]:
         where = f"{p['symbol']} ({p['title'][:60]}, p. {p['page']})"
         if entry and entry.get("skip"):
             topic = {"id": p["symbol"], "title": p["title"]}
-            if entry["skip"] == "mencion" and any(rx.search(p["title"]) for i, rx in _COMPILED if i in HARD):
-                out.append(f"{where}: de esto depende que la pieza funcione o se queme: hay que hacerlo")
+            if entry["skip"] == "mencion":
+                seen = "; ".join(r[-34:].strip() for r in p["rows"][:7])
+                out.append(f"{where}: el datasheet le pone número, así que no es una mención: hay que hacerlo. {seen}")
             elif why := skipped(path, topic, entry):
                 out.append(f"{where}: {why}")
             continue
@@ -305,6 +306,23 @@ def idle_values(model: dict, values: dict) -> list[str]:
     text = " ".join(map(str, model.get("body") or []))
     return sorted(k for k, v in values.items() if isinstance(v, (int, float)) and not isinstance(v, bool)
                   and not re.search(rf"\b{re.escape(k)}\b", text))
+
+
+_RETRIES = re.compile(r"auto[- ]?(retry|restart|recovery)|hiccup|retry (time|setting)|fault retry", re.I)
+
+
+def one_retry(path, model: dict) -> list[str]:
+    """Una pieza que reintenta lo hace mientras dure el fallo. Un modelo que solo se prueba una vez puede
+    quedarse encendido sobre el corto al segundo intento."""
+    entry = next((c for c in model.get("coverage") or [] if c.get("topic") == "reintento"), None)
+    if not entry or entry.get("skip") or not any(_RETRIES.search(t) for _, t in pages(path)):
+        return []
+    tests = {t.get("name"): t for t in model.get("tests") or []}
+    if any(str(tests.get(n, {}).get("take")).lower() == "freq" for n in entry.get("tests") or []):
+        return []
+    return ["reintento: falta la prueba con el fallo permanente. Deja la salida en corto todo el rato, stop de al menos "
+            "cuatro reintentos y take freq sobre la salida, con expect 1/(t_ocp+t_retry): tiene que cortar y volver a "
+            "probar siempre, no una sola vez (receta corte_y_reintento)"]
 
 
 def shape_problems(model: dict) -> list[str]:
@@ -354,6 +372,7 @@ def gaps(path, model: dict, values: dict, pin_map: dict, unused: set[str] = froz
             out.append(f"{k}={v:g} J/°C es una masa térmica irreal: la pieza se apagaría en microsegundos. Usa la de la "
                        "impedancia transitoria y, en la prueba, set con una menor")
     if path:
+        out += one_retry(path, model)
         out += missing_parameters(path, model, sources or {})
     return out
 
