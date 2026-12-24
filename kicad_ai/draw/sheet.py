@@ -6,38 +6,26 @@
 from __future__ import annotations
 
 import time
+from typing import Callable
 
-from . import wiring
+from . import spots, wiring
 from .link import EditorError, EditorLink
+from .spots import grow as _grow, net_name, room, touch as _touch
 from .wiring import GRID, Box, Cell, Point, cell, mm, snap
 
 PAUSE_S = 0.12      # entre pasos, para que se pueda seguir con la vista
 ROOMY = 180.0, 120.0    # hasta este tamaño (mm) el circuito entero se lee en pantalla
 FRAMES = 5          # dibujos intermedios de un cable que crece
+NUDGE = 6           # celdas que se corre una pieza recién puesta para que su cable salga recto
 
 
 class SheetError(ValueError):
     """Un paso mal pedido; la IA puede corregirlo."""
 
 
-def _grow(box, by: float) -> Box:
-    return box[0] - by, box[1] - by, box[2] + by, box[3] + by
-
-
-def _touch(a, b) -> bool:
-    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
-
-
 def _union(boxes) -> Box:
     return min(b[0] for b in boxes), min(b[1] for b in boxes), \
         max(b[2] for b in boxes), max(b[3] for b in boxes)
-
-
-def room(symbol: dict) -> Box:
-    """Cuerpo y pines de una pieza."""
-    xs = [symbol["body"][0], symbol["body"][2], *(p["at"][0] for p in symbol["pins"])]
-    ys = [symbol["body"][1], symbol["body"][3], *(p["at"][1] for p in symbol["pins"])]
-    return min(xs), min(ys), max(xs), max(ys)
 
 
 class LiveSheet:
@@ -103,7 +91,8 @@ class LiveSheet:
 
     def _taken(self, but: str = "") -> list[Box]:
         return [room(s) for s in self.state["symbols"] if s["id"] != but] \
-            + [o["box"] for o in self.state["others"]]
+            + [o["box"] for o in self.state["others"] if o["kind"] != "frame"] \
+            + spots.title_block(self.state["page"], 9)     # y sitio para lo que cuelgue
 
     def _free_shift(self, part: dict, inset: float = 0.0) -> tuple[float, float] | None:
         """El menor desplazamiento que saca la pieza y sus textos de encima de lo demás."""
@@ -124,10 +113,10 @@ class LiveSheet:
             return b[0] + x, b[1] + y, b[2] + x, b[3] + y
 
         step = 2 * GRID
-        spots = sorted(((dx, dy) for dx in range(-14, 15) for dy in range(-14, 15)),
-                       key=lambda d: (d[0] ** 2 + d[1] ** 2, abs(d[1])))
+        places = sorted(((dx, dy) for dx in range(-18, 19) for dy in range(-18, 19)),
+                        key=lambda d: (d[0] ** 2 + d[1] ** 2, abs(d[1])))
         width, height = self.state["page"]
-        for dx, dy in spots:
+        for dx, dy in places:
             x, y = dx * step, dy * step
             moved = at(box)
             inside = moved[0] > 10 and moved[1] > 10 and moved[2] < width - 10 and moved[3] < height - 10
@@ -149,6 +138,7 @@ class LiveSheet:
             done = self.link.do("edit", id=done["id"], x=snap(at[0] + shift[0]),
                                 y=snap(at[1] + shift[1]))
             note = "la corrí a un hueco libre"
+        self.link.ours[done["id"]] = tuple(done["at"])
         self.refresh()
         self.show(_grow(room(done), 5))
         self._pause()
@@ -196,6 +186,8 @@ class LiveSheet:
         if more:
             raise SheetError(f"{ref} tiene varias unidades: muévela a mano.")
         joined = self._joined(s)
+        hung = {p["num"]: self._take_hung(s, p, False) for p in s["pins"]}
+        [s] = self.symbols(ref)
         ends = {p["num"]: self._release(s, p, touching=True) for p in s["pins"]}
         # Una red que solo seguía en otro pin de esta misma pieza se mueve con ella.
         ends = {num: end for num, end in ends.items() if end is not None and self._stays(end, s["id"])}
@@ -213,13 +205,42 @@ class LiveSheet:
         [s] = self.symbols(ref)
         self.show(_grow(room(s), 5))
         now = {p["num"]: cell(p["at"]) for p in s["pins"]}
+        if s["id"] in self.link.ours:
+            self.link.ours[s["id"]] = tuple(s["at"])
         loose = [num for num, end in ends.items() if not self._wire(now[num], end)]
         for first, *rest in joined:
             for num in rest:
                 if num not in loose and now[num] not in wiring.cluster_at(self.state, now[first]).cells \
                         and not self._wire(now[first], now[num]):
                     loose.append(num)
+        for num, names in hung.items():
+            self._hang(f"{ref}.{num}", names)
         return [f"{ref}.{num}" for num in loose]
+
+    def _is_ours(self, item: dict) -> bool:
+        """Lo puso la IA y sigue donde lo dejó: si lo movió la persona, manda su sitio."""
+        return self.link.ours.get(item["id"]) == tuple(item["at"])
+
+    def _take_hung(self, s: dict, p: dict, only_ours: bool = True) -> list[tuple[str, str]]:
+        """Quita la alimentación y los nombres que solo cuelgan de este pin, para volver a
+        ponerlos bien donde quede. Lo que comparte con otra pieza no se toca."""
+        net = wiring.cluster_at(self.state, cell(p["at"]))
+        power = [o for o, _p in net.pins if o["power"]]
+        if len(net.pins) != len(power) + 1 or not (power or net.labels) \
+                or any(net_name(o) != o["lib"].split(":")[-1] for o in power) \
+                or (only_ours and not all(self._is_ours(i) for i in (*power, *net.labels))):
+            return []
+        self.link.do("delete", ids=[i["id"] for i in (*net.wires, *power, *net.labels)])
+        self.refresh()
+        return list(dict.fromkeys([("power", o["lib"]) for o in power]
+                                  + [(la["kind"], la["text"]) for la in net.labels]))
+
+    def _hang(self, pin: str, names: list[tuple[str, str]]) -> None:
+        for kind, name in names:
+            if kind == "power":
+                self.power(name, pin)
+            else:
+                self.label(pin, name, kind)
 
     def _joined(self, s: dict) -> list[list[str]]:
         """Los pines de una pieza unidos entre sí por cables."""
@@ -237,10 +258,6 @@ class LiveSheet:
 
     # ---- cables ----
 
-    def _exits(self) -> dict[Cell, Cell]:
-        return {cell(p["at"]): wiring.outward(p["at"], s["body"])
-                for s in self.state["symbols"] for p in s["pins"]}
-
     def draw(self, points: list[Point]) -> None:
         if self.pause_s:
             for part in wiring.grow(points, FRAMES):
@@ -253,18 +270,12 @@ class LiveSheet:
         one, two = wiring.cluster_at(self.state, a), wiring.cluster_at(self.state, b)
         if b in one.cells:
             return True
-        path = wiring.find_path(self.state, self._ends(one), self._ends(two), self._exits())
+        path = wiring.find_path(self.state, spots.ends(self.state, one), spots.ends(self.state, two), spots.exits(self.state))
         if path is None:
             return False
         if path:
             self.draw([mm(c) for c in path])
         return True
-
-    def _ends(self, net: wiring.Cluster) -> set[Cell]:
-        """Dónde puede empezar un cable: no en un cruce, que juntaría la otra red."""
-        mine = {w["id"] for w in net.wires}
-        others = [(cell(w["a"]), cell(w["b"])) for w in self.state["wires"] if w["id"] not in mine]
-        return {c for c in net.cells if not any(wiring.on_segment(c, *w) for w in others)}
 
     def connect(self, a: str, b: str) -> str:
         """Une dos pines. Devuelve una nota si no quedó con un cable directo."""
@@ -272,6 +283,17 @@ class LiveSheet:
         for name, p in ((a, pa), (b, pb)):
             if not wiring.on_grid(p["at"]):
                 raise SheetError(f"El pin {name} está fuera de la rejilla de 1,27 mm; mueve la pieza.")
+        note = self._line_up(sa, pa, sb, pb)
+        # Lo que cuelga de cada pin se aparta para que el cable salga recto, y luego vuelve.
+        (sa, pa), (sb, pb) = self.pin(a), self.pin(b)
+        hung = [(a, self._take_hung(sa, pa)), (b, self._take_hung(sb, pb))]
+        out = self._join(a, b)
+        for pin, names in hung:
+            self._hang(pin, names)
+        return out or note
+
+    def _join(self, a: str, b: str) -> str:
+        (sa, pa), (sb, pb) = self.pin(a), self.pin(b)
         self.show(_grow((min(pa["at"][0], pb["at"][0]), min(pa["at"][1], pb["at"][1]),
                          max(pa["at"][0], pb["at"][0]), max(pa["at"][1], pb["at"][1])), 5))
         if self._wire(cell(pa["at"]), cell(pb["at"])):
@@ -298,55 +320,126 @@ class LiveSheet:
             name, n = f"{base}_{n}", n + 1
         return name
 
-    def label(self, pin: str, text: str, kind: str = "local") -> None:
+    def _line_up(self, sa: dict, pa: dict, sb: dict, pb: dict) -> str:
+        """Corre un poco una pieza que acabamos de poner, aún sin cables, para que el que se le
+        va a poner salga recto. Si la persona la movió, se queda donde ella la dejó."""
+        a, b = cell(pa["at"]), cell(pb["at"])
+        da, db = wiring.outward(pa["at"], sa["body"]), wiring.outward(pb["at"], sb["body"])
+        if sa["id"] == sb["id"] or bool(da[0]) != bool(db[0]):
+            return ""
+        # Enfrentados: misma columna (o fila). Mirando al mismo lado: a la misma altura.
+        axis = (1 if da[0] else 0) if da != db else (0 if da[0] else 1)
+        off = a[axis] - b[axis]
+        if not 0 < abs(off) <= NUDGE:
+            return ""
+        for s, other, way in ((sb, sa, off), (sa, sb, -off)):
+            nets = [wiring.cluster_at(self.state, cell(p["at"])) for p in s["pins"]]
+            if len(nets) != 2 or not self._is_ours(s) \
+                    or any(o["id"] != s["id"] and not o["power"] for net in nets for o, _p in net.pins):
+                continue
+            mine = {i["id"] for net in nets for i in (*net.wires, *net.labels, *(o for o, _p in net.pins))}
+            by = [0.0, 0.0]
+            by[axis] = way * GRID
+
+            def moved(box) -> Box:
+                return box[0] + by[0], box[1] + by[1], box[2] + by[0], box[3] + by[1]
+
+            ghost = {**s, "body": moved(s["body"]), "texts": [moved(t) for t in s["texts"]],
+                     "pins": [{**p, "at": [p["at"][0] + by[0], p["at"][1] + by[1]]} for p in s["pins"]]}
+            full = self.state
+            self.state = {**full, **{key: [i for i in full[key] if i["id"] not in mine]
+                                     for key in ("symbols", "wires", "labels")}}
+            fits = self._free_shift(ghost, inset=0.2) == (0, 0)
+            self.state = full
+            if not fits:
+                continue
+            self.move(s["ref"], s["at"][0] + by[0], s["at"][1] + by[1])
+            return f"alineé {s['ref']} con {other['ref']}"
+        return ""
+
+    def label(self, pin: str, text: str, kind: str = "local") -> str:
+        """Da nombre a la red de un pin. Si ese nombre ya está al lado, los une con un cable."""
         s, p = self.pin(pin)
-        out = wiring.outward(p["at"], s["body"])
-        side = {(1, 0): "right", (-1, 0): "left", (0, -1): "up", (0, 1): "down"}[out]
         at = cell(p["at"])
-        ahead = [(at[0] + out[0] * i, at[1] + out[1] * i) for i in (1, 2)]
-        walls = wiring.Obstacles(self.state, {at})
-        busy = len(wiring.cluster_at(self.state, at).cells) > 1
-        if not busy and not any(c in walls.hard or c in walls.across for c in ahead):
-            self.draw([mm(at), mm(ahead[-1])])
-            at = ahead[-1]
-        x, y = mm(at)
-        self.link.do("label", x=x, y=y, text=text, kind=kind, side=side)
+        net = wiring.cluster_at(self.state, at)
+        if any(la["text"] == text and la["kind"] == kind for la in net.labels):
+            return ""
+        for la in self.state["labels"]:
+            if la["text"] == text and la["kind"] == kind:
+                path = spots.short_path(self.state, net, wiring.cluster_at(self.state, cell(la["at"])))
+                if path:
+                    self.draw([mm(c) for c in path])
+                    return f"{text} ya estaba al lado; los uní con un cable"
+        out = wiring.outward(p["at"], s["body"])
+        spot = spots.label_spot(self.state, at, out, text, kind, net, spots.ends(self.state, net))
+        if spot is None:
+            # Encajonado: mejor un cable algo más largo, aunque cruce otro, que un nombre encima.
+            for la in self.state["labels"]:
+                if la["text"] == text and la["kind"] == kind:
+                    path = spots.short_path(self.state, net, wiring.cluster_at(
+                        self.state, cell(la["at"])), 3, 2 * spots.NEAR, 1)
+                    if path:
+                        self.draw([mm(c) for c in path])
+                        return f"uní {text} con un cable: su nombre no cabía"
+        points, side = spot or ([at], spots.SIDES[out])
+        if len(points) > 1:
+            self.draw([mm(c) for c in points])
+        x, y = mm(points[-1])
+        done = self.link.do("label", x=x, y=y, text=text, kind=kind, side=side)
+        if done.get("id"):
+            self.link.ours[done["id"]] = (x, y)
         self.refresh()
         self._pause()
+        return "" if spot else f"no había sitio limpio para {text}: quedó pegada al pin"
 
     def power(self, name: str, pin: str) -> str:
         """Pone un símbolo de alimentación (GND, +5V, +3V3) y lo une al pin."""
         s, p = self.pin(pin)
-        ground = "GND" in name.upper() or name.upper().startswith("VSS") or name.startswith("-")
-        px, py = p["at"]
-        out = wiring.outward(p["at"], s["body"])
-        down = 1 if ground else -1
-        spots = sorted(((dx, dy) for dx in range(-6, 7) for dy in range(0, 7)),
-                       key=lambda d: (abs(d[0] - out[0] * 2) + abs(d[1] - (2 if out[1] in (0, down) else 4)),
-                                      abs(d[0])))
-        taken = [_grow(b, GRID * 0.9) for b in self._taken()]
-        walls = wiring.Obstacles(self.state, set())
-        for dx, dy in spots:
-            x, y = px + dx * GRID, py + down * dy * GRID
-            box = (x - 2.6, min(y, y + down * 2.6), x + 2.6, max(y, y + down * 2.6))
-            at = cell((x, y))
-            if (dx, dy) == (0, 0) or any(_touch(box, b) for b in taken) \
-                    or at in walls.hard or at in walls.across:
-                continue
-            break
-        else:
-            self.label(pin, name.split(":")[-1], "global")
-            return f"no había hueco para el símbolo; puse la etiqueta global {name.split(':')[-1]}"
+        plain = name.split(":")[-1]
         lib = name if ":" in name else f"power:{name}"
-        done = self.link.do("symbol", lib=lib, x=snap(x), y=snap(y))
+        at = cell(p["at"])
+        net = wiring.cluster_at(self.state, at)
+        if any(o["power"] and net_name(o) == plain for o, _p in net.pins):
+            return f"{pin} ya estaba en {plain}"
+        out = wiring.outward(p["at"], s["body"])
+        down = 1 if spots.is_ground(plain) else -1
+        best: tuple[int, Cell, list[Cell]] | None = None
+        for cost, spot in spots.power_spots(self.state, at, out, plain, down, net.cells)[:16]:
+            if best and cost >= best[0]:
+                break
+            path = wiring.find_path(self.state, spots.ends(self.state, net), {spot}, spots.exits(self.state))
+            # Un cable que llega por el lado del dibujo lo atravesaría.
+            if not path or (path[-2][0] == spot[0] and (path[-2][1] - spot[1]) * down > 0):
+                continue
+            steps, turns, mess = spots.measure(self.state, path)
+            real = max(cost, steps + spots.BEND * (turns + 4 * mess))
+            if best is None or real < best[0]:
+                best = real, spot, path
+        if best is None or best[0] > spots.BEND:
+            # Recto no cabe: mejor colgar del mismo símbolo si está al lado.
+            for o in self.state["symbols"]:
+                if o["power"] and net_name(o) == plain and o["pins"]:
+                    path = spots.short_path(self.state, net, wiring.cluster_at(self.state, cell(o["pins"][0]["at"])), 1)
+                    if path and (best is None or sum(spots.measure(self.state, path)[:2]) < best[0]):
+                        self.draw([mm(c) for c in path])
+                        return ""
+        if best is None:
+            self.label(pin, plain, "global")
+            return f"no había hueco para el símbolo; puse la etiqueta global {plain}"
+        x, y = mm(best[1])
+        done = self.link.do("symbol", lib=lib, x=x, y=y)
         self.refresh()
         self._pause()
-        if self._wire(cell(p["at"]), cell(done["pins"][0]["at"])):
+        self.link.ours[done["id"]] = tuple(done["at"])
+        if cell(done["pins"][0]["at"]) == best[1]:
+            self.draw([mm(c) for c in best[2]])
+            return ""
+        if self._wire(at, cell(done["pins"][0]["at"])):
             return ""
         self.link.do("delete", ids=[done["id"]])
         self.refresh()
-        self.label(pin, name, "global")
-        return f"no cabía el símbolo; puse la etiqueta global {name}"
+        self.label(pin, plain, "global")
+        return f"no cabía el símbolo; puse la etiqueta global {plain}"
 
     def _release(self, symbol: dict, pin: dict, touching: bool = False) -> Cell | None:
         """Suelta un pin de su red y la deja entera sin él. Devuelve dónde quedó la red.
@@ -489,6 +582,209 @@ class LiveSheet:
             parts = [f"{wires} cables" if wires else "", f"{power} símbolos de alimentación" if power else ""]
             notes.append("quité " + " y ".join(p for p in parts if p) + " que ya no llegaban a ningún pin")
         return notes
+
+    def polish(self) -> None:
+        """Vuelve a poner los nombres y la alimentación nuestros que hayan quedado encima de algo
+        o con un codo que ya no hace falta, y deja un solo símbolo por línea."""
+        for item in [*self.state["labels"], *(s for s in self.state["symbols"] if s["power"] and s["pins"])]:
+            is_power = "pins" in item
+            here = {i["id"] for key in ("symbols", "labels") for i in self.state[key]}
+            if item["id"] not in here or not self._is_ours(item):
+                continue
+            net = wiring.cluster_at(self.state, cell(item["pins"][0]["at"] if is_power else item["at"]))
+            if is_power and any(o["power"] and o["id"] != item["id"] and net_name(o) == net_name(item)
+                                for o, _p in net.pins):
+                self._release(item, item["pins"][0])
+                self.link.do("delete", ids=[item["id"]])
+                self.refresh()
+                continue
+            pins = [(s, p) for s, p in net.pins if not s["power"]]
+            if len(pins) != 1 or len(net.labels) + len(net.pins) != 2:
+                continue
+            busy = spots.Occupied(self.state, {item["id"], *(w["id"] for w in net.wires)})
+            boxes = [_grow(b, -0.4) for b in (item["texts"] if is_power else [item["box"]])]
+            ends = [cell(w[k]) for w in net.wires for k in "ab"]
+            straight = any(len({e[k] for e in ends}) == 1 for k in (0, 1))
+            twin = not is_power and any(
+                la["text"] == item["text"] and la["kind"] == item["kind"] and cell(la["at"]) not in net.cells
+                and spots.short_path(self.state, net, wiring.cluster_at(self.state, cell(la["at"])))
+                for la in self.state["labels"])
+            if straight and not twin and all(busy.free(b) for b in boxes):
+                continue
+            [(s, p)] = pins
+            self._hang(f"{s['ref']}.{p['num']}", self._take_hung(s, p))
+
+    # ---- bloques ----
+
+    def _framed(self, title: str) -> dict[str, Box]:
+        """El título y el marco de un bloque ya dibujado: id -> caja."""
+        for t in self.state["others"]:
+            if t["kind"] == "text" and t.get("text") == title:
+                for f in self.state["others"]:
+                    if f["kind"] == "frame" and abs(f["box"][0] - t["box"][0]) < 4 \
+                            and abs(f["box"][1] - t["box"][1]) < 4:
+                        return {f["id"]: f["box"], t["id"]: t["box"]}
+        return {}
+
+    def _group(self, refs: list[str]) -> tuple[dict[str, dict[str, dict]], bool]:
+        """Unas piezas con su alimentación, sus nombres y los cables entre ellas, y si alguno de
+        sus cables sale hacia otra pieza."""
+        names = {r.strip().lower() for r in refs}
+        parts = [s for r in refs for s in self.symbols(r)]
+        out: dict[str, dict[str, dict]] = {"symbols": {s["id"]: s for s in parts}, "wires": {}, "labels": {}}
+        leaves = False
+        for s in parts:
+            for p in s["pins"]:
+                net = wiring.cluster_at(self.state, cell(p["at"]))
+                if any(not o["power"] and o["ref"].lower() not in names for o, _p in net.pins):
+                    leaves = True
+                    continue
+                out["symbols"].update({o["id"]: o for o, _p in net.pins})
+                out["wires"].update({w["id"]: w for w in net.wires})
+                out["labels"].update({la["id"]: la for la in net.labels})
+        return out, leaves
+
+    @staticmethod
+    def _extent(group: dict[str, dict[str, dict]]) -> Box:
+        return _union([b for s in group["symbols"].values() for b in (room(s), *s["texts"])]
+                      + [spots.line(w["a"], w["b"]) for w in group["wires"].values()]
+                      + [la["box"] for la in group["labels"].values()])
+
+    def _frame(self, title: str, box: Box) -> None:
+        """Dibuja el marco, o lo cambia si ya no está justo ahí."""
+        old = self._framed(title)
+        if not old or max(abs(a - b) for a, b in zip(next(iter(old.values())), box)) > 0.5:
+            if old:
+                self.link.do("delete", ids=list(old))
+            self.link.do("block", x0=box[0], y0=box[1], x1=box[2], y1=box[3], text=title)
+            self.refresh()
+            self.show(box)
+            self._pause()
+
+    def block(self, title: str, refs: list[str]) -> str:
+        """Enmarca unas piezas y les pone título; si pisan otro bloque, las aparta juntas. Con el
+        mismo título, rehace el marco."""
+        group, leaves = self._group(refs)
+        inner = self._extent(group)
+        old = self._framed(title)
+        ids = {*old, *(i for kind in group.values() for i in kind)}
+        frames = [_grow(o["box"], GRID) for o in self.state["others"]
+                  if o["kind"] == "frame" and o["id"] not in old]
+        seen = spots.Occupied(self.state, ids)
+        others = [(s["ref"], s["body"]) for s in self.state["symbols"] if s["id"] not in ids]
+        width, height = self.state["page"]
+
+        def around(by: float) -> Box:
+            return inner[0] - by, inner[1] - by - 4, inner[2] + by, inner[3] + by
+
+        def fits(b: Box) -> bool:
+            return b[0] > 11 and b[1] > 11 and b[2] < width - 11 and b[3] < height - 11 \
+                and not any(_touch(b, f) for f in frames) and not any(_touch(b, o) for o in seen.boxes)
+
+        box = next((b for b in map(around, (5.0, 3.0, 1.5)) if fits(b)), None)
+        if box is None:
+            box = around(3.0)
+            parts = [s for s in group["symbols"].values() if not s["power"]]
+            if not leaves and all(self._is_ours(s) for s in parts):
+                step = 2 * GRID
+                far = sorted(((dx * step, dy * step) for dx in range(-110, 111) for dy in range(-75, 76)),
+                             key=lambda d: d[0] ** 2 + d[1] ** 2)
+                # Ni encima de un cable ajeno: un pin apoyado en él uniría dos redes.
+                shift = next((d for d in far for b in [(box[0] + d[0], box[1] + d[1], box[2] + d[0], box[3] + d[1])]
+                              if fits(b) and not any(_touch(b, w) for w in seen.wires)), None)
+                if shift:
+                    self._shift(group, *shift)
+                    box = box[0] + shift[0], box[1] + shift[1], box[2] + shift[0], box[3] + shift[1]
+        self.link.blocks[title] = list(refs)
+        self._frame(title, box)
+        hit = [ref for ref, b in others if _touch(box, b)]
+        if not hit and not any(_touch(box, f) for f in frames):
+            return ""
+        why = "; sus cables llegan a otro bloque, únelos con etiquetas (label) para poder apartarlo" \
+            if leaves else ""
+        return f"el marco {title} pisa " + (", ".join(hit[:5]) if hit else "otro marco") \
+            + ": separa los bloques" + why
+
+    def _shift(self, group: dict[str, dict[str, dict]], dx: float, dy: float) -> None:
+        """Lleva un grupo entero a otro sitio sin cambiar su dibujo."""
+        self.link.do("delete", ids=[*group["wires"], *group["labels"]])
+        for s in group["symbols"].values():
+            done = self.link.do("edit", id=s["id"], x=snap(s["at"][0] + dx), y=snap(s["at"][1] + dy))
+            if s["id"] in self.link.ours:
+                self.link.ours[s["id"]] = tuple(done["at"])
+        for w in group["wires"].values():
+            self.link.do("wire", points=[(round(w[k][0] + dx, 4), round(w[k][1] + dy, 4)) for k in "ab"])
+        for la in group["labels"].values():
+            at = round(la["at"][0] + dx, 4), round(la["at"][1] + dy, 4)
+            done = self.link.do("label", x=at[0], y=at[1], text=la["text"], kind=la["kind"],
+                                side=la.get("side", "right"))
+            if done.get("id"):
+                self.link.ours[done["id"]] = at
+        self.refresh()
+        self._pause()
+
+    def reframe(self) -> list[str]:
+        """Los marcos siguen a sus piezas cuando se movieron o cambió lo que cuelga de ellas."""
+        notes = []
+        for title, refs in list(self.link.blocks.items()):
+            here = [r for r in refs if any(s["ref"].lower() == r.strip().lower() for s in self.state["symbols"])]
+            if not here or not self._framed(title):
+                del self.link.blocks[title]         # lo quitó la persona, o ya no hay nada dentro
+                continue
+            if note := self.block(title, here):
+                notes.append(note)
+        if notes and self._spread():
+            return ["repartí los bloques por la hoja para que no se pisen"]
+        return notes
+
+    def _spread(self) -> bool:
+        """Reparte todos los bloques a la vez cuando de uno en uno no cupieron."""
+        groups: dict[str, tuple[dict, Box]] = {}
+        ids: set[str] = set()
+        for title, refs in self.link.blocks.items():
+            group, leaves = self._group(refs)
+            if leaves or not all(self._is_ours(s) for s in group["symbols"].values() if not s["power"]):
+                return False
+            inner = self._extent(group)
+            groups[title] = group, (inner[0] - 3, inner[1] - 7, inner[2] + 3, inner[3] + 3)
+            ids |= {*self._framed(title), *(i for kind in group.values() for i in kind)}
+        width, height = self.state["page"]
+        seen = spots.Occupied(self.state, ids)
+        fixed = [*seen.boxes, *seen.wires,
+                 *(o["box"] for o in self.state["others"] if o["kind"] == "frame" and o["id"] not in ids)]
+        step = 2 * GRID
+        # Primero moviendo lo menos posible; si no, apretándolos desde arriba a la izquierda.
+        tries: list[tuple[Callable, Callable]] = [
+            (lambda b: (b[0] - b[2]) * (b[3] - b[1]), lambda b, x, y: (x - b[0]) ** 2 + (y - b[1]) ** 2),
+            (lambda b: b[0] + b[1], lambda b, x, y: x + y),
+            (lambda b: b[0], lambda b, x, y: (x, y)),
+            (lambda b: (b[0] - b[2]) * (b[3] - b[1]), lambda b, x, y: (x, y)),
+            (lambda b: b[1] - b[3], lambda b, x, y: (y, x))]
+        for order, taste in tries:
+            put: dict[str, tuple[float, float]] = {}
+            taken = list(fixed)
+            for title, (_g, b) in sorted(groups.items(), key=lambda g: order(g[1][1])):
+                best = None
+                x0, y0 = b[0] - int((b[0] - 11.5) / step) * step, b[1] - int((b[1] - 11.5) / step) * step
+                for i in range(int((width - 11.5 - x0 - (b[2] - b[0])) / step) + 1):
+                    for j in range(int((height - 11.5 - y0 - (b[3] - b[1])) / step) + 1):
+                        x, y = x0 + i * step, y0 + j * step
+                        here = x, y, x + b[2] - b[0], y + b[3] - b[1]
+                        cost = taste(b, x, y)
+                        if (best is None or cost < best[0]) and not any(_touch(here, t) for t in taken):
+                            best = cost, here
+                if best is None:
+                    break
+                taken.append(_grow(best[1], GRID))
+                put[title] = best[1][0] - b[0], best[1][1] - b[1]
+            else:
+                for title, (group, b) in groups.items():
+                    dx, dy = put[title]
+                    if abs(dx) + abs(dy) > 0.1:
+                        self._shift(group, dx, dy)
+                    self._frame(title, (b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy))
+                return True
+        return False
 
     def _exists(self, pin: str) -> bool:
         try:

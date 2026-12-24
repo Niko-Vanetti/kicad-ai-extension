@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 from kicad_ai.draw.link import EditorLink
+from kicad_ai.draw.spots import label_box
 
 # cuerpo (x0, y0, x1, y1) y pines {número: (nombre, x, y)} en rotación 0
 LIBS = {
@@ -75,9 +76,18 @@ class FakeEditor:
             for a, b in zip(o["points"], o["points"][1:]):
                 self.wires[self._id()] = {"a": list(a), "b": list(b)}
         elif op == "label":
-            self.labels[self._id()] = {"text": o["text"], "kind": o["kind"], "at": [o["x"], o["y"]],
-                                       "box": [o["x"], o["y"] - 1, o["x"] + 5, o["y"]]}
+            key = self._id()
+            self.labels[key] = {"text": o["text"], "kind": o["kind"], "side": o.get("side", "right"), "at": [o["x"], o["y"]],
+                                       "box": list(label_box((o["x"], o["y"]), o["text"], o["kind"],
+                                                             o.get("side", "right")))}
+            return {"ok": True, "id": key}
+        elif op == "block":
+            for kind, box in (("frame", [o["x0"], o["y0"], o["x1"], o["y1"]]),
+                              ("text", [o["x0"] + 1.5, o["y0"] + 1.5, o["x0"] + 1.5 + 1.7 * len(o["text"]), o["y0"] + 3.5])):
+                self.others.append({"id": self._id(), "kind": kind, "box": box,
+                                    "text": o["text"] if kind == "text" else ""})
         elif op == "delete":
+            self.others = [x for x in self.others if x["id"] not in o.get("ids", [])]
             for key in o.get("ids", []):
                 for bag in (self.items, self.wires, self.labels):
                     bag.pop(key, None)
@@ -146,7 +156,7 @@ class FakeEditor:
             for p in (tuple(w["a"]), tuple(w["b"])):
                 ends[p] = ends.get(p, 0) + 1
         return {"file": "C:/p/demo.kicad_sch", "sheet": "/", "page": [297, 210], "modified": True,
-                "symbols": symbols, "others": self.others,
+                "symbols": symbols, "others": list(self.others),
                 "wires": [{"id": k, "net": "", **w} for k, w in self.wires.items()],
                 "labels": [{"id": k, **la} for k, la in self.labels.items()],
                 "junctions": [{"id": f"j{i}", "at": list(p)} for i, (p, n) in enumerate(ends.items())

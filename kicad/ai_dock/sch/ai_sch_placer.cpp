@@ -67,7 +67,7 @@ PLACER MakePlacer( EDA_BASE_FRAME* aFrame )
             return false;
         }
 
-        SCH_SYMBOL* symbol = new SCH_SYMBOL( *libSymbol, libId, &frame->GetCurrentSheet(), 1 );
+        SCH_SYMBOL* symbol = new SCH_SYMBOL( *libSymbol, libId, &frame->GetCurrentSheet(), 1, 1 );
         symbol->SetParent( frame->GetScreen() );
 
         if( EESCHEMA_SETTINGS* cfg = frame->eeconfig(); cfg && cfg->m_AutoplaceFields.enable )

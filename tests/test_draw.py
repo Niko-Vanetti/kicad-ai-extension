@@ -160,7 +160,7 @@ class DrawTests(unittest.TestCase):
 
     def test_power_without_room_uses_a_label(self):
         ed = FakeEditor()
-        with mock.patch("kicad_ai.draw.sheet._touch", return_value=True):
+        with mock.patch("kicad_ai.draw.spots.power_spots", return_value=[]):
             draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 100, "y": 100},
                  {"do": "power", "name": "GND", "pin": "R1.2"})
         self.assertEqual([la["text"] for la in ed.labels.values()], ["GND"])
@@ -320,7 +320,7 @@ class DrawTests(unittest.TestCase):
         register_draw_tools(lambda name, desc, *a: (lambda f: tools.setdefault(name, desc)),
                             ed.link)
         rules = tools["sch_draw"]
-        for rule in ("izquierda", "derecha", "masa abajo", "10 mm", "2x2", "layout", "misma fila", "estetica"):
+        for rule in ("izquierda", "derecha", "masa abajo", "10 mm", "2x2", "layout", "misma fila", "estetica", "block", "cajetín"):
             self.assertIn(rule, rules)
 
     def test_the_copy_for_the_erc_finds_the_project_libraries(self):
@@ -385,6 +385,154 @@ class DrawTests(unittest.TestCase):
                 out = draw(ed, step)
                 real = {p: set(q) for p, q in ed.nets().items()}
                 self.assertEqual(real, nets, (seed, step, out.get("failed")))
+
+    def at(self, ed, ref):
+        return next(s["at"] for s in ed.state()["symbols"] if s["ref"] == ref)
+
+    def powers(self, ed):
+        return [s for s in ed.state()["symbols"] if s["power"]]
+
+    def test_a_button_and_its_pull_up_share_one_wire_and_one_name(self):
+        """El caso real: IO0_BOOT dos veces a pocos mm, una encima de la resistencia."""
+        ed = FakeEditor()
+        out = draw(ed, {"do": "place", "lib": "Device:D", "ref": "D1", "x": 100, "y": 100, "rot": 180},
+                   {"do": "place", "lib": "Device:R", "ref": "R4", "x": 113, "y": 97},
+                   {"do": "power", "name": "+5V", "pin": "R4.1"},
+                   {"do": "label", "pin": "D1.K", "text": "IO0_BOOT"},
+                   {"do": "label", "pin": "R4.2", "text": "IO0_BOOT"})
+        self.assertEqual([la["text"] for la in ed.labels.values()], ["IO0_BOOT"])
+        self.same(ed, "D1.1", "R4.2")
+        self.assertNotIn("estetica", out)
+        [five] = self.powers(ed)
+        self.assertEqual(five["at"][0], self.at(ed, "R4")[0])      # recto encima de la resistencia
+
+    def test_two_far_names_stay_as_names(self):
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 60, "y": 60},
+             {"do": "place", "lib": "Device:R", "ref": "R2", "x": 150, "y": 60},
+             {"do": "label", "pin": "R1.1", "text": "SDA"}, {"do": "label", "pin": "R2.1", "text": "SDA"})
+        self.assertEqual(len(ed.labels), 2)
+        self.same(ed, "R1.1", "R2.1")
+
+    def test_names_and_power_never_land_on_something(self):
+        ed = FakeEditor()
+        ed.others.append({"id": "t", "kind": "text", "text": "nota", "box": [101, 104, 125, 108]})
+        out = draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 101.6, "y": 95},
+                   {"do": "label", "pin": "R1.2", "text": "SALIDA_LARGA"},
+                   {"do": "power", "name": "+5V", "pin": "R1.1"})
+        self.assertNotIn("estetica", out)
+
+    def test_a_led_goes_straight_under_its_resistor_with_its_ground(self):
+        led = ((-1.27, -1.27, 1.27, 5.0), {"1": ("K", 0, 3.81), "2": ("A", 0, -3.81)}, "D")
+        with mock.patch.dict(LIBS, {"Test:LED": led}):
+            ed = FakeEditor()
+            draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 101.6, "y": 88.9},
+                 {"do": "place", "lib": "Test:LED", "ref": "D1", "x": 106.68, "y": 109.22},
+                 {"do": "power", "name": "GND", "pin": "D1.K"},
+                 {"do": "connect", "from": "R1.2", "to": "D1.A"})
+            self.assertEqual(self.at(ed, "R1")[0], self.at(ed, "D1")[0])
+            [gnd] = self.powers(ed)
+            self.assertEqual(gnd["at"][0], self.at(ed, "D1")[0])
+            self.assertFalse(ed.labels)             # las flechas del LED no tapian su salida
+
+    def test_what_the_person_moved_is_not_lined_up(self):
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 101.6, "y": 88.9},
+             {"do": "place", "lib": "Device:R", "ref": "R2", "x": 101.6, "y": 114.3})
+        for i in ed.items.values():
+            i["x"] += 2.54 if i["ref"] == "R2" else -1.27
+        was = self.at(ed, "R1"), self.at(ed, "R2")
+        draw(ed, {"do": "connect", "from": "R1.2", "to": "R2.1"})
+        self.assertEqual((self.at(ed, "R1"), self.at(ed, "R2")), was)
+
+    def test_one_power_symbol_per_line(self):
+        ed = FakeEditor()
+        draw(ed, *({"do": "place", "lib": "Device:C", "ref": f"C{i}", "x": 80 + 15.24 * i, "y": 100} for i in (1, 2, 3)),
+             *({"do": "power", "name": "+5V", "pin": f"C{i}.1"} for i in (1, 2, 3)),
+             {"do": "connect", "from": "C1.1", "to": "C2.1"}, {"do": "connect", "from": "C2.1", "to": "C3.1"})
+        self.assertEqual(len(self.powers(ed)), 1)
+        self.same(ed, "C1.1", "C2.1", "C3.1")
+
+    def test_a_moved_part_takes_its_power_and_its_name(self):
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 101.6, "y": 101.6},
+             {"do": "power", "name": "GND", "pin": "R1.2"}, {"do": "label", "pin": "R1.1", "text": "SDA"})
+        out = draw(ed, {"do": "move", "ref": "R1", "x": 152.4, "y": 76.2})
+        [gnd], [name] = self.powers(ed), list(ed.labels.values())
+        self.assertEqual(gnd["at"][0], self.at(ed, "R1")[0])
+        self.assertLess(abs(name["at"][0] - self.at(ed, "R1")[0]), 5)
+        self.assertNotIn("estetica", out)
+
+    def test_nothing_goes_into_the_title_block(self):
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 230, "y": 180},
+             {"do": "power", "name": "GND", "pin": "R1.2"})
+        self.assertFalse([t for t in tidiness_report(ed.state()) if "cajetín" in t])
+
+    def blocks(self, *more):
+        ed = FakeEditor()
+        out = draw(ed, *({"do": "place", "lib": "Device:R", "ref": f"R{i}", "x": 80 + 12.7 * i, "y": 100} for i in range(1, 5)),
+                   {"do": "connect", "from": "R1.1", "to": "R2.1"}, {"do": "power", "name": "GND", "pin": "R1.2"},
+                   {"do": "label", "pin": "R3.1", "text": "SDA"}, *more,
+                   {"do": "block", "title": "Uno", "refs": ["R1", "R2"]},
+                   {"do": "block", "title": "Dos", "refs": ["R3", "R4"]})
+        return ed, out, [o["box"] for o in ed.others if o["kind"] == "frame"]
+
+    def test_each_block_gets_a_frame_and_none_overlap(self):
+        ed, out, (a, b) = self.blocks()
+        self.assertFalse(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3], (a, b))
+        self.same(ed, "R1.1", "R2.1")
+        self.same(ed, "R1.2")
+        self.same(ed, "R3.1")
+        self.assertNotIn("estetica", out)
+        # El marco sigue a sus piezas; no se duplica.
+        draw(ed, {"do": "move", "ref": "R2", "x": 60, "y": 60})
+        self.assertEqual(sum(o["kind"] == "frame" for o in ed.others), 2)
+        self.assertEqual([t for t in tidiness_report(ed.state()) if "marco" in t], [])
+
+    def test_a_frame_the_person_removed_does_not_come_back(self):
+        ed, _out, _frames = self.blocks()
+        ed.others = [o for o in ed.others if o["kind"] != "frame"]
+        draw(ed, {"do": "set", "ref": "R1", "value": "2k"})
+        self.assertFalse([o for o in ed.others if o["kind"] == "frame"])
+
+    def test_blocks_joined_by_a_wire_are_told_to_use_names(self):
+        ed, out, _frames = self.blocks({"do": "connect", "from": "R2.2", "to": "R3.2"},
+                                       {"do": "block", "title": "Tres", "refs": ["R1", "R4"]})
+        self.same(ed, "R2.2", "R3.2")
+        self.assertTrue(any("únelos con etiquetas" in n for n in out["notes"]))
+
+    def test_random_names_power_and_blocks_keep_the_nets(self):
+        for seed in range(25):
+            rnd = random.Random(seed)
+            ed, nets = FakeEditor(), {}
+            for i in range(6):
+                draw(ed, {"do": "place", "lib": rnd.choice(["Device:R", "Device:C", "Device:D"]), "ref": f"R{i + 1}",
+                          "x": 60 + 18 * (i % 3), "y": 60 + 25 * (i // 3), "rot": rnd.choice([0, 90])})
+                nets.update({f"R{i + 1}.{n}": {f"R{i + 1}.{n}"} for n in "12"})
+            named: dict[str, str] = {}
+            for _ in range(12):
+                kind, pin = rnd.choice(["connect", "label", "power", "move", "block"]), rnd.choice(sorted(nets))
+                joins = []
+                if kind == "connect":
+                    other = rnd.choice(sorted(nets))
+                    step, joins = {"do": kind, "from": pin, "to": other}, [pin, other]
+                elif kind == "move":
+                    step = {"do": kind, "ref": pin[:2], "x": rnd.randrange(50, 150), "y": rnd.randrange(50, 130)}
+                elif kind == "block":
+                    a, b = rnd.sample(["R1", "R2", "R3", "R4"], 2)
+                    step = {"do": kind, "title": rnd.choice(["A", "B"]), "refs": [a, b]}
+                else:
+                    name = rnd.choice(["SDA", "SCL"] if kind == "label" else ["GND", "+5V"])
+                    step = {"do": kind, "pin": pin, "text": name, "name": name}
+                    joins = [pin, named.setdefault(name, pin)]
+                if joins and nets[joins[0]] is not nets[joins[1]]:
+                    nets[joins[0]] |= nets[joins[1]]
+                    for p in list(nets[joins[1]]):
+                        nets[p] = nets[joins[0]]
+                out = draw(ed, step)
+                real = {p: {x for x in q if x[0] != "#"} for p, q in ed.nets().items() if p[0] != "#"}
+                self.assertEqual(real, nets, (seed, step, out.get("notes"), out.get("failed")))
 
     def test_deleting_a_part_takes_its_own_wires(self):
         ed = FakeEditor()

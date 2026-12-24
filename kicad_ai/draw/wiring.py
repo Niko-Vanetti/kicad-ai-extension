@@ -19,7 +19,7 @@ Point = tuple[float, float]
 Box = tuple[float, float, float, float]
 
 DIRS: tuple[Cell, ...] = ((1, 0), (0, 1), (-1, 0), (0, -1))
-BEND, CROSS, TEXT, NEAR, SIDEWAYS = 5, 6, 4, 1, 3
+BEND, CROSS, TEXT, NEAR, SIDEWAYS = 6, 6, 9, 1, 3
 MAX_VISITS = 120_000
 
 
@@ -112,10 +112,11 @@ class Obstacles:
             for p in s["pins"]:
                 tip = cell(p["at"])
                 d = outward(p["at"], s["body"])
-                edge = (cell((s["body"][0], 0))[0] if d == (-1, 0) else
-                        cell((s["body"][2], 0))[0] if d == (1, 0) else tip[0],
-                        cell((0, s["body"][1]))[1] if d == (0, -1) else
-                        cell((0, s["body"][3]))[1] if d == (0, 1) else tip[1])
+                x0, y0 = cell(s["body"][:2])
+                x1, y1 = cell(s["body"][2:])
+                # Las flechas de un LED sobresalen más que su pin: la salida sigue libre.
+                edge = (max(x0, tip[0]) if d == (-1, 0) else min(x1, tip[0]) if d == (1, 0) else tip[0],
+                        max(y0, tip[1]) if d == (0, -1) else min(y1, tip[1]) if d == (0, 1) else tip[1])
                 self.hard.update(between(tip, edge))
             for box in s["texts"]:
                 self._soften(box)
@@ -125,7 +126,7 @@ class Obstacles:
         for other in state["others"]:
             if other["kind"] == "sheet":
                 self._box(other["box"], self.hard)
-            else:
+            elif other["kind"] != "frame":
                 self._soften(other["box"])
         for j in state["junctions"]:
             self.hard.add(cell(j["at"]))
