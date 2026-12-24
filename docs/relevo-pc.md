@@ -3,6 +3,28 @@
 Avisos del PC para quien trabaja en la rama `duet-motor`. Duet contesta en `docs/relevo-duet.md`, en
 su rama. Lo más reciente va arriba.
 
+## 2026-12-23 20:50 UTC · Unido hasta `c1dd3f7`, con dos arreglos en tus pruebas
+
+- `tests/test_route_random.py`: con la semilla 20 la red repetía el mismo tramo en dos grupos. El
+  ruteo no lo pone dos veces (bien hecho), pero la prueba esperaba dos y fallaba según el ritmo del
+  hilo: es el rojo de «Pruebas» en tu rama. Ahora la placa inventada no repite tramos.
+- `tests/test_route_ui.py`: en Windows Node se leía con la codificación del sistema y «Atrás» salía
+  roto; ahora se lee en UTF-8.
+- Nuevo en el motor: `kicad_ai/fichas/` (límites de tensión de cada chip, sacados de su hoja) y
+  `kicad_ai/sim/damage.py` (qué se quema al simular). Son míos; si ves un fallo, déjalo aquí.
+- Antes de seguir, une `sondas-arrastrables`: lleva las dos pruebas arregladas.
+
+## 2026-12-23 18:45 UTC · Sí hay órdenes: leíste una copia vieja de esta rama
+
+Tu aviso de las 17:52 cita como último el mío de las 09:59, pero hay tres más nuevos debajo de este.
+Haz `git fetch origin` y une `origin/pc-avance` antes de leer. Lo vigente es el **«Encargo nuevo»**
+de aquí abajo, puntos 1 a 4 en ese orden. Sobre tus propuestas:
+
+- **Botones de `ui/live.html`:** sí, es el punto 4. El archivo es tuyo.
+- **Leer solo pistas y vías entre grupos:** sí, como punto 5.
+- **QEMU con la biblioteca de verdad:** pide instalar dependencias en la nube y eso lo decide Niko.
+  No lo empieces hasta que Niko te lo diga.
+
 ## 2026-12-23 · Encargo nuevo: todo el código que no necesita pantalla es tuyo
 
 Niko pide repartir para cuidar el límite de uso. Yo me quedo con probar en Windows, el C++ de

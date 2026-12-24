@@ -1,0 +1,24 @@
+diff --git a/eeschema/erc/erc.cpp b/eeschema/erc/erc.cpp
+--- a/eeschema/erc/erc.cpp
++++ b/eeschema/erc/erc.cpp
+@@ -1108,7 +1108,20 @@
+             }
+ 
+             if( ispowerNet )
++            {
+                 hasDriver |= ( DrivingPowerPinTypes.count( refType ) != 0 );
++
++                // KiCad AI: no PWR_FLAG needed.  A power symbol already names the supply, and a
++                // net reached through a connector, inductor, fuse... is fed from there.  A
++                // capacitor alone feeds nothing, so a forgotten supply is still reported.
++                if( const SCH_SYMBOL* feeder =
++                            dynamic_cast<const SCH_SYMBOL*>( refPin.Pin()->GetParentSymbol() ) )
++                {
++                    hasDriver |= feeder->IsPower()
++                                 || ( refType == ELECTRICAL_PINTYPE::PT_PASSIVE
++                                      && !feeder->GetRef( &refPin.Sheet() ).StartsWith( wxS( "C" ) ) );
++                }
++            }
+             else
+                 hasDriver |= ( DrivingPinTypes.count( refType ) != 0 );
+ 

@@ -406,6 +406,85 @@ class LiveSheet:
                 self.link.do("delete", ids=[rest.pins[0][0]["id"]])
                 self.refresh()
 
+    # ---- limpieza ----
+
+    @staticmethod
+    def _pins_of(cluster: wiring.Cluster) -> set[str]:
+        return {f"{s['ref']}.{p['num']}" for s, p in cluster.pins if not s["power"]}
+
+    def loose_items(self, state: dict | None = None) -> dict[str, tuple[str, dict, set[str]]]:
+        """Etiquetas, cables y símbolos de alimentación que no llegan a ningún pin de una pieza:
+        id -> (tipo, item, pines de su red). Lo mismo que el ERC daría por suelto."""
+        state = state or self.state
+        found: list[wiring.Cluster] = []
+
+        def net_at(c: Cell) -> wiring.Cluster:
+            for net in found:
+                if c in net.cells:
+                    return net
+            net = wiring.cluster_at(state, c)
+            found.append(net)
+            return net
+
+        items = [("label", la, cell(la["at"])) for la in state["labels"]] \
+            + [("wire", w, cell(w["a"])) for w in state["wires"]] \
+            + [("power", s, cell(s["pins"][0]["at"])) for s in state["symbols"]
+               if s["power"] and s["pins"]]
+        out = {}
+        for kind, item, at in items:
+            pins = self._pins_of(net_at(at))
+            out[item["id"]] = (kind, item, pins)
+        return out
+
+    def tidy(self, start: dict) -> list[str]:
+        """Al terminar: lo que nuestros pasos dejaron suelto se borra o vuelve con su red.
+
+        `start` es la hoja antes de los pasos. Lo que la persona ya tenía suelto no se toca. Una
+        etiqueta suelta vuelve a la red que nombraba si sus pines siguen juntos; si no, se quita."""
+        before = self.loose_items(start)
+        was_loose = {i for i, (_k, _it, pins) in before.items() if not pins}
+        notes: list[str] = []
+        now = self.loose_items(self.refresh())
+        labels = [(i, it) for i, (k, it, pins) in now.items()
+                  if k == "label" and not pins and i not in was_loose]
+        for item_id, la in labels:
+            named = before.get(item_id, ("", None, set()))[2]
+            self.link.do("delete", ids=[item_id])
+            self.refresh()
+            here = {p: wiring.cluster_at(self.state, cell(self.pin(p)[1]["at"]))
+                    for p in sorted(named) if self._exists(p)}
+            best = max(here, key=lambda p: (len(self._pins_of(here[p]) & named), p), default=None)
+            if best is None:
+                notes.append(f"quité la etiqueta {la['text']}: su red ya no existe")
+                continue
+            texts = {x["text"] for x in here[best].labels}
+            if la["text"] in texts:
+                continue
+            if texts:
+                notes.append(f"quité la etiqueta {la['text']}: su red ya se llama "
+                             + ", ".join(sorted(texts)))
+                continue
+            self.label(best, la["text"], la.get("kind") or "local")
+            notes.append(f"volví a poner la etiqueta {la['text']} en su red, junto a {best}")
+        now = self.loose_items(self.refresh())
+        gone = [i for i, (k, _it, pins) in now.items()
+                if k in ("wire", "power") and not pins and i not in was_loose]
+        if gone:
+            self.link.do("delete", ids=gone)
+            self.refresh()
+            wires = sum(1 for i in gone if now[i][0] == "wire")
+            power = len(gone) - wires
+            parts = [f"{wires} cables" if wires else "", f"{power} símbolos de alimentación" if power else ""]
+            notes.append("quité " + " y ".join(p for p in parts if p) + " que ya no llegaban a ningún pin")
+        return notes
+
+    def _exists(self, pin: str) -> bool:
+        try:
+            self.pin(pin)
+            return True
+        except SheetError:
+            return False
+
     def finish(self) -> None:
         try:
             if self.touched:

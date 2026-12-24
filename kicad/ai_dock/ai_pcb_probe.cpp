@@ -4,6 +4,7 @@
 #include <footprint.h>
 #include <pad.h>
 #include <pcb_edit_frame.h>
+#include <pcb_track.h>
 
 namespace AI_DOCK
 {
@@ -18,12 +19,11 @@ LOCATOR PadLocator( EDA_DRAW_FRAME* aFrame )
         if( !frame || !frame->GetBoard() || query.nets.empty() )
             return spots;
 
-        wxString net = wxString::FromUTF8( query.nets.front() );
         for( auto* footprint : frame->GetBoard()->Footprints() )
         {
             for( auto* pad : footprint->Pads() )
             {
-                if( pad->GetNetname() != net )
+                if( !SameNet( std::string( pad->GetNetname().ToUTF8() ), query.nets.front() ) )
                     continue;
 
                 MARK_SPOT spot;
@@ -38,6 +38,61 @@ LOCATOR PadLocator( EDA_DRAW_FRAME* aFrame )
     };
 }
 
-const bool registered = RegisterLocator( wxS( "pcbnew-probe" ), &PadLocator );
+/// Lo que hay bajo la sonda en la placa: un pad o una pista.
+PICKER CopperPicker( EDA_DRAW_FRAME* aFrame )
+{
+    auto* frame = dynamic_cast<PCB_EDIT_FRAME*>( aFrame );
+    return [frame]( const VECTOR2D& aAt, double aSlack )
+    {
+        PROBE_TARGET found;
+        if( !frame || !frame->GetBoard() )
+            return found;
+
+        const VECTOR2I at( aAt );
+        const int      slack = static_cast<int>( aSlack / 2 );
+
+        auto take = [&found]( const wxString& aNet, const VECTOR2D& aPoint )
+        {
+            if( found.net.empty() && !aNet.IsEmpty() && !aNet.StartsWith( wxS( "unconnected-" ) ) )
+            {
+                found.net = std::string( aNet.ToUTF8() );
+                found.point = aPoint;
+            }
+        };
+
+        for( auto* footprint : frame->GetBoard()->Footprints() )
+        {
+            for( auto* pad : footprint->Pads() )
+            {
+                if( pad->HitTest( at ) )
+                    take( pad->GetNetname(), VECTOR2D( pad->GetPosition() ) );
+            }
+        }
+
+        for( auto* track : frame->GetBoard()->Tracks() )
+        {
+            if( found.net.empty() && track->HitTest( at, slack ) )
+            {
+                const VECTOR2I    a = track->GetStart(), b = track->GetEnd();
+                const SEGMENT_HIT hit = NearestOnSegment( aAt.x, aAt.y, a.x, a.y, b.x, b.y );
+                take( track->GetNetname(), VECTOR2D( hit.x, hit.y ) );
+            }
+        }
+
+        for( auto* track : frame->GetBoard()->Tracks() )
+        {
+            if( !found.net.empty() && track->Type() != PCB_VIA_T
+                    && std::string( track->GetNetname().ToUTF8() ) == found.net )
+            {
+                found.wires.emplace_back( track->GetStart(), track->GetEnd() );
+            }
+        }
+
+        return found;
+    };
+}
+
+const bool registered = RegisterPicker( wxS( "pcbnew" ), &CopperPicker )
+                        && RegisterLocator( wxS( "pcbnew-probe" ), &PadLocator );
 }
 }

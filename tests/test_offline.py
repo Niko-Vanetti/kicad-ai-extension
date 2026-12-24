@@ -142,7 +142,9 @@ class ProviderTests(unittest.TestCase):
 
     def test_catalog(self):
         ids = {p["id"] for p in get_catalog()}
-        self.assertTrue({"anthropic", "claude-code", "opencode", "antigravity"} <= ids)
+        self.assertTrue({"anthropic", "chatgpt", "openai", "gemini", "opencode"} <= ids)
+        # Anthropic y Google no dejan usar sus suscripciones desde otras apps.
+        self.assertFalse({"claude-code", "antigravity"} & ids)
 
 
 class ServerTests(unittest.TestCase):

@@ -320,6 +320,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
     # Módulos ya hechos (ESC, BEC...) acoplados a la placa (kicad_ai/modules).
     from .layout.tools import register_layout_tools
     register_layout_tools(tool, bridge)
+    # Con cuánta tensión trabaja y cuánta aguanta cada chip (kicad_ai/fichas).
+    from .fichas.tools import register_ficha_tools
+    register_ficha_tools(tool)
 
     from .route.tools import register_route_tools
     register_route_tools(tool, bridge)

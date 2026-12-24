@@ -23,6 +23,37 @@ class ProviderError(RuntimeError):
     """Error de configuración o de conexión con un proveedor."""
 
 
+class LoginRequired(ProviderError):
+    """Hay que entrar (otra vez) en la cuenta del proveedor."""
+
+
+class HttpError(ProviderError):
+    """La API contestó con un error."""
+
+    def __init__(self, status: int, code: str, text: str) -> None:
+        super().__init__(text)
+        self.status, self.code = status, code
+
+
+def explain(name: str, status: int, body: str) -> str:
+    """El error de una API dicho para la persona, con el detalle técnico al final."""
+    low = body.lower()
+    if status in (401, 403) or (status == 400 and "api key" in low):
+        text = (f"{name} no aceptó la clave de API. Comprueba que esté completa y activa: en el "
+                "botón del modelo puedes olvidarla y pegar otra.")
+    elif status == 402 or "insufficient_quota" in low or "credit balance" in low:
+        text = f"Tu cuenta de {name} no tiene saldo. Una suscripción de chat no incluye la API."
+    elif status == 429:
+        text = f"Llegaste al límite de uso de {name}. Espera un momento y prueba otra vez."
+    elif status == 404:
+        text = f"{name} no tiene ese modelo o tu cuenta no puede usarlo. Elige otro modelo."
+    elif status >= 500:
+        text = f"{name} tiene un problema ahora mismo. Prueba en unos minutos."
+    else:
+        text = f"{name} no aceptó la petición."
+    return f"{text}\nDetalle ({status}): {body.strip()[:300]}"
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     name: str

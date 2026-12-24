@@ -58,6 +58,7 @@
   <div id="view"><svg id="svg" data-i18n-aria="boardView" role="img"></svg></div>
   <div id="side">
     <section><h2 data-i18n="recs">Recomendaciones</h2><div id="recs" class="row" style="flex-direction:column"></div></section>
+    <section id="routeSec" hidden><h2 data-i18n="route">Rutear a la vista</h2><div id="route"></div></section>
     <section id="plansSec" hidden><h2 data-i18n="plans">Planes</h2><div id="plans" style="display:flex;flex-direction:column;gap:8px"></div></section>
     <section><h2 data-i18n="aiChanges">Cambios de la IA</h2><ul id="actions" class="plain"></ul></section>
     <section><h2 data-i18n="events">Lo último que pasó</h2><ul id="events" class="plain note"></ul></section>
@@ -91,6 +92,15 @@ const TEXTS = {
     covers: "Cubre: {ops}{where}. Lo demás vuelve a preguntarte.", coversRefs: " en {refs}", coversAny: " en cualquier componente",
     approvePlan: "Aprobar plan", endPlan: "Terminar plan", undone: " (deshecho)", undo: "Deshacer",
     undoAnyway: "¿Deshacer igualmente?", noActions: "La IA todavía no ha cambiado nada.",
+    route: "Rutear a la vista", routeStep: "Paso {done} de {total}", routeNext: "Siguiente: {next}",
+    rt_espera_aprobacion: "Espera tu aprobación", rt_lista: "Lista", rt_corriendo: "Poniendo pistas",
+    rt_en_pausa: "En pausa", rt_kicad_ocupado: "KiCad ocupado", rt_terminada: "Terminado",
+    rt_detenida: "Parado", rt_conflicto: "La placa cambió", rt_error: "Error",
+    routeStart: "Empezar", routeApproveStart: "Aprobar y empezar",
+    routeStartTitle: "Pone las pistas en KiCad de pocas en pocas; cada paso se deshace con Ctrl+Z",
+    routePause: "Pausa", routeResume: "Seguir", routeStop: "Parar",
+    routeStopTitle: "Deja de poner pistas; lo ya puesto se queda", routeBack: "Atrás",
+    routeBackTitle: "Deshace el último paso del ruteo y deja en pausa",
     notConnected: "KiCad no responde", busy: "KiCad está ocupado; espero a que termines", connected: "Conectado · {kicad}",
   },
 };
@@ -229,13 +239,47 @@ function recCard(r, s) {
   return card;
 }
 
+function routeCard(r, plans) {
+  const card = el("div", { class: "card" });
+  const top = el("div", { class: "top" });
+  top.append(el("span", { class: "title" }, t("routeStep", { done: r.hechos, total: r.pasos })),
+             el("span", { class: "badge" + (r.estado === "corriendo" ? " pulse" : "") }, t("rt_" + r.estado)));
+  card.append(top);
+  if (r.siguiente && !["terminada", "detenida"].includes(r.estado)) card.append(el("p", { class: "note" }, t("routeNext", { next: r.siguiente })));
+  if (r.nota) card.append(el("p", { class: ["conflicto", "error"].includes(r.estado) ? "err" : "note" }, r.nota));
+  const ol = el("ol", { class: "steps" });
+  for (const n of r.redes) ol.append(el("li", {}, `${n.red} · ${n.tipo}`));
+  card.append(ol);
+  const go = (action, body) => async () => {
+    const out = await api("/api/live/route/" + action, body || {});
+    if (!out.ok && out.items && confirm(out.motivo + "\n\n" + t("undoAnyway"))) return go(action, { force: true })();
+    if (!out.ok && (out.motivo || out.ruteo?.nota)) flash(out.motivo || out.ruteo.nota);
+  };
+  const row = el("div", { class: "row" });
+  const plan = plans.find(p => p.id === r.plan);
+  const approved = plan && plan.status === "aprobada";
+  if (r.estado === "espera_aprobacion" || r.estado === "lista") {
+    row.append(approved ? button(t("routeStart"), "", go("start"), t("routeStartTitle"))
+      : button(t("routeApproveStart"), "", async () => { await api("/api/live/plan/approve", { plan_id: r.plan }); await go("start")(); }, t("routeStartTitle")));
+  }
+  if (["corriendo", "kicad_ocupado"].includes(r.estado)) row.append(button(t("routePause"), "quiet", go("pause")));
+  if (r.estado === "en_pausa") row.append(button(t("routeResume"), "", go("resume")));
+  if (!["terminada", "detenida", "espera_aprobacion"].includes(r.estado)) row.append(button(t("routeStop"), "quiet", go("stop"), t("routeStopTitle")));
+  if (r.se_puede_deshacer) row.append(button(t("routeBack"), "danger", go("back"), t("routeBackTitle")));
+  card.append(row);
+  return card;
+}
+
 function renderSide(s) {
   const open = s.recommendations.filter(r => !["descartada", "deshecha"].includes(r.status));
   const order = { critical: 0, warning: 1, info: 2 };
   open.sort((a, b) => (a.status === "aplicada") - (b.status === "aplicada") || order[a.severity] - order[b.severity]);
   $("recs").replaceChildren(...(open.length ? open.map(r => recCard(r, s)) : [el("p", { class: "note" }, t("noRecs"))]));
 
-  const plans = s.plans.filter(p => ["propuesta", "aprobada"].includes(p.status));
+  $("routeSec").hidden = !s.route;
+  if (s.route) $("route").replaceChildren(routeCard(s.route, s.plans));
+  // El plan del ruteo tiene su propia tarjeta, con sus botones.
+  const plans = s.plans.filter(p => ["propuesta", "aprobada"].includes(p.status) && p.scope !== "ruteo");
   $("plansSec").hidden = !plans.length;
   $("plans").replaceChildren(...plans.map(p => {
     const card = el("div", { class: "card" });

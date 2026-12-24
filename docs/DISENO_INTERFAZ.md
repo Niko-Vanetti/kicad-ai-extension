@@ -212,8 +212,8 @@ del banco `<proyecto>.sim.json` si existe, si no del esquema (`.tran`, `.ac`,
 
 En el osciloscopio, el cursor sigue al ratón y las lecturas de la derecha dan
 el valor en ese instante, el mínimo, el máximo, la media, el valor eficaz y la
-frecuencia. «+ Añadir» ofrece todas las redes y la corriente de cada pieza; la
-corriente va en el eje de la derecha. Tocar una sonda la oculta o la muestra.
+frecuencia. Las sondas se ponen arrastrándolas: sobre un cable miden su tensión y
+sobre una pieza, su corriente, que va en el eje de la derecha. Tocar una sonda la oculta o la muestra.
 
 ![Osciloscopio con cursor y corriente en R1](img/captura-fase5-osciloscopio.png)
 
@@ -292,6 +292,10 @@ y QEMU instalados, «Cómo se simula» ofrece el código máquina real, y con QE
 con pines aparece «Encender en tiempo real» para abrir desde el navegador la
 página que sirva el firmware. El panel solo muestra los pasos para instalar
 lo que falta; no instala nada.
+
+La captura es de la primera versión, con todo a la vista. Ahora son dos
+tarjetas: «Programa» (chip, botones y qué falta) y, a la derecha, una vista a
+la vez: Consola, Pines, Cableado o Ajustes.
 
 ![Pestaña Firmware](img/captura-fase9-firmware.png)
 

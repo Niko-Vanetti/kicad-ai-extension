@@ -8,12 +8,14 @@ Peticiones (entrada):
     {"id": 1, "cmd": "hello"}
     {"id": 2, "cmd": "configure", "provider": "openai", "model": "...", "api_key": "..."}
     {"id": 3, "cmd": "models", "provider": "openai", "api_key": "..."}
+    {"id": 18, "cmd": "login", "new_account": false}     (ChatGPT, por el navegador)
+    {"id": 19, "cmd": "logout"}
     {"id": 4, "cmd": "send", "text": "Revisa la placa", "board_path": "proyecto.kicad_pcb",
      "schematic_path": "proyecto.kicad_sch"}
     {"id": 5, "cmd": "reset"}
     {"id": 6, "cmd": "problems", "board_path": "proyecto.kicad_pcb"}
     {"id": 7, "cmd": "simulate", "schematic": "proyecto.kicad_sch", "analysis": "auto",
-     "probes": ["/salida"], "kicad_cli": "ruta/a/kicad-cli", "source": "original.kicad_sch"}
+     "probes": ["/salida"], "auto": false, "kicad_cli": "ruta/a/kicad-cli", "source": "original.kicad_sch"}
     {"id": 16, "cmd": "sim_live", "action": "start", "schematic": "...", "window": 0.005}
     {"id": 17, "cmd": "sim_live", "action": "set", "control": "V1", "change": {"freq": 500}}
     {"id": 8, "cmd": "components", "query": "diodo tvs", "project_dir": "carpeta"}
@@ -41,7 +43,8 @@ con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
 tiene abierta) en otro hilo, así que puede llegar mientras el chat responde.
 "simulate" corre el esquemático con ngspice, también en otro hilo, y devuelve
 las curvas ya reducidas (ver kicad_ai/sim/panel.py). "source" es el esquemático original
-cuando "schematic" es una copia de lo que hay en pantalla.
+cuando "schematic" es una copia de lo que hay en pantalla. Con "auto": false solo se miden las
+sondas pedidas en "probes" (o las del banco si no viene); si no, las redes con nombre.
 "sim_live" lleva la simulación viva (ver kicad_ai/sim/live.py): "start" devuelve sim_start,
 sim_state, sim_data y sim_serial sin parar y termina con {"type": "done"}; pause, resume, step,
 speed (value), set (control, change), probes y stop contestan "ok". Solo hay una a la vez.
@@ -70,6 +73,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import threading
 from typing import Any, Callable, Iterable, TextIO
@@ -142,6 +146,8 @@ class PanelBridge:
                 self._configure(rid, request)
             elif cmd == "models":
                 self._models(rid, request)
+            elif cmd in ("login", "logout"):
+                self._login(rid, cmd, bool(request.get("new_account")))
             elif cmd == "send":
                 self._send(rid, str(request.get("text", "")).strip(), request)
             elif cmd == "canvas_result":
@@ -170,7 +176,7 @@ class PanelBridge:
             else:
                 self._reply(rid, {"type": "error", "text": f"Orden desconocida: {cmd}"})
         except Exception as exc:  # el panel siempre recibe una respuesta
-            self._reply(rid, {"type": "error", "text": _message(exc)})
+            self._reply(rid, _error(exc))
         return True
 
     def _hello(self, rid) -> None:
@@ -178,7 +184,7 @@ class PanelBridge:
         providers = [
             {key: entry.get(key) for key in
              ("id", "name", "kind", "auth", "status", "default_model", "env_key", "has_env_key",
-              "description")}
+              "description", "key_url", "signed_in")}
             for entry in get_catalog()
         ]
         self._reply(rid, {
@@ -202,6 +208,19 @@ class PanelBridge:
         from providers.registry import list_models
         models = list_models(str(request.get("provider", "")), request.get("api_key") or None)
         self._reply(rid, {"type": "models", "models": list(models)})
+
+    def _login(self, rid, cmd: str, new_account: bool) -> None:
+        """Entra en ChatGPT por el navegador, o sale. Va en su hilo: espera a la persona."""
+        def run() -> None:
+            from providers import chatgpt_login
+            try:
+                if cmd == "logout":
+                    self._reply(rid, {"type": "logout", "confirmed": chatgpt_login.logout()})
+                else:
+                    self._reply(rid, {"type": "login", **chatgpt_login.login(new_account)})
+            except Exception as exc:
+                self._reply(rid, _error(exc))
+        threading.Thread(target=run, name=f"kicad-ai-{cmd}", daemon=True).start()
 
     def _send(self, rid, text: str, request: dict) -> None:
         if not text:
@@ -227,7 +246,7 @@ class PanelBridge:
                         continue
                     self._reply(rid, _plain(event))
             except Exception as exc:
-                self._reply(rid, {"type": "error", "text": _message(exc)})
+                self._reply(rid, _error(exc))
             finally:
                 self._reply(rid, {"type": "done"})
 
@@ -239,12 +258,19 @@ class PanelBridge:
             raise RuntimeError("Ya estoy revisando la placa.")
         path = str(request.get("board_path") or "")
         checks = request.get("checks")
+        schematic = str(request.get("schematic") or "")
 
         def run() -> None:
             try:
-                from .problems import board_problems
-                board = (self._board_loader or _load_board)(path)
-                out = board_problems(board, checks=checks, board_path=path or None)
+                from .problems import board_problems, merge, no_board, schematic_problems
+                drawn = schematic_problems(schematic, request.get("kicad_cli") or None) \
+                    if schematic else []
+                if schematic and not (path and os.path.isfile(path)):
+                    out = no_board(drawn, schematic)
+                else:
+                    board = (self._board_loader or _load_board)(path)
+                    out = merge(board_problems(board, checks=checks, board_path=path or None),
+                                drawn)
                 self._reply(rid, {"type": "problems", **out})
             except Exception as exc:
                 self._reply(rid, {"type": "error", "text": _message(exc)})
@@ -258,7 +284,8 @@ class PanelBridge:
         args = {
             "schematic": str(request.get("schematic") or ""),
             "kind": str(request.get("analysis") or "auto"),
-            "probes": [str(p) for p in request.get("probes") or []],
+            "probes": _wanted_probes(request),
+            "auto": request.get("auto") is not False,
             "kicad_cli": request.get("kicad_cli") or None,
             "source": request.get("source") or None,
         }
@@ -303,14 +330,15 @@ class PanelBridge:
                 from .sim.panel import prepare
                 schematic = str(request.get("schematic") or "")
                 source = request.get("source") or None
-                ready = prepare(schematic, [str(p) for p in request.get("probes") or []],
+                ready = prepare(schematic, _wanted_probes(request),
                                 request.get("kicad_cli") or None, source)
                 program, about = start_program(
                     schematic, source, ready.session.circuit, request.get("kicad_cli") or None,
                     lambda text: self._reply(rid, {"type": "sim_wait", "text": text}))
                 live = LiveSim(ready, lambda event: self._reply(rid, event),
                                float(request["window"]) if request.get("window") else None,
-                               Path(source or schematic).stem, program and program[:2], about)
+                               Path(source or schematic).stem, program and program[:2], about,
+                               request.get("auto") is not False)
                 if self._live_token is not token:    # se paró mientras se preparaba
                     return
                 self._live = live
@@ -505,6 +533,12 @@ class PanelBridge:
                 thread.join(timeout)
 
 
+def _wanted_probes(request: dict) -> list[str] | None:
+    """Las sondas del panel; None si la persona no ha tocado ninguna y valen las del banco."""
+    probes = request.get("probes")
+    return [str(p) for p in probes] if isinstance(probes, list) else None
+
+
 def _plain(event: dict) -> dict:
     """Deja el evento listo para JSON: lo que no se pueda serializar pasa a texto."""
     return json.loads(json.dumps(event, ensure_ascii=False, default=str))
@@ -515,6 +549,14 @@ def _message(exc: BaseException) -> str:
     if isinstance(exc, (ProviderError, ValueError, RuntimeError, FileNotFoundError)):
         return str(exc)
     return f"{type(exc).__name__}: {exc}"
+
+
+def _error(exc: BaseException) -> dict:
+    from providers.base import LoginRequired
+    event = {"type": "error", "text": _message(exc)}
+    if isinstance(exc, LoginRequired):
+        event["login"] = True               # el panel vuelve a pedir la entrada
+    return event
 
 
 def _load_board(path: str):
@@ -598,6 +640,11 @@ def main() -> None:
     def warm() -> None:
         from .components import panel
         panel.warm()
+        from . import fichas
+        try:
+            fichas.refresh()        # las que otros publicaron desde ayer
+        except (OSError, ValueError):
+            pass                    # sin red valen las que hay
 
     # Cuando el editor ya terminó de abrir: la primera búsqueda sale al momento.
     timer = threading.Timer(WARM_DELAY_S, warm)

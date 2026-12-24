@@ -33,6 +33,12 @@ target_link_libraries( ai_dock
         ${wxWidgets_LIBRARIES}
     )
 
+# Las cabeceras de Windows borran las palabras «near» y «far». Aquí también, para que una variable
+# con ese nombre falle en la compilación rápida de Linux y no una hora después en la de Windows.
+if( NOT WIN32 )
+    target_compile_definitions( ai_dock PRIVATE near= far= )
+endif()
+
 # El motor de IA en Python (preparar.sh lo copia a motor/) se instala como el
 # plugin de la API org.niko.kicad-ai, en la carpeta de plugins de KiCad: KiCad
 # crea su entorno de Python con requirements.txt y el panel lo arranca.

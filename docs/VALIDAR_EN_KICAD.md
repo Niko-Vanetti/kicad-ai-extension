@@ -48,8 +48,8 @@ automáticas pasan. El PR #1 (firmware) entra después; su sección queda marcad
   con KiCad», revisa 0.4.
 - [ ] **1.5 Lectura de redes.** Pide la longitud de una red concreta.
   Esperado: coincide con el medidor de longitud de KiCad (incluye arcos).
-- [ ] **1.6 Proveedores.** Conecta con tu proveedor (API de Claude con
-  `ANTHROPIC_API_KEY`, o Claude Code con tu suscripción).
+- [ ] **1.6 Proveedores.** Conecta con tu proveedor (clave de API de
+  Claude, OpenAI o Gemini, o ChatGPT con tu plan).
   Esperado: el chat responde y puede usar herramientas. La clave no queda
   guardada en disco.
 - [ ] **1.7 Idioma.** Con Windows en español, las ventanas salen en español.

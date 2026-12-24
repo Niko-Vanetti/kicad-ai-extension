@@ -208,6 +208,22 @@ class PerifericosTests(unittest.TestCase):
         self.assertIn("12dB 1536 1650 mV", r.serial)
         # A 0 dB el fondo es 1100 mV: 1650 mV satura.
         self.assertIn("0dB 4095", r.serial)
+        # Sin default_vref, un ESP32 sin Vref en el eFuse (y QEMU) se detiene: se avisa.
+        self.assertTrue(any("default_vref" in w for w in r.warnings), r.warnings)
+
+    def test_line_fitting_with_default_vref_does_not_warn(self):
+        r = self.run_idf("""
+            #include "esp_adc/adc_cali_scheme.h"
+            void app_main(void) {
+                adc_cali_handle_t cal;
+                adc_cali_line_fitting_config_t lc = {.unit_id = ADC_UNIT_1, .atten = ADC_ATTEN_DB_12,
+                                                     .bitwidth = ADC_BITWIDTH_DEFAULT,
+                                                     .default_vref = 1100};
+                ESP_ERROR_CHECK(adc_cali_create_scheme_line_fitting(&lc, &cal));
+            }
+        """)
+        self.assertEqual(r.exit_code, 0, r.serial)
+        self.assertFalse([w for w in r.warnings if "default_vref" in w])
 
     def test_chips_without_curve_fitting_do_not_offer_it(self):
         with self.assertRaises(SimulationError):

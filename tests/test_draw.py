@@ -16,7 +16,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from fakesheet import LIBS, FakeEditor  # noqa: E402
 from kicad_ai.draw import wiring  # noqa: E402
 from kicad_ai.draw.link import EditorError, EditorLink  # noqa: E402
-from kicad_ai.draw.tools import describe, draw_steps, snapshot  # noqa: E402
+from kicad_ai.draw.tools import (describe, draw_steps, layout_report,  # noqa: E402
+                                  register_draw_tools, snapshot)
 
 
 def draw(ed, *steps):
@@ -171,6 +172,124 @@ class DrawTests(unittest.TestCase):
         x, y = ed.state()["symbols"][0]["pins"][0]["at"]
         ed.do({"op": "wire", "points": [[x, y], [x, y - 5.08]]})
         self.assertEqual(describe(ed.state())["unconnected_pins"], ["R1.1", "R1.2"])
+
+    def rectifier_with_label(self):
+        """El caso real: la etiqueta local rect_out en medio del cable de salida."""
+        ed = FakeEditor()
+        draw(ed, *RECTIFIER)
+        st = ed.state()
+        net = wiring.cluster_at(st, wiring.cell(next(
+            p["at"] for s in st["symbols"] if s["ref"] == "C1" for p in s["pins"] if p["num"] == "1")))
+        cells = next(c for w in net.wires
+                     for c in [wiring.between(wiring.cell(w["a"]), wiring.cell(w["b"]))] if len(c) > 2)
+        x, y = wiring.mm(cells[len(cells) // 2])
+        ed.do({"op": "label", "text": "rect_out", "kind": "local", "x": x, "y": y})
+        self.same(ed, "D1.1", "C1.1", "R2.1")
+        return ed
+
+    def loose(self, ed):
+        st = ed.state()
+        out = []
+        for kind, items, at in (("label", st["labels"], lambda i: i["at"]),
+                                ("wire", st["wires"], lambda i: i["a"]),
+                                ("power", [s for s in st["symbols"] if s["power"]],
+                                 lambda i: i["pins"][0]["at"])):
+            for item in items:
+                net = wiring.cluster_at(st, wiring.cell(at(item)))
+                if not [s for s, _p in net.pins if not s["power"]]:
+                    out.append((kind, item.get("text") or item.get("ref") or item["id"]))
+        return out
+
+    def test_a_label_left_alone_by_our_steps_goes_back_to_its_net(self):
+        ed = self.rectifier_with_label()
+        out = draw(ed, {"do": "disconnect", "pins": ["D1.K", "C1.1", "R2.1"]},
+                   {"do": "move", "ref": "C1", "x": 150, "y": 115},
+                   {"do": "move", "ref": "R2", "x": 165, "y": 115},
+                   {"do": "connect", "from": "D1.K", "to": "C1.1"},
+                   {"do": "connect", "from": "C1.1", "to": "R2.1"})
+        self.assertNotIn("failed", out)
+        self.assertEqual(self.loose(ed), [])
+        self.same(ed, "D1.1", "C1.1", "R2.1")
+        [label] = ed.state()["labels"]
+        self.assertEqual(label["text"], "rect_out")
+        net = wiring.cluster_at(ed.state(), wiring.cell(label["at"]))
+        self.assertIn("C1.1", {f"{s['ref']}.{p['num']}" for s, p in net.pins})
+        self.assertTrue(any("rect_out" in n for n in out["notes"]))
+
+    def test_a_label_whose_net_is_gone_is_removed(self):
+        ed = self.rectifier_with_label()
+        out = draw(ed, {"do": "disconnect", "pins": ["D1.K", "C1.1", "R2.1"]},
+                   {"do": "delete", "refs": ["C1", "R2"]})
+        # D1.K sigue en la hoja: la etiqueta vuelve con ella.
+        self.assertEqual(self.loose(ed), [])
+        self.assertEqual([la["text"] for la in ed.labels.values()], ["rect_out"])
+        draw(ed, {"do": "delete", "refs": ["D1"]})
+        self.assertEqual(self.loose(ed), [])
+        self.assertEqual(list(ed.labels.values()), [])
+        self.assertTrue(out.get("notes"))
+
+    def test_what_the_person_left_loose_stays(self):
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 100, "y": 100})
+        ed.do({"op": "wire", "points": [[50.8, 50.8], [60.96, 50.8]]})
+        ed.do({"op": "label", "text": "viejo", "kind": "local", "x": 60.96, "y": 50.8})
+        ed.do({"op": "symbol", "lib": "power:GND", "x": 40.64, "y": 40.64})
+        before = sorted(self.loose(ed))
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R2", "x": 130, "y": 100},
+             {"do": "connect", "from": "R1.1", "to": "R2.1"})
+        self.assertEqual(sorted(self.loose(ed)), before)
+
+    def test_a_power_symbol_left_alone_is_removed(self):
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 100, "y": 100},
+             {"do": "power", "name": "GND", "pin": "R1.2"})
+        out = draw(ed, {"do": "delete", "refs": ["R1"]})
+        self.assertEqual(self.loose(ed), [])
+        self.assertFalse([i for i in ed.items.values() if i["lib"].startswith("power:")])
+        self.assertTrue(any("alimentación" in n for n in out["notes"]))
+
+    def two_resistors(self):
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 101.6, "y": 101.6, "rot": 90},
+             {"do": "place", "lib": "Device:R", "ref": "R2", "x": 127, "y": 101.6, "rot": 90})
+        pins = {f"{s['ref']}.{p['num']}": p["at"] for s in ed.state()["symbols"] for p in s["pins"]}
+        return ed, pins
+
+    def test_layout_counts_extra_corners(self):
+        ed, pins = self.two_resistors()
+        (ax, ay), (bx, by) = pins["R1.2"], pins["R2.1"]
+        self.assertEqual(ay, by)
+        # Recto, sin vueltas: nada que decir.
+        ed.do({"op": "wire", "points": [[ax, ay], [bx, by]]})
+        self.assertEqual(layout_report(ed.state()), {})
+        # La misma unión dando una vuelta en U: dos esquinas de más.
+        ed.wires.clear()
+        ed.do({"op": "wire", "points": [[ax, ay], [ax, ay - 5.08], [bx, by - 5.08], [bx, by]]})
+        [(name, found)] = layout_report(ed.state()).items()
+        self.assertEqual(found, {"cruces": 0, "esquinas_de_mas": 2})
+
+    def test_layout_counts_crossings_once_per_pair(self):
+        ed, pins = self.two_resistors()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R3", "x": 114.3, "y": 88.9},
+             {"do": "place", "lib": "Device:R", "ref": "R4", "x": 114.3, "y": 127})
+        pins = {f"{s['ref']}.{p['num']}": p["at"] for s in ed.state()["symbols"] for p in s["pins"]}
+        ed.do({"op": "wire", "points": [pins["R1.2"], pins["R2.1"]]})
+        ed.do({"op": "wire", "points": [pins["R3.2"], pins["R4.1"]]})
+        found = layout_report(ed.state())
+        self.assertEqual(sorted(v["cruces"] for v in found.values()), [1, 1])
+        out = draw(ed, {"do": "set", "ref": "R1", "value": "2k"})
+        self.assertEqual(out["layout"]["cruces"], 1)
+
+    def test_a_clean_circuit_says_nothing_and_the_rules_are_told(self):
+        ed = FakeEditor()
+        out = draw(ed, *RECTIFIER)
+        self.assertNotIn("layout", out)
+        tools = {}
+        register_draw_tools(lambda name, desc, *a: (lambda f: tools.setdefault(name, desc)),
+                            ed.link)
+        rules = tools["sch_draw"]
+        for rule in ("izquierda", "derecha", "masa abajo", "10 mm", "2x2", "layout"):
+            self.assertIn(rule, rules)
 
     def test_the_copy_for_the_erc_finds_the_project_libraries(self):
         with tempfile.TemporaryDirectory() as tmp:

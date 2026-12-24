@@ -15,6 +15,7 @@ from typing import Any, Callable
 from . import wiring
 from .link import EditorBusy, EditorError, EditorLink
 from .sheet import LiveSheet, SheetError, room
+from .wiring import Cell, cell
 
 MODEL_FILES = {".mod", ".lib", ".sub", ".cir", ".inc", ".sp", ".spice", ".ibs", ".va"}
 _ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete")
@@ -75,6 +76,64 @@ def describe(state: dict) -> dict:
         out["unconnected_pins"] = loose
     if state["labels"]:
         out["labels"] = sorted({la["text"] for la in state["labels"]})
+    return out
+
+
+def _min_bends(points: list[Cell]) -> int:
+    """Esquinas que necesita como mínimo un árbol de cables entre estos pines: una por cada
+    par del árbol mínimo (distancia en L) que no está en la misma fila ni columna."""
+    if len(points) < 2:
+        return 0
+    inside, rest, bends = [points[0]], list(points[1:]), 0
+    while rest:
+        a, b = min(((a, b) for a in inside for b in rest),
+                   key=lambda ab: abs(ab[0][0] - ab[1][0]) + abs(ab[0][1] - ab[1][1]))
+        bends += a[0] != b[0] and a[1] != b[1]
+        inside.append(b)
+        rest.remove(b)
+    return bends
+
+
+def layout_report(state: dict) -> dict[str, Any]:
+    """Cruces con otras redes y esquinas de más de cada red cableada, para ver si la
+    colocación obliga a dar vueltas. Una esquina es un punto donde dos cables de la red
+    doblan en ángulo recto sin que haya nada más."""
+    nets: list[wiring.Cluster] = []
+    for w in state["wires"]:
+        if not any(cell(w["a"]) in n.cells for n in nets):
+            nets.append(wiring.cluster_at(state, cell(w["a"])))
+    stops = {cell(la["at"]) for la in state["labels"]} \
+        | {cell(p["at"]) for s in state["symbols"] for p in s["pins"]} \
+        | {cell(j["at"]) for j in state["junctions"]}
+    segs = [(i, cell(w["a"]), cell(w["b"])) for i, n in enumerate(nets) for w in n.wires]
+    crosses: dict[int, int] = defaultdict(int)
+    for k, (i, a, b) in enumerate(segs):
+        for j, c, d in segs[k + 1:]:
+            if i == j or (a[1] == b[1]) == (c[1] == d[1]):
+                continue                        # misma red o paralelos
+            h, v = ((a, b), (c, d)) if a[1] == b[1] else ((c, d), (a, b))
+            x, y = v[0][0], h[0][1]
+            if min(h[0][0], h[1][0]) < x < max(h[0][0], h[1][0]) \
+                    and min(v[0][1], v[1][1]) < y < max(v[0][1], v[1][1]):
+                crosses[i] += 1
+                crosses[j] += 1
+    out: dict[str, dict[str, int]] = {}
+    for i, net in enumerate(nets):
+        ends: dict[Cell, list[bool]] = defaultdict(list)
+        for w in net.wires:
+            a, b = cell(w["a"]), cell(w["b"])
+            for c in (a, b):
+                ends[c].append(a[1] == b[1])
+        bends = sum(1 for c, ways in ends.items()
+                    if len(ways) == 2 and ways[0] != ways[1] and c not in stops)
+        pins = sorted({cell(p["at"]) for _s, p in net.pins})
+        extra = max(0, bends - _min_bends(pins))
+        if extra or crosses[i]:
+            names = sorted({p["net"] for _s, p in net.pins if p.get("net")}) \
+                or sorted({la["text"] for la in net.labels}) \
+                or sorted(f"{s['ref']}.{p['num']}" for s, p in net.pins)[:1]
+            out[names[0] if names else f"red {i + 1}"] = {"cruces": crosses[i],
+                                                         "esquinas_de_mas": extra}
     return out
 
 
@@ -146,6 +205,7 @@ def run_step(sheet: LiveSheet, step: dict) -> dict:
 
 def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None) -> dict:
     sheet = LiveSheet(link) if pause_s is None else LiveSheet(link, pause_s)
+    start = sheet.state
     done, failed, notes, placed = 0, [], [], []
     try:
         for i, step in enumerate(steps, start=1):
@@ -162,6 +222,8 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
             except (SheetError, EditorError) as err:
                 failed.append({"step": i, "what": say(step), "error": str(err)})
                 sheet.refresh()
+        # Lo que nuestros pasos dejaron suelto: el ERC lo marcaría.
+        notes += [f"Limpieza: {n}" for n in sheet.tidy(start)]
     except EditorBusy as err:
         failed.append({"step": done + len(failed) + 1, "what": "el resto", "error": str(err)})
     finally:
@@ -175,6 +237,12 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
     if failed:
         out["failed"] = failed
     out["nets"] = after["nets"]
+    messy = layout_report(sheet.state)
+    if messy:
+        out["layout"] = {"redes": messy,
+                         "cruces": sum(v["cruces"] for v in messy.values()) // 2,
+                         "esquinas_de_mas": sum(v["esquinas_de_mas"] for v in messy.values()),
+                         "consejo": "Recoloca las piezas de esas redes y vuelve a unirlas."}
     if after.get("unconnected_pins"):
         out["unconnected_pins"] = after["unconnected_pins"]
     out["saved"] = False
@@ -274,10 +342,13 @@ def register_draw_tools(tool: Callable, link: EditorLink) -> None:
           "Dibuja en el esquema abierto, a la vista de la persona, un paso tras otro: pone piezas, "
           "las une con cables (el recorrido lo busca la herramienta), pone alimentación y "
           "etiquetas, cambia valores, mueve, suelta y borra. Cada paso se deshace con Ctrl+Z. No "
-          "guarda el archivo. Colocación: la señal va de izquierda a derecha, la alimentación "
-          "arriba y GND abajo; deja 12 mm o más entre piezas pequeñas y sitio para los textos. "
-          "Una resistencia o un condensador en rot 0 va en vertical (pin 1 arriba) y en rot 90 en "
-          "horizontal. Pon primero las piezas y después únelas.",
+          "guarda el archivo. Colocación: entrada a la izquierda y salida a la derecha; "
+          "alimentación arriba y masa abajo; deja 10 mm o más entre piezas y sitio para los "
+          "textos; alinea los pines que se unen en la misma fila o columna; un puente de diodos "
+          "va en un cuadrado de 2x2. Una resistencia o un condensador en rot 0 va en vertical "
+          "(pin 1 arriba) y en rot 90 en horizontal. Pon primero las piezas y después únelas. Si "
+          "la respuesta trae «layout», esas redes cruzan otras o dan vueltas: recoloca y une otra "
+          "vez.",
           {"steps": {"type": "array", "items": _STEP}}, ["steps"])
     def _(args) -> Any:
         return draw_steps(link, args["steps"])

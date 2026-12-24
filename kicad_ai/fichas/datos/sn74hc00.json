@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "sn74hc00",
+  "name": "SN74HC00",
+  "maker": "Texas Instruments",
+  "kind": "logica",
+  "parts": [
+    "74HC00",
+    "SN74HC00",
+    "CD74HC00"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "VCC"
+      ],
+      "max_v": 7.0,
+      "max_source": {
+        "page": 4,
+        "quote": "VCC Supply voltage 0.5 7 V"
+      },
+      "min_v": 2.0,
+      "typ_v": 5.0,
+      "top_v": 6.0,
+      "work_source": {
+        "page": 4,
+        "quote": "VCC Supply voltage 2 5 6 V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.ti.com/lit/gpn/SN74HC00",
+    "sha256": "86802f7ad2cfa7cf6725a41111f8629f544487249dad7c761d4f6cf2549f1f85"
+  }
+}

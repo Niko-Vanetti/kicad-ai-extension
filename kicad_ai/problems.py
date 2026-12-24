@@ -498,6 +498,84 @@ def from_layout(board: Board, board_path: str | None = None) -> list[Problem]:
     return out
 
 
+@dataclass
+class _Chip:
+    """Una pieza de la placa con sus pines, como la da el esquema."""
+    ref: str
+    value: str
+    part: str
+    pins: dict
+
+
+def board_chips(board: Board) -> list[_Chip]:
+    out = {ref: _Chip(ref, p.value, p.footprint.rsplit(":", 1)[-1], {})
+           for ref, p in board.parts.items()}
+    for pad in board.pads:
+        if pad.ref in out:
+            out[pad.ref].pins[pad.pad] = pad
+    return list(out.values())
+
+
+def from_faults(components, board: Board | None = None) -> list[Problem]:
+    """Integrados con más tensión de la que aguantan, según su ficha, y los que no la tienen."""
+    from .sim.damage import say, static_faults, without_ficha
+    components = list(components)
+    out = []
+    if missing := without_ficha(components):
+        names = ", ".join(f"{c.ref} ({c.value})" for c in missing[:4])
+        names += f" y {len(missing) - 4} más" if len(missing) > 4 else ""
+        part = board.parts.get(missing[0].ref) if board else None
+        x, y = (part.x, part.y) if part else (0.0, 0.0)
+        out.append(Problem(
+            id="sin-ficha", category="mejora", title="No sé cuánta tensión aguantan algunos chips",
+            summary=names, detail=f"Sin ficha de funcionamiento: {names}. La IA la hace leyendo la "
+            "hoja de datos oficial y sirve también para los demás.",
+            x_mm=x, y_mm=y, layer=part.layer if part else "", area=(x - 1, y - 1, x + 1, y + 1),
+            near={"ref": missing[0].ref}, source="Fichas de KiCad AI",
+            search=f"Haz la ficha de tensiones de {names} con su hoja de datos oficial."))
+    for f in static_faults(components):
+        part = board.parts.get(f.ref) if board else None
+        x, y = (part.x, part.y) if part else (0.0, 0.0)
+        out.append(Problem(
+            id=f"tension-{f.ref}", category="error", title=f"{f.ref} se quemaría",
+            summary=f"Le llegan {say(f.value, 'V')} y aguanta {say(f.limit, 'V')}",
+            detail=f"{f.text}. Está conectado a {_short(f.nets[0])}. {f.source}",
+            x_mm=x, y_mm=y, layer=part.layer if part else "", near={"ref": f.ref},   # el aviso va en la pieza
+            area=(x - 1, y - 1, x + 1, y + 1), source=f.source,
+            search=f"{f.text}. ¿Cómo lo alimento bien?"))
+    return out
+
+
+def schematic_problems(schematic: str, kicad_cli: str | None = None) -> list[Problem]:
+    """Lo que se puede saber del esquema sin placa y sin simular."""
+    from .sim.panel import components_of
+    problems = from_faults(components_of(schematic, kicad_cli).values())
+    for p in problems:
+        p.place = f"esquema · {p.near['ref']}"
+    return problems
+
+
+def merge(found: dict, extra: list[Problem]) -> dict:
+    """Suma los problemas del esquema a los de la placa, sin repetir."""
+    known = {p["id"] for p in found["problems"]}
+    new = [p for p in extra if p.id not in known]
+    for p in new:
+        found["counts"][p.category] += 1
+    found["problems"] = sorted([p.to_dict() for p in new] + found["problems"],
+                               key=lambda p: CATEGORIES[p["category"]]["order"])
+    return found
+
+
+def no_board(problems: list[Problem], source: str) -> dict:
+    """La lista cuando el proyecto todavía no tiene placa."""
+    return merge({"source": source, "problems": [],
+                  "board_state": ["El proyecto todavía no tiene placa: revisé solo la alimentación "
+                                  "del esquema."],
+                  "counts": dict.fromkeys(CATEGORIES, 0),
+                  "categories": {k: {"name": v["name"], "color": v["color"]}
+                                 for k, v in CATEGORIES.items()}}, problems)
+
+
 def board_problems(board: Board, checks: Iterable[str] | None = None,
                    board_path: str | None = None, **review_args) -> dict:
     """Todos los problemas de la placa, ordenados por tipo y gravedad."""
@@ -512,6 +590,8 @@ def board_problems(board: Board, checks: Iterable[str] | None = None,
         problems += check_spacing(board)
     if on("borde"):
         problems += check_edge(board)
+    if on("tension") and board.parts:
+        problems += from_faults(board_chips(board), board)
     if on("datasheet") and board.tree is not None:
         try:
             problems += from_layout(board, board_path)

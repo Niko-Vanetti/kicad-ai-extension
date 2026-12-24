@@ -149,20 +149,18 @@ struct PROVIDER_INFO
 {
     std::string id;
     wxString    name;
-    std::string auth;          ///< "api_key", "none", "console_login_or_api_key"...
+    std::string auth;          ///< "api_key", "chatgpt_login", "none"
     std::string status;        ///< "planned" si aún no está disponible
     std::string defaultModel;
-    std::string kind;          ///< "anthropic", "openai_compat", "claude_code_cli"...
+    std::string kind;          ///< "anthropic", "openai_compat", "openai_responses"
+    wxString    keyUrl;        ///< dónde se consigue la clave
     bool        hasEnvKey = false;
+    bool        signedIn = false; ///< ya entró en su cuenta (ChatGPT)
 
     bool NeedsKey() const { return auth == "api_key"; }
-    bool AcceptsKey() const { return auth == "api_key" || auth == "console_login_or_api_key"; }
 
-    /// Programas oficiales (Claude Code, Antigravity): traen su propio modelo por defecto.
-    bool IsCli() const { return auth == "official_cli"; }
-
-    /// Proveedores con lista de modelos.
-    bool ChoosesModel() const { return kind == "openai_compat" || kind == "anthropic" || IsCli(); }
+    /// Se entra con la cuenta, en la web del proveedor.
+    bool UsesLogin() const { return auth == "chatgpt_login"; }
 };
 
 
@@ -227,6 +225,14 @@ private:
     void pickModel( const PROVIDER_INFO& aProvider, std::function<void()> aThen );
     bool ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey );
     void forgetKey();
+
+    /// Entra en ChatGPT por el navegador y, si sale bien, llama a aThen.
+    void login( const std::string& aProvider, bool aNewAccount, std::function<void()> aThen );
+    void logout( const std::string& aProvider );
+    void setSignedIn( const std::string& aProvider, bool aSignedIn );
+
+    /// Muestra un error del motor; si pide entrar otra vez en la cuenta, lo recuerda.
+    void showError( const std::string& aProvider, const nlohmann::json& aEvent );
     void sendToEngine( const wxString& aText );
 
     /// La IA pide un cambio en el lienzo: se hace y se le contesta.
@@ -241,6 +247,8 @@ private:
     void                 saveSettings() const;
 
     wxString boardPath() const;
+    wxString  schematicPath() const; ///< vacío fuera del editor de esquemas
+    long long reviewStamp( const wxString& aBoard ) const;
     void     showProblems();
     void     showReviewNote();
     void     onProblemsMenu( const wxPoint& aPos );

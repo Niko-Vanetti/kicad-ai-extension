@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1005,21 +1006,219 @@ struct SIM_VALUE
 };
 
 
-/// Marca de tensión sobre una red.
+/// Una sonda clavada en el esquema: mide el voltaje de una red o la corriente de una pieza.
 struct SIM_PROBE
 {
-    std::string net;
-    size_t channel;
-    char tip = 'o';
+    std::string net;              ///< la red, o la referencia de la pieza si mide corriente
+    size_t      channel = 0;      ///< color de su curva
+    char        tip = 'o';        ///< 'o' voltaje, 'a' corriente, '+' y '-' del multímetro
+    bool        placed = false;   ///< la persona la soltó en (x, y)
+    double      x = 0.0;
+    double      y = 0.0;
+    bool        hidden = false;   ///< su curva no se dibuja
+
+    bool Current() const { return tip == 'a'; }
 };
 
 
-/// Un interruptor o pulsador de la simulación viva, para accionarlo desde el esquema.
+/// El nombre de una red sin lo que cambia entre el esquema, la placa y el simulador.
+inline std::string PlainNet( const std::string& aNet )
+{
+    std::string out;
+
+    for( char c : aNet )
+    {
+        if( c == '{' || c == '}' || ( c == '/' && out.empty() ) )
+            continue;
+
+        if( c >= 'A' && c <= 'Z' )
+            c = static_cast<char>( c - 'A' + 'a' );
+
+        out += std::strchr( "%(),[]<>~ ", c ) && c ? '_' : c;
+    }
+
+    return out;
+}
+
+
+inline bool SameNet( const std::string& aOne, const std::string& aOther )
+{
+    return PlainNet( aOne ) == PlainNet( aOther );
+}
+
+
+/// Masa: es la referencia, así que medirla siempre da 0 V.
+inline bool IsGroundNet( const std::string& aNet )
+{
+    const std::string net = PlainNet( aNet );
+    return net == "0" || net == "gnd" || net == "gnda" || net == "gndd";
+}
+
+
+/// Punto de un cable más cercano a donde está el ratón, y a qué distancia queda.
+struct SEGMENT_HIT
+{
+    double x = 0.0;
+    double y = 0.0;
+    double distance = 0.0;
+};
+
+
+inline SEGMENT_HIT NearestOnSegment( double aX, double aY, double aX0, double aY0, double aX1,
+                                     double aY1 )
+{
+    const double dx = aX1 - aX0, dy = aY1 - aY0;
+    const double length2 = dx * dx + dy * dy;
+    const double t = length2 > 0
+                             ? std::clamp( ( ( aX - aX0 ) * dx + ( aY - aY0 ) * dy ) / length2, 0.0, 1.0 )
+                             : 0.0;
+    const double x = aX0 + t * dx, y = aY0 + t * dy;
+    return { x, y, std::hypot( aX - x, aY - y ) };
+}
+
+
+/// El dibujo de una pieza con partes que se mueven, en milímetros y con la Y hacia arriba.
+struct PART_DRAWING
+{
+    using POINT = std::pair<double, double>;
+
+    struct STROKE
+    {
+        std::vector<POINT> from;
+        std::vector<POINT> to;           ///< vacío: no se mueve
+        double             width = 0.0;  ///< 0: el grosor normal
+        bool               pin = false;
+
+        /// Los puntos a mitad de camino: 0 como está dibujado, 1 en la otra posición.
+        std::vector<POINT> At( double aTravel ) const
+        {
+            std::vector<POINT> out = from;
+
+            for( size_t i = 0; i < out.size() && i < to.size(); ++i )
+            {
+                out[i].first += ( to[i].first - from[i].first ) * aTravel;
+                out[i].second += ( to[i].second - from[i].second ) * aTravel;
+            }
+
+            return out;
+        }
+    };
+
+    struct CIRCLE
+    {
+        POINT  center;
+        double radius = 0.0;
+        double width = 0.0;
+    };
+
+    std::vector<STROKE> strokes;
+    std::vector<CIRCLE> circles;
+    bool                filled = false;  ///< el cuerpo tiene fondo de color
+};
+
+
+/// Un interruptor, pulsador o relé de la simulación viva, para verlo moverse en el esquema.
 struct SIM_SWITCH
 {
     std::string ref;
     bool        closed = false;
     bool        momentary = false; ///< pulsador
+    bool        rest = false;      ///< cómo está dibujado: true si suelto ya conduce
+    bool        relay = false;     ///< lo mueve su bobina, no el ratón
+    std::map<int, PART_DRAWING> units{}; ///< su dibujo, por unidad del símbolo
+
+    /// Si la pieza está en su otra posición: apretada, cambiada o atraída.
+    bool Moved() const { return closed != rest; }
+};
+
+
+/// Las piezas que se quemaron en la simulación viva y hace cuánto, para animar la explosión.
+class BLASTS
+{
+public:
+    static constexpr double FLASH_S = 0.22; ///< fogonazo
+    static constexpr double SPARK_S = 0.8;  ///< chispas
+    static constexpr double LAST_S = 3.0;   ///< humo; después queda la marca
+
+    /// Las quemadas ahora. Las que ya estaban no vuelven a explotar.
+    void Set( const std::vector<std::string>& aRefs, double aWall )
+    {
+        std::map<std::string, double> since;
+
+        for( const std::string& ref : aRefs )
+        {
+            const auto it = m_since.find( ref );
+            since[ref] = it == m_since.end() ? aWall : it->second;
+        }
+
+        m_since = std::move( since );
+    }
+
+    const std::map<std::string, double>& All() const { return m_since; }
+
+    bool Moving( double aWall ) const
+    {
+        return std::any_of( m_since.begin(), m_since.end(),
+                            [aWall]( const auto& b ) { return aWall - b.second < LAST_S; } );
+    }
+
+private:
+    std::map<std::string, double> m_since;
+};
+
+
+/// La palanca de cada pieza va y viene en unas centésimas de segundo, no de golpe.
+class CONTACT_TRAVEL
+{
+public:
+    static constexpr double TRAVEL_S = 0.11;
+
+    /// Hacia dónde va; la primera vez aparece ya en su sitio.
+    void Send( const std::string& aRef, bool aMoved, double aWall )
+    {
+        const double goal = aMoved ? 1.0 : 0.0;
+        auto         it = m_moves.find( aRef );
+
+        if( it == m_moves.end() )
+            m_moves[aRef] = { goal, goal, aWall - TRAVEL_S };
+        else if( it->second.goal != goal )
+            it->second = { At( aRef, aWall ), goal, aWall };
+    }
+
+    /// 0: como está dibujada; 1: en la otra posición.
+    double At( const std::string& aRef, double aWall ) const
+    {
+        auto it = m_moves.find( aRef );
+
+        if( it == m_moves.end() )
+            return 0.0;
+
+        const double t = std::clamp( ( aWall - it->second.since ) / TRAVEL_S, 0.0, 1.0 );
+        const double eased = t * t * ( 3.0 - 2.0 * t );
+        return it->second.from + ( it->second.goal - it->second.from ) * eased;
+    }
+
+    bool Moving( double aWall ) const
+    {
+        return std::any_of( m_moves.begin(), m_moves.end(),
+                            [aWall]( const auto& m )
+                            {
+                                return m.second.from != m.second.goal
+                                       && aWall - m.second.since < TRAVEL_S;
+                            } );
+    }
+
+    void Clear() { m_moves.clear(); }
+
+private:
+    struct MOVE
+    {
+        double from = 0.0;
+        double goal = 0.0;
+        double since = 0.0;
+    };
+
+    std::map<std::string, MOVE> m_moves;
 };
 
 
@@ -1062,6 +1261,67 @@ private:
 };
 
 
+/// Las sondas que puso la persona. Nunca hay dos midiendo lo mismo.
+class PROBE_SET
+{
+public:
+    const std::vector<SIM_PROBE>& All() const { return m_probes; }
+    std::vector<SIM_PROBE>&       All() { return m_probes; }
+
+    int Find( const SIM_PROBE& aProbe ) const
+    {
+        for( size_t i = 0; i < m_probes.size(); ++i )
+        {
+            if( m_probes[i].Current() == aProbe.Current() && SameNet( m_probes[i].net, aProbe.net ) )
+                return static_cast<int>( i );
+        }
+
+        return -1;
+    }
+
+    /// Pone una sonda nueva (aIndex -1) o cambia de sitio la aIndex.
+    void Put( int aIndex, SIM_PROBE aProbe )
+    {
+        const int same = Find( aProbe );
+
+        if( aIndex < 0 || aIndex >= static_cast<int>( m_probes.size() ) )
+        {
+            if( same < 0 )
+                m_probes.push_back( std::move( aProbe ) );
+            else
+                m_probes[same] = std::move( aProbe );
+
+            return;
+        }
+
+        m_probes[aIndex] = std::move( aProbe );
+
+        if( same >= 0 && same != aIndex )
+            m_probes.erase( m_probes.begin() + same );
+    }
+
+    void Remove( int aIndex )
+    {
+        if( aIndex >= 0 && aIndex < static_cast<int>( m_probes.size() ) )
+            m_probes.erase( m_probes.begin() + aIndex );
+    }
+
+    /// Como las pide el motor: «/out» o «i(R1)».
+    std::vector<std::string> Requests() const
+    {
+        std::vector<std::string> out;
+
+        for( const SIM_PROBE& p : m_probes )
+            out.push_back( p.Current() ? "i(" + p.net + ")" : p.net );
+
+        return out;
+    }
+
+private:
+    std::vector<SIM_PROBE> m_probes;
+};
+
+
 /// Lo que devuelve la orden «simulate» del motor.
 struct SIM_RESULT
 {
@@ -1078,17 +1338,32 @@ struct SIM_RESULT
     std::vector<std::string> currents;   ///< de esas, las que son corriente de una pieza
     std::vector<std::string> missing;    ///< sondas pedidas que no existen
 
-    std::vector<SIM_PROBE> ScopeProbes() const
+    /// La curva de una sonda; -1 si todavía no hay.
+    int TraceOf( const SIM_PROBE& aProbe ) const
     {
-        std::vector<SIM_PROBE> probes;
         for( size_t i = 0; i < traces.size(); ++i )
         {
-            const auto& t = traces[i];
-            if( t.visible && t.unit != "A" && !t.name.empty()
-                && std::find( currents.begin(), currents.end(), t.name ) == currents.end() )
-                probes.push_back( { t.name, i } );
+            const bool current = traces[i].unit == "A"
+                                 || std::find( currents.begin(), currents.end(), traces[i].name )
+                                            != currents.end();
+
+            if( current == aProbe.Current() && SameNet( traces[i].name, aProbe.net ) )
+                return static_cast<int>( i );
         }
-        return probes;
+
+        return -1;
+    }
+
+    /// El nombre con el que el multímetro conoce una red del esquema.
+    std::string ValueName( const std::string& aNet ) const
+    {
+        for( const SIM_VALUE& v : values )
+        {
+            if( v.unit == "V" && SameNet( v.name, aNet ) )
+                return v.name;
+        }
+
+        return aNet;
     }
 
     bool Voltage( const std::string& aName, double& aValue ) const

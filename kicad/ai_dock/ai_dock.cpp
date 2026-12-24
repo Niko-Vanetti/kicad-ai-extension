@@ -735,6 +735,30 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
             chat->CanvasLink()->SetProbes( probes );
     };
 
+    // Las sondas se arrastran del panel a un cable, y de un cable a otro.
+    tools->OnDragProbe = [chat]( const SIM_PROBE& aProbe, const wxPoint& aScreen )
+    {
+        return chat->CanvasLink() ? chat->CanvasLink()->DragProbe( aProbe, aScreen ) : wxString();
+    };
+    tools->OnDropProbe = [chat]( const wxPoint& aScreen )
+    {
+        return chat->CanvasLink() ? chat->CanvasLink()->DropProbe( aScreen )
+                                  : std::optional<SIM_PROBE>();
+    };
+    tools->OnCancelProbe = [chat]()
+    {
+        if( chat->CanvasLink() )
+            chat->CanvasLink()->CancelDrag();
+    };
+
+    if( CANVAS_LINK* link = chat->CanvasLink() )
+    {
+        link->OnProbeMoved = [tools]( const SIM_PROBE& aFrom, const SIM_PROBE& aTo )
+        {
+            tools->MoveProbe( aFrom, aTo );
+        };
+    }
+
     // Con la simulación en marcha, los interruptores se accionan en el propio esquema.
     tools->OnSwitches = [chat, tools]( const std::vector<SIM_SWITCH>& switches )
     {
@@ -746,6 +770,12 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
             };
             link->SetSwitches( switches );
         }
+    };
+
+    tools->OnBurned = [chat]( const std::vector<std::string>& refs )
+    {
+        if( CANVAS_LINK* link = chat->CanvasLink() )
+            link->SetBurned( refs );
     };
 
     tools->AttachEngine( chat->Engine(), aFrame, aEditor );

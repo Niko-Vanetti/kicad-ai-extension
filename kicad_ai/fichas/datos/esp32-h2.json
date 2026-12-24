@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "id": "esp32-h2",
+  "name": "ESP32-H2",
+  "maker": "Espressif",
+  "kind": "micro",
+  "parts": [
+    "ESP32-H2"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "3V3",
+        "VDD",
+        "VDDA*",
+        "VDD3P3*",
+        "VDDPST*",
+        "VDD_SPI",
+        "VBAT",
+        "VCC"
+      ],
+      "max_v": 3.6,
+      "max_source": {
+        "page": 53,
+        "quote": "Input power pins 1 Allowed input voltage 0.3 3.6 V"
+      },
+      "min_v": 3.0,
+      "typ_v": 3.3,
+      "top_v": 3.6,
+      "work_source": {
+        "page": 53,
+        "quote": "VDD3P3, VBAT, VDDA_PMU, VDDPST1, VDDPST2 2 Recommended input voltage 3.0 3.3 3.6 V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "https://www.espressif.com/sites/default/files/documentation/esp32-h2_datasheet_en.pdf",
+    "sha256": "c93da18527f397cdd2553c072a37f13bb8fba91950bd1cebc18a1be3361b8c9a"
+  },
+  "note": "Vale para el chip y sus módulos. En una placa de desarrollo, el pin de 5 V va antes de su regulador y no está aquí."
+}

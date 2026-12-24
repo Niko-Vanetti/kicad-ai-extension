@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "ams1117",
+  "name": "AMS1117",
+  "maker": "Advanced Monolithic Systems",
+  "kind": "regulador",
+  "parts": [
+    "AMS1117"
+  ],
+  "rails": [
+    {
+      "pins": [
+        "VI",
+        "VIN",
+        "IN"
+      ],
+      "max_v": 15.0,
+      "max_source": {
+        "page": 2,
+        "quote": "Input Voltage 15V"
+      }
+    }
+  ],
+  "datasheet": {
+    "url": "http://www.advanced-monolithic.com/pdf/ds1117.pdf",
+    "sha256": "189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0"
+  }
+}

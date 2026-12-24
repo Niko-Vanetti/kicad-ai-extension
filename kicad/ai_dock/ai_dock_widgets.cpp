@@ -93,13 +93,24 @@ bool FLAT_BUTTON::Enable( bool aEnable )
 }
 
 
+wxFont FLAT_BUTTON::labelFont() const
+{
+    wxFont font = GetFont();
+
+    if( m_kind == KIND::PRIMARY )
+        font.SetWeight( wxFONTWEIGHT_SEMIBOLD );
+
+    return font;
+}
+
+
 wxSize FLAT_BUTTON::DoGetBestClientSize() const
 {
     if( m_square > 0 )
         return wxSize( m_square, m_square );
 
     wxClientDC dc( const_cast<FLAT_BUTTON*>( this ) );
-    dc.SetFont( GetFont() );
+    dc.SetFont( labelFont() );
 
     wxSize text = m_label.IsEmpty() ? wxSize( 0, dc.GetCharHeight() ) : dc.GetTextExtent( m_label );
     int    iconSide = FromDIP( m_kind == KIND::CHIP ? 12 : 14 );
@@ -215,6 +226,7 @@ void FLAT_BUTTON::onPaint( wxPaintEvent& )
         label = wxControl::Ellipsize( label, dc, wxELLIPSIZE_END, std::max( room, 1 ) );
     }
 
+    dc.SetFont( labelFont() );
     const wxSize text = label.IsEmpty() ? wxSize( 0, 0 ) : dc.GetTextExtent( label );
 
     int contentW = text.x;
@@ -237,12 +249,7 @@ void FLAT_BUTTON::onPaint( wxPaintEvent& )
 
     if( !m_label.IsEmpty() )
     {
-        wxFont font = GetFont();
-
-        if( m_kind == KIND::PRIMARY )
-            font.SetWeight( wxFONTWEIGHT_SEMIBOLD );
-
-        gc->SetFont( font, fg );
+        gc->SetFont( labelFont(), fg );
         gc->DrawText( label, x, ( size.y - text.y ) / 2.0 );
         x += text.x + gap;
     }

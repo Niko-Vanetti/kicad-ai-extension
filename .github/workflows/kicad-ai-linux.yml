@@ -27,7 +27,7 @@ jobs:
         run: |
           sudo apt-get update
           grep -v '^#' kicad/dependencias-ubuntu.txt | xargs sudo apt-get install -y --no-install-recommends
-          sudo apt-get install -y xvfb xdotool imagemagick
+          sudo apt-get install -y xvfb xdotool imagemagick ffmpeg python3-pil
       - name: Identificar compilacion
         shell: bash
         run: |
@@ -71,6 +71,8 @@ jobs:
           exit $faltan
       - name: Prueba de humo (abrir los editores)
         run: kicad/prueba_humo.sh "$RUNNER_TEMP/kicad-ai" capturas
+      - name: Manejar los ejemplos (simular, pulsar, arrastrar sondas, 12 V)
+        run: python3 kicad/prueba_manejo.py "$RUNNER_TEMP/kicad-ai" capturas
       - uses: actions/upload-artifact@v4
         if: always()
         with:

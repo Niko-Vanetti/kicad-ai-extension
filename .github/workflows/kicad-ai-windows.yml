@@ -23,6 +23,10 @@ jobs:
     timeout-minutes: 355
     env:
       VCPKG_ROOT: C:\vcpkg-kicad
+      CCACHE_DIR: C:\ccache-kicad
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime,time_macros
       VCPKG_BINARY_SOURCES: clear;files,C:\vcpkg-binarios,readwrite
       VCPKG_DEFAULT_TRIPLET: x64-windows
     steps:
@@ -48,9 +52,31 @@ jobs:
           path: C:\vcpkg-binarios
           key: vcpkg-win-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.run_id }}
           restore-keys: vcpkg-win-${{ hashFiles('kicad/BASE_TAG') }}-
+      - name: Contar dependencias guardadas
+        id: antes
+        shell: pwsh
+        run: '"n=$(@(Get-ChildItem C:\vcpkg-binarios -Recurse -File).Count)" >> $env:GITHUB_OUTPUT'
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      # Sin esto se compilan los 2433 archivos de KiCad cada vez, aunque cambie uno: 55 minutos.
+      - uses: actions/cache/restore@v4
+        with:
+          path: C:\ccache-kicad
+          key: ccache-win-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.sha }}
+          restore-keys: ccache-win-${{ hashFiles('kicad/BASE_TAG') }}-
+      - name: ccache
+        shell: pwsh
+        run: |
+          choco install ccache -y --no-progress | Out-Null
+          ccache --version | Select-Object -First 1
+          # Los símbolos de depuración no se reparten y multiplican el tamaño de lo guardado.
+          $f = "C:\k\src\CMakeLists.txt"
+          $t = [IO.File]::ReadAllText($f)
+          $n = $t.Replace('set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "Embedded")', 'set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "")')
+          if ($n -eq $t) { throw "KiCad cambió la línea de los símbolos de depuración" }
+          [IO.File]::WriteAllText($f, $n)
+          ccache --zero-stats | Out-Null
       - name: Configurar (instala las dependencias con vcpkg)
         shell: pwsh
         run: >
@@ -60,16 +86,34 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_INSTALL_PREFIX="C:/k/KiCad AI"
           -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_SPICE_QA=OFF
-          -DKICAD_USE_SENTRY=OFF
+          -DKICAD_USE_SENTRY=OFF -DUSE_CCACHE=ON -DKICAD_USE_PCH=OFF
           -DKICAD_BUILD_I18N=ON -DKICAD_WIN32_DPI_AWARE=ON
-      - uses: actions/cache/save@v4
+      # Se guarda solo si se compiló algo nuevo: cada copia ocupa 1 GB de los 10 que hay,
+      # y una rama solo lee las suyas y las de main.
+      - name: ¿Hay dependencias nuevas?
+        id: despues
         if: always()
+        shell: pwsh
+        run: '"n=$(@(Get-ChildItem C:\vcpkg-binarios -Recurse -File).Count)" >> $env:GITHUB_OUTPUT'
+      - uses: actions/cache/save@v4
+        if: always() && steps.despues.outputs.n != steps.antes.outputs.n
         with:
           path: C:\vcpkg-binarios
           key: vcpkg-win-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.run_id }}
       - name: Compilar
         shell: pwsh
-        run: cmake --build C:\k\build --parallel 4
+        run: |
+          # Primero los paneles: si algo nuestro no compila, se sabe antes que con todo KiCad.
+          cmake --build C:\k\build --target ai_dock --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build C:\k\build --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ccache --show-stats
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: C:\ccache-kicad
+          key: ccache-win-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.sha }}
       - name: Pruebas de los paneles
         shell: pwsh
         run: C:\k\build\ai_dock\ai_dock_logic_tests.exe

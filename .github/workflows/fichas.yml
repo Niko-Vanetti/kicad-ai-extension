@@ -1,0 +1,48 @@
+# Nadie mete una ficha de chip en la base común sin pasar por aquí. El código que revisa es siempre
+# el de main; de la propuesta solo se leen los JSON, como datos, así que un PR no puede cambiar a su
+# propio revisor. Este trabajo no puede escribir en el repositorio ni fusionar.
+name: Revisar fichas de chips
+on:
+  pull_request_target:
+    paths: ["kicad_ai/fichas/datos/**"]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  revisar:
+    name: Citas del PDF y segunda lectura a ciegas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pypdf anthropic
+      - name: Traer solo los JSON de la propuesta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/propuesta"
+          gh api --paginate "repos/$REPO/pulls/$PR/files" \
+            --jq '.[] | select(.status != "removed") | .filename' > "$RUNNER_TEMP/lista"
+          grep -E '^kicad_ai/fichas/datos/[a-z0-9-]+\.json$' "$RUNNER_TEMP/lista" | while read -r f; do
+            gh api "repos/$REPO/contents/$f?ref=$HEAD" -H "Accept: application/vnd.github.raw" \
+              > "$RUNNER_TEMP/propuesta/$(basename "$f")"
+          done
+          ls -l "$RUNNER_TEMP/propuesta"
+      - name: Revisar
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODELO: ${{ vars.MODELO_REVISOR }}
+        run: |
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/propuesta/*.json)
+          if [ ${#files[@]} -eq 0 ]; then echo "La propuesta no añade ni cambia fichas"; exit 0; fi
+          python tools/revisar_fichas.py ${MODELO:+--modelo "$MODELO"} "${files[@]}"
