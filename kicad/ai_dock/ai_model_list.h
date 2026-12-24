@@ -34,10 +34,10 @@ struct PICK_ROW
     };
 
     KIND        kind = KIND::HEADER;
-    std::string label;
-    std::string detail;          ///< a la derecha, en gris
-    std::string provider;
-    std::string value;           ///< el modelo, o la acción
+    std::string label = {};
+    std::string detail = {};     ///< a la derecha, en gris
+    std::string provider = {};
+    std::string value = {};      ///< el modelo, o la acción
     bool        current = false; ///< el que está en uso
 
     bool Pickable() const { return kind == KIND::MODEL || kind == KIND::ACTION; }
