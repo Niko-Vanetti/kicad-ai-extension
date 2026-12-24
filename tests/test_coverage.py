@@ -68,6 +68,12 @@ def test_retry_needs_a_fault_that_stays(tmp_path):
     assert not coverage.one_retry(latched, model)
 
 
+def test_a_window_next_to_another_crossing_is_refused():
+    chip._on_the_edge([(0, 0), (1, 1), (4, 1), (5, 0)], 0.5, 2.0)
+    with pytest.raises(ValueError, match="pegado a otro cruce"):
+        chip._on_the_edge([(0, 0), (1, 1), (4, 1), (5, 0)], 0.5, 0.51)
+
+
 def test_untested_numbers_and_silly_thermal_mass_are_told():
     model = {"params": {"ron": 1, "sr": 2, "cth_1": 1e-6}, "body": ["R1 A GND {ron}", "R2 A GND {sr}"], "pins": ["A", "GND"],
              "tests": [{"name": "a", "expect": "12*ron"}], "coverage": []}

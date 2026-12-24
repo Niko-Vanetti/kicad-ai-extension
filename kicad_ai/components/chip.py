@@ -300,6 +300,8 @@ def measure(result, test: dict) -> float:
             if x1 <= at <= x2:
                 return v1 + (v2 - v1) * ((at - x1) / (x2 - x1) if x2 > x1 else 0)
         return y[-1]
+    if take in ("cross", "between"):
+        _on_the_edge(list(zip(t, y)), float(test["level"]), begin)
     if take == "cross":
         level = float(test["level"])
         for (x1, v1), (x2, v2) in zip(part, part[1:]):
@@ -323,6 +325,14 @@ def measure(result, test: dict) -> float:
             raise ValueError("no hay tres ciclos que medir")
         return (len(ups) - 1) / (ups[-1] - ups[0])
     raise ValueError(f"take no conoce «{take}»")
+
+
+def _on_the_edge(points, level: float, begin: float) -> None:
+    """Otro cruce justo antes de «from»: con otra versión de ngspice cae después y la prueba mide ese."""
+    before = [x for x in _crossings(points, level) if x < begin]
+    if before and begin - before[-1] < 0.05 * begin:
+        raise ValueError(f"from está pegado a otro cruce ({before[-1]:.4g} s): ponlo a mitad de camino entre ese "
+                         "cruce y el que quieres medir, y ajusta expect")
 
 
 def _crossings(part, level: float, rising: bool = False) -> list[float]:
