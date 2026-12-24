@@ -180,6 +180,11 @@ def summarize(name: str, args: Any, result: Any) -> str:
         return {"started": "encargo pasado a su chat",
                 "waiting": "su chat está ocupado: el encargo espera en su caja"}.get(
                     str(result.get("task")), "abierto")
+    if result.get("saved") is False:        # la pieza se hizo, pero todavía no vale
+        missing = len(result.get("missing") or [])
+        wrong = sum(not c.get("passed", True) for c in result.get("checks") or [] if isinstance(c, dict))
+        return "aún no vale: " + (f"{missing} {'punto' if missing == 1 else 'puntos'} del datasheet sin hacer" if missing
+                                  else f"{wrong} {'prueba no pasa' if wrong == 1 else 'pruebas no pasan'}")
     if name in ("project_create", "project_open"):
         parts = PurePath(str(result.get("folder") or "").replace("\\", "/")).parts
         return _short("en …/" + "/".join(parts[-2:])) if parts else ""

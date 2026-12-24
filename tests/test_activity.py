@@ -50,6 +50,12 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(summarize("sch_draw", {}, {"done": 1, "failed": [1]}),
                          "1 paso hecho · 1 sin hacer")
 
+    def test_a_part_that_is_not_ready_does_not_look_done(self):
+        for result, wanted in (
+                ({"saved": False, "missing": ["a", "b"], "checks": []}, "aún no vale: 2 puntos del datasheet sin hacer"),
+                ({"saved": False, "checks": [{"passed": True}, {"passed": False}]}, "aún no vale: 1 prueba no pasa")):
+            self.assertEqual(summarize("component_build", {}, result), wanted)
+
     def test_steps_are_numbered_and_closed_in_order(self):
         story = Narrator()
         story.begin()

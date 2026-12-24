@@ -72,31 +72,6 @@ public:
         return y + FromDIP( 6 );
     }
 
-    std::function<void( const PICK_ROW& )> OnPick;
-
-private:
-    int height( const PICK_ROW& aRow ) const
-    {
-        return FromDIP( aRow.kind == PICK_ROW::KIND::HEADER ? 28 : 30 );
-    }
-
-    int rowAt( int aY ) const
-    {
-        int y = FromDIP( 4 );
-
-        for( size_t i = 0; i < m_rows.size(); ++i )
-        {
-            const int h = height( m_rows[i] );
-
-            if( aY >= y && aY < y + h )
-                return static_cast<int>( i );
-
-            y += h;
-        }
-
-        return -1;
-    }
-
     void Reveal()
     {
         if( m_selected < 0 || m_selected >= static_cast<int>( m_rows.size() ) )
@@ -126,6 +101,31 @@ private:
             Scroll( 0, top / unit );
         else if( bottom > first + view )
             Scroll( 0, ( bottom - view + unit - 1 ) / unit );
+    }
+
+    std::function<void( const PICK_ROW& )> OnPick;
+
+private:
+    int height( const PICK_ROW& aRow ) const
+    {
+        return FromDIP( aRow.kind == PICK_ROW::KIND::HEADER ? 28 : 30 );
+    }
+
+    int rowAt( int aY ) const
+    {
+        int y = FromDIP( 4 );
+
+        for( size_t i = 0; i < m_rows.size(); ++i )
+        {
+            const int h = height( m_rows[i] );
+
+            if( aY >= y && aY < y + h )
+                return static_cast<int>( i );
+
+            y += h;
+        }
+
+        return -1;
     }
 
     void onMouse( wxMouseEvent& aEvent )
@@ -379,6 +379,7 @@ void MODEL_PICKER::place()
 
     SetSize( x, up ? anchor.y - gap - height : anchor.GetBottom() + gap, width, height );
     Layout();
+    m_list->Reveal();              // hasta ahora no se sabía cuánto cabe
 }
 
 

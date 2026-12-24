@@ -1941,6 +1941,9 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                     {
                         if( auto it = m_models.find( m_provider ); it != m_models.end() )
                             std::erase( it->second, gone );
+
+                        std::erase( m_recents, std::make_pair( m_provider, gone ) );
+                        saveSettings();
                     }
                 }
                 else if( type == "done" )

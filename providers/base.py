@@ -57,6 +57,8 @@ def explain(name: str, status: int, body: str) -> str:
         text = f"{name} tiene un problema ahora mismo. Prueba en unos minutos."
     else:
         text = f"{name} no aceptó la petición."
+    if status == 404 and other:
+        return text                         # el resto solo repite lo mismo en inglés
     return f"{text}\nDetalle ({status}): {_message(body)[:300]}"
 
 
