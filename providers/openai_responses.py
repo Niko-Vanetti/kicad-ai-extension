@@ -18,7 +18,7 @@ from .base import (Event, HttpError, LoginRequired, ProviderError, Session, Tool
 from .chatgpt_login import AGAIN, USAGE_URL
 
 API = "https://api.openai.com/v1"
-MAX_STEPS = 40
+MAX_STEPS = 80
 NAMESPACE = "kicad"
 PLAN_ERRORS = {
     "subscription_sharing_usage_limit_exceeded":

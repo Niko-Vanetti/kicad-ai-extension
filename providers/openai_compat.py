@@ -18,7 +18,7 @@ from typing import Iterator
 from .base import (STOPPED, Event, HttpError, ProviderError, Session, ToolExecutor, ToolSpec,
                    Unreachable, explain, passing, run_tool, unreachable)
 
-MAX_STEPS = 40
+MAX_STEPS = 80
 WAITS = (3, 10, 30)                         # segundos entre intentos si el servicio tropieza
 NAMES = {"generativelanguage.googleapis.com": "Gemini", "api.openai.com": "OpenAI"}
 

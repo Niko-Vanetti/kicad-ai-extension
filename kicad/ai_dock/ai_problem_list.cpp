@@ -149,11 +149,15 @@ void PROBLEM_LIST::contentChanged()
 
 wxSize PROBLEM_LIST::DoGetBestClientSize() const
 {
-    // La lista no se come el chat: como mucho el 45 % del asistente.
+    // La lista no se come el chat: como mucho el 45 % del asistente, y en una ventana baja
+    // menos, para que siempre quepan la caja de escribir y unas líneas de la respuesta.
     int cap = FromDIP( 140 );
 
     if( GetGrandParent() )
-        cap = std::max( cap, GetGrandParent()->GetClientSize().y * 45 / 100 );
+    {
+        const int all = GetGrandParent()->GetClientSize().y;
+        cap = std::max( FromDIP( 78 ), std::min( all * 45 / 100, all - FromDIP( 290 ) ) );
+    }
 
     return wxSize( -1, std::min( m_contentHeight, cap ) );
 }

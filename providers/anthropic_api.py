@@ -20,7 +20,7 @@ SERVER_TOOLS = [
     {"type": "web_search_20260318", "name": "web_search"},
     {"type": "web_fetch_20260318", "name": "web_fetch"},
 ]
-MAX_STEPS = 40
+MAX_STEPS = 80
 
 
 def _client(api_key: str | None):
