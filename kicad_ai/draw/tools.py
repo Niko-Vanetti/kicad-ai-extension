@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import wiring
-from .link import EditorBusy, EditorError, EditorLink
+from .link import EditorBusy, EditorError, EditorLink, EditorStopped
 from .sheet import LiveSheet, SheetError, _grow, _touch, room
 from .wiring import Cell, cell
 
 MODEL_FILES = {".mod", ".lib", ".sub", ".cir", ".inc", ".sp", ".spice", ".ibs", ".va"}
-_ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete")
+_ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete", "clear")
 
 
 def _mm(box) -> list[float]:
@@ -204,6 +204,8 @@ def say(step: dict) -> str:
         return "Soltando " + ", ".join(step.get("pins") or [])
     if do == "delete":
         return "Quitando " + ", ".join(step.get("refs") or [])
+    if do == "clear":
+        return "Vaciando la hoja"
     return str(do)
 
 
@@ -244,6 +246,8 @@ def run_step(sheet: LiveSheet, step: dict) -> dict:
         note = sheet.disconnect(*_need(step, "pins"))
     elif do == "delete":
         note = sheet.delete(*_need(step, "refs"))
+    elif do == "clear":
+        note = sheet.clear()
     else:
         raise SheetError(f"No conozco el paso «{do}». Valen: {', '.join(_ACTIONS)}.")
     return {"note": note} if note else {}
@@ -263,7 +267,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                     placed.append(out)
                 elif out.get("note"):
                     notes.append(f"{say(step)}: {out['note']}")
-            except EditorBusy:
+            except (EditorBusy, EditorStopped):
                 raise
             except (SheetError, EditorError) as err:
                 failed.append({"step": i, "what": say(step), "error": str(err)})
@@ -305,9 +309,16 @@ def snapshot(link: EditorLink | None, folder: str) -> str | None:
     if link is None or not link.ready:
         return None
     try:
-        out = link.do("snapshot", dir=str(folder))
+        return copy_open(link, folder)
+    except EditorStopped:
+        raise
     except EditorError:
         return None
+
+
+def copy_open(link: EditorLink, folder: str) -> str:
+    """Lo mismo que `snapshot`, pero dice por qué no se pudo."""
+    out = link.do("snapshot", dir=str(folder))
     source, copy = Path(out["source"]), Path(out["path"])
     for ext in (".kicad_pro", ".sim.json", ".wbk"):
         side = source.with_suffix(ext)
@@ -367,7 +378,8 @@ _STEP = {"type": "object", "properties": {
     "required": ["do"]}
 
 
-def register_draw_tools(tool: Callable, link: EditorLink) -> None:
+def register_draw_tools(tool: Callable, link: EditorLink,
+                        project: Callable[[], str] | None = None) -> None:
     @tool("sch_look",
           "Lee el esquema abierto en KiCad tal como se ve, con lo no guardado: piezas con sus "
           "pines y medidas en mm, qué une cada red, pines sueltos y etiquetas.")
@@ -381,17 +393,17 @@ def register_draw_tools(tool: Callable, link: EditorLink) -> None:
           ["query"])
     def _(args) -> Any:
         from ..components.panel import search
-        project = None
-        if link.ready:
-            project = str(Path(link.do("state")["file"]).parent)
-        found = search(args["query"], project, limit=12)
+        # La carpeta ya se sabe: buscar no espera al editor.
+        opened = project() if project else ""
+        found = search(args["query"], str(Path(opened).parent) if opened else None, limit=12)
         return {"symbols": [{k: r[k] for k in ("lib_id", "value", "description", "footprint", "sim")
                              if r.get(k)} for r in found["hits"]]}
 
     @tool("sch_draw",
           "Dibuja en el esquema abierto, a la vista de la persona, un paso tras otro: pone piezas, "
           "las une con cables (el recorrido lo busca la herramienta), pone alimentación y "
-          "etiquetas, cambia valores, mueve, suelta y borra. Cada paso se deshace con Ctrl+Z. No "
+          "etiquetas, cambia valores, mueve, suelta y borra; «clear» vacía la hoja entera, para "
+          "empezar de cero cuando la persona lo pide. Cada paso se deshace con Ctrl+Z. No "
           "guarda el archivo. Colocación: entrada a la izquierda y salida a la derecha; "
           "alimentación arriba y masa abajo; deja 10 mm o más entre piezas y sitio para los "
           "textos; alinea los pines que se unen en la misma fila o columna; un puente de diodos "
@@ -416,8 +428,5 @@ def register_draw_tools(tool: Callable, link: EditorLink) -> None:
     @tool("sch_check", "Pasa el ERC de KiCad al esquema tal como se ve ahora, sin guardarlo.")
     def _(args) -> Any:
         with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:
-            path = snapshot(link, tmp)
-            if not path:
-                raise EditorError("Guarda el esquemático una primera vez para poder revisarlo.")
-            found = erc(path)
+            found = erc(copy_open(link, tmp))
         return {"violations": found, "count": len(found)}

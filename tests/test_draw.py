@@ -423,6 +423,30 @@ class DrawTests(unittest.TestCase):
         seen = describe(ed.state())
         self.assertEqual(seen["unconnected_pins"], ["V1.2", "R1.2"])
 
+    def test_clear_empties_the_sheet(self):
+        fake = FakeEditor()
+        draw_steps(fake.link, RECTIFIER, 0)
+        out = draw_steps(fake.link, [{"do": "clear"}], 0)
+        self.assertEqual((out["done"], out.get("failed")), (1, None))
+        self.assertFalse(fake.items or fake.wires or fake.labels)
+
+    def test_a_silent_editor_is_asked_again_only_to_read(self):
+        link, seen = EditorLink(), []
+        link.attach(lambda call, order: seen.append(order["op"]) or (
+            link.answer(call, {"ok": True}) if len(seen) == 2 else None))
+        self.assertTrue(link.do("state", timeout=0.05)["ok"])
+        seen.clear()
+        with self.assertRaises(EditorError):
+            link.do("wire", timeout=0.05)
+        self.assertEqual(seen, ["wire"])
+
+    def test_finding_a_symbol_never_waits_for_the_editor(self):
+        tools, link = {}, EditorLink()
+        link.attach(lambda *_: self.fail("no hace falta el editor"))
+        register_draw_tools(lambda name, *_a: lambda f: tools.setdefault(name, f), link, lambda: "")
+        with mock.patch("kicad_ai.components.panel.search", return_value={"hits": []}):
+            self.assertEqual(tools["sch_find_symbol"]({"query": "ESP32-S3"}), {"symbols": []})
+
     def test_waits_while_the_person_is_busy(self):
         ed = FakeEditor()
         ed.busy = 1

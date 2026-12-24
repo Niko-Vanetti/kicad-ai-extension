@@ -167,7 +167,11 @@ def summarize(name: str, args: Any, result: Any) -> str:
         return " · ".join(_quantities(result, skip=args))
     if name == "sch_draw" and isinstance(done := result.get("done"), (list, int)):
         count = done if isinstance(done, int) else len(done)
-        return "1 paso hecho" if count == 1 else f"{count} pasos hechos"
+        failed = len(result.get("failed") or [])
+        if failed and not count:
+            return "no salió" if failed == 1 else "no salió ningún paso"
+        text = "1 paso hecho" if count == 1 else f"{count} pasos hechos"
+        return text + (f" · {failed} sin hacer" if failed else "")
     for key, one, many in _COUNTED:
         value = result.get(key)
         if isinstance(value, (list, dict)):
@@ -198,6 +202,12 @@ class Narrator:
         with self._lock:
             self._summaries.clear()
         self._open.clear()
+
+    def next(self) -> "Narrator":
+        """Otro narrador que sigue la numeración: el de una respuesta parada ya no cuenta."""
+        other = Narrator()
+        other._last = self._last
+        return other
 
     @property
     def current(self) -> int | None:

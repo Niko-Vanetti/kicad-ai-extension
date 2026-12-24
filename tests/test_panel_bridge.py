@@ -7,6 +7,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -15,6 +17,9 @@ sys.path.insert(0, str(ROOT))
 
 from kicad_ai.panel_bridge import PanelBridge, serve  # noqa: E402
 from providers import ProviderError  # noqa: E402
+
+
+os.environ["KICAD_AI_REGISTRO"] = tempfile.mkdtemp(prefix="kicad_ai_reg_")
 
 
 class FakeController:
@@ -95,6 +100,101 @@ class PanelBridgeTests(unittest.TestCase):
         self.assertEqual(got, [{"ok": True, "undone": 1}])
         self.assertEqual([e["type"] for e in events], ["canvas", "text", "done"])
         self.assertEqual(events[0]["order"], {"op": "undo", "steps": 1})
+
+    def _stopped_chat(self, session, wait):
+        """Un chat real parado cuando `wait` dice que ya está a medias. Devuelve lo que salió."""
+        from kicad_ai.agent import ChatController
+        controller = ChatController(bridge=object())
+        controller._session = session(controller)
+        events = []
+        bridge = PanelBridge(events.append, controller=controller)
+        bridge.handle({"id": 1, "cmd": "send", "text": "dibuja", "canvas": True})
+        worker = bridge._worker
+        self.assertTrue(wait.wait(5))
+        bridge.handle({"id": 2, "cmd": "stop"})
+        return bridge, controller, worker, events
+
+    def test_stop_ends_at_once_and_the_chat_goes_on(self):
+        """Parar no espera a la red, no deja llamadas sin resultado y se puede seguir hablando."""
+        from providers.openai_compat import OpenAICompatSession
+        asked, net, sent = threading.Event(), threading.Event(), []
+
+        def transport(_url, _key, payload):
+            sent.append(json.loads(json.dumps(payload["messages"])))
+            if len(sent) == 1:
+                return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "a", "function": {"name": "nada", "arguments": "{}"}}]}}]}
+            if len(sent) == 2:
+                asked.set()
+                net.wait(5)
+                return {"choices": [{"message": {"role": "assistant", "content": "tarde"}}]}
+            return {"choices": [{"message": {"role": "assistant", "content": "sigo"}}]}
+
+        bridge, controller, worker, events = self._stopped_chat(
+            lambda c: OpenAICompatSession("s", [], c._execute, "http://x", "m", transport=transport),
+            asked)
+        self.assertEqual([(e["id"], e["type"]) for e in events[-2:]], [(1, "done"), (2, "ok")])
+        bridge.handle({"id": 3, "cmd": "send", "text": "otra cosa"})
+        bridge.wait(5)
+        net.set()
+        worker.join(5)
+        self.assertEqual([e["type"] for e in events if e["id"] == 1].count("done"), 1)
+        self.assertNotIn("tarde", str(events))
+        self.assertEqual([e.get("text") for e in events if e["id"] == 3], ["sigo", None])
+        self.assertEqual([m["role"] for m in sent[2]], ["system", "user", "assistant", "tool", "user"])
+        self.assertIn("otra cosa", sent[2][-1]["content"])
+
+    def test_stop_while_drawing_answers_the_open_call(self):
+        """Parada a mitad de una orden al editor: nada más se dibuja y la llamada queda contestada."""
+        from providers.base import ToolSpec
+        from providers.openai_compat import OpenAICompatSession
+        drawing, calls = threading.Event(), {"id": "a", "function": {"name": "sch_x", "arguments": "{}"}}
+
+        def make(c):
+            def tool(_name, _args):
+                drawing.set()
+                return c.editor.do("symbol", lib="Device:R")
+            c._run = tool
+            return OpenAICompatSession(
+                "s", [ToolSpec("sch_x", "")], c._execute, "http://x", "m",
+                transport=lambda *_: {"choices": [{"message": {
+                    "role": "assistant", "content": None, "tool_calls": [calls]}}]})
+        bridge, controller, worker, events = self._stopped_chat(make, drawing)
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertLessEqual(sum(e["type"] == "canvas" for e in events), 1)
+        last = controller._session._messages[-1]
+        self.assertEqual((last["role"], last["tool_call_id"]), ("tool", "a"))
+        self.assertIn("STOPPED", last["content"])
+
+    def test_stopping_claude_leaves_a_history_it_accepts(self):
+        """Cada tool_use lleva su resultado y una búsqueda web a medias no se reenvía."""
+        from types import SimpleNamespace as Block
+
+        from providers.anthropic_api import AnthropicSession
+        session = AnthropicSession("s", [], None, client=object())
+        ask = {"role": "user", "content": "hola"}
+        session._messages = [ask, {"role": "assistant", "content": [
+            Block(type="text", text="voy"), Block(type="tool_use", id="a"), Block(type="tool_use", id="b")]}]
+        other = session.stopped()
+        self.assertEqual([r["tool_use_id"] for r in other._messages[-1]["content"]], ["a", "b"])
+        self.assertEqual(len(session._messages), 2)
+        session._messages = [ask, {"role": "assistant", "content": [Block(type="server_tool_use", id="w")]}]
+        self.assertEqual(session.stopped()._messages, [ask])
+        session._messages = [ask]
+        self.assertEqual(session.stopped()._messages, [ask])
+
+    def test_the_log_keeps_what_failed(self):
+        from kicad_ai.chat_log import folder
+        run([{"id": 1, "cmd": "send", "text": "registro de prueba"}], FakeController(events=[
+            {"type": "text", "text": "Ho"}, {"type": "text", "text": "la"},
+            {"type": "tool_result", "name": "sch_look", "ok": False, "summary": "no contestó"},
+            {"type": "done"}]))
+        [path] = folder().glob("chat-*.jsonl")
+        lines = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+        at = next(i for i, x in enumerate(lines) if x.get("text") == "registro de prueba")
+        self.assertEqual(lines[at + 1]["text"], "Hola")
+        self.assertEqual((lines[at + 2]["ok"], lines[at + 2]["summary"]), (False, "no contestó"))
 
     def test_hello_lists_the_providers_and_kicad_state(self):
         [hello] = run([{"id": 1, "cmd": "hello"}])

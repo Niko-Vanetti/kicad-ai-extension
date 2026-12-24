@@ -101,6 +101,7 @@ jobs:
           path: C:\vcpkg-binarios
           key: vcpkg-win-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.run_id }}
       - name: Compilar
+        id: compilar
         shell: pwsh
         run: |
           # Primero los paneles: si algo nuestro no compila, se sabe antes que con todo KiCad.
@@ -109,8 +110,10 @@ jobs:
           cmake --build C:\k\build --parallel 4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ccache --show-stats
+      # Una ejecución cancelada antes de compilar guardaba una caché vacía, y como la siguiente
+      # toma la más reciente, volvía a compilar KiCad entero.
       - uses: actions/cache/save@v4
-        if: always()
+        if: always() && (steps.compilar.outcome == 'success' || steps.compilar.outcome == 'failure')
         with:
           path: C:\ccache-kicad
           key: ccache-win-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.sha }}

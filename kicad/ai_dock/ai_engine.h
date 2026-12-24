@@ -71,7 +71,10 @@ private:
     void readOutput();
     void dispatch( const std::string& aLine );
     void failPending( const wxString& aMessage );
-    bool write( const nlohmann::json& aRequest );
+    void write( const nlohmann::json& aRequest );
+
+    /// Escribe lo que quepa en la tubería; el resto sale en el siguiente tic.
+    void flush();
 
     struct PENDING
     {
@@ -84,6 +87,7 @@ private:
     wxTimer                m_timer;
     LINE_BUFFER            m_stdout;
     std::string            m_stderrTail;
+    std::string            m_outbox;     ///< lo que aún no cupo en la tubería
     std::map<int, PENDING> m_pending;
     int                    m_nextId = 1;
 };

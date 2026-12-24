@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 from typing import Iterator
 
-from .base import (Event, HttpError, ProviderError, Session, ToolExecutor, ToolSpec, explain,
+from .base import (STOPPED, Event, HttpError, ProviderError, Session, ToolExecutor, ToolSpec, explain,
                    run_tool)
 
 MAX_STEPS = 40
@@ -68,6 +68,19 @@ class OpenAICompatSession(Session):
 
     def reset(self) -> None:
         self._messages = [{"role": "system", "content": self._system}]
+
+    def _mend(self) -> None:
+        self._messages = list(self._messages)
+        at = next((i for i in range(len(self._messages) - 1, -1, -1)
+                   if self._messages[i].get("role") == "assistant"), None)
+        if at is None:
+            return
+        done = {m.get("tool_call_id") for m in self._messages[at + 1:]}
+        if self._messages[at + 1:] and self._messages[-1].get("role") == "user":
+            return                          # ya pasó a otra pregunta
+        self._messages += [{"role": "tool", "tool_call_id": c.get("id"), "content": STOPPED}
+                           for c in self._messages[at].get("tool_calls") or []
+                           if c.get("id") not in done]
 
     def _drop_images(self) -> bool:
         """Cambia las imágenes del historial por un aviso. Devuelve si había alguna."""

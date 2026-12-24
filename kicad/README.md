@@ -76,7 +76,7 @@ raíz de este repositorio.
 | `ai_dock/ai_firmware_page.*` | La pestaña Firmware: chip y carpeta del código, herramientas, caminos de subida, pines y consola de la placa simulada. |
 | `ai_dock/ai_modules_page.*` | La pestaña Módulos: estado de cada módulo, encaje de sus piezas, colocar en la placa y señales. |
 | `ai_dock/sch/` | Se compila dentro del editor de esquemas: ubica cada problema en sus redes y abre la hoja donde está, y coloca en el cursor la pieza elegida en Componentes. |
-| `patches/` | Los cambios mínimos a KiCad: enlazar `ai_dock`, crear los paneles y añadirlos al menú Ver. |
+| `patches/` | Los cambios mínimos a KiCad: enlazar `ai_dock`, crear los paneles y añadirlos al menú Ver. El `0005` lee cada biblioteca cuando se usa, no todas al abrir, y adelgaza los pines en memoria. Los selectores de símbolos y huellas usan un resumen de cada biblioteca (`library_summary.h`) en vez de tenerlas todas abiertas. |
 | `preparar.sh` / `preparar.ps1` | Descargan KiCad en `BASE_TAG`, copian `ai_dock` y aplican los parches. |
 | `dependencias-ubuntu.txt` | Paquetes para compilar en Ubuntu 24.04. |
 | `empaquetar.ps1` | Completa la carpeta de Windows con DLL, Python, ngspice, símbolos, huellas, plantillas y modelos 3D. |

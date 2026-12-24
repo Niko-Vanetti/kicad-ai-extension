@@ -177,6 +177,18 @@ class LiveSheet:
         self.refresh()
         self._pause()
 
+    def clear(self) -> str:
+        """Vacía la hoja. Las hojas que cuelgan de ella se quedan: borrarlas perdería su dibujo."""
+        s = self.refresh()
+        ids = [i["id"] for key in ("symbols", "wires", "labels", "junctions") for i in s[key]] \
+            + [o["id"] for o in s["others"] if o["kind"] != "sheet"]
+        kept = len(s["others"]) - sum(o["kind"] != "sheet" for o in s["others"])
+        if ids:
+            self.link.do("delete", ids=ids)
+        self.refresh()
+        self._pause()
+        return f"quedan {kept} subhojas sin tocar" if kept else ""
+
     def move(self, ref: str, x: float | None, y: float | None, rot: float | None = None,
              mirror: str | None = None) -> list[str]:
         """Mueve una pieza y vuelve a llevar sus cables. Devuelve lo que no pudo unir."""

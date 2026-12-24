@@ -127,7 +127,9 @@ enum class ICON
     WAVE_SQUARE,
     LEVEL,         ///< tensión continua
     SWITCH_OPEN,
-    SWITCH_CLOSED
+    SWITCH_CLOSED,
+    COPY,
+    CHECK
 };
 
 

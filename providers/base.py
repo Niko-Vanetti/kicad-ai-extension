@@ -11,6 +11,7 @@ Eventos que devuelve Session.send(), todos son diccionarios:
 
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
@@ -109,6 +110,11 @@ def run_tool(spec: ToolSpec, data: Any, executor: ToolExecutor) -> tuple[bool, s
     return True, json.dumps(result, ensure_ascii=False, default=str), images
 
 
+STOPPED = json.dumps({"error": "STOPPED", "detail": "La persona paró la respuesta. Lo que ya se "
+                      "hizo sigue hecho y esto pudo quedar a medias: míralo antes de seguir."},
+                     ensure_ascii=False)
+
+
 class Session:
     """Una conversación con un proveedor. Cada adaptador guarda su historial."""
 
@@ -117,6 +123,17 @@ class Session:
 
     def reset(self) -> None:  # pragma: no cover - interfaz
         raise NotImplementedError
+
+    def stopped(self) -> "Session":
+        """La misma conversación en otra sesión, lista para seguir tras parar la respuesta.
+
+        La parada puede seguir esperando a la red en su hilo; lo que escriba ya no cuenta."""
+        other = copy.copy(self)
+        other._mend()
+        return other
+
+    def _mend(self) -> None:
+        """Copia el historial y cierra lo que quedó sin resultado."""
 
     def close(self) -> None:
         """Libera lo que tenga abierto la sesión. Casi ninguna tiene nada."""

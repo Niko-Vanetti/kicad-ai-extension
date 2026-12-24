@@ -135,5 +135,16 @@ def register_firmware_code_tools(tool: Callable, source: Callable[[], str], edit
     def _(args: dict) -> Any:
         if editor is None or not editor.ready:
             raise ValueError("Abre el esquema en KiCad AI para ver la simulación.")
-        editor.do("simulate", probes=[str(p) for p in args.get("probes") or []])
-        return {"started": True, "where": "panel Herramientas, pestaña Simulador"}
+        state = editor.do("state")
+        nets = {p["net"] for s in state["symbols"] for p in s["pins"] if p["net"]}
+        if not nets:
+            raise ValueError("La hoja no tiene ningún circuito que simular todavía.")
+        known = {n.rsplit("/", 1)[-1].lower(): n for n in sorted(nets)}
+        asked = [str(p) for p in args.get("probes") or []]
+        shown = [p for p in asked if p.rsplit("/", 1)[-1].lower() in known]
+        editor.do("simulate", probes=shown)
+        out = {"started": True, "where": "panel Herramientas, pestaña Simulador"}
+        if missing := [p for p in asked if p not in shown]:
+            out["no_existen"] = missing
+            out["redes"] = sorted(known.values())[:40]
+        return out

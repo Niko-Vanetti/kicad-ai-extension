@@ -2374,6 +2374,48 @@ inline std::string PlainInline( const std::string& aLine )
 
 
 /**
+ * Lo que había en el texto entre cada línea partida por WrapText y la anterior: un espacio, uno
+ * o varios saltos, o nada si se partió una palabra. Así lo copiado sale como se escribió.
+ */
+inline std::vector<std::string> WrapGaps( const std::string& aText,
+                                          const std::vector<std::string>& aLines )
+{
+    std::vector<std::string> gaps( aLines.size() );
+    size_t                   pos = 0;
+
+    for( size_t i = 0; i < aLines.size(); ++i )
+    {
+        if( aLines[i].empty() )
+        {
+            // Un renglón vacío: solo se consume el salto que lo separa del anterior.
+            if( i > 0 && pos < aText.size() )
+            {
+                const size_t eol = aText.find( '\n', pos );
+                const size_t next = eol == std::string::npos ? aText.size() : eol + 1;
+                gaps[i] = "\n";
+                pos = next;
+            }
+
+            continue;
+        }
+
+        const size_t at = aText.find( aLines[i], pos );
+
+        if( at == std::string::npos )
+        {
+            gaps[i] = i ? " " : "";     // WrapText juntó varios espacios: vale con uno
+            continue;
+        }
+
+        gaps[i] = i ? aText.substr( pos, at - pos ) : "";
+        pos = at + aLines[i].size();
+    }
+
+    return gaps;
+}
+
+
+/**
  * Texto de la IA listo para el chat, que no dibuja Markdown: sin marcas, con
  * viñetas de verdad y las tablas en renglones separados por puntos.
  */

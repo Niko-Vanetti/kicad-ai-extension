@@ -278,6 +278,22 @@ void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
         path.AddLineToPoint( P( 0.76, 0.45 ) );
         break;
 
+    case ICON::COPY:
+        // Dos hojas, una detrás de otra.
+        path.AddRoundedRectangle( x + 0.36 * s, y + 0.36 * s, 0.50 * s, 0.50 * s, 0.08 * s );
+        path.MoveToPoint( P( 0.24, 0.64 ) );
+        path.AddLineToPoint( P( 0.14, 0.64 ) );
+        path.AddLineToPoint( P( 0.14, 0.14 ) );
+        path.AddLineToPoint( P( 0.64, 0.14 ) );
+        path.AddLineToPoint( P( 0.64, 0.24 ) );
+        break;
+
+    case ICON::CHECK:
+        path.MoveToPoint( P( 0.18, 0.54 ) );
+        path.AddLineToPoint( P( 0.40, 0.76 ) );
+        path.AddLineToPoint( P( 0.82, 0.26 ) );
+        break;
+
     case ICON::ATTACH:
         path.MoveToPoint( P( 0.62, 0.30 ) );
         path.AddLineToPoint( P( 0.34, 0.62 ) );

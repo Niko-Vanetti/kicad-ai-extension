@@ -29,6 +29,8 @@
 #include <wx/time.h>
 #include <wx/timer.h>
 
+#include <compare>
+
 class EDA_DRAW_FRAME;
 
 namespace AI_DOCK
@@ -87,8 +89,8 @@ public:
     void SetStepDetail( int aStep, const wxString& aDetail );
     void EndStep( int aStep, bool aOk, const wxString& aSummary );
 
-    /// Los que quedaran en marcha se dan por acabados.
-    void EndAllSteps();
+    /// Los que quedaran en marcha se dan por acabados, o por parados.
+    void EndAllSteps( bool aStopped = false );
 
     void ClearMessages();
 
@@ -108,11 +110,35 @@ private:
         std::vector<wxString> lines;
         std::vector<wxString> detail;    ///< solo en los pasos de la IA
         std::vector<wxString> summary;
+        std::vector<wxString> gaps;      ///< lo que separaba cada línea de la anterior
+        wxPoint               origin;    ///< dónde empieza el texto
+        wxRect                copy;      ///< botón de copiar el mensaje; vacío si no lleva
+    };
+
+    /// Un punto del texto de la conversación: mensaje colocado, línea y letra.
+    struct TEXT_POS
+    {
+        size_t item = 0;
+        size_t line = 0;
+        size_t col = 0;
+
+        auto operator<=>( const TEXT_POS& ) const = default;
     };
 
     void onPaint( wxPaintEvent& aEvent );
     void onSize( wxSizeEvent& aEvent );
     void onMouse( wxMouseEvent& aEvent );
+    void onCharHook( wxKeyEvent& aEvent );
+    void onRightUp( wxMouseEvent& aEvent );
+
+    /// Letra más cercana a un punto de la vista (sin desplazar).
+    TEXT_POS textAt( const wxPoint& aPos ) const;
+    wxString selectedText() const;
+    wxString messageText( const CHAT_MESSAGE& aMessage ) const;
+    wxString allText() const;
+    int      lineHeight() const;
+    void     clearSelection();
+    void     paintSelection( wxGraphicsContext* aGc, size_t aItem ) const;
 
     CHAT_MESSAGE* findStep( int aStep );
     bool          stepRunning() const;
@@ -136,6 +162,12 @@ private:
     wxLongLong                m_busySince;
     wxLongLong                m_quietSince;    ///< desde cuándo no llega nada: la IA piensa
     SLIM_SCROLL               m_scroll;
+    TEXT_POS                  m_anchor;        ///< donde empezó la selección
+    TEXT_POS                  m_caret;         ///< y donde va
+    bool                      m_selecting = false;
+    int                       m_hoverCopy = -1;
+    int                       m_copied = -1;   ///< mensaje recién copiado: su botón lo confirma
+    wxTimer                   m_copiedTimer;
 };
 
 
@@ -209,6 +241,10 @@ public:
 private:
     void onNewChat( wxCommandEvent& aEvent );
     void onModelMenu( wxCommandEvent& aEvent );
+    void showModelMenu();
+
+    /// Para la respuesta en marcha.
+    void stopAnswer();
     void onKeyDown( wxKeyEvent& aEvent );
 
     /// Pide al motor el catálogo (una vez) y luego llama a aThen, o a aFailed
@@ -265,6 +301,10 @@ private:
     std::string                m_model;
     bool                       m_configured = false; ///< el motor ya tiene ese proveedor
     bool                       m_busy = false;
+    bool                       m_answering = false; ///< el motor ya tiene la pregunta
+    bool                       m_stopped = false;   ///< la persona paró esta respuesta
+    int                        m_sendTurn = 0;      ///< cambia al parar antes de enviar
+    std::map<std::string, std::vector<std::string>> m_models; ///< modelos ya pedidos, por proveedor
     size_t                     m_answer = 0;    ///< mensaje que recibe el texto en curso
     bool                       m_hasAnswer = false;
 

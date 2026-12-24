@@ -255,6 +255,14 @@ Cada trabajo de la IA es un paso con icono animado según lo que hace (buscar en
 componentes, leer un datasheet, calcular, simular, enrutar, dibujar), lo que está mirando, cuánto tardó
 y qué encontró. En el esquema dibuja pieza a pieza a la vista; cada paso se deshace con Ctrl+Z.
 
+Mientras contesta, el botón de enviar es el de **parar** (también Esc): la respuesta se corta en el
+momento, no se dibuja nada más y la conversación sigue donde estaba. El **modelo** se elige en la misma
+caja donde se escribe: sus modelos a un clic y, en el mismo menú, el proveedor y la cuenta.
+
+El texto se **copia** arrastrando y con Ctrl+C, con el icono de cada mensaje, o entero con el botón
+derecho. Lo que falló queda escrito en esta computadora, en `~/.kicad-ai/registro` (los últimos siete
+días), para poder buscar la causa; no se envía a ningún sitio.
+
 ## Así se ve la fase 7: Componentes
 
 La búsqueda «regulador 3.3» sobre las 22.942 piezas de las bibliotecas de

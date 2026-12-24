@@ -307,7 +307,7 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
         return {"stopped": firmware.stop_live(args.get("id"))}
     if editor is not None:
         from .draw.tools import register_draw_tools
-        register_draw_tools(tool, editor)
+        register_draw_tools(tool, editor, project)
     if live is not None:
         from .live.tools import register_live_tools
         register_live_tools(tool, live)

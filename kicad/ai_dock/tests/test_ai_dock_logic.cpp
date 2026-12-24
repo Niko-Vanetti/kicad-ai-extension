@@ -945,6 +945,25 @@ void TestProbes()
 }
 
 
+void TestWrapGaps()
+{
+    auto width = []( const std::string& aLine ) { return static_cast<int>( aLine.size() ); };
+
+    for( const std::string text : { "uno dos tres cuatro", "uno\ndos tres cuatro\n\ncinco",
+                                    "a\n\n\nb c", "palabralarguisima y mas", "\nx", "" } )
+    {
+        const std::vector<std::string> lines = WrapText( text, 9, width );
+        const std::vector<std::string> gaps = WrapGaps( text, lines );
+        std::string                    joined;
+
+        for( size_t i = 0; i < lines.size(); ++i )
+            joined += gaps[i] + lines[i];
+
+        CHECK( joined == text );
+    }
+}
+
+
 int main()
 {
     SIM_RESULT result;
@@ -989,6 +1008,7 @@ int main()
     TestLiveClock();
     TestSwitchFinger();
     TestFootprintPack();
+    TestWrapGaps();
 
     if( g_failures )
     {

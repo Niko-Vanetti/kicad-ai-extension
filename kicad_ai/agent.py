@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 import threading
+import weakref
 from typing import Iterator
 
 from providers import ProviderError, Session, create_session
 
 from .activity import Narrator
-from .draw.link import EditorLink
+from .draw.link import EditorLink, EditorStopped
 from .kicad_bridge import KiCadBridge
 from .tools import build_tools
 
@@ -93,6 +94,10 @@ El esquema lo dibujas tú (herramientas sch_*):
   golpe. Si un paso falla, lo arreglas tú con otro sch_draw.
 - Nunca pones PWR_FLAG ni se lo pides a la persona: este KiCad no lo necesita. El símbolo de
   alimentación (+3V3, +12V, GND) basta para que la red cuente como alimentada.
+- Si pide quitar el esquema y empezar de cero, lo vacías con el paso clear de sch_draw y sigues; no
+  hace falta que guarde ni que borre ella. Nunca dejas un encargo a medias por un fallo de una
+  herramienta: la repites y, si vuelve a fallar, dices cuál y qué parte quedó sin hacer.
+- Las sondas de sim_show son redes que existen en la hoja (las de sch_look); no inventas nombres.
 - Cada paso se deshace con Ctrl+Z y no se guarda el archivo: eso lo decide la persona.
 
 Trabajo en vivo sobre la placa (herramientas live_*):
@@ -136,7 +141,11 @@ class ChatController:
             project=lambda: self._open_files.get("Esquema") or self._open_files.get("Placa", ""))
         self._session: Session | None = None
         self._lock = threading.Lock()
+        self._turn: threading.Thread | None = None      # quien está contestando
+        self._after_stop = False
         self.provider_id: str | None = None
+        self._turn_lock = threading.Lock()
+        self._stopped: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
 
     def set_open_files(self, board: str = "", schematic: str = "") -> None:
         """La placa y el esquema abiertos en KiCad. Solo cuentan si ya están guardados."""
@@ -159,22 +168,49 @@ class ChatController:
             raise ProviderError("Elige un proveedor de IA antes de escribir.")
         if not self._lock.acquire(blocking=False):
             raise ProviderError("Espera a que termine la respuesta anterior.")
+        me = threading.current_thread()
         try:
             self.narrator.begin()
-            for event in self._session.send(self._with_live_context(text)):
+            self._turn = me
+            narrator, text = self.narrator, self._with_live_context(text)
+            if self._after_stop:
+                text = "[Paré tu respuesta anterior antes de que terminaras.]\n\n" + text
+                self._after_stop = False
+            for event in self._session.send(text):
+                if self._turn is not me:        # la persona paró: no se sigue ni se cobra más
+                    return
                 if event.get("type") == "done":
-                    yield from self.narrator.close()
-                yield self.narrator.follow(event)
+                    yield from narrator.close()
+                yield narrator.follow(event)
         finally:
+            with self._turn_lock:
+                if self._turn is me:
+                    self._turn = None
+                    self._lock.release()
+
+    def stop(self) -> None:
+        """Para la respuesta en marcha sin esperarla. La conversación sigue donde estaba."""
+        with self._turn_lock:
+            thread, self._turn = self._turn, None
+            if thread is None:
+                return
+            self.editor.stop(thread)
+            self._stopped.add(thread)
+            self._session = self._session.stopped()
+            self.narrator = self.narrator.next()
+            self._after_stop = True
             self._lock.release()
 
     def _execute(self, name: str, args: dict):
+        if threading.current_thread() in self._stopped:
+            raise EditorStopped()
+        narrator = self.narrator
         try:
             result = self._run(name, args)
         except Exception as exc:
-            self.narrator.failed(name, exc)
+            narrator.failed(name, exc)
             raise
-        self.narrator.finished(name, args, result)
+        narrator.finished(name, args, result)
         return result
 
     def live_session(self):

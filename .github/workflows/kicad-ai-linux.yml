@@ -48,9 +48,12 @@ jobs:
           -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_SPICE_QA=OFF -DKICAD_BUILD_I18N=OFF
           -DKICAD_SCRIPTING_WXPYTHON=OFF -DKICAD_USE_SENTRY=OFF -DKICAD_USE_PCH=OFF
       - name: Compilar
+        id: compilar
         run: cmake --build "$RUNNER_TEMP/build" --parallel 4
+      # Una ejecución cancelada antes de compilar guardaba una caché vacía, y como la siguiente
+      # toma la más reciente, volvía a compilar KiCad entero.
       - uses: actions/cache/save@v4
-        if: always()
+        if: always() && (steps.compilar.outcome == 'success' || steps.compilar.outcome == 'failure')
         with:
           path: .ccache
           key: ccache-linux-${{ hashFiles('kicad/BASE_TAG') }}-${{ github.sha }}
