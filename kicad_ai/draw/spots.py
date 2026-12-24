@@ -1,0 +1,250 @@
+# KiCad AI - asistente de diseño electrónico para KiCad
+# Copyright (C) 2026 Niko Vanetti y colaboradores
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Dónde cabe un nombre o un símbolo de alimentación sin pisar nada.
+
+Primero recto, luego más lejos y solo después con un codo: es lo que haría una persona."""
+
+from __future__ import annotations
+
+from typing import Iterator
+
+from . import wiring
+from .wiring import DIRS, GRID, Box, Cell, Obstacles, cell, mm
+
+BEND = 6            # un codo se nota más que seis pasos de cable
+EXIT = 4            # tapar la salida de un pin que aún no tiene cable
+NEAR = 20           # celdas: dos sitios de la misma red más cerca que esto van con cable
+CHAR = 1.12         # ancho de una letra del esquemático (texto de 1,27 mm)
+SIDES = {(1, 0): "right", (-1, 0): "left", (0, -1): "up", (0, 1): "down"}
+Spot = tuple[list[Cell], str]       # recorrido del cable (o la celda sola) y lado del texto
+
+
+def grow(box, by: float) -> Box:
+    return box[0] - by, box[1] - by, box[2] + by, box[3] + by
+
+
+def touch(a, b) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def room(symbol: dict) -> Box:
+    """Cuerpo y pines de una pieza."""
+    xs = [symbol["body"][0], symbol["body"][2], *(p["at"][0] for p in symbol["pins"])]
+    ys = [symbol["body"][1], symbol["body"][3], *(p["at"][1] for p in symbol["pins"])]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def line(a, b, by: float = 0.05) -> Box:
+    return min(a[0], b[0]) - by, min(a[1], b[1]) - by, max(a[0], b[0]) + by, max(a[1], b[1]) + by
+
+
+def title_block(page, above: float = 0) -> list[Box]:
+    """El cajetín de KiCad, abajo a la derecha."""
+    width, height = page
+    return [(width - 120, height - 44 - above, width - 10, height - 10)] if width >= 200 and height >= 140 else []
+
+
+def net_name(symbol: dict) -> str:
+    """La red de un símbolo de alimentación."""
+    return symbol["value"] or symbol["lib"].split(":")[-1]
+
+
+def is_ground(name: str) -> bool:
+    name = name.split(":")[-1].upper()
+    return "GND" in name or name.startswith(("VSS", "VEE", "-"))
+
+
+def is_rail(name: str) -> bool:
+    """Un nombre que en un esquema va con su símbolo, no con una etiqueta."""
+    name = name.upper()
+    return is_ground(name) or name in ("VCC", "VDD", "VBUS") \
+        or (name.startswith("+") and any(c.isdigit() for c in name))
+
+
+def label_box(at, text: str, kind: str, side: str) -> Box:
+    """Lo que ocupará una etiqueta antes de ponerla."""
+    x, y = at
+    long = len(text) * CHAR + 0.4
+    # El texto local va encima de su cable; el de una global o jerárquica, centrado y con marco.
+    above, below = (1.9, -0.15) if kind == "local" else (1.2, 1.2)
+    long += 0 if kind == "local" else 2.5
+    if side == "right":
+        return x + 0.15, y - above, x + long, y + below
+    if side == "left":
+        return x - long, y - above, x - 0.15, y + below
+    if side == "up":
+        return x - above, y - long, x + below, y - 0.15
+    return x - above, y + 0.15, x + below, y + long
+
+
+def power_boxes(at, name: str, down: int) -> list[Box]:
+    """El dibujo de un símbolo de alimentación y su nombre."""
+    x, y = at
+    half = len(name.split(":")[-1]) * CHAR / 2 + 0.2
+    return [(x - w, min(y + down * a, y + down * b), x + w, max(y + down * a, y + down * b))
+            for w, a, b in ((1.6, 0.1, 3.0), (half, 3.9, 6.1))]
+
+
+def _leg(symbol: dict, pin: dict) -> Box:
+    """La patilla, de la punta al cuerpo."""
+    (x, y), body = pin["at"], symbol["body"]
+    return line((x, y), (min(max(x, body[0]), body[2]), min(max(y, body[1]), body[3])), 0.3)
+
+
+class Occupied:
+    """Todo lo que ya se ve en la hoja, menos los ids de `but`."""
+
+    def __init__(self, state: dict, but: frozenset | set = frozenset()) -> None:
+        here = [s for s in state["symbols"] if s["id"] not in but]
+        self.boxes: list[Box] = [grow(s["body"], 0.3) for s in here] \
+            + [_leg(s, p) for s in here for p in s["pins"]] \
+            + [grow(t, -0.3) for s in here for t in s["texts"]] \
+            + [grow(la["box"], -0.3) for la in state["labels"] if la["id"] not in but] \
+            + [o["box"] for o in state["others"] if o["kind"] != "frame"] + title_block(state["page"])
+        self.wires = [line(w["a"], w["b"]) for w in state["wires"] if w["id"] not in but]
+        wired = {cell(p) for w in state["wires"] for p in (w["a"], w["b"])} \
+            | {cell(la["at"]) for la in state["labels"]}
+        self.exits: dict[Cell, Box] = {}
+        for s in here:
+            for p in s["pins"]:
+                if cell(p["at"]) not in wired and not s["power"]:
+                    d = wiring.outward(p["at"], s["body"])
+                    self.exits[cell(p["at"])] = line(p["at"], (p["at"][0] + d[0] * 2 * GRID,
+                                                               p["at"][1] + d[1] * 2 * GRID))
+        self.page = state["page"]
+
+    def free(self, box: Box) -> bool:
+        inside = box[0] > 10 and box[1] > 10 and box[2] < self.page[0] - 10 and box[3] < self.page[1] - 10
+        return inside and not any(touch(box, b) for b in self.boxes) \
+            and not any(touch(box, w) for w in self.wires)
+
+    def blocks(self, box: Box, mine: set[Cell]) -> int:
+        """Cuántas salidas de pines ajenos tapa."""
+        return sum(1 for at, way in self.exits.items() if at not in mine and touch(box, way))
+
+
+def _run(points: list[Cell]) -> list[Cell]:
+    return [c for a, b in zip(points, points[1:]) for c in wiring.between(a, b)[1:]]
+
+
+def _add(c: Cell, d: Cell, n: int) -> Cell:
+    return c[0] + d[0] * n, c[1] + d[1] * n
+
+
+def _new_labels(pin: Cell, out: Cell) -> Iterator[tuple[float, Spot]]:
+    """Un pin sin cable: un tramo recto hacia fuera, o con un codo si recto no cabe."""
+    if out[1] == 0:
+        for n in range(2, 19):
+            yield n, ([pin, _add(pin, out, n)], SIDES[out])
+        turns: tuple[Cell, ...] = ((0, -1), (0, 1))
+    else:
+        # En horizontal se lee mejor que girado.
+        for n in range(2, 13):
+            tip = [pin, _add(pin, out, n)]
+            yield n, (tip, "right")
+            yield n + 1, (tip, "left")
+            yield n + 5, (tip, SIDES[out])
+        turns = ((1, 0), (-1, 0))
+    for n in range(2, 9):
+        for turn in turns:
+            for m in range(2, 11):
+                knee = _add(pin, out, n)
+                yield n + m + BEND, ([pin, knee, _add(knee, turn, m)], SIDES[turn if out[0] == 0 else out])
+
+
+def _wired_labels(near: Cell, net: wiring.Cluster, ends: set[Cell], kind: str) -> Iterator[tuple[float, Spot]]:
+    """Una red que ya tiene cable: el nombre se apoya en un tramo horizontal o en un rabillo."""
+    flat = {c for w in net.wires if cell(w["a"])[1] == cell(w["b"])[1]
+            for c in wiring.between(cell(w["a"]), cell(w["b"]))}
+    tips = [cell(w[k]) for w in net.wires for k in "ab"]
+    pins = {cell(p["at"]) for _s, p in net.pins}
+    for c in sorted(ends):
+        far = (abs(c[0] - near[0]) + abs(c[1] - near[1])) / 2
+        if kind == "local" and c in flat:
+            loose = tips.count(c) == 1 and c not in pins
+            for side, d, more in (("right", 1, 0.0), ("left", -1, 0.5)):
+                # Sobre su propio cable, o a continuación de un cable que acaba ahí.
+                if (c[0] + d, c[1]) in flat or (loose and (c[0] - d, c[1]) in flat):
+                    yield far + more, ([c], side)
+        for d in DIRS:
+            for n in range(2, 9):
+                tip = [c, _add(c, d, n)]
+                for side in ([SIDES[d]] if d[1] == 0 else ["right", "left"]):
+                    yield far + n + BEND, (tip, side)
+
+
+def label_spot(state: dict, pin: Cell, out: Cell, text: str, kind: str,
+               net: wiring.Cluster, ends: set[Cell]) -> Spot | None:
+    """El sitio más cercano donde la etiqueta y su cable no pisan nada."""
+    walls, seen = Obstacles(state, net.cells), Occupied(state)
+    options = _wired_labels(pin, net, ends, kind) if net.wires else _new_labels(pin, out)
+    best: tuple[float, Spot] | None = None
+    for cost, (points, side) in options:
+        if best and cost >= best[0]:
+            continue
+        cells = _run(points)
+        if any(c in walls.hard or c in walls.across or (net.wires and c in net.cells)
+               or walls.soft.get(c) == wiring.TEXT for c in cells if len(points) > 1):
+            continue
+        box = label_box(mm(points[-1]), text, kind, side)
+        if not seen.free(box):
+            continue
+        cost += EXIT * seen.blocks(box, net.cells)
+        if best is None or cost < best[0]:
+            best = cost, (points, side)
+    return best[1] if best else None
+
+
+def measure(state: dict, path: list[Cell]) -> tuple[int, int, int]:
+    """Pasos, codos y estorbos (cruces y textos encima) de un recorrido."""
+    walls = Obstacles(state, {path[0], path[-1]})
+    cells = _run(path)
+    return len(cells), max(0, len(path) - 2), \
+        sum(c in walls.across or walls.soft.get(c, 0) == wiring.TEXT for c in cells[:-1])
+
+
+def exits(state: dict) -> dict[Cell, Cell]:
+    return {cell(p["at"]): wiring.outward(p["at"], s["body"])
+            for s in state["symbols"] for p in s["pins"]}
+
+
+def ends(state: dict, net: wiring.Cluster) -> set[Cell]:
+    """Dónde puede empezar un cable: no en un cruce, que juntaría la otra red."""
+    mine = {w["id"] for w in net.wires}
+    others = [(cell(w["a"]), cell(w["b"])) for w in state["wires"] if w["id"] not in mine]
+    return {c for c in net.cells if not any(wiring.on_segment(c, *w) for w in others)}
+
+
+def short_path(state: dict, a: wiring.Cluster, b: wiring.Cluster, bends: int = 2,
+               reach: int = NEAR, crosses: int = 0) -> list[Cell] | None:
+    """Un cable corto y limpio entre dos redes vecinas, si lo hay."""
+    if min(abs(p[0] - q[0]) + abs(p[1] - q[1]) for p in a.cells for q in b.cells) > reach:
+        return None
+    path = wiring.find_path(state, ends(state, a), ends(state, b), exits(state))
+    if not path:
+        return None
+    steps, turns, mess = measure(state, path)
+    return path if steps <= reach and turns <= bends and mess <= crosses else None
+
+
+def power_spots(state: dict, pin: Cell, out: Cell, name: str, down: int,
+                mine: set[Cell]) -> list[tuple[int, Cell]]:
+    """Sitios libres para el símbolo, del mejor al peor, con lo que cuesta cada uno."""
+    walls, seen = Obstacles(state, set()), Occupied(state)
+    side = (out[1], out[0])
+    found = []
+    for along in range(-4, 13):
+        for off in range(-12, 13):
+            steps = abs(along) + abs(off)
+            if steps < 2:
+                continue
+            bends = 0 if off == 0 and along > 0 else 1 if along >= 2 else 2 if along >= 0 else 3
+            at = (pin[0] + out[0] * along + side[0] * off, pin[1] + out[1] * along + side[1] * off)
+            if at in walls.hard or at in walls.across or at in mine:
+                continue
+            boxes = power_boxes(mm(at), name, down)
+            if all(seen.free(b) for b in boxes):
+                jog = 4 if abs(off) == 1 and along else 0       # un saltito de una celda se ve torcido
+                found.append((steps + jog + BEND * bends + EXIT * max(seen.blocks(b, mine) for b in boxes), at))
+    return sorted(found)

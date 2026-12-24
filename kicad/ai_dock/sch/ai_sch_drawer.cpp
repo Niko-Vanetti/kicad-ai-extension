@@ -37,9 +37,11 @@
 #include <sch_line.h>
 #include <sch_pin.h>
 #include <sch_screen.h>
+#include <sch_shape.h>
 #include <sch_sheet.h>
 #include <sch_sheet_path.h>
 #include <sch_symbol.h>
+#include <sch_text.h>
 #include <schematic.h>
 #include <tool/actions.h>
 #include <tool/tool_manager.h>
@@ -137,6 +139,7 @@ public:
             return snapshot( S( aOrder, "dir" ) );
 
         checkFree();
+        fixBodyStyles();
 
         if( op == "view" )
             return view( aOrder );
@@ -152,6 +155,9 @@ public:
 
         if( op == "label" )
             return addLabel( aOrder );
+
+        if( op == "block" )
+            return addBlock( aOrder );
 
         if( op == "edit" )
             return edit( aOrder );
@@ -296,12 +302,17 @@ private:
             case SCH_GLOBAL_LABEL_T:
             case SCH_HIER_LABEL_T:
             {
-                SCH_LABEL_BASE* label = static_cast<SCH_LABEL_BASE*>( item );
+                SCH_LABEL_BASE*  label = static_cast<SCH_LABEL_BASE*>( item );
+                const SPIN_STYLE spin = label->GetSpinStyle();
                 labels.push_back( { { "id", id },
                                     { "text", U( label->GetText() ) },
                                     { "kind", item->Type() == SCH_LABEL_T          ? "local"
                                               : item->Type() == SCH_GLOBAL_LABEL_T ? "global"
                                                                                    : "hier" },
+                                    { "side", spin == SPIN_STYLE::LEFT     ? "left"
+                                              : spin == SPIN_STYLE::UP     ? "up"
+                                              : spin == SPIN_STYLE::BOTTOM ? "down"
+                                                                           : "right" },
                                     { "at", Point( label->GetPosition() ) },
                                     { "box", Box( label->GetBoundingBox() ) } } );
                 break;
@@ -320,6 +331,15 @@ private:
                                     { "kind", item->Type() == SCH_SHEET_T  ? "sheet"
                                               : item->Type() == SCH_TEXT_T ? "text"
                                                                            : "other" },
+                                    { "text", item->Type() == SCH_TEXT_T
+                                                      ? U( static_cast<SCH_TEXT*>( item )->GetText() )
+                                                      : "" },
+                                    { "box", Box( item->GetBoundingBox() ) } } );
+                break;
+
+            case SCH_SHAPE_T:
+                // Un marco no estorba: dentro van las piezas de su bloque.
+                others.push_back( { { "id", id }, { "kind", "frame" },
                                     { "box", Box( item->GetBoundingBox() ) } } );
                 break;
 
@@ -538,6 +558,19 @@ private:
     }
 
     // ---- cambios ----
+
+    /// Las piezas que puso una versión anterior llevan estilo de cuerpo 0. KiCad no ve sus pines
+    /// al decidir los nudos y un cable recto que pasa por uno lo deja sin conectar.
+    void fixBodyStyles()
+    {
+        for( SCH_ITEM* item : screen()->Items().OfType( SCH_SYMBOL_T ) )
+        {
+            SCH_SYMBOL* symbol = static_cast<SCH_SYMBOL*>( item );
+
+            if( symbol->GetBodyStyle() == 0 )
+                symbol->SetBodyStyle( 1 );
+        }
+    }
 
     void joinAt( SCH_COMMIT& aCommit, const std::vector<VECTOR2I>& aPoints )
     {
@@ -770,6 +803,41 @@ private:
         push( commit, wxS( "etiqueta " ) + text );
         light( label );
         return { { "id", U( label->m_Uuid.AsString() ) }, { "box", Box( label->GetBoundingBox() ) } };
+    }
+
+    /// Marco punteado con su título: un bloque por función.
+    json addBlock( const json& aOrder )
+    {
+        const wxString title = S( aOrder, "text" );
+        const VECTOR2I from = Iu( N( aOrder, "x0" ), N( aOrder, "y0" ) );
+        const VECTOR2I to = Iu( N( aOrder, "x1" ), N( aOrder, "y1" ) );
+
+        if( title.IsEmpty() || from.x >= to.x || from.y >= to.y )
+            throw ORDER_ERROR{ wxS( "El bloque necesita un título y un tamaño." ) };
+
+        SCH_SHAPE* frame = new SCH_SHAPE( SHAPE_T::RECTANGLE, LAYER_NOTES );
+        frame->SetParent( screen() );
+        frame->SetPosition( from );
+        frame->SetEnd( to );
+        frame->SetStroke( STROKE_PARAMS( schIUScale.mmToIU( 0.15 ), LINE_STYLE::DASH ) );
+
+        SCH_TEXT* text = new SCH_TEXT( from + Iu( 1.5, 1.5 ), title );
+        text->SetParent( screen() );
+        text->SetTextSize( Iu( 1.8, 1.8 ) );
+        text->SetBold( true );
+        text->SetHorizJustify( GR_TEXT_H_ALIGN_LEFT );
+        text->SetVertJustify( GR_TEXT_V_ALIGN_TOP );
+
+        SCH_COMMIT commit( m_frame->GetToolManager() );
+
+        for( SCH_ITEM* item : std::initializer_list<SCH_ITEM*>{ frame, text } )
+        {
+            m_frame->AddToScreen( item, screen() );
+            commit.Added( item, screen() );
+        }
+
+        push( commit, wxS( "bloque " ) + title );
+        return { { "ids", json::array( { U( frame->m_Uuid.AsString() ), U( text->m_Uuid.AsString() ) } ) } };
     }
 
     json edit( const json& aOrder )

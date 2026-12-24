@@ -12,13 +12,14 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from . import wiring
+from . import spots, wiring
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped
-from .sheet import LiveSheet, SheetError, _grow, _touch, room
+from .sheet import LiveSheet, SheetError
+from .spots import grow as _grow, room, touch as _touch
 from .wiring import Cell, cell
 
 MODEL_FILES = {".mod", ".lib", ".sub", ".cir", ".inc", ".sp", ".spice", ".ibs", ".va"}
-_ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete", "clear")
+_ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete", "block", "clear")
 
 
 def _mm(box) -> list[float]:
@@ -146,15 +147,28 @@ def _rail(state: dict, symbol: dict) -> tuple[str, int] | None:
     return None
 
 
+def _leaves(symbol: dict, wire: dict) -> bool:
+    """El cable sale de un pin de la pieza hacia fuera, aunque roce un adorno (las flechas de un LED)."""
+    for near, far in ((wire["a"], wire["b"]), (wire["b"], wire["a"])):
+        for p in symbol["pins"]:
+            if cell(p["at"]) == cell(near):
+                d = wiring.outward(p["at"], symbol["body"])
+                if (far[0] - near[0]) * d[0] + (far[1] - near[1]) * d[1] > 0:
+                    return True
+    return False
+
+
 def tidiness_report(state: dict) -> list[str]:
     """Lo que una persona ve feo de un vistazo: nombres encima de piezas o cables, cables que
     atraviesan una pieza y piezas gemelas que casi están en fila."""
     out: list[str] = []
     symbols = state["symbols"]
+    by_id = {s["id"]: s for s in symbols}
     parts = [s for s in symbols if not s["power"]]
     bodies = [(s["ref"] if not s["power"] else s["value"], s["id"], s["body"]) for s in symbols]
     names = [(f"la etiqueta {la['text']}", la["id"], la["box"]) for la in state["labels"]] \
-        + [(f"el texto de {s['ref']}", s["id"], t) for s in parts for t in s["texts"]]
+        + [(f"el texto de {s['ref'] if not s['power'] else s['value']}", s["id"], t)
+           for s in symbols for t in s["texts"]]
     # Las cajas de KiCad llevan un margen alrededor de la letra.
     names = [(who, key, _grow(box, -0.4)) for who, key, box in names]
     for k, (who, key, box) in enumerate(names):
@@ -165,10 +179,17 @@ def tidiness_report(state: dict) -> list[str]:
     for w in state["wires"]:
         (ax, ay), (bx, by) = w["a"], w["b"]
         line = (min(ax, bx) - 0.01, min(ay, by) - 0.01, max(ax, bx) + 0.01, max(ay, by) + 0.01)
-        out += [f"un cable atraviesa {ref}" for ref, _key, body in bodies
-                if _touch(line, _grow(body, -0.3))]
+        out += [f"un cable atraviesa {ref}" for ref, key, body in bodies
+                if _touch(line, _grow(body, -0.3)) and not _leaves(by_id[key], w)]
         # Un nombre se apoya en su propio cable; cortado por otro no se lee.
         out += [f"un cable tacha {who}" for who, _key, b in names if _touch(line, _grow(b, -0.3))]
+    for box in spots.title_block(state["page"]):
+        out += [f"{ref} está dentro del cajetín" for ref, _key, body in bodies if _touch(body, box)]
+        out += [f"{who} está dentro del cajetín" for who, _key, b in names if _touch(b, box)]
+    out += _odd_nets(state)
+    for f in (o["box"] for o in state["others"] if o["kind"] == "frame"):
+        out += [f"el marco de un bloque corta a {ref}" for ref, _key, b in bodies if _touch(b, f)
+                and not (f[0] <= b[0] and f[1] <= b[1] and b[2] <= f[2] and b[3] <= f[3])]
     pairs = [s for s in parts if len(s["pins"]) == 2]
     hung = {s["id"]: _rail(state, s) for s in pairs}
     for k, a in enumerate(pairs):
@@ -181,6 +202,32 @@ def tidiness_report(state: dict) -> list[str]:
             if 0.01 < dy <= 10 and dx <= 30:
                 out.append(f"{a['ref']} y {b['ref']} van a {hung[a['id']][0]} y no están en la misma fila")
     return list(dict.fromkeys(out))
+
+
+def _odd_nets(state: dict) -> list[str]:
+    """Nombres repetidos al lado que piden un cable, y alimentación mal colgada."""
+    out = []
+    nets = [(la, wiring.cluster_at(state, cell(la["at"]))) for la in state["labels"]]
+    for k, (la, net) in enumerate(nets):
+        if la["kind"] == "global" and spots.is_rail(la["text"]):
+            out.append(f"{la['text']} va con una etiqueta: pon su símbolo de alimentación")
+        for lb, other in nets[k + 1:]:
+            if la["text"] == lb["text"] and la["kind"] == lb["kind"] \
+                    and cell(lb["at"]) not in net.cells and spots.short_path(state, net, other):
+                out.append(f"hay dos etiquetas {la['text']} al lado: une esos pines con un cable y deja una")
+    for s in state["symbols"]:
+        if not s["power"] or not s["pins"]:
+            continue
+        net = wiring.cluster_at(state, cell(s["pins"][0]["at"]))
+        pins = [(o, p) for o, p in net.pins if not o["power"]]
+        if len(pins) != 1 or len(net.pins) != 2 or not net.wires:
+            continue
+        [(o, p)] = pins
+        down = 1 if spots.is_ground(spots.net_name(s)) else -1
+        (x, y), (px, py) = cell(s["pins"][0]["at"]), cell(p["at"])
+        if x != px and wiring.outward(p["at"], o["body"]) == (0, down):
+            out.append(f"{spots.net_name(s)} de {o['ref']}.{p['num']} va con un codo: ponlo recto")
+    return out
 
 
 def say(step: dict) -> str:
@@ -204,6 +251,8 @@ def say(step: dict) -> str:
         return "Soltando " + ", ".join(step.get("pins") or [])
     if do == "delete":
         return "Quitando " + ", ".join(step.get("refs") or [])
+    if do == "block":
+        return f"Enmarcando {step.get('title', '')}"
     if do == "clear":
         return "Vaciando la hoja"
     return str(do)
@@ -246,6 +295,8 @@ def run_step(sheet: LiveSheet, step: dict) -> dict:
         note = sheet.disconnect(*_need(step, "pins"))
     elif do == "delete":
         note = sheet.delete(*_need(step, "refs"))
+    elif do == "block":
+        note = sheet.block(*_need(step, "title", "refs"))
     elif do == "clear":
         note = sheet.clear()
     else:
@@ -274,6 +325,8 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                 sheet.refresh()
         # Lo que nuestros pasos dejaron suelto: el ERC lo marcaría.
         notes += [f"Limpieza: {n}" for n in sheet.tidy(start)]
+        sheet.polish()
+        notes += [f"Bloques: {n}" for n in sheet.reframe()]
     except EditorBusy as err:
         failed.append({"step": done + len(failed) + 1, "what": "el resto", "error": str(err)})
     finally:
@@ -374,7 +427,8 @@ _STEP = {"type": "object", "properties": {
     "text": {"type": "string", "description": "label: nombre de la red"},
     "kind": {"type": "string", "enum": ["local", "global", "hier"]},
     "pins": {"type": "array", "items": {"type": "string"}, "description": "disconnect: pines a soltar"},
-    "refs": {"type": "array", "items": {"type": "string"}, "description": "delete: piezas"}},
+    "refs": {"type": "array", "items": {"type": "string"}, "description": "delete y block: piezas"},
+    "title": {"type": "string", "description": "block: título del marco, p. ej. Fuente 3,3 V"}},
     "required": ["do"]}
 
 
@@ -402,7 +456,7 @@ def register_draw_tools(tool: Callable, link: EditorLink,
     @tool("sch_draw",
           "Dibuja en el esquema abierto, a la vista de la persona, un paso tras otro: pone piezas, "
           "las une con cables (el recorrido lo busca la herramienta), pone alimentación y "
-          "etiquetas, cambia valores, mueve, suelta y borra; «clear» vacía la hoja entera, para "
+          "etiquetas, cambia valores, mueve, suelta y borra; «block» enmarca unas piezas con su título; «clear» vacía la hoja entera, para "
           "empezar de cero cuando la persona lo pide. Cada paso se deshace con Ctrl+Z. No "
           "guarda el archivo. Colocación: entrada a la izquierda y salida a la derecha; "
           "alimentación arriba y masa abajo; deja 10 mm o más entre piezas y sitio para los "
@@ -410,11 +464,18 @@ def register_draw_tools(tool: Callable, link: EditorLink,
           "va en un cuadrado de 2x2; las piezas gemelas (cargas, pull-ups, desacoplos) "
           "van en la misma fila, a la misma distancia y con su masa a la misma altura; "
           "si dos salidas van a cargas vecinas, la de fuera pasa por arriba y la de dentro por "
-          "abajo, sin cruzarse; ningún nombre queda encima de una pieza o de otro cable. Una "
+          "abajo, sin cruzarse; ningún nombre queda encima de una pieza o de otro cable. Lo que "
+          "está al lado va con cable (connect), no con dos etiquetas; las etiquetas son para "
+          "unir bloques distintos. Un solo power por línea: los demás pines de esa línea se "
+          "unen con connect. GND, +3V3 y +5V van siempre con power, nunca con label. Reparte "
+          "los bloques por toda la hoja, a 25 mm o más unos de otros, lejos del cajetín (la "
+          "esquina de abajo a la derecha, 110x35 mm), y al acabar cada uno ponle su marco con "
+          "block: un bloque por función. Una "
           "resistencia o un condensador en rot 0 va en vertical "
           "(pin 1 arriba) y en rot 90 en horizontal. Pon primero las piezas y después únelas. Si "
           "la respuesta trae «layout», esas redes cruzan otras o dan vueltas: recoloca y une otra "
-          "vez. Si trae «estetica», corrígelo también: el esquema tiene que verse limpio.",
+          "vez. Si trae «estetica», corrígelo también, y repite hasta que no salga: el esquema tiene "
+          "que verse limpio.",
           {"steps": {"type": "array", "items": _STEP}}, ["steps"])
     def _(args) -> Any:
         return draw_steps(link, args["steps"])

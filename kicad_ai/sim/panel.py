@@ -354,7 +354,7 @@ def no_model_message(refs: list[str]) -> str:
     some = ", ".join(refs[:4]) + (f" y {len(refs) - 4} más" if len(refs) > 4 else "")
     lead = ("Falta el modelo de simulación de 1 pieza: " if len(refs) == 1 else
             f"Faltan los modelos de simulación de {len(refs)} piezas: ")
-    return lead + some + ". Pide a la IA que simule solo el bloque que te interesa."
+    return lead + some + ". Pide a la IA que los cree, o que simule solo un bloque."
 
 
 @dataclass

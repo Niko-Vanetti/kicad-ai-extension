@@ -42,6 +42,9 @@ class EditorLink:
         self._waiting: dict[int, tuple[threading.Event, list, threading.Thread]] = {}
         self._lock = threading.Lock()
         self.on_progress: Callable[[str], None] | None = None
+        # Piezas que puso la IA y dónde las dejó: si ya no están ahí, las movió la persona.
+        self.ours: dict[str, tuple[float, float]] = {}
+        self.blocks: dict[str, list[str]] = {}      # título del marco y sus piezas
 
     def attach(self, send: Callable[[int, dict], None] | None) -> None:
         """`send(llamada, orden)` lleva la orden al panel. None: no hay editor."""

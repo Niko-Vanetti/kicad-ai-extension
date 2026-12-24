@@ -297,6 +297,9 @@ class SymbolCatalog:
 
     def search(self, query: str, limit: int | None = 60,
                include_power: bool = False) -> list[SearchHit]:
+        exact = self.get(query.strip())         # «Device:R», el nombre completo del símbolo
+        if exact and (include_power or not exact.entry.power):
+            return [exact]
         terms = [(t, *SPANISH.get(t, ())) for t in fold(query).split() if t]
         if not terms:
             return []

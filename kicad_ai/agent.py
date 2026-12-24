@@ -89,7 +89,8 @@ EDITOR_PROMPT = """El esquema lo dibujas tú (herramientas sch_*):
   mueves y borras, y la persona lo ve aparecer paso a paso en su hoja abierta. Nunca le dictas
   un cableado para que lo haga ella, ni dices que en KiCad 10 no se puede: sí puedes.
 - Si pide un cambio o un circuito, primero sch_look, luego lo haces con sch_draw y al final
-  sch_check. Un pedido claro ya es permiso; el paso 1 de arriba (proponer y esperar) es solo
+  sch_check. Si sch_draw devuelve «estetica» o «layout», o sch_check trae avisos tuyos, los
+  arreglas antes de dar el dibujo por terminado: un esquema feo cuenta como sin acabar. Un pedido claro ya es permiso; el paso 1 de arriba (proponer y esperar) es solo
   para un diseño nuevo con decisiones que le tocan a ella.
 - Antes de dibujar dices en una frase qué vas a hacer. Dibujas por bloques pequeños, no todo de
   golpe. Si un paso falla, lo arreglas tú con otro sch_draw.
