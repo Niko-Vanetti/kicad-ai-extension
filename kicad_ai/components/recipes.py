@@ -43,6 +43,38 @@ RECIPES: list[dict] = [
                 "measure": "v(OUT,GND)", "take": "between", "level": 0.5, "expect": "t_off", "tol_pct": 4},
                {"name": "vuelve", "drive": {"TRIG": "PULSE(0 1 5u 10n 10n 1u 1)", "GND": 0}, "stop": 6e-5,
                 "measure": "v(OUT,GND)", "take": "last", "expect": 0, "tol_abs": 0.05}]},
+    {"name": "corte_y_reintento",
+     "use": "Sobrecorriente con reintento: si la corriente pasa de iocp durante t_ocp, corta, espera t_retry y vuelve a "
+            "encender, y así mientras dure el corto. q es «cortado»: se pone con el filtro cumplido y se quita solo al "
+            "acabar la espera, y con eso los dos temporizadores se rearman. No dejes otro enclavamiento que siga en 1 "
+            "tras la espera: al segundo intento nada volvería a cortar. Si un pin elige entre reintentar y enclavarse, "
+            "la espera solo cuenta en el modo de reintento y en el otro q se borra con la orden de borrado.",
+     "pins": ["VM", "OUT", "GND"], "params": {"ron": 0.012, "iocp": 40.0, "t_ocp": 2e-6, "t_retry": 5e-5},
+     "body": ["Bhs VM OUT I={v(VM,OUT)*(v(q,GND)>0.5 ? 1n : 1/{ron})}", "Roff OUT GND 1MEG",
+              "Bf GND tf I={v(q,GND)<0.5 && v(VM,OUT)/{ron}>{iocp} ? (v(tf,GND)<1.2 ? 1n/{t_ocp} : 0) : -v(tf,GND)/100}",
+              "Cf tf GND 1n", "Rf tf GND 1G",
+              "Bq q_raw GND V={(v(tf,GND)>1)+(v(q,GND)>0.5)*(v(tmr,GND)<1) > 0.5 ? 1 : 0}",
+              "Rq q_raw q 1k", "Cq q GND 10p",
+              "Bch GND tmr I={v(q,GND)>0.5 ? (v(tmr,GND)<1.2 ? 1n/{t_retry} : 0) : -v(tmr,GND)/100}",
+              "Ctmr tmr GND 1n", "Rtmr tmr GND 1G"],
+     "tests": [{"name": "reintenta_siempre", "drive": {"VM": 12, "GND": 0}, "loads": ["R1 OUT GND 0.1"], "stop": 4e-4,
+                "measure": "v(OUT,GND)", "take": "freq", "level": 5, "expect": "1/(t_ocp+t_retry)", "tol_pct": 5},
+               {"name": "con_carga_normal_no_corta", "drive": {"VM": 12, "GND": 0}, "loads": ["R1 OUT GND 2.4"],
+                "stop": 4e-4, "measure": "v(OUT,GND)", "take": "min", "from": 1e-6, "expect": "12*2.4/(2.4+ron)",
+                "tol_pct": 1}]},
+    {"name": "retardo_al_subir_y_al_bajar",
+     "use": "Retardo de propagación con un tiempo para encender y otro para apagar. Va entre la orden y la rampa de cada "
+            "transistor (HI y LO de medio_puente_con_rampa), cada uno con los suyos. Si cambian con un pin, pon en lugar "
+            "de {t_on} la elección por nivel: (v(lvl,GND)>2.5 ? {t_on_3} : {t_on_2}).",
+     "pins": ["IN", "OUT", "GND"], "params": {"t_on": 1e-6, "t_off": 3e-7},
+     "body": ["Bch GND tmr I={v(IN,GND)>0.5 ? (v(tmr,GND)<1 ? 1n/{t_on} : 0) : (v(tmr,GND)>0 ? -1n/{t_off} : 0)}",
+              "Ctmr tmr GND 1n", "Rtmr tmr GND 1G",
+              "Bq q_raw GND V={v(tmr,GND)>0.98-0.96*v(q,GND) ? 1 : 0}", "Rq q_raw q 1k", "Cq q GND 1p",
+              "Bout OUT GND V={v(q,GND)}"],
+     "tests": [{"name": "enciende", "drive": {"IN": "PULSE(0 1 1u 1n 1n 4u 1)", "GND": 0}, "stop": 8e-6,
+                "measure": "v(OUT,GND)", "take": "cross", "from": 1e-6, "level": 0.5, "expect": "t_on", "tol_pct": 6},
+               {"name": "apaga", "drive": {"IN": "PULSE(0 1 1u 1n 1n 4u 1)", "GND": 0}, "stop": 8e-6,
+                "measure": "v(OUT,GND)", "take": "cross", "from": 5e-6, "level": 0.5, "expect": "t_off", "tol_pct": 6}]},
     {"name": "enclavado",
      "use": "Fallo que se queda puesto hasta que se borra: SET lo pone, CLR lo quita. Con el modo leído de un pin, "
             "elige entre este y pulso_fijo.",

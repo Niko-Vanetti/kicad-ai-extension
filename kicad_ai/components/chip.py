@@ -70,7 +70,10 @@ GUIDE: dict[str, Any] = {
         "coverage: una fila por tema, {topic, value, tests}. value es el valor del modelo que manda en él; se "
         "repite la prueba con otro valor y, si sale igual, no cuenta. Un umbral se comprueba barriendo la entrada "
         "(PWL) y midiendo cuándo cruza, no con la entrada a fondo. Solo se deja fuera, con skip y la frase literal en quote, lo que "
-        "el datasheet da a otra variante, un bus de datos o algo que solo menciona.",
+        "el datasheet da a otra variante, un bus de datos o algo que solo menciona. Una fila de tabla con número nunca es "
+        "una mención: los retardos y tiempos de arranque también se modelan.",
+        "Los fallos se prueban de forma permanente, no con un solo pulso: con la salida en corto todo el rato, la pieza "
+        "corta y reintenta cada vez (take freq) o se queda apagada hasta que la borran, y su temperatura no se dispara.",
         "recipes: bloques ya probados; cópialos con otros nombres de nodo y tus valores.",
         "La temperatura es un valor más (ta en assumed, 25). La potencia por rth_ja da la de la pieza, y una prueba la "
         "fuerza con set.",

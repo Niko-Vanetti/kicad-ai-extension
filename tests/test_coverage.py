@@ -48,6 +48,26 @@ def test_every_row_of_the_tables_counts(tmp_path):
         pdf, {"coverage": [*skip["coverage"], {"topic": "VIH", "skip": "tolerancia"}]}, {**sources, "vih": "p. 1"})[0]
 
 
+def test_a_row_with_a_number_is_not_a_mention(tmp_path):
+    pdf = pdf_file(tmp_path, "MB-1 half bridge\nPARAMETER TEST CONDITIONS MIN TYP MAX UNIT\n"
+                             "tREADY Time for driver ready to be driven 3.5 ms")
+    quote = "tREADY Time for driver ready to be driven"
+    left = coverage.missing_parameters(pdf, {"coverage": [{"topic": "tREADY", "skip": "mencion", "quote": quote}]}, {})
+    assert len(left) == 1 and "3.5 ms" in left[0]
+    assert not coverage.missing_parameters(pdf, {}, {"t_ready": "p. 1, tREADY"})
+
+
+def test_retry_needs_a_fault_that_stays(tmp_path):
+    pdf = pdf_file(tmp_path, "MB-1 half bridge\nFault reaction: auto retry after tRETRY")
+    once = {"name": "corto", "take": "cross"}
+    model = {"coverage": [{"topic": "reintento", "value": "t_retry", "tests": ["corto"]}], "tests": [once]}
+    assert "permanente" in coverage.one_retry(pdf, model)[0]
+    assert not coverage.one_retry(pdf, {**model, "tests": [{**once, "take": "freq"}]})
+    (tmp_path / "b").mkdir()
+    latched = pdf_file(tmp_path / "b", "MB-2 half bridge\nThe output is latched off until reset")
+    assert not coverage.one_retry(latched, model)
+
+
 def test_untested_numbers_and_silly_thermal_mass_are_told():
     model = {"params": {"ron": 1, "sr": 2, "cth_1": 1e-6}, "body": ["R1 A GND {ron}", "R2 A GND {sr}"], "pins": ["A", "GND"],
              "tests": [{"name": "a", "expect": "12*ron"}], "coverage": []}
