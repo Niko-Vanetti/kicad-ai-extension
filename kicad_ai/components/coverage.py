@@ -28,6 +28,8 @@ _SIM = (
     ("limite_corriente", "Límite o regulación de corriente",
      r"current[- ]limit|current (regulation|chopping)|\bITRIP\b"),
     ("tsd", "Corte por temperatura", r"thermal (shut ?down|overload)|over[- ]?temperature|\bTSD\b"),
+    ("termica", "Calor: resistencia y masa térmica (impedancia transitoria)",
+     r"transient thermal (impedance|resistance|response)"),
     ("reintento", "Qué hace tras un fallo: reintenta o se enclava",
      r"auto[- ]?(retry|restart|recovery)|hiccup|latch(ed)?[- ]?off|retry (time|setting)|fault retry"),
     ("tiempo_muerto", "Tiempo muerto entre los dos transistores",
@@ -143,12 +145,66 @@ def _headings(text, known: list[dict]) -> list[dict]:
     return found[:25]
 
 
+_TABLE = re.compile(r"\bMIN\b.{0,12}\b(TYP|NOM)\b.{0,12}\bMAX\b", re.I)
+_SECTION = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2}){1,3}|Table \d+[-.\d]*:?)\s+([A-Z][A-Za-z][^<>=≤≥]{2,88})$")
+_SYMBOL = re.compile(r"^((?:[VIRTtfCSAGQPKDMOBLZ]|Offset|Match)[A-Za-z0-9_/()+\-]{1,17})(?:\s+(.*))?$")
+_UNIT = r"(?:[mµuknpMG]?(?:V|A|s|Hz|HZ|Ω|W|F|H|C)|[KM]Ω|V/[µun]?s|A/A|V/V|°C|dB)"
+_ROW = re.compile(rf"(?<![A-Za-z\d.])[-+±]?\d[\d.,]*\s*(?:VVM[+\d.]*)?\s?{_UNIT}(?:\s|$)")
+_LEVEL = re.compile(r"\bLVL\s?\d|\blevel \d|\bmode \d|\bgain = ", re.I)
+_OTHER_BUS = re.compile(r"\((?:SPI|I2C|I²C|UART)[^)]{0,8}only\)|\bSPI\)\s*$", re.I)
+# Palabras y pines que abren una línea de texto, no el símbolo de una fila.
+_NOT_SYMBOL = {"OUT", "GND", "POR", "STANDBY", "SLEEP", "ACTIVE", "VDD", "VCC", "VM", "DC", "RF", "ADC", "IO", "CONT",
+               "TRIG", "THRES", "RESET", "LOW", "HIGH", "TO", "All", "Min", "Max", "Typ", "This", "The", "Pin", "Load"}
+_ONLY_BUS = re.compile(r"\b(?:SPI|I2C|I²C)\b[^.]{0,8}\bvariant", re.I)
+_TOLERANCE = re.compile(r"accuracy|toleranc|match|mismatch|error|variation|drift|_ERR", re.I)
+_WORDS = re.compile(r"[a-z]{3,}")
+
+
+@lru_cache(maxsize=4)
+def _parameters(path: str, stamp: int) -> tuple:
+    found: dict[str, dict] = {}
+    for page, text in _pages(path, stamp):
+        lines = [" ".join(l.split()) for l in text.splitlines()]
+        section, table, symbol, bare = "", -99, None, False
+        for i, line in enumerate(lines):
+            if m := _SECTION.match(line):
+                section, symbol, table = m[1], None, -99
+            if _TABLE.search(line):
+                table, symbol = i, None
+                continue
+            if i - table > 90 or _BUS.search(section):
+                continue
+            m = _SYMBOL.match(line)
+            # El símbolo va delante de su descripción, en la misma línea o en la siguiente.
+            told = (m[2] or (lines[i + 1] if i + 1 < len(lines) else "")) if m else ""
+            if bare:                                    # descripción de un símbolo que iba solo
+                m = None
+            bare = False
+            if m and re.search(r"[A-Z]", m[1]) and m[1] not in _NOT_SYMBOL and _WORDS.search(told) \
+                    and not re.search(r"-[a-z]{2}|^[A-Z][a-z]+$", m[1]) and not re.match(r"[=<>≤≥]", told):
+                bare = not m[2]
+                name = m[1].rstrip("(-/")
+                symbol = found.setdefault(name, {"symbol": name, "title": told[:80], "page": page, "rows": []})
+            if symbol is not None and _ROW.search(line) and not _OTHER_BUS.search(line) \
+                    and not (_ONLY_BUS.search(line) and "HW" not in line):
+                symbol["rows"].append(line[:90])
+    return tuple(f for f in found.values() if f["rows"])
+
+
+def parameters(path: str | Path) -> tuple:
+    """Los datos de las tablas eléctricas: {symbol, title, page, rows}; rows, las filas con número
+    que valen para la pieza (sin las que solo existen por un bus)."""
+    path = Path(path).expanduser()
+    return _parameters(str(path), path.stat().st_mtime_ns if path.is_file() else 0)
+
+
 # Lo que cambia si la pieza se quema, regula o mide: solo falta si esta variante no lo tiene.
-HARD = {"encendido", "logica", "uvlo", "ovp", "ocp", "limite_corriente", "tsd", "reintento",
+HARD = {"encendido", "termica", "logica", "uvlo", "ovp", "ocp", "limite_corriente", "tsd", "reintento",
         "tiempo_muerto", "rampa", "despertar", "medida", "fallo", "bomba", "configuracion", "referencia",
         "caida", "oscilador"}
 REASONS = {"otra_variante": "el datasheet dice que lo tiene otra variante de la pieza",
            "comunicacion": "es el protocolo de un bus de datos",
+           "tolerancia": "es el margen de fábrica de otro dato que ya está en el modelo",
            "mencion": "el datasheet lo nombra, pero no es algo que haga esta pieza"}
 _BUS = re.compile(r"SPI|I2C|I²C|UART|serial|register|frame|CAN\b|LIN\b|protocol|interface", re.I)
 
@@ -170,6 +226,8 @@ def skipped(path, topic: dict, entry: dict) -> str:
         return "skip vale " + ", ".join(REASONS)
     if topic["id"] in HARD and why != "otra_variante":
         return "de esto depende que la pieza funcione o se queme: hay que hacerlo"
+    if why == "tolerancia":
+        return "" if _TOLERANCE.search(topic["title"] + topic["id"]) else "no es una tolerancia, es un dato"
     if why == "comunicacion" and not _BUS.search(f"{topic['title']} {entry.get('quote', '')}"):
         return "no es un bus de datos"
     if not path:
@@ -202,6 +260,46 @@ def inert_pins(body: list[str], pins: list[str], pin_map: dict, unused: set[str]
     return out
 
 
+def _plain(symbol: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", symbol.lower())
+
+
+def missing_parameters(path, model: dict, sources: dict) -> list[str]:
+    """Filas de las tablas eléctricas que el modelo no tiene. Una fila está si algún valor la nombra en su
+    fuente («p. 13, SRHSOFF»), con un valor por nivel si cambia por niveles, o si coverage la explica."""
+    cited: dict[str, int] = {}
+    for where in sources.values():
+        for word in {_plain(w) for w in re.split(r"[\s,;:()«»\"']+", str(where)) if w}:
+            cited[word] = cited.get(word, 0) + 1
+    rows = {_plain(str(c.get("topic", ""))): c for c in model.get("coverage") or []}
+    out = []
+    for p in parameters(path):
+        key, entry = _plain(p["symbol"]), rows.get(_plain(p["symbol"]))
+        where = f"{p['symbol']} ({p['title'][:60]}, p. {p['page']})"
+        if entry and entry.get("skip"):
+            topic = {"id": p["symbol"], "title": p["title"]}
+            if entry["skip"] == "mencion" and any(rx.search(p["title"]) for i, rx in _COMPILED if i in HARD):
+                out.append(f"{where}: de esto depende que la pieza funcione o se queme: hay que hacerlo")
+            elif why := skipped(path, topic, entry):
+                out.append(f"{where}: {why}")
+            continue
+        levels = [r for r in p["rows"] if _LEVEL.search(r)]
+        need = len(levels) if len(levels) > 1 else 1
+        have = cited.get(key, 0) or (need if entry else 0)
+        if have < need:
+            seen = "; ".join(r[-34:].strip() for r in (levels or p["rows"])[:7])
+            out.append(f"{where}: " + (f"tiene {need} niveles y hay {have}. " if need > 1 else "sin hacer. ") + seen)
+    return out
+
+
+def untested_values(model: dict, values: dict) -> list[str]:
+    """Números del datasheet que ninguna prueba compara: podrían estar mal y nadie lo vería."""
+    said = " ".join(str(t.get("expect", "")) for t in model.get("tests") or [])
+    said += " " + " ".join(str(c.get("value", "")) for c in model.get("coverage") or [])
+    return sorted(k for k, v in values.items() if isinstance(v, (int, float)) and not isinstance(v, bool)
+                  and not re.search(rf"\b{re.escape(k)}\b", said))
+
+
 def idle_values(model: dict, values: dict) -> list[str]:
     """Números leídos del datasheet que el modelo no usa."""
     text = " ".join(map(str, model.get("body") or []))
@@ -230,7 +328,8 @@ def shape_problems(model: dict) -> list[str]:
     return out
 
 
-def gaps(path, model: dict, values: dict, pin_map: dict, unused: set[str] = frozenset()) -> list[str]:
+def gaps(path, model: dict, values: dict, pin_map: dict, unused: set[str] = frozenset(),
+         sources: dict | None = None) -> list[str]:
     """Lo que falta para que el modelo haga todo lo que dice su datasheet."""
     done = {c.get("topic"): c for c in model.get("coverage") or []}
     out = []
@@ -248,6 +347,14 @@ def gaps(path, model: dict, values: dict, pin_map: dict, unused: set[str] = froz
         out.append("pines que no hacen nada en el modelo: " + ", ".join(dead))
     if idle := idle_values(model, values):
         out.append("valores leídos que el modelo no usa: " + ", ".join(idle))
+    if blind := untested_values(model, values):
+        out.append("valores que ninguna prueba comprueba (ni en expect ni como value de coverage): " + ", ".join(blind))
+    for k, v in model["params"].items():
+        if re.match(r"c_?th", k) and 0 < float(v) < 1e-4:
+            out.append(f"{k}={v:g} J/°C es una masa térmica irreal: la pieza se apagaría en microsegundos. Usa la de la "
+                       "impedancia transitoria y, en la prueba, set con una menor")
+    if path:
+        out += missing_parameters(path, model, sources or {})
     return out
 
 

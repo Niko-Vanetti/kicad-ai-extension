@@ -63,6 +63,10 @@ GUIDE: dict[str, Any] = {
         "corriente con sus tiempos, sobrecorriente, temperatura, tensión baja y alta con su histéresis, tiempo "
         "muerto, rampas, retardos, despertar y reposo, borrado de fallos, niveles de los pines de configuración y "
         "medida. Un pin con solo una resistencia a GND no hace nada y se rechaza. No hay modelos a medias.",
+        "También cada fila de las tablas eléctricas (parameters en datasheet_topics): nombra su símbolo en la fuente "
+        "del valor, 'p. 13, SRHSOFF LVL3', con un valor por nivel. Subida y bajada, lado alto y lado bajo son datos "
+        "distintos aunque se parezcan. Si una fila la comprueba una prueba sin tener valor propio, va en coverage con "
+        "su símbolo como topic. Todo valor tiene que salir en el expect de alguna prueba.",
         "coverage: una fila por tema, {topic, value, tests}. value es el valor del modelo que manda en él; se "
         "repite la prueba con otro valor y, si sale igual, no cuenta. Un umbral se comprueba barriendo la entrada "
         "(PWL) y midiendo cuándo cruza, no con la entrada a fondo. Solo se deja fuera, con skip y la frase literal en quote, lo que "
@@ -81,7 +85,9 @@ GUIDE: dict[str, Any] = {
         "measure": "v(OUT,GND)", "take": "last | avg | max | min | pp | at | cross | between | freq",
         "at": 0.0001, "level": 6, "level2": 10, "set": {"ta": 190}, "from": 0.0001,
         "expect": "12-5*ron_hs", "tol_pct": 5, "source": "p. 9, tabla 7.5",
-        "nota": "drive pone una fuente entre el pin y 0. i(PIN) es la corriente que entra por un "
+        "nota": "cases: la misma prueba con varios casos, "
+                "[{loads: ['R9 SR GND 22k'], expect: '9.6/sr_3'}, ...]: cada uno añade o cambia lo suyo (loads y drive se "
+                "suman). Úsalo para los niveles de un pin. drive pone una fuente entre el pin y 0. i(PIN) es la corriente que entra por un "
                 "pin de drive; i(R1), la de una carga. Para la "
                 "resistencia a 3,3 V de una salida de colector abierto: 'Vio io GND 3.3' y 'Rp io nFAULT "
                 "10k'. cross: segundos desde «from» hasta que "
@@ -118,6 +124,28 @@ def number(expr: Any, values: dict) -> float:
     return out
 
 
+def expand(tests: list[dict]) -> tuple[list[dict], dict[str, list[str]]]:
+    """Cada caso de una prueba, como prueba suelta. Devuelve también qué nombres salieron de cada una."""
+    out, names = [], {}
+    for t in tests or []:
+        cases = t.get("cases") if isinstance(t, dict) else None
+        if not cases:
+            out.append(t)
+            continue
+        if not isinstance(cases, list) or not all(isinstance(c, dict) for c in cases):
+            raise ValueError(f"cases de {t.get('name', '?')} es una lista de objetos")
+        base = {k: v for k, v in t.items() if k != "cases"}
+        for n, case in enumerate(cases, 1):
+            one = {**base, **case, "name": f"{t.get('name', 'prueba')}_{case.get('name', n)}"}
+            one["drive"] = {**dict(base.get("drive") or {}), **dict(case.get("drive") or {})}
+            one["loads"] = [*(base.get("loads") or []), *(case.get("loads") or [])]
+            if base.get("set") or case.get("set"):
+                one["set"] = {**dict(base.get("set") or {}), **dict(case.get("set") or {})}
+            out.append(one)
+            names.setdefault(str(t.get("name")), []).append(one["name"])
+    return out, names
+
+
 def known(model: dict, values: dict, test: dict) -> dict:
     """Los nombres que valen en expect: los del datasheet, los supuestos y los de esa prueba."""
     return {**model.get("params", {}), **values, **dict(test.get("set") or {})}
@@ -133,8 +161,8 @@ def problems(model: dict, values: dict, pin_map: dict) -> list[str]:
         out.append("hay dos pines del modelo con el mismo nombre")
     if bad := sorted({str(p) for p in pin_map.values()} - set(pins)):
         out.append(f"pin_map usa pines que el modelo no tiene: {bad}")
-    if not body or len(body) > 200:
-        out.append("el cuerpo del modelo tiene entre 1 y 200 líneas")
+    if not body or len(body) > 400:
+        out.append("el cuerpo del modelo tiene entre 1 y 400 líneas")
     for line in body:
         if not isinstance(line, str) or "\n" in line or len(line) > 600 or not _LINE.match(line) \
                 or _BANNED.search(line):
@@ -143,8 +171,8 @@ def problems(model: dict, values: dict, pin_map: dict) -> list[str]:
     if not str(model.get("function") or "").strip():
         out.append("falta function: qué hace la pieza, en pocas palabras")
     tests = model.get("tests") or []
-    if not MIN_TESTS <= len(tests) <= 60:
-        out.append(f"hacen falta al menos {MIN_TESTS} pruebas")
+    if not MIN_TESTS <= len(tests) <= 200:
+        out.append(f"hacen falta entre {MIN_TESTS} y 200 pruebas")
     for t in tests:
         try:
             number(t["expect"], known(model, values, t))

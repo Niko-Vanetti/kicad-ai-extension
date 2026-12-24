@@ -29,6 +29,39 @@ def test_topics_names_what_the_datasheet_names(tmp_path):
     assert "tiempo_muerto" not in found
 
 
+TABLE = ("MB-1 half bridge\nPARAMETER TEST CONDITIONS MIN TYP MAX UNIT\nVIH Input logic high voltage 1.5 V\n"
+         "SRHSOFF Output voltage fall time\nSR = LVL1 1.8 V/us\nSR = LVL2 12.6 V/us\nSR = 3 (SPI only) 7.3 V/us\n"
+         "RON\nLow-side on resistance\nIOUT = 2 A 11.8 V\nIERR Current accuracy 5 A",)
+
+
+def test_every_row_of_the_tables_counts(tmp_path):
+    pdf = pdf_file(tmp_path, *TABLE)
+    assert {p["symbol"]: len(p["rows"]) for p in coverage.parameters(pdf)} == {
+        "VIH": 1, "SRHSOFF": 2, "RON": 1, "IERR": 1}
+    sources = {"vih": "p. 1, VIH", "sr_1": "p. 1, SRHSOFF LVL1", "ron": "p. 1 (RON)"}
+    skip = {"coverage": [{"topic": "IERR", "skip": "tolerancia"}]}
+    left = coverage.missing_parameters(pdf, skip, sources)
+    assert len(left) == 1 and "2 niveles y hay 1" in left[0] and "12.6" in left[0]
+    sources["sr_2"] = "p. 1, SRHSOFF LVL2"
+    assert not coverage.missing_parameters(pdf, skip, sources)
+    assert "no es una tolerancia" in coverage.missing_parameters(
+        pdf, {"coverage": [*skip["coverage"], {"topic": "VIH", "skip": "tolerancia"}]}, {**sources, "vih": "p. 1"})[0]
+
+
+def test_untested_numbers_and_silly_thermal_mass_are_told():
+    model = {"params": {"ron": 1, "sr": 2, "cth_1": 1e-6}, "body": ["R1 A GND {ron}", "R2 A GND {sr}"], "pins": ["A", "GND"],
+             "tests": [{"name": "a", "expect": "12*ron"}], "coverage": []}
+    left = " ".join(coverage.gaps(None, model, {"ron": 1, "sr": 2}, {"1": "A"}))
+    assert "comprueba (ni en expect ni como value de coverage): sr" in left and "masa térmica irreal" in left
+
+
+def test_cases_are_separate_tests():
+    tests, names = chip.expand([{"name": "nivel", "drive": {"VM": 12}, "loads": ["R1 A GND 1"], "cases": [
+        {"loads": ["R2 SR GND 10"], "expect": "sr_1"}, {"set": {"ta": 90}, "drive": {"IN": 1}, "expect": "sr_2"}]}])
+    assert names == {"nivel": ["nivel_1", "nivel_2"]} and [t["expect"] for t in tests] == ["sr_1", "sr_2"]
+    assert tests[0]["loads"] == ["R1 A GND 1", "R2 SR GND 10"] and tests[1]["drive"] == {"VM": 12, "IN": 1}
+
+
 def test_a_protection_cannot_be_skipped_with_an_excuse(tmp_path):
     pdf = pdf_file(tmp_path, *SHEET)
     tsd = next(t for t in coverage.topics(pdf) if t["id"] == "tsd")
@@ -61,15 +94,15 @@ def test_build_waits_until_nothing_is_missing(kit, tmp_path):
     assert out["saved"] is False and any("tsd" in m for m in out["missing"]) and queue.pending() == []
 
     # Declararlo con una prueba que no depende de la temperatura no cuela.
-    values = {**VALUES, "t_tsd": 175}
-    fake = {**base, "values": values, "sources": {k: "p. 1" for k in values},
+    values = {**{k: v for k, v in VALUES.items() if k != "vih"}, "t_tsd": 175}
+    fake = {**base, "values": values, "assumed": {"vih": VALUES["vih"]}, "sources": {k: "p. 1" for k in values},
             "body": [*BODY, "Bx x GND V={{t_tsd}}", "Rx x GND 1k"],
             "coverage": [{"topic": "tsd", "value": "t_tsd", "tests": ["alto"]}]}
     assert "da lo mismo" in handlers["component_build"](fake)["missing"][0]
 
     body = [BODY[0].replace("? 1 : 0", "&& {ta}<{t_tsd} ? 1 : 0"), *BODY[1:]]
-    hot = {**TESTS[0], "name": "caliente", "set": {"ta": 180}, "expect": 0, "tol_abs": 0.01}
-    good = {**fake, "body": body, "tests": [*TESTS, hot], "assumed": {"ta": 25},
+    hot = {**next(t for t in TESTS if t["name"] == "alto"), "name": "caliente", "set": {"ta": 180}, "expect": 0, "tol_abs": 0.01}
+    good = {**fake, "body": body, "tests": [*TESTS, hot], "assumed": {"ta": 25, "vih": VALUES["vih"]},
             "coverage": [{"topic": "tsd", "value": "t_tsd", "tests": ["caliente"]}]}
     out = handlers["component_build"](good)
     assert out.get("validated"), out

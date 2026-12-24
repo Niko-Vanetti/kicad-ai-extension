@@ -53,18 +53,33 @@ RECIPES: list[dict] = [
                 "GND": 0}, "stop": 4e-5, "measure": "v(OUT,GND)", "take": "between", "level": 0.5, "expect": 1.8e-5,
                 "tol_pct": 3}]},
     {"name": "medio_puente_con_rampa",
-     "use": "Salida de potencia con su rampa (V/s), su resistencia y sus diodos. ref sube y baja a sr; HI y LO son las "
-            "órdenes ya con tiempo muerto. Con las dos a 0 la salida queda al aire y ref la sigue.",
-     "pins": ["VM", "OUT", "GND", "HI", "LO"], "params": {"ron": 0.012, "sr": 1e7},
-     "body": ["Bref GND ref I={v(HI,GND)+v(LO,GND)>0.5 ? 1n*{sr}*tanh((v(VM,GND)*v(HI,GND)-v(ref,GND))*5) : "
-              "(v(OUT,GND)-v(ref,GND))*10m}",
-              "Cref ref GND 1n", "Rref ref GND 1G",
-              "Bhs VM OUT I={v(HI,GND)>0.5 ? v(ref,OUT)/{ron} : 0}",
-              "Bls OUT GND I={v(LO,GND)>0.5 ? v(OUT,ref)/{ron} : 0}",
+     "use": "Salida de potencia con su resistencia, sus diodos y sus CUATRO rampas (V/s): cada transistor tarda en "
+            "encender y también en apagarse. gh y gl son las rampas de cada uno: el de arriba sostiene la salida "
+            "mientras baja la suya y el de abajo mientras sube, como en los diagramas de recirculación. HI y LO son "
+            "las órdenes ya con tiempo muerto. Si el datasheet da una sola rampa, usa ese valor en las cuatro.",
+     "pins": ["VM", "OUT", "GND", "HI", "LO"],
+     "params": {"ron": 0.012, "sr_hson": 1e7, "sr_hsoff": 8e6, "sr_lson": 6e6, "sr_lsoff": 9e6},
+     "body": ["Bgh GND gh I={v(HI,GND)>0.5 ? 1n*{sr_hson}*tanh(v(VM,gh)*5) : -1n*{sr_hsoff}*tanh(v(gh,GND)*5)}",
+              "Cgh gh GND 1n", "Rgh gh GND 1G",
+              "Bgl GND gl I={v(LO,GND)>0.5 ? -1n*{sr_lson}*tanh(v(gl,GND)*5) : 1n*{sr_lsoff}*tanh(v(VM,gl)*5)}",
+              "Cgl gl GND 1n", "Rgl gl GND 1G",
+              "Bhs VM OUT I={v(HI,GND)>0.5 ? v(gh,OUT)/{ron} : (v(gh,GND)>0.05 ? max(0,v(gh,OUT))/{ron} : 0)}",
+              "Bls OUT GND I={v(LO,GND)>0.5 ? v(OUT,gl)/{ron} : (v(VM,gl)>0.05 ? max(0,v(OUT,gl))/{ron} : 0)}",
               "Dhs OUT VM dcuerpo", "Dls GND OUT dcuerpo", "Roff OUT GND 1MEG", ".model dcuerpo D(Is=1e-10 N=1.2 Rs=0.005)"],
-     "tests": [{"name": "subida_10_90", "drive": {"VM": 12, "GND": 0, "HI": "PULSE(0 1 2u 10n 10n 10u 1)",
-                "LO": "PULSE(1 0 2u 10n 10n 10u 1)"}, "loads": ["R1 OUT GND 2.4"], "stop": 8e-6, "measure": "v(OUT,GND)",
-                "take": "between", "level": 1.2, "level2": 10.8, "expect": "9.6/sr", "tol_pct": 6},
+     "tests": [{"name": "sube_el_de_arriba", "drive": {"VM": 12, "GND": 0, "HI": "PULSE(0 1 4u 10n 10n 10u 1)",
+                "LO": "PULSE(1 0 2u 10n 10n 20u 1)"}, "loads": ["R1 OUT GND 2.4"], "stop": 8e-6, "measure": "v(OUT,GND)",
+                "take": "between", "level": 1.2, "level2": 10.8, "expect": "9.6/sr_hson", "tol_pct": 6},
+               {"name": "baja_el_de_arriba", "drive": {"VM": 12, "GND": 0, "HI": "PULSE(1 0 4u 10n 10n 20u 1)", "LO": 0},
+                "loads": ["R1 OUT GND 2.4"], "stop": 8e-6, "measure": "v(OUT,GND)", "take": "between",
+                "level": 10.8, "level2": 1.2, "expect": "9.6/sr_hsoff", "tol_pct": 6},
+               {"name": "baja_el_de_abajo", "drive": {"VM": 12, "GND": 0, "HI": 0, "LO": "PULSE(0 1 4u 10n 10n 20u 1)"},
+                "loads": ["R1 OUT VM 2.4"], "stop": 8e-6, "measure": "v(OUT,GND)", "take": "between",
+                "level": 10.8, "level2": 1.2, "expect": "9.6/sr_lson", "tol_pct": 6},
+               {"name": "sube_el_de_abajo", "drive": {"VM": 12, "GND": 0, "HI": 0, "LO": "PULSE(1 0 4u 10n 10n 20u 1)"},
+                "loads": ["R1 OUT VM 2.4"], "stop": 8e-6, "measure": "v(OUT,GND)", "take": "between",
+                "level": 1.2, "level2": 10.8, "expect": "9.6/sr_lsoff", "tol_pct": 6},
+               {"name": "al_aire", "drive": {"VM": 12, "GND": 0, "HI": 0, "LO": 0}, "loads": ["R1 OUT GND 1k"],
+                "stop": 2e-5, "measure": "v(OUT,GND)", "take": "last", "expect": 0, "tol_abs": 0.02},
                {"name": "encendido", "drive": {"VM": 12, "GND": 0, "HI": 1, "LO": 0}, "loads": ["R1 OUT GND 2.4"],
                 "stop": 2e-5, "measure": "v(OUT,GND)", "take": "last", "expect": "12*2.4/(2.4+ron)", "tol_pct": 1}]},
     {"name": "nivel_por_resistencia",
@@ -79,14 +94,20 @@ RECIPES: list[dict] = [
                {"name": "nivel_3", "drive": {"GND": 0}, "loads": ["R1 SEL GND 22k"], "measure": "v(LVL,GND)",
                 "expect": 3}]},
     {"name": "temperatura",
-     "use": "Calor de la pieza: tj en voltios es la temperatura en °C. ta y rth_ja son parámetros, así una prueba puede "
-            "poner set: {ta: 190} para ver el corte. Usa la potencia real (caída por corriente) y pasa tj por "
-            "umbral_con_histeresis. cth pequeña para que la prueba dure milisegundos.",
-     "pins": ["VP", "GND", "TJ"], "params": {"ta": 25.0, "rth_ja": 40.0, "cth": 1e-6},
+     "use": "Calor de la pieza: tj en voltios es la temperatura en °C. Dos etapas: el chip (rth_1, segundos cortos) y la "
+            "placa (hasta rth_ja). Las constantes salen de la tabla o curva de impedancia térmica transitoria: rth_1 es "
+            "la de 0,1 s y cth_1 = 0.03/rth_1; cth_2 = 10/(rth_ja-rth_1). Sin tabla, rth_1 = rth_ja/6. NUNCA pongas una "
+            "masa menor en el modelo para que la prueba acabe antes: la pieza se apagaría en microsegundos. Para eso está "
+            "set en la prueba (set: {cth_1: 1e-7, cth_2: 1e-7}, o set: {ta: 190} para ver el corte). Usa la potencia "
+            "real (caída por corriente) y pasa tj por umbral_con_histeresis.",
+     "pins": ["VP", "GND", "TJ"], "params": {"ta": 25.0, "rth_ja": 30.5, "rth_1": 4.6, "cth_1": 6.5e-3, "cth_2": 0.39},
      "body": ["Rload VP GND 10", "Bta ta_i GND V={{ta}}", "Bpow GND TJ I={v(VP,GND)*v(VP,GND)/10}",
-              "Rth TJ ta_i {rth_ja}", "Cth TJ GND {cth}"],
-     "tests": [{"name": "calienta", "drive": {"VP": 5, "GND": 0}, "measure": "v(TJ,GND)", "expect": "25+rth_ja*2.5",
-                "tol_pct": 1},
+              "Rth1 TJ tplaca {rth_1}", "Cth1 TJ tplaca {cth_1}",
+              "Rth2 tplaca ta_i {{rth_ja}-{rth_1}}", "Cth2 tplaca ta_i {cth_2}"],
+     "tests": [{"name": "calienta", "set": {"cth_1": 1e-7, "cth_2": 1e-7}, "drive": {"VP": 5, "GND": 0},
+                "measure": "v(TJ,GND)", "expect": "25+rth_ja*2.5", "tol_pct": 1},
+               {"name": "a_los_100_ms", "drive": {"VP": "PULSE(0 5 1m 1u 1u 10 20)", "GND": 0}, "stop": 0.101,
+                "measure": "v(TJ,GND)", "take": "last", "expect": "25+rth_1*2.5", "tol_pct": 6},
                {"name": "ambiente", "set": {"ta": 100}, "drive": {"VP": 0, "GND": 0}, "measure": "v(TJ,GND)",
                 "expect": "ta", "tol_pct": 1}]},
 ]

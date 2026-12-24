@@ -59,6 +59,8 @@ BODY = ["Bc c GND V={v(IN,GND)>{vih} && v(nSLEEP,GND)>{vih} ? 1 : 0}", "Rc c d 1
         "Bh VM OUT I={v(VM,OUT)*(v(d,GND)>0.5 ? 1/{ron_hs} : 1n)}",
         "Bl OUT GND I={v(OUT,GND)*(v(d,GND)>0.5 ? 1n : 1/{ron_ls})}"]
 TESTS = [
+    {"name": "umbral", "drive": {"VM": 12, "GND": 0, "IN": "PWL(0 0 3m 3)", "nSLEEP": 3.3}, "loads": ["R1 OUT GND 2.4"],
+     "stop": 0.003, "measure": "v(OUT,GND)", "take": "cross", "level": 6, "expect": "vih/1000", "tol_pct": 3, "source": "p. 1"},
     {"name": "alto", "drive": {"VM": 12, "GND": 0, "IN": 3.3, "nSLEEP": 3.3}, "loads": ["R1 OUT GND 2.4"],
      "measure": "v(OUT,GND)", "expect": "12*2.4/(2.4+ron_hs)", "tol_pct": 1, "source": "p. 1"},
     {"name": "bajo", "drive": {"VM": 12, "GND": 0, "IN": 0, "nSLEEP": 3.3}, "loads": ["R1 VM OUT 2.4"],
@@ -289,4 +291,4 @@ def test_a_model_that_never_ends_is_cut(monkeypatch):
         raise sp.TimeoutExpired("ngspice", 25)
     monkeypatch.setattr(chip.subprocess, "run", slow)
     rows = chip.run_tests(_record().model, VALUES)
-    assert len(rows) == 3 and all("no convergió" in r["error"] and not r["passed"] for r in rows)
+    assert len(rows) == len(TESTS) and all("no convergió" in r["error"] and not r["passed"] for r in rows)

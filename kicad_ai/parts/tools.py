@@ -194,7 +194,12 @@ def register_part_tools(tool: Callable, link=None, project: Callable[[], str] | 
           "tiempos, piezas externas, vías, cobre, pasta. Es la lista que part_make (tipo board) y component_build (tipo "
           "sim) te exigen completa. Pídela antes de crear una pieza.", {"path": {"type": "string"}}, ["path"])
     def _(args):
-        return {"topics": coverage.topics(args["path"]), "skip": coverage.REASONS,
+        return {"topics": coverage.topics(args["path"]),
+                "parameters": [f"p. {p['page']} {p['symbol']}: {p['title']} [{len(p['rows'])}]"
+                               for p in coverage.parameters(args["path"])],
+                "parameters_note": "Cada fila de las tablas eléctricas, con cuántas líneas de valores tiene. Todas van "
+                                   "en el modelo o en coverage con skip.",
+                "skip": coverage.REASONS,
                 "never_skip": sorted(coverage.HARD)}
 
     @tool("part_make",

@@ -43,12 +43,13 @@ _CHIP = {
     "body": {"type": "array", "items": {"type": "string"},
              "description": "chip: líneas SPICE del modelo (ver component_family_schema)"},
     "tests": {"type": "array", "items": {"type": "object"},
-              "description": "chip: pruebas contra el datasheet (ver component_family_schema)"},
+              "description": "chip: pruebas contra el datasheet, con cases para los niveles (ver component_family_schema)"},
     "assumed": {"type": "object", "description": "chip: valores que el datasheet no da"},
     "estimates": {"type": "array", "items": {"type": "string"},
                   "description": "chip: qué se supuso y qué no hace el modelo"},
     "coverage": {"type": "array", "description": "chip: una fila por cada tema tipo sim de datasheet_topics: {topic, "
-                 "value: el valor que manda en él, tests: [las pruebas que lo comprueban]}, o {topic, skip, quote}",
+                 "value: el valor que manda en él, tests: [las pruebas que lo comprueban]}, o {topic, skip, quote}. topic "
+                 "también puede ser el símbolo de una fila de parameters",
                  "items": {"type": "object", "required": ["topic"], "properties": {
                      "topic": {"type": "string"}, "value": {"type": "string"},
                      "tests": {"type": "array", "items": {"type": "string"}},
@@ -256,7 +257,7 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
                                 "cambies lo que el datasheet dice que debe salir."}
             nc = {pin_map[n] for p in (cad or {}).get("pins", []) if p["type"] == "no_connect"
                   for n in str(p["num"]).split(",") if n in pin_map}
-            left = coverage.gaps(pdf, rec.model, rec.values, pin_map, nc)
+            left = coverage.gaps(pdf, rec.model, rec.values, pin_map, nc, rec.sources)
             if not left:
                 left = chip.unproven(rec.model, rec.values)
             if left:

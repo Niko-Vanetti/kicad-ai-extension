@@ -118,7 +118,7 @@ def build_chip(mpn: str, manufacturer: str, values: dict, pin_map: dict[str, str
                coverage: list[dict] | None = None) -> ComponentRecord:
     """Un integrado cualquiera: el cuerpo y las pruebas los escribe la IA. Con base, reutiliza
     los de una pieza que funciona igual y solo cambian los valores (y los pines, si difieren)."""
-    from .chip import problems, weak_tests
+    from .chip import expand, problems, weak_tests
     from .record import validate_record_dict
     values = _clean_values(values)
     numbers = {k: v for k, v in values.items()
@@ -146,6 +146,9 @@ def build_chip(mpn: str, manufacturer: str, values: dict, pin_map: dict[str, str
     if missing := [k for k in values if k not in sources]:
         raise ValueError("Falta la página del datasheet de: " + ", ".join(missing))
     pin_map = {str(k): str(v) for k, v in pin_map.items()}
+    tests, cases = expand(tests)
+    coverage = [{**c, **({"tests": [n for t in c["tests"] for n in cases.get(t, [t])]} if c.get("tests") else {})}
+                for c in coverage or []]
     model = {"name": make_model_name(mpn), "kind": "subckt", "spice_type": "SUBCKT",
              "function": function, "pins": list(dict.fromkeys(pin_map.values())),
              "params": {**{k: float(v) for k, v in (assumed or {}).items()}, **numbers},
