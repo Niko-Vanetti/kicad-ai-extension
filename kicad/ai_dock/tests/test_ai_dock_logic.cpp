@@ -424,6 +424,17 @@ static void TestTicks()
     CHECK( r.lo < 2.5 && r.hi > 2.5 );
     r = PadRange( 0, 0 );
     CHECK( r.lo == -1.0 && r.hi == 1.0 );
+
+    // Microvoltios de fuga con todo apagado: se ven como cero, no como una señal.
+    auto quiet = NoiseFloor( 3e-6, 50e-6, 5.0, "V" );
+    CHECK( quiet.first == 0.0 && quiet.second >= 0.1 );
+    CHECK( NoiseFloor( 0.0, 50e-6, 50e-6, "V" ).second == 1e-3 );
+    CHECK( NoiseFloor( -50e-6, -3e-6, 5.0, "V" ).second == 0.0 );
+    // Una señal de verdad no cambia, y una casi plana lejos de cero queda en el centro.
+    CHECK( NoiseFloor( 0.0, 5.0, 5.0, "V" ).second == 5.0 );
+    CHECK( NoiseFloor( 0.0, 2e-6, 2e-6, "A" ).second == 2e-6 );
+    quiet = NoiseFloor( 4.9999, 5.0, 5.0, "V" );
+    CHECK( quiet.first < 4.96 && quiet.second > 5.04 - 0.01 );
 }
 
 

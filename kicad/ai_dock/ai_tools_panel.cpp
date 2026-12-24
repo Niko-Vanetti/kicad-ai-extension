@@ -667,6 +667,7 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
         // Rango de cada unidad: la primera va al eje izquierdo y la segunda al derecho.
         std::vector<std::string> units;
         std::map<std::string, std::pair<double, double>> extent;
+        std::map<std::string, double>                    peak;
 
         for( const SIM_TRACE& t : m_result->traces )
         {
@@ -679,6 +680,12 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
             const double start = t.y[std::min( VisibleSpan( t.x, m_xMin, m_xMax ).first,
                                                t.y.size() - 1 )];
             auto [it, added] = extent.try_emplace( t.unit, start, start );
+
+            for( double y : t.y )
+            {
+                if( std::isfinite( y ) )
+                    peak[t.unit] = std::max( peak[t.unit], std::abs( y ) );
+            }
 
             // Solo cuenta lo que se ve: el historial guardado puede ser largo.
             const auto [first, last] = VisibleSpan( t.x, m_xMin, m_xMax );
@@ -697,8 +704,9 @@ void SCOPE_VIEW::onPaint( wxPaintEvent& )
 
         std::map<std::string, PLOT_RANGE> ranges;
 
-        for( const auto& [unit, mm] : extent )
+        for( const auto& [unit, seen] : extent )
         {
+            const auto mm = NoiseFloor( seen.first, seen.second, peak[unit], unit );
             const auto before = m_liveRanges.find( unit );
             ranges[unit] = m_live && before != m_liveRanges.end()
                                    ? SteadyRange( before->second, mm.first, mm.second )

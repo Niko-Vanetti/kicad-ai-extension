@@ -1501,6 +1501,30 @@ inline PLOT_RANGE PadRange( double aMin, double aMax )
 }
 
 
+/**
+ * No amplía el ruido: con todo a 0 V, los microvoltios de fuga llenaban la pantalla como si
+ * hubiera señal. El eje abarca al menos el 2 % del pico guardado, y 1 mV si se miden voltios.
+ */
+inline std::pair<double, double> NoiseFloor( double aMin, double aMax, double aPeak,
+                                             const std::string& aUnit )
+{
+    const double least = std::max( 0.02 * aPeak, aUnit == "V" ? 1e-3 : 0.0 );
+
+    if( !( aMax - aMin < least ) )
+        return { aMin, aMax };
+
+    // Cerca de cero el cero se queda en su sitio; lejos, la señal queda en el centro.
+    if( aMin >= 0.0 && aMax <= least )
+        return { 0.0, least };
+
+    if( aMax <= 0.0 && aMin >= -least )
+        return { -least, 0.0 };
+
+    const double c = ( aMin + aMax ) / 2.0;
+    return { c - least / 2.0, c + least / 2.0 };
+}
+
+
 /// Valor de una curva en aX, interpolando entre los puntos vecinos.
 inline double InterpolateAt( const std::vector<double>& aX, const std::vector<double>& aY, double aAt )
 {
