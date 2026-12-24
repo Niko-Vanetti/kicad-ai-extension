@@ -230,9 +230,8 @@ Si el esquema tiene cambios sin guardar, el título lo avisa: se simula lo
 guardado. Las sondas clavadas en el lienzo y los modos de vista sobre el
 esquema llegan después.
 
-Reproducir, pausa, paso y reinicio recorren el resultado ya calculado: una línea
-avanza por la pantalla y cada sonda da su valor en ese punto. Voltaje y Corriente
-eligen qué se mide y vuelven a simular.
+Estas capturas son de la fase 5. Los análisis fijos y las dos puntas del multímetro
+ya no están en el panel: todo es en vivo, como se cuenta en «La simulación viva».
 
 En una ventana estrecha se ocultan primero los paneles de la izquierda
 (Propiedades, Jerarquía) y después el asistente, para dejar al menos 320 px al
@@ -240,9 +239,10 @@ lienzo. Vuelven solos al ensancharla.
 
 ### La simulación viva
 
-Al abrir, el análisis es «En vivo»: la señal corre sin parar y la persona pausa, avanza un paso, cambia
+La simulación siempre es en vivo: la señal corre sin parar y la persona pausa, avanza un paso, cambia
 la velocidad o el tiempo en pantalla. Bajo la pantalla salen los mandos del circuito: fuentes,
-interruptores y botones, que cambian la señal en marcha. Se simula lo que hay en pantalla, aunque no
+interruptores y botones, que cambian la señal en marcha. Arrastrando la señal, o con la rueda, se ve lo
+que ya pasó, también en pausa o detenida; «Volver al presente» o un doble clic regresan. Se simula lo que hay en pantalla, aunque no
 esté guardado.
 
 Si el esquema tiene un ESP32 y el proyecto trae su código, el programa se compila para la PC y corre a
@@ -254,6 +254,29 @@ código, el chip queda apagado y se dice. Ejemplo: `ejemplos/generador-esp32`.
 Cada trabajo de la IA es un paso con icono animado según lo que hace (buscar en internet, buscar
 componentes, leer un datasheet, calcular, simular, enrutar, dibujar), lo que está mirando, cuánto tardó
 y qué encontró. En el esquema dibuja pieza a pieza a la vista; cada paso se deshace con Ctrl+Z.
+
+Mientras contesta, el botón de enviar es el de **parar** (también Esc): la respuesta se corta en el
+momento, no se dibuja nada más y la conversación sigue donde estaba. El **modelo** se elige en la misma
+caja donde se escribe: sus modelos a un clic y, en el mismo menú, el proveedor y la cuenta.
+
+El texto se **copia** arrastrando y con Ctrl+C, con el icono de cada mensaje, o entero con el botón
+derecho. Lo que falló queda escrito en esta computadora, en `~/.kicad-ai/registro` (los últimos siete
+días), para poder buscar la causa; no se envía a ningún sitio.
+
+### El chat de la ventana principal
+
+A la derecha de los lanzadores, en el espacio que quedaba vacío. La persona escribe qué quiere
+construir y no toca «Nuevo proyecto»: Trace PCB elige el nombre, crea el proyecto con su esquema y
+su placa, lo abre, abre el editor de esquemas y le pasa el encargo entero al chat de allí, que es
+quien tiene manos para dibujar.
+
+- Los proyectos nuevos van en la carpeta de proyectos de KiCad, salvo que la persona diga otra.
+- Nunca se escribe sobre un proyecto que ya existe.
+- Al cambiar de proyecto con algo sin guardar pregunta KiCad, como siempre. Si la persona cancela,
+  la IA lo sabe y no insiste.
+- El chat ocupa lo que sobra al lado de los lanzadores; si se mueve el separador, manda ese ancho.
+- Se oculta y se recupera en Ver > Paneles > Trace PCB.
+- El motor no se arranca hasta el primer mensaje, para no gastar memoria al abrir KiCad.
 
 ## Así se ve la fase 7: Componentes
 

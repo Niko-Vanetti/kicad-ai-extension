@@ -7,3 +7,4 @@ build/
 
 # Copia del motor que hacen preparar.sh y preparar.ps1
 kicad/ai_dock/motor/
+*.kicad_sch.lck

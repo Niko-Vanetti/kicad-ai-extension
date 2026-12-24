@@ -49,10 +49,9 @@ wxColour TraceColour( size_t aIndex );
 
 
 /**
- * Pantalla del osciloscopio. Sin resultado muestra un aviso; con un
- * transitorio o un barrido de CA dibuja las curvas visibles con sus ejes y
- * un cursor que sigue al ratón; con un punto de operación, los valores como
- * un multímetro.
+ * Pantalla del osciloscopio. Sin señal muestra un aviso; con ella dibuja las
+ * curvas visibles con sus ejes y un cursor que sigue al ratón. Arrastrándola, o
+ * con la rueda, se vuelve atrás por lo que ya pasó.
  */
 class SCOPE_VIEW : public wxWindow
 {
@@ -75,8 +74,15 @@ public:
     /// La simulación viva terminó: la pantalla se queda quieta.
     void StopFlow();
 
-    /// El presente que se está enseñando, en segundos de señal.
-    double Now() const { return m_xMax; }
+    /// Los segundos de señal que se ven.
+    double From() const { return m_xMin; }
+    double To() const { return m_xMax; }
+
+    /// Desde dónde se cuenta el tiempo del eje: el presente o, en el historial, el arranque.
+    double AxisZero() const { return m_live && !m_history.Active() ? m_xMax : 0.0; }
+
+    /// Deja el historial y vuelve a seguir la señal.
+    void ToPresent();
 
     /// Se llama al pintarse, así que la pantalla está a la vista.
     std::function<void()> OnShown;
@@ -84,19 +90,19 @@ public:
     const wxString& Message() const { return m_message; }
     const wxString& Title() const { return m_title; }
 
-    /// Posición del cursor en el eje X: la del ratón y, si no está encima, la del recorrido.
-    /// NaN si no hay ninguna.
-    double CursorX() const { return std::isfinite( m_cursorX ) ? m_cursorX : m_playX; }
-
-    /// Lleva la línea del recorrido a una fracción del eje X (0 a 1); negativo la quita.
-    void SetPlayhead( double aFraction );
+    /// Posición del ratón en el eje X; NaN si no está encima.
+    double CursorX() const { return m_cursorX; }
 
     std::function<void()> OnCursorMoved;
 
 private:
     void onPaint( wxPaintEvent& aEvent );
     void onMouse( wxMouseEvent& aEvent );
+    void onButton( wxMouseEvent& aEvent );
+    void onWheel( wxMouseEvent& aEvent );
     void flow();
+    void scrollTo( double aRight );
+    void showWindow();
     double wall() const { return m_watch.TimeInMicro().ToDouble() / 1e6; }
 
     wxRect plotArea() const;
@@ -109,8 +115,13 @@ private:
     double            m_xMin = 0.0;
     double            m_xMax = 1.0;
     double            m_cursorX = std::nan( "" );
-    double            m_playX = std::nan( "" );
     bool              m_live = false;
+    double            m_present = 0.0;      ///< hasta dónde ha llegado la señal en la pantalla
+    HISTORY_VIEW      m_history;
+    wxRect            m_backButton;         ///< «Volver al presente», si se ve
+    bool              m_grabbed = false;
+    int               m_grabX = 0;
+    double            m_grabRight = 0.0;
     double            m_cursorBack = 0.0;   ///< en vivo, el cursor se queda quieto en la pantalla
     std::map<std::string, PLOT_RANGE> m_liveRanges;
     LIVE_CLOCK        m_clock;
@@ -234,7 +245,7 @@ public:
     FIRMWARE_PAGE*   GetFirmware() const { return m_firmware; }
     MODULES_PAGE*    GetModules() const { return m_modules; }
 
-    /// Corre la simulación del esquemático del proyecto.
+    /// Enciende la simulación viva del esquemático del proyecto.
     void Simulate();
 
     /// La IA enciende la simulación viva con estas redes a la vista (vacío: las de siempre).
@@ -259,13 +270,9 @@ public:
 
     const SIM_RESULT& Result() const { return m_result; }
 
-    /// Análisis que ofrece el desplegable del simulador.
-    static const std::vector<wxString>& Analyses();
-
 private:
     wxWindow* buildSimulationPage( wxWindow* aParent );
 
-    void onAnalysisMenu( wxCommandEvent& aEvent );
     void showResult();
 
     /// Simulación viva: arrancar, atender lo que llega y mandar órdenes.
@@ -288,16 +295,15 @@ private:
     std::vector<ROW_LIST::ROW> traceRows() const;
     void updateReadings();
 
-    /// Recorrido de la señal: Reproducir/Pausar, un paso y volver al principio.
-    void setPlaying( bool aPlaying );
-    void movePlayhead( double aFraction );
-
     /// Las sondas las pone la persona arrastrándolas; mientras no toque ninguna valen las
     /// del banco del proyecto.
     void requestProbes( nlohmann::json& aRequest ) const;
     void dropProbe( const wxPoint& aScreen );
     void probesChanged();
     void adoptProbes();
+
+    /// Lo que dice la pantalla cuando no hay curvas que enseñar; vacío si las hay.
+    wxString scopeMessage() const;
     void pushProbes();
 
     /// La simulación viva sigue al esquema: al cambiarlo vuelve a arrancar sola.
@@ -315,10 +321,7 @@ private:
     wxSimplebook* m_book;
     wxSizer*      m_simToolbar;
     FLAT_BUTTON*  m_simulate = nullptr;
-    FLAT_BUTTON*  m_analysis;
     PROBE_SOURCE* m_probeSource = nullptr;
-    PROBE_SOURCE* m_plusSource = nullptr;
-    PROBE_SOURCE* m_minusSource = nullptr;
     FLAT_BUTTON*  m_playButton = nullptr;
     FLAT_BUTTON*  m_stepButton = nullptr;
     FLAT_BUTTON*  m_resetButton = nullptr;
@@ -343,14 +346,9 @@ private:
     AI_ENGINE*               m_engine = nullptr;
     EDA_BASE_FRAME*          m_frame = nullptr;
     std::shared_ptr<bool>    m_alive;
-    std::string              m_positive;
-    std::string              m_negative = "GND";
     SIM_RESULT               m_result;
     PROBE_SET                m_probes;
     bool                     m_ownProbes = false; ///< la persona o la IA ya eligió las suyas
-    size_t                   m_analysisIndex = 0;
-    bool                     m_running = false;
-    wxTimer                  m_playTimer;
 
     DRAWER                   m_drawer;            ///< da la copia de lo no guardado
     wxString                 m_snapshotDir;
@@ -359,6 +357,7 @@ private:
     bool                     m_live = false;
     bool                     m_livePaused = false;
     bool                     m_hiddenPause = false;
+    bool                     m_fresh = false;     ///< arranca de cero: no hay historial que guardar
     double                   m_liveNow = 0.0;
     double                   m_liveWindow = 0.0;  ///< segundos que caben en la pantalla
     double                   m_wantedWindow = 0.0;///< el que eligió la persona; 0: automático
@@ -376,7 +375,6 @@ private:
     bool                     m_edited = false;
     wxLongLong               m_editAt = 0;
     nlohmann::json           m_keep;              ///< interruptores a dejar como estaban
-    double                   m_playPos = -1.0; ///< fracción del eje X; negativo: sin recorrido
 };
 
 } // namespace AI_DOCK

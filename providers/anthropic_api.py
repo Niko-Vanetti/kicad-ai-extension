@@ -11,7 +11,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Iterator
 
-from .base import (Event, HttpError, ProviderError, Session, ToolExecutor, ToolSpec, explain,
+from .base import (STOPPED, Event, HttpError, ProviderError, Session, ToolExecutor, ToolSpec, explain,
                    run_tool)
 
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -72,6 +72,19 @@ class AnthropicSession(Session):
 
     def reset(self) -> None:
         self._messages = []
+
+    def _mend(self) -> None:
+        self._messages = list(self._messages)
+        if not self._messages or self._messages[-1]["role"] != "assistant":
+            return
+        blocks = self._messages[-1]["content"]
+        kinds = [getattr(b, "type", None) for b in blocks]
+        if "tool_use" in kinds:
+            self._messages.append({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": b.id, "content": STOPPED, "is_error": True}
+                for b in blocks if getattr(b, "type", None) == "tool_use"]})
+        elif kinds and kinds[-1] == "server_tool_use":      # Claude la dejó a medias
+            self._messages.pop()
 
     def send(self, user_text: str) -> Iterator[Event]:
         self._messages.append({"role": "user", "content": user_text})

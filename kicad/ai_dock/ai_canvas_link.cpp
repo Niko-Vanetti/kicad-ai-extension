@@ -1130,7 +1130,16 @@ void CANVAS_LINK::relocate()
                 if( spots.empty() )
                     continue;
 
+                // Se movió el cable: al punto de su red más cercano a donde estaba.
+                const VECTOR2D at( probe.x, probe.y );
                 spot.center = spots.front().center;
+
+                for( const MARK_SPOT& other : spots )
+                {
+                    if( probe.placed && ( other.center - at ).EuclideanNorm()
+                                                < ( spot.center - at ).EuclideanNorm() )
+                        spot.center = other.center;
+                }
             }
 
             for( const auto& existing : m_probeSpots )
@@ -1731,9 +1740,15 @@ void CANVAS_LINK::onPollTimer( wxTimerEvent& )
     if( !m_frame )
         return;
 
-    // En el esquemático, al cambiar de hoja cambian las marcas.
-    if( m_frame->GetScreen() != m_screen )
+    // Al cambiar de hoja cambian las marcas; al editar, las sondas y los avisos van con su
+    // cable o su pieza.
+    const int edits = 100003 * m_frame->GetUndoCommandCount() + m_frame->GetRedoCommandCount();
+
+    if( m_frame->GetScreen() != m_screen || edits != m_edits )
+    {
+        m_edits = edits;
         relocate();
+    }
 
     if( !m_popup )
         return;

@@ -36,6 +36,8 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace AI_DOCK
@@ -1306,6 +1308,14 @@ public:
             m_probes.erase( m_probes.begin() + aIndex );
     }
 
+    /// Hay sondas puestas y ninguna se dibuja.
+    bool AllHidden() const
+    {
+        return !m_probes.empty()
+               && std::all_of( m_probes.begin(), m_probes.end(),
+                               []( const SIM_PROBE& p ) { return p.hidden; } );
+    }
+
     /// Como las pide el motor: «/out» o «i(R1)».
     std::vector<std::string> Requests() const
     {
@@ -1354,50 +1364,8 @@ struct SIM_RESULT
         return -1;
     }
 
-    /// El nombre con el que el multímetro conoce una red del esquema.
-    std::string ValueName( const std::string& aNet ) const
-    {
-        for( const SIM_VALUE& v : values )
-        {
-            if( v.unit == "V" && SameNet( v.name, aNet ) )
-                return v.name;
-        }
-
-        return aNet;
-    }
-
-    bool Voltage( const std::string& aName, double& aValue ) const
-    {
-        if( kind != "op" )
-            return false;
-
-        if( aName == "GND" )
-        {
-            aValue = 0;
-            return true;
-        }
-
-        for( const SIM_VALUE& v : values )
-        {
-            if( v.name == aName && v.unit == "V" && std::isfinite( v.value ) )
-            {
-                aValue = v.value;
-                return true;
-            }
-        }
-        return false;
-    }
-
     bool Empty() const { return traces.empty() && values.empty(); }
 };
-
-
-/// Análisis del desplegable, en el orden del menú.
-inline const std::vector<std::string>& SimAnalysisIds()
-{
-    static const std::vector<std::string> ids = { "live", "auto", "tran", "op", "ac" };
-    return ids;
-}
 
 
 /**
@@ -1534,6 +1502,30 @@ inline PLOT_RANGE PadRange( double aMin, double aMax )
 }
 
 
+/**
+ * No amplía el ruido: con todo a 0 V, los microvoltios de fuga llenaban la pantalla como si
+ * hubiera señal. El eje abarca al menos el 2 % del pico guardado, y 1 mV si se miden voltios.
+ */
+inline std::pair<double, double> NoiseFloor( double aMin, double aMax, double aPeak,
+                                             const std::string& aUnit )
+{
+    const double least = std::max( 0.02 * aPeak, aUnit == "V" ? 1e-3 : 0.0 );
+
+    if( !( aMax - aMin < least ) )
+        return { aMin, aMax };
+
+    // Cerca de cero el cero se queda en su sitio; lejos, la señal queda en el centro.
+    if( aMin >= 0.0 && aMax <= least )
+        return { 0.0, least };
+
+    if( aMax <= 0.0 && aMin >= -least )
+        return { -least, 0.0 };
+
+    const double c = ( aMin + aMax ) / 2.0;
+    return { c - least / 2.0, c + least / 2.0 };
+}
+
+
 /// Valor de una curva en aX, interpolando entre los puntos vecinos.
 inline double InterpolateAt( const std::vector<double>& aX, const std::vector<double>& aY, double aAt )
 {
@@ -1628,6 +1620,49 @@ inline double ParseEng( const std::string& aText )
 }
 
 
+/// Como InterpolateAt, pero antes de que empiece la curva no hay valor (NaN).
+inline double SampleAt( const std::vector<double>& aX, const std::vector<double>& aY, double aAt )
+{
+    return aX.empty() || aAt < aX.front() ? std::nan( "" ) : InterpolateAt( aX, aY, aAt );
+}
+
+
+/// Los índices [primero, último) de lo que cae entre aFrom y aTo, con un punto de más por cada
+/// lado para que la línea llegue al borde. aX va en orden.
+inline std::pair<size_t, size_t> VisibleSpan( const std::vector<double>& aX, double aFrom,
+                                              double aTo )
+{
+    const size_t first = std::lower_bound( aX.begin(), aX.end(), aFrom ) - aX.begin();
+    const size_t last = std::upper_bound( aX.begin(), aX.end(), aTo ) - aX.begin();
+    return { first > 0 ? first - 1 : 0, std::min( aX.size(), last + 1 ) };
+}
+
+
+/// Qué trozo de la señal viva se mira: el presente o un momento anterior.
+class HISTORY_VIEW
+{
+public:
+    bool   Active() const { return std::isfinite( m_right ); }
+    void   Clear() { m_right = std::nan( "" ); }
+
+    /// El borde derecho de la pantalla.
+    double Right( double aNow ) const { return Active() ? m_right : aNow; }
+
+    /// Lleva el borde derecho a aRight, sin pasar de lo guardado (desde aOldest); al llegar al
+    /// presente vuelve a seguirlo.
+    void MoveTo( double aRight, double aOldest, double aSpan, double aNow )
+    {
+        m_right = std::max( aRight, aOldest + aSpan );
+
+        if( !std::isfinite( m_right ) || m_right >= aNow )
+            Clear();
+    }
+
+private:
+    double m_right = std::nan( "" );
+};
+
+
 /// Los puntos que hace falta dibujar en aColumns columnas: de cada una, el mínimo y el máximo.
 inline std::vector<size_t> PlotPoints( const std::vector<double>& aX, const std::vector<double>& aY,
                                        double aFrom, double aTo, int aColumns )
@@ -1638,11 +1673,8 @@ inline std::vector<size_t> PlotPoints( const std::vector<double>& aX, const std:
     if( n == 0 || !( aTo > aFrom ) || aColumns < 1 )
         return out;
 
-    // Un punto de más por cada lado para que la línea llegue al borde.
-    size_t first = std::lower_bound( aX.begin(), aX.begin() + n, aFrom ) - aX.begin();
-    size_t last = std::upper_bound( aX.begin(), aX.begin() + n, aTo ) - aX.begin();
-    first = first > 0 ? first - 1 : 0;
-    last = std::min( n, last + 1 );
+    auto [first, last] = VisibleSpan( aX, aFrom, aTo );
+    last = std::min( n, last );
 
     if( last - first <= static_cast<size_t>( 2 * aColumns ) )
     {
@@ -2343,6 +2375,48 @@ inline std::string PlainInline( const std::string& aLine )
 
 
 /**
+ * Lo que había en el texto entre cada línea partida por WrapText y la anterior: un espacio, uno
+ * o varios saltos, o nada si se partió una palabra. Así lo copiado sale como se escribió.
+ */
+inline std::vector<std::string> WrapGaps( const std::string& aText,
+                                          const std::vector<std::string>& aLines )
+{
+    std::vector<std::string> gaps( aLines.size() );
+    size_t                   pos = 0;
+
+    for( size_t i = 0; i < aLines.size(); ++i )
+    {
+        if( aLines[i].empty() )
+        {
+            // Un renglón vacío: solo se consume el salto que lo separa del anterior.
+            if( i > 0 && pos < aText.size() )
+            {
+                const size_t eol = aText.find( '\n', pos );
+                const size_t next = eol == std::string::npos ? aText.size() : eol + 1;
+                gaps[i] = "\n";
+                pos = next;
+            }
+
+            continue;
+        }
+
+        const size_t at = aText.find( aLines[i], pos );
+
+        if( at == std::string::npos )
+        {
+            gaps[i] = i ? " " : "";     // WrapText juntó varios espacios: vale con uno
+            continue;
+        }
+
+        gaps[i] = i ? aText.substr( pos, at - pos ) : "";
+        pos = at + aLines[i].size();
+    }
+
+    return gaps;
+}
+
+
+/**
  * Texto de la IA listo para el chat, que no dibuja Markdown: sin marcas, con
  * viñetas de verdad y las tablas en renglones separados por puntos.
  */
@@ -2418,6 +2492,35 @@ inline std::string PlainFromMarkdown( const std::string& aText )
     }
 
     return out;
+}
+
+
+/// Un nombre que valga para la carpeta y los archivos de un proyecto en cualquier sistema.
+/// Vacío si no queda nada aprovechable.
+inline std::string SafeProjectName( const std::string& aName )
+{
+    std::string out;
+
+    for( char c : aName )
+    {
+        const bool bad = static_cast<unsigned char>( c ) < 0x20
+                         || std::string_view( "\\/:*?\"<>|" ).find( c ) != std::string_view::npos;
+        out += bad ? '_' : c;
+    }
+
+    const size_t first = out.find_first_not_of( " ._" );
+
+    if( first == std::string::npos )
+        return "";
+
+    return out.substr( first, out.find_last_not_of( " ." ) - first + 1 );
+}
+
+
+/// Ancho del chat de la ventana principal: lo que sobra al lado de los lanzadores.
+inline int ManagerChatWidth( int aRoom, int aLauncher, int aMin, int aMax )
+{
+    return std::clamp( aRoom - aLauncher, aMin, aMax );
 }
 
 

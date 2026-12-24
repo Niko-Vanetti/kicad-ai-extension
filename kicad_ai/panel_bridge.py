@@ -13,6 +13,7 @@ Peticiones (entrada):
     {"id": 4, "cmd": "send", "text": "Revisa la placa", "board_path": "proyecto.kicad_pcb",
      "schematic_path": "proyecto.kicad_sch"}
     {"id": 5, "cmd": "reset"}
+    {"id": 20, "cmd": "stop"}                            (para la respuesta en marcha)
     {"id": 6, "cmd": "problems", "board_path": "proyecto.kicad_pcb"}
     {"id": 7, "cmd": "simulate", "schematic": "proyecto.kicad_sch", "analysis": "auto",
      "probes": ["/salida"], "auto": false, "kicad_cli": "ruta/a/kicad-cli", "source": "original.kicad_sch"}
@@ -39,6 +40,8 @@ o error). Cada paso lleva "step", y al empezar "activity" (el tipo de trabajo, q
 anima), "label" y "detail"; al acabar, "summary" (ver kicad_ai/activity.py). Mientras responde, la IA puede pedir cambios en el lienzo: llega un
 evento {"type": "canvas", "call": 3, "order": {...}} y el panel lo hace y contesta
 con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
+Con "window": "manager" en la primera petición es el chat de la ventana principal, cuyas
+órdenes crean y abren proyectos (ver kicad_ai/projects.py).
 "problems" revisa la placa abierta en KiCad (o el archivo si KiCad no la
 tiene abierta) en otro hilo, así que puede llegar mientras el chat responde.
 "simulate" corre el esquemático con ngspice, también en otro hilo, y devuelve
@@ -78,6 +81,8 @@ import sys
 import threading
 from typing import Any, Callable, Iterable, TextIO
 
+from .chat_log import ChatLog
+
 PROTOCOL_VERSION = 1
 WARM_DELAY_S = 4.0
 
@@ -92,6 +97,9 @@ class PanelBridge:
         self._controller = controller
         self._kicad_status = kicad_status or _kicad_status
         self._worker: threading.Thread | None = None
+        self._turn: object | None = None        # la respuesta que se está enviando
+        self._turn_id: Any = None
+        self._turn_lock = threading.Lock()
         self._checker: threading.Thread | None = None
         self._simulator: threading.Thread | None = None
         self._live = None                       # la simulación viva en marcha
@@ -102,13 +110,14 @@ class PanelBridge:
         self._flasher: threading.Thread | None = None
         self._placer: threading.Thread | None = None
         self._board_loader = None
+        self._manager = False                   # el chat de la ventana principal de KiCad
 
     # ---- utilidades -------------------------------------------------------
 
     def controller(self):
         if self._controller is None:
             from .agent import ChatController
-            self._controller = ChatController()
+            self._controller = ChatController(manager=self._manager)
         return self._controller
 
     def _reply(self, request_id: Any, event: dict) -> None:
@@ -123,6 +132,7 @@ class PanelBridge:
         """Atiende una petición. Devuelve False cuando hay que terminar."""
         cmd = request.get("cmd")
         rid = request.get("id")
+        self._manager = self._manager or request.get("window") == "manager"
 
         if cmd == "quit":
             self._stop_live()
@@ -150,6 +160,9 @@ class PanelBridge:
                 self._login(rid, cmd, bool(request.get("new_account")))
             elif cmd == "send":
                 self._send(rid, str(request.get("text", "")).strip(), request)
+            elif cmd == "stop":
+                self._stop_send()
+                self._reply(rid, {"type": "ok"})
             elif cmd == "canvas_result":
                 editor = getattr(self.controller(), "editor", None)
                 if editor is not None:
@@ -230,13 +243,23 @@ class PanelBridge:
         self.controller().set_open_files(str(request.get("board_path") or ""),
                                          str(request.get("schematic_path") or ""))
         editor = getattr(self.controller(), "editor", None)
+        turn = object()
+        self._turn, self._turn_id = turn, rid
+        log = ChatLog(text, str(request.get("schematic_path") or request.get("board_path") or ""))
+
+        def say(event: dict) -> None:
+            with self._turn_lock:               # tras «stop» no sale nada más de esta respuesta
+                if self._turn is turn:
+                    self._reply(rid, event)
+                    log.add(event)
+
         if editor is not None:
             editor.attach((lambda call, order: self._reply(
                 rid, {"type": "canvas", "call": call, "order": order}))
                 if request.get("canvas") else None)
             narrator = getattr(self.controller(), "narrator", None)
-            editor.on_progress = lambda detail: self._reply(
-                rid, {"type": "tool_progress", "detail": detail,
+            editor.on_progress = lambda detail: say(
+                {"type": "tool_progress", "detail": detail,
                       "step": getattr(narrator, "current", None) or 0})
 
         def run() -> None:
@@ -244,14 +267,24 @@ class PanelBridge:
                 for event in self.controller().send(text):
                     if event.get("type") == "done":
                         continue
-                    self._reply(rid, _plain(event))
+                    say(_plain(event))
             except Exception as exc:
-                self._reply(rid, _error(exc))
+                say(_error(exc))
             finally:
-                self._reply(rid, {"type": "done"})
+                say({"type": "done"})
 
         self._worker = threading.Thread(target=run, name="kicad-ai-chat", daemon=True)
         self._worker.start()
+
+    def _stop_send(self) -> None:
+        """Para la respuesta: el panel recibe su «done» ya, aunque la red siga ocupada."""
+        with self._turn_lock:
+            if self._turn is None or not self.busy():
+                return
+            self._turn, self._worker = None, None
+            self._reply(self._turn_id, {"type": "done"})
+        if stop := getattr(self.controller(), "stop", None):
+            stop()
 
     def _problems(self, rid, request: dict) -> None:
         if self._checker is not None and self._checker.is_alive():

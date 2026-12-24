@@ -1,0 +1,1595 @@
+diff --git a/common/libraries/library_manager.cpp b/common/libraries/library_manager.cpp
+index 950af9f..4b7afb9 100644
+--- a/common/libraries/library_manager.cpp
++++ b/common/libraries/library_manager.cpp
+@@ -1380,9 +1380,8 @@ std::vector<wxString> LIBRARY_MANAGER_ADAPTER::GetLibraryNames() const
+     for( const LIBRARY_TABLE_ROW* row : rows )
+     {
+         wxString nickname = row->Nickname();
+-        std::optional<const LIB_DATA*> loaded = fetchIfLoaded( nickname );
+ 
+-        if( loaded )
++        if( HasLibrary( nickname, true ) )
+             ret.emplace_back( nickname );
+     }
+ 
+@@ -1395,6 +1394,17 @@ std::vector<wxString> LIBRARY_MANAGER_ADAPTER::GetLibraryNames() const
+ 
+ bool LIBRARY_MANAGER_ADAPTER::HasLibrary( const wxString& aNickname, bool aCheckEnabled ) const
+ {
++    if( LoadsOnDemand() )
++    {
++        std::optional<LIBRARY_TABLE_ROW*> row = GetRow( aNickname );
++
++        if( !row || ( aCheckEnabled && ( *row )->Disabled() ) )
++            return false;
++
++        std::optional<LIB_STATUS> status = GetLibraryStatus( aNickname );
++        return !status || status->load_status != LOAD_STATUS::LOAD_ERROR;
++    }
++
+     std::optional<const LIB_DATA*> r = fetchIfLoaded( aNickname );
+ 
+     if( r.has_value() )
+@@ -1434,6 +1444,12 @@ std::optional<wxString> LIBRARY_MANAGER_ADAPTER::GetLibraryDescription( const wx
+     if( std::optional<const LIB_DATA*> optRow = fetchIfLoaded( aNickname ); optRow )
+         return ( *optRow )->row->Description();
+ 
++    if( LoadsOnDemand() )
++    {
++        if( std::optional<LIBRARY_TABLE_ROW*> row = GetRow( aNickname ); row )
++            return ( *row )->Description();
++    }
++
+     return std::nullopt;
+ }
+ 
+@@ -1893,7 +1909,7 @@ std::optional<LIB_STATUS> LIBRARY_MANAGER_ADAPTER::GetLibraryStatus( const wxStr
+ }
+ 
+ 
+-void LIBRARY_MANAGER_ADAPTER::AsyncLoad()
++void LIBRARY_MANAGER_ADAPTER::AsyncLoad( const std::function<bool( const LIBRARY_TABLE_ROW& )>& aOnly )
+ {
+     std::unique_lock<std::mutex> asyncLock( m_loadMutex, std::try_to_lock );
+ 
+@@ -1961,7 +1977,7 @@ void LIBRARY_MANAGER_ADAPTER::AsyncLoad()
+ 
+         // Disabled libraries must never be contacted; skipping here keeps a broken or slow
+         // backend (e.g. an unreachable HTTP library) from blocking startup loads
+-        if( row->Disabled() )
++        if( row->Disabled() || ( aOnly && !aOnly( *row ) ) )
+         {
+             m_loadTotal.fetch_sub( 1 );
+             continue;
+@@ -2020,6 +2036,14 @@ void LIBRARY_MANAGER_ADAPTER::AsyncLoad()
+                             return;
+ 
+                         const LOAD_WORK& work = ( *workQueue )[idx];
++
++                        // Something asked for this one meanwhile and it was read on demand
++                        if( IsLibraryLoaded( work.nickname ) )
++                        {
++                            ++m_loadCount;
++                            continue;
++                        }
++
+                         LIBRARY_RESULT<LIB_DATA*> result = loadIfNeeded( work.nickname );
+ 
+                         if( result.has_value() )
+diff --git a/common/widgets/footprint_select_widget.cpp b/common/widgets/footprint_select_widget.cpp
+index bf97327..e710239 100644
+--- a/common/widgets/footprint_select_widget.cpp
++++ b/common/widgets/footprint_select_widget.cpp
+@@ -51,6 +51,22 @@ FOOTPRINT_SELECT_WIDGET::FOOTPRINT_SELECT_WIDGET( EDA_DRAW_FRAME* aFrame, wxWind
+ void FOOTPRINT_SELECT_WIDGET::Load( KIWAY& aKiway, PROJECT& aProject )
+ {
+     m_kiway = &aKiway;
++
++    // Starts reading the footprint names now, so that picking the first symbol does not wait.
++    try
++    {
++        using FilterFunc = wxString ( * )( const wxString& );
++
++        if( KIFACE* kiface = m_kiway->KiFACE( KIWAY::FACE_PCB ) )
++        {
++            if( void* filter = kiface->IfaceOrAddress( KIFACE_FILTER_FOOTPRINTS ) )
++                reinterpret_cast<FilterFunc>( filter )( wxS( "{\"prepare\": true}" ) );
++        }
++    }
++    catch( const std::exception& )
++    {
++        // Without pcbnew there is no list to prepare
++    }
+ }
+ 
+ 
+diff --git a/cvpcb/cvpcb.cpp b/cvpcb/cvpcb.cpp
+index e0e19d7..896b8de 100644
+--- a/cvpcb/cvpcb.cpp
++++ b/cvpcb/cvpcb.cpp
+@@ -50,8 +50,7 @@ int testFootprintLink( const wxString& aFootprint, PROJECT* aProject )
+     // TODO(JE) this is a bit of a hack; CLI lazy-loading of libraries should be more unified
+     // Libraries may not be present at this point if running in kicad-cli because nothings will
+     // have triggered a load up to this point
+-    if( !adapter->GetLibraryStatus( libName ) )
+-        adapter->LoadOne( libName );
++    adapter->EnsureLoaded( libName );
+ 
+     if( !adapter->HasLibrary( libName, false ) )
+         return KIFACE_TEST_FOOTPRINT_LINK_NO_LIBRARY;
+diff --git a/eeschema/dialogs/dialog_pin_properties.cpp b/eeschema/dialogs/dialog_pin_properties.cpp
+index 36dc830..3ed0739 100644
+--- a/eeschema/dialogs/dialog_pin_properties.cpp
++++ b/eeschema/dialogs/dialog_pin_properties.cpp
+@@ -390,7 +390,7 @@ bool DIALOG_PIN_PROPERTIES::TransferDataFromWindow()
+     m_pin->SetUnit( m_checkApplyToAllParts->GetValue() ? 0 : m_frame->GetUnit() );
+     m_pin->SetVisible( m_checkShow->GetValue() );
+ 
+-    std::map<wxString, SCH_PIN::ALT>& alternates = m_pin->GetAlternates();
++    std::map<wxString, SCH_PIN::ALT>& alternates = m_pin->EditAlternates();
+     alternates.clear();
+ 
+     for( const SCH_PIN::ALT& alt : *m_alternatesDataModel )
+diff --git a/eeschema/eeschema.cpp b/eeschema/eeschema.cpp
+index 5ca1e06..0e1faf6 100644
+--- a/eeschema/eeschema.cpp
++++ b/eeschema/eeschema.cpp
+@@ -452,8 +452,9 @@ void IFACE::PreloadLibraries( KIWAY* aKiway )
+             int  elapsed = 0;
+             bool aborted = false;
+ 
+-            reporter->Report( _( "Loading Symbol Libraries" ) );
+-            adapter->AsyncLoad();
++            // KiCad AI: each library is read when it is first used, and all of them only when the
++            // symbol chooser or editor needs the whole list.  Reading everything here took more
++            // than 1 GB to open any schematic.
+ 
+             while( true )
+             {
+diff --git a/eeschema/eeschema_jobs_handler.cpp b/eeschema/eeschema_jobs_handler.cpp
+index 4b8b212..8147477 100644
+--- a/eeschema/eeschema_jobs_handler.cpp
++++ b/eeschema/eeschema_jobs_handler.cpp
+@@ -1338,10 +1338,7 @@ int EESCHEMA_JOBS_HANDLER::JobSchErc( JOB* aJob )
+     std::shared_ptr<SHEETLIST_ERC_ITEMS_PROVIDER> markersProvider =
+             std::make_shared<SHEETLIST_ERC_ITEMS_PROVIDER>( sch );
+ 
+-    // Running ERC requires libraries be loaded, so make sure they have been
+-    SYMBOL_LIBRARY_ADAPTER* adapter = PROJECT_SCH::SymbolLibAdapter( &sch->Project() );
+-    adapter->AsyncLoad();
+-    adapter->BlockUntilLoaded();
++    // ERC reads the libraries that the schematic uses, one by one (KiCad AI)
+ 
+     ERC_TESTER ercTester( sch );
+ 
+diff --git a/eeschema/erc/erc.cpp b/eeschema/erc/erc.cpp
+index a839a5f..aa94007 100644
+--- a/eeschema/erc/erc.cpp
++++ b/eeschema/erc/erc.cpp
+@@ -1816,7 +1816,7 @@ int ERC_TESTER::TestLibSymbolIssues()
+ 
+                 continue;
+             }
+-            else if( !adapter->IsLibraryLoaded( libName ) )
++            else if( !adapter->EnsureLoaded( libName ) )
+             {
+                 if( m_settings.IsTestEnabled( ERCE_LIB_SYMBOL_ISSUES ) )
+                 {
+diff --git a/eeschema/files-io.cpp b/eeschema/files-io.cpp
+index d00f6d2..6db67a7 100644
+--- a/eeschema/files-io.cpp
++++ b/eeschema/files-io.cpp
+@@ -570,6 +570,10 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+                         {
+                             std::vector<wxString> loadedLibs;
+ 
++                            // Looks for the symbols in every library, so all of them are needed.
++                            adapter->AsyncLoad();
++                            adapter->BlockUntilLoaded();
++
+                             for( const wxString& libName : adapter->GetLibraryNames() )
+                             {
+                                 if( libName == nickname )
+diff --git a/eeschema/lazy_container.h b/eeschema/lazy_container.h
+new file mode 100644
+index 0000000..a14f384
+--- /dev/null
++++ b/eeschema/lazy_container.h
+@@ -0,0 +1,113 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef LAZY_CONTAINER_H
++#define LAZY_CONTAINER_H
++
++#include <memory>
++#include <utility>
++
++/**
++ * A map or set that takes a single pointer until something is stored in it.
++ *
++ * An empty standard container is not free: with MSVC every std::map allocates a node and every
++ * unordered container a node plus its buckets.  The symbol libraries hold more than half a million
++ * pins which never have connections, so those empty containers added up to hundreds of megabytes.
++ *
++ * Reading never allocates, so concurrent reads are as safe as in the wrapped container.
++ */
++template <typename CONTAINER>
++class LAZY_CONTAINER
++{
++public:
++    using iterator = typename CONTAINER::iterator;
++    using const_iterator = typename CONTAINER::const_iterator;
++    using key_type = typename CONTAINER::key_type;
++
++    LAZY_CONTAINER() = default;
++    LAZY_CONTAINER( LAZY_CONTAINER&& ) = default;
++    LAZY_CONTAINER& operator=( LAZY_CONTAINER&& ) = default;
++
++    LAZY_CONTAINER( const LAZY_CONTAINER& aOther ) :
++            m_data( aOther.empty() ? nullptr : std::make_unique<CONTAINER>( *aOther.m_data ) )
++    {
++    }
++
++    LAZY_CONTAINER& operator=( const LAZY_CONTAINER& aOther )
++    {
++        if( this != &aOther )
++            m_data = aOther.empty() ? nullptr : std::make_unique<CONTAINER>( *aOther.m_data );
++
++        return *this;
++    }
++
++    const CONTAINER& Get() const { return m_data ? *m_data : none(); }
++
++    bool   empty() const { return !m_data || m_data->empty(); }
++    size_t size() const { return m_data ? m_data->size() : 0; }
++
++    iterator       begin() { return read().begin(); }
++    iterator       end() { return read().end(); }
++    const_iterator begin() const { return Get().begin(); }
++    const_iterator end() const { return Get().end(); }
++
++    iterator       find( const key_type& aKey ) { return read().find( aKey ); }
++    const_iterator find( const key_type& aKey ) const { return Get().find( aKey ); }
++
++    auto&       at( const key_type& aKey ) { return read().at( aKey ); }
++    const auto& at( const key_type& aKey ) const { return Get().at( aKey ); }
++
++    auto& operator[]( const key_type& aKey ) { return write()[aKey]; }
++
++    template <typename VALUE>
++    auto insert( VALUE&& aValue )
++    {
++        return write().insert( std::forward<VALUE>( aValue ) );
++    }
++
++    size_t erase( const key_type& aKey ) { return m_data ? m_data->erase( aKey ) : 0; }
++
++    void clear()
++    {
++        if( m_data )
++            m_data->clear();
++    }
++
++private:
++    /// Shared by every empty container; nothing is ever stored in it.
++    static CONTAINER& none()
++    {
++        static CONTAINER s_none;
++        return s_none;
++    }
++
++    CONTAINER& read() { return m_data ? *m_data : none(); }
++
++    CONTAINER& write()
++    {
++        if( !m_data )
++            m_data = std::make_unique<CONTAINER>();
++
++        return *m_data;
++    }
++
++    std::unique_ptr<CONTAINER> m_data;
++};
++
++#endif // LAZY_CONTAINER_H
+diff --git a/eeschema/libraries/symbol_library_adapter.cpp b/eeschema/libraries/symbol_library_adapter.cpp
+index 8ab0207..634e8b0 100644
+--- a/eeschema/libraries/symbol_library_adapter.cpp
++++ b/eeschema/libraries/symbol_library_adapter.cpp
+@@ -25,12 +25,14 @@
+ #include <common.h>
+ #include <dialog_shim.h>
+ #include <ki_exception.h>
++#include <wx/filefn.h>
+ #include <wx/log.h>
+ 
+ #include <lib_symbol.h>
+ #include <libraries/symbol_library_adapter.h>
+ 
+ #include <env_vars.h>
++#include <kiplatform/io.h>
+ #include <pgm_base.h>
+ #include <project.h>
+ #include <thread_pool.h>
+@@ -148,6 +150,76 @@ std::optional<LIB_STATUS> SYMBOL_LIBRARY_ADAPTER::LoadOne( const wxString& nickn
+ }
+ 
+ 
++bool SYMBOL_LIBRARY_ADAPTER::EnsureLoaded( const wxString& aNickname )
++{
++    if( IsLibraryLoaded( aNickname ) )
++        return true;
++
++    if( std::optional<LIB_STATUS> status = GetLibraryStatus( aNickname );
++        status && status->load_status == LOAD_STATUS::LOAD_ERROR )
++    {
++        return false;
++    }
++
++    if( !HasLibrary( aNickname, true ) )
++        return false;
++
++    // If a worker is already reading it, this waits on the plugin mutex and finds it cached.
++    std::optional<LIB_STATUS> status = LoadOne( aNickname );
++    return status && status->load_status == LOAD_STATUS::LOADED;
++}
++
++
++void SYMBOL_LIBRARY_ADAPTER::SummarizeLibraries()
++{
++    auto isFile =
++            []( const LIBRARY_TABLE_ROW& aRow )
++            {
++                return SCH_IO_MGR::EnumFromStr( aRow.Type() ) == SCH_IO_MGR::SCH_KICAD;
++            };
++
++    AsyncLoad( [&]( const LIBRARY_TABLE_ROW& aRow ) { return !isFile( aRow ); } );
++
++    std::vector<LIB_SUMMARIZER::WORK> work;
++
++    for( const LIBRARY_TABLE_ROW* row : m_manager.Rows( Type() ) )
++    {
++        const wxString nickname = row->Nickname();
++
++        if( row->Disabled() || row->Hidden() || !isFile( *row ) || IsLibraryLoaded( nickname ) )
++            continue;
++
++        // The table and the project cannot be asked from the worker threads
++        const wxString uri = getUri( row );
++        const auto     options = row->GetOptionsMap();
++
++        const long long timestamp = wxDirExists( uri )
++                                            ? KIPLATFORM::IO::TimestampDir( uri, wxS( "*.kicad_sym" ) )
++                                            : static_cast<long long>( wxFileModificationTime( uri ) );
++
++        work.push_back( { nickname, uri, timestamp,
++                          [nickname, uri, options]( LIB_SUMMARY& aSummary )
++                          {
++                              std::unique_ptr<SCH_IO> io( SCH_IO_MGR::FindPlugin( SCH_IO_MGR::SCH_KICAD ) );
++                              std::vector<LIB_SYMBOL*> symbols;
++
++                              io->EnumerateSymbolLib( symbols, uri, &options );
++                              io->GetAvailableSymbolFields( aSummary.extraFields );
++
++                              for( LIB_SYMBOL* symbol : symbols )
++                              {
++                                  LIB_ID id = symbol->GetLibId();
++                                  id.SetLibNickname( nickname );
++                                  symbol->SetLibId( id );
++                                  aSummary.items.push_back( std::make_unique<LIB_ITEM_SUMMARY>( *symbol ) );
++                              }
++                          } } );
++    }
++
++    m_summarizer.Start( std::move( work ) );
++}
++
++
+ LIBRARY_RESULT<IO_BASE*> SYMBOL_LIBRARY_ADAPTER::createPlugin( const LIBRARY_TABLE_ROW* row )
+ {
+     SCH_IO_MGR::SCH_FILE_T type = SCH_IO_MGR::EnumFromStr( row->Type() );
+@@ -187,6 +259,7 @@ std::vector<LIB_SYMBOL*> SYMBOL_LIBRARY_ADAPTER::GetSymbols( const wxString& aNi
+ {
+     std::vector<LIB_SYMBOL*> symbols;
+ 
++    EnsureLoaded( aNickname );
+     std::optional<const LIB_DATA*> maybeLib = fetchIfLoaded( aNickname );
+ 
+     if( !maybeLib )
+@@ -226,6 +299,8 @@ std::vector<wxString> SYMBOL_LIBRARY_ADAPTER::GetSymbolNames( const wxString& aN
+     wxArrayString namesAS;
+     std::vector<wxString> names;
+ 
++    EnsureLoaded( aNickname );
++
+     if( std::optional<const LIB_DATA*> maybeLib = fetchIfLoaded( aNickname ) )
+     {
+         const LIB_DATA* lib = *maybeLib;
+@@ -257,6 +332,8 @@ std::vector<wxString> SYMBOL_LIBRARY_ADAPTER::GetSymbolNames( const wxString& aN
+ 
+ LIB_SYMBOL* SYMBOL_LIBRARY_ADAPTER::LoadSymbol( const wxString& aNickname, const wxString& aName )
+ {
++    EnsureLoaded( aNickname );
++
+     if( std::optional<const LIB_DATA*> lib = fetchIfLoaded( aNickname ) )
+     {
+         std::lock_guard pluginGuard( pluginMutex( aNickname ) );
+@@ -283,6 +360,7 @@ SYMBOL_LIBRARY_ADAPTER::SAVE_T SYMBOL_LIBRARY_ADAPTER::SaveSymbol( const wxStrin
+ {
+     wxCHECK( aSymbol, SAVE_SKIPPED );
+ 
++    EnsureLoaded( aNickname );
+     LIBRARY_RESULT<LIB_DATA*> libResult = loadIfNeeded( aNickname );
+ 
+     if( !libResult.has_value() )
+@@ -347,6 +425,8 @@ bool SYMBOL_LIBRARY_ADAPTER::IsSymbolLibWritable( const wxString& aLib )
+ {
+     // Route through fetchIfLoaded() so LOAD_ERROR sentinel entries, which carry a null
+     // plugin, are filtered out instead of dereferenced.
++    EnsureLoaded( aLib );
++
+     if( std::optional<const LIB_DATA*> lib = fetchIfLoaded( aLib ) )
+         return ( *lib )->plugin->IsLibraryWritable( getUri( ( *lib )->row ) );
+ 
+diff --git a/eeschema/libraries/symbol_library_adapter.h b/eeschema/libraries/symbol_library_adapter.h
+index 61b97dd..0a6d437 100644
+--- a/eeschema/libraries/symbol_library_adapter.h
++++ b/eeschema/libraries/symbol_library_adapter.h
+@@ -27,6 +27,7 @@
+ #include <lib_id.h>
+ #include <core/leak_at_exit.h>
+ #include <libraries/library_manager.h>
++#include <libraries/library_summary.h>
+ #include <sch_io/sch_io.h>
+ 
+ class LIB_SYMBOL;
+@@ -61,6 +62,8 @@ public:
+ 
+     LIBRARY_TABLE_TYPE Type() const override { return LIBRARY_TABLE_TYPE::SYMBOL; }
+ 
++    bool LoadsOnDemand() const override { return true; }
++
+     static wxString GlobalPathEnvVariableName();
+ 
+     /// Loads or reloads the given library, if it exists
+@@ -71,6 +74,25 @@ public:
+     /// Loads or reloads the given library, if it exists
+     std::optional<LIB_STATUS> LoadOne( const wxString& aNickname );
+ 
++    /**
++     * KiCad AI: libraries are read when something is asked of them, not all when a window opens.
++     *
++     * @return true if the library is loaded, reading it now if it had not been read yet.
++     */
++    bool EnsureLoaded( const wxString& aNickname );
++
++    /**
++     * KiCad AI: prepares in the background what a chooser lists, without keeping the libraries in
++     * memory.  Those that are not files, such as databases, are loaded as usual.
++     */
++    void SummarizeLibraries();
++
++    /// What a chooser lists of a library that is not loaded, or nullptr if it is not ready yet.
++    std::shared_ptr<LIB_SUMMARY> GetSummary( const wxString& aNickname ) const
++    {
++        return m_summarizer.Get( aNickname );
++    }
++
+     /// Returns a list of additional (non-mandatory) symbol fields present in the given library
+     std::vector<wxString> GetAvailableExtraFields( const wxString& aNickname );
+ 
+@@ -188,6 +210,8 @@ private:
+ 
+     static LEAK_AT_EXIT<std::map<wxString, LIB_DATA>> GlobalLibraries;
+     static std::shared_mutex GlobalLibraryMutex;
++
++    LIB_SUMMARIZER m_summarizer;
+ };
+ 
+ #endif //SYMBOL_LIBRARY_MANAGER_ADAPTER_H
+diff --git a/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp b/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp
+index 8f2ad87..2bf90eb 100644
+--- a/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp
++++ b/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp
+@@ -1793,7 +1793,7 @@ SCH_PIN* SCH_IO_KICAD_SEXPR_PARSER::parseSymbolPin()
+             token = NextTok();
+             alt.m_Shape = parseShape( token );
+ 
+-            pin->GetAlternates()[ alt.m_Name ] = alt;
++            pin->EditAlternates()[ alt.m_Name ] = alt;
+ 
+             NeedRIGHT();
+             break;
+@@ -1804,6 +1804,9 @@ SCH_PIN* SCH_IO_KICAD_SEXPR_PARSER::parseSymbolPin()
+         }
+     }
+ 
++    // Families of microcontrollers repeat the same alternates in thousands of pins.
++    pin->ShareAlternates( m_alternatesPool );
++
+     return pin.release();
+ }
+ 
+diff --git a/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.h b/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.h
+index 35228c9..dd38bd9 100644
+--- a/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.h
++++ b/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.h
+@@ -36,6 +36,7 @@
+ #include <schematic_lexer.h>
+ #include <sch_file_versions.h>
+ #include <default_values.h>    // For some default values
++#include <sch_pin.h>
+ 
+ 
+ class SCH_PIN;
+@@ -296,6 +297,8 @@ private:
+ 
+     std::vector<GROUP_INFO> m_groupInfos;
+ 
++    SCH_PIN::ALTERNATES_POOL m_alternatesPool;  ///< Lets equal pins share their alternates
++
+     std::vector<wxString>   m_parseWarnings;    ///< Non-fatal warnings collected during parsing
+ };
+ 
+diff --git a/eeschema/sch_item.cpp b/eeschema/sch_item.cpp
+index 9e2f466..70b895d 100644
+--- a/eeschema/sch_item.cpp
++++ b/eeschema/sch_item.cpp
+@@ -567,10 +567,6 @@ void SCH_ITEM::AddConnectionTo( const SCH_SHEET_PATH& aSheet, SCH_ITEM* aItem )
+ {
+     SCH_ITEM_VEC& vec = m_connected_items[ aSheet ];
+ 
+-    // The vector elements are small, so reserve 1k at a time to prevent re-allocations
+-    if( vec.size() == vec.capacity() )
+-        vec.reserve( vec.size() + 4096 );
+-
+     // Add item to the correct place in the sorted vector if it is not already there
+     auto it = std::lower_bound( vec.begin(), vec.end(), aItem );
+ 
+diff --git a/eeschema/sch_item.h b/eeschema/sch_item.h
+index 4149722..adff816 100644
+--- a/eeschema/sch_item.h
++++ b/eeschema/sch_item.h
+@@ -32,6 +32,7 @@
+ 
+ #include <eda_item.h>
+ #include <properties/property.h>
++#include "lazy_container.h"
+ #include <sch_sheet_path.h>
+ #include <netclass.h>
+ #include <stroke_params.h>
+@@ -685,7 +686,7 @@ public:
+      */
+     const std::unordered_set<SCH_RULE_AREA*>& GetRuleAreaCache() const
+     {
+-        return m_rule_areas_cache;
++        return m_rule_areas_cache.Get();
+     }
+ 
+     const std::vector<wxString>* GetEmbeddedFonts() override;
+@@ -786,15 +787,15 @@ protected:
+                                             // an initial position of the item or mouse cursor
+ 
+     /// Store pointers to other items that are connected to this one, per sheet.
+-    std::map<SCH_SHEET_PATH, SCH_ITEM_VEC, SHEET_PATH_CMP> m_connected_items;
++    LAZY_CONTAINER<std::map<SCH_SHEET_PATH, SCH_ITEM_VEC, SHEET_PATH_CMP>> m_connected_items;
+ 
+     /// Store connectivity information, per sheet.
+-    std::unordered_map<SCH_SHEET_PATH, SCH_CONNECTION*>    m_connection_map;
++    LAZY_CONTAINER<std::unordered_map<SCH_SHEET_PATH, SCH_CONNECTION*>> m_connection_map;
+ 
+     bool                                                   m_connectivity_dirty;
+ 
+     /// Store pointers to rule areas which this item is contained within
+-    std::unordered_set<SCH_RULE_AREA*>                     m_rule_areas_cache;
++    LAZY_CONTAINER<std::unordered_set<SCH_RULE_AREA*>>     m_rule_areas_cache;
+ 
+ private:
+     friend class LIB_SYMBOL;
+diff --git a/eeschema/sch_pin.cpp b/eeschema/sch_pin.cpp
+index 5baf71c..060cb47 100644
+--- a/eeschema/sch_pin.cpp
++++ b/eeschema/sch_pin.cpp
+@@ -227,6 +227,56 @@ SCH_PIN::~SCH_PIN()
+ }
+ 
+ 
++std::map<wxString, SCH_PIN::ALT>& SCH_PIN::EditAlternates()
++{
++    if( m_libPin )
++        return m_libPin->EditAlternates();
++
++    if( !m_alternates )
++        m_alternates = std::make_shared<std::map<wxString, ALT>>();
++    else if( m_alternates.use_count() > 1 )
++        m_alternates = std::make_shared<std::map<wxString, ALT>>( *m_alternates );
++
++    return *m_alternates;
++}
++
++
++void SCH_PIN::ShareAlternates( ALTERNATES_POOL& aPool )
++{
++    if( !m_alternates )
++        return;
++
++    size_t hash = 0;
++
++    for( const auto& [name, alt] : *m_alternates )
++    {
++        hash = hash * 31 + std::hash<std::wstring>()( name.ToStdWstring() );
++        hash = hash * 31 + static_cast<size_t>( alt.m_Type );
++        hash = hash * 31 + static_cast<size_t>( alt.m_Shape );
++    }
++
++    auto [first, last] = aPool.equal_range( hash );
++
++    for( auto it = first; it != last; ++it )
++    {
++        if( std::equal( m_alternates->begin(), m_alternates->end(), it->second->begin(),
++                        it->second->end(),
++                        []( const auto& a, const auto& b )
++                        {
++                            return a.first == b.first && a.second.m_Name == b.second.m_Name
++                                   && a.second.m_Type == b.second.m_Type
++                                   && a.second.m_Shape == b.second.m_Shape;
++                        } ) )
++        {
++            m_alternates = it->second;
++            return;
++        }
++    }
++
++    aPool.emplace( hash, m_alternates );
++}
++
++
+ SCH_PIN& SCH_PIN::operator=( const SCH_PIN& aPin )
+ {
+     SCH_ITEM::operator=( aPin );
+@@ -1837,13 +1887,16 @@ int SCH_PIN::compare( const SCH_ITEM& aOther, int aCompareFlags ) const
+         if( m_nameTextSize != tmp->m_nameTextSize )
+             return m_nameTextSize.value_or( 0 ) - tmp->m_nameTextSize.value_or( 0 );
+ 
+-        if( m_alternates.size() != tmp->m_alternates.size() )
+-            return static_cast<int>( m_alternates.size() - tmp->m_alternates.size() );
++        const std::map<wxString, ALT>& lhsAlternates = ownAlternates();
++        const std::map<wxString, ALT>& rhsAlternates = tmp->ownAlternates();
++
++        if( lhsAlternates.size() != rhsAlternates.size() )
++            return static_cast<int>( lhsAlternates.size() - rhsAlternates.size() );
+ 
+-        auto lhsItem = m_alternates.begin();
+-        auto rhsItem = tmp->m_alternates.begin();
++        auto lhsItem = lhsAlternates.begin();
++        auto rhsItem = rhsAlternates.begin();
+ 
+-        while( lhsItem != m_alternates.end() )
++        while( lhsItem != lhsAlternates.end() )
+         {
+             const ALT& lhsAlt = lhsItem->second;
+             const ALT& rhsAlt = rhsItem->second;
+@@ -1921,7 +1974,7 @@ double SCH_PIN::Similarity( const SCH_ITEM& aOther ) const
+     if( m_nameTextSize != other->m_nameTextSize )
+         similarity *= 0.9;
+ 
+-    if( m_alternates.size() != other->m_alternates.size() )
++    if( ownAlternates().size() != other->ownAlternates().size() )
+         similarity *= 0.9;
+ 
+     return similarity;
+diff --git a/eeschema/sch_pin.h b/eeschema/sch_pin.h
+index d2d44a6..d55b6ee 100644
+--- a/eeschema/sch_pin.h
++++ b/eeschema/sch_pin.h
+@@ -176,18 +176,36 @@ public:
+         if( m_libPin )
+             return m_libPin->GetAlternates();
+ 
+-        return m_alternates;
++        return ownAlternates();
+     }
+ 
+-    std::map<wxString, ALT>& GetAlternates()
++    /**
++     * The alternates of this pin, to modify them.
++     *
++     * Pins with the same alternates share a single list, so this gives the pin its own copy first.
++     */
++    std::map<wxString, ALT>& EditAlternates();
++
++    /// Take the alternates of \a aLibPin unless this pin already reads them from its library pin.
++    void CopyAlternates( const SCH_PIN& aLibPin )
+     {
+-        return const_cast<std::map<wxString, ALT>&>(
+-                static_cast<const SCH_PIN*>( this )->GetAlternates() );
++        if( !m_libPin )
++            m_alternates = aLibPin.m_alternates;
+     }
+ 
+-    ALT GetAlt( const wxString& aAlt )
++    /// Lists of alternates already seen, by hash.
++    using ALTERNATES_POOL =
++            std::unordered_multimap<size_t, std::shared_ptr<std::map<wxString, ALT>>>;
++
++    /// Use the list in \a aPool with the same contents as this pin's, or add this one to it.
++    void ShareAlternates( ALTERNATES_POOL& aPool );
++
++    ALT GetAlt( const wxString& aAlt ) const
+     {
+-        return GetAlternates()[ aAlt ];
++        const std::map<wxString, ALT>& alternates = GetAlternates();
++        auto                           it = alternates.find( aAlt );
++
++        return it != alternates.end() ? it->second : ALT();
+     }
+ 
+     wxString GetAlt() const { return m_alt; }
+@@ -415,7 +433,15 @@ protected:
+     SCH_PIN*                m_libPin;          // The corresponding pin in the LIB_SYMBOL
+                                                //   (nullptr for a pin *in* the LIB_SYMBOL)
+ 
+-    std::map<wxString, ALT> m_alternates;      // Map of alternate name to ALT structure
++    const std::map<wxString, ALT>& ownAlternates() const
++    {
++        static const std::map<wxString, ALT> s_none;
++        return m_alternates ? *m_alternates : s_none;
++    }
++
++    /// Map of alternate name to ALT structure.  Null if there are none; may be shared with other
++    /// pins, so only modify it through EditAlternates().
++    std::shared_ptr<std::map<wxString, ALT>> m_alternates;
+                                                //   (only valid for pins in LIB_SYMBOLS)
+ 
+     VECTOR2I                m_position;        // Position of the pin.
+@@ -446,5 +472,5 @@ protected:
+ 
+     /// The name that this pin connection will drive onto a net.
+     std::recursive_mutex                                      m_netmap_mutex;
+-    std::map<const SCH_SHEET_PATH, std::pair<wxString, bool>> m_net_name_map;
++    LAZY_CONTAINER<std::map<const SCH_SHEET_PATH, std::pair<wxString, bool>>> m_net_name_map;
+ };
+diff --git a/eeschema/sch_screen.cpp b/eeschema/sch_screen.cpp
+index 295b15b..e34b106 100644
+--- a/eeschema/sch_screen.cpp
++++ b/eeschema/sch_screen.cpp
+@@ -776,7 +776,7 @@ void SCH_SCREEN::UpdateSymbolLinks( REPORTER* aReporter )
+         // before attempting to load the symbol.
+         std::optional<LIBRARY_TABLE_ROW*> libRow = libs->GetRow( symbol->GetLibId().GetLibNickname() );
+         bool hasLibraryRow = libRow.has_value();
+-        bool hasLoadedLibrary = libs->HasLibrary( symbol->GetLibId().GetLibNickname() );
++        bool hasLoadedLibrary = libs->IsLibraryLoaded( symbol->GetLibId().GetLibNickname() );
+ 
+         if( !hasLibraryRow && !legacyLibs )
+         {
+@@ -794,7 +794,7 @@ void SCH_SCREEN::UpdateSymbolLinks( REPORTER* aReporter )
+         if( hasLibraryRow && !hasLoadedLibrary )
+         {
+             libs->LoadOne( symbol->GetLibId().GetLibNickname() );
+-            hasLoadedLibrary = libs->HasLibrary( symbol->GetLibId().GetLibNickname() );
++            hasLoadedLibrary = libs->IsLibraryLoaded( symbol->GetLibId().GetLibNickname() );
+         }
+ 
+         if( hasLoadedLibrary )
+diff --git a/eeschema/sch_symbol.cpp b/eeschema/sch_symbol.cpp
+index 21db752..bc18000 100644
+--- a/eeschema/sch_symbol.cpp
++++ b/eeschema/sch_symbol.cpp
+@@ -363,7 +363,7 @@ void SCH_SYMBOL::UpdatePins()
+         auto it = ii->second.begin();
+         pin = *it;
+         ii->second.erase( it );
+-        pin->GetAlternates() = libPin->GetAlternates();
++        pin->CopyAlternates( *libPin );
+         pin->SetLibPin( libPin );
+         pin->SetPosition( libPin->GetPosition() );
+         pin->SetUnit( libPin->GetUnit() );
+@@ -419,7 +419,7 @@ void SCH_SYMBOL::UpdatePins()
+         }
+ 
+         m_pinMap[libPin] = pin;
+-        pin->GetAlternates() = libPin->GetAlternates();
++        pin->CopyAlternates( *libPin );
+         pin->SetLibPin( libPin );
+         pin->SetPosition( libPin->GetPosition() );
+         pin->SetUnit( libPin->GetUnit() );
+diff --git a/eeschema/symbol_editor/symbol_edit_frame.cpp b/eeschema/symbol_editor/symbol_edit_frame.cpp
+index b64aa43..cab402e 100644
+--- a/eeschema/symbol_editor/symbol_edit_frame.cpp
++++ b/eeschema/symbol_editor/symbol_edit_frame.cpp
+@@ -1411,6 +1411,7 @@ void SYMBOL_EDIT_FRAME::SyncLibraries( bool aShowProgress, bool aPreloadCancelle
+     // tree. Without this, libraries still in LOADING state get skipped by Sync(), resulting
+     // in an incomplete tree that requires a manual refresh to fully populate.
+     SYMBOL_LIBRARY_ADAPTER* adapter = PROJECT_SCH::SymbolLibAdapter( &Prj() );
++    adapter->AsyncLoad();
+     adapter->BlockUntilLoaded();
+ 
+     if( aShowProgress )
+diff --git a/eeschema/symbol_tree_model_adapter.cpp b/eeschema/symbol_tree_model_adapter.cpp
+index ad7ae74..20abb01 100644
+--- a/eeschema/symbol_tree_model_adapter.cpp
++++ b/eeschema/symbol_tree_model_adapter.cpp
+@@ -88,7 +88,7 @@ void SYMBOL_TREE_MODEL_ADAPTER::AddLibraries( SCH_BASE_FRAME* aFrame )
+     std::ranges::copy( project.m_PinnedSymbolLibs, std::inserter( pinned, pinned.begin() ) );
+ 
+     auto addFunc =
+-            [&]( const wxString& aLibName, const std::vector<LIB_SYMBOL*>& aSymbolList,
++            [&]( const wxString& aLibName, const std::vector<LIB_TREE_ITEM*>& aSymbolList,
+                  const wxString& aDescription )
+             {
+                 LIB_TREE_NODE_LIBRARY& lib_node =
+@@ -132,7 +132,10 @@ void SYMBOL_TREE_MODEL_ADAPTER::AddLibraries( SCH_BASE_FRAME* aFrame )
+         if( status && status->load_status == LOAD_STATUS::LOAD_ERROR )
+             continue;
+ 
+-        if( !status || status->load_status != LOAD_STATUS::LOADED )
++        const bool                   isLoaded = status && status->load_status == LOAD_STATUS::LOADED;
++        std::shared_ptr<LIB_SUMMARY> summary = isLoaded ? nullptr : m_adapter->GetSummary( lib );
++
++        if( !isLoaded && !summary )
+         {
+             m_pending_load_libraries.insert( lib );
+             continue;
+@@ -146,6 +149,20 @@ void SYMBOL_TREE_MODEL_ADAPTER::AddLibraries( SCH_BASE_FRAME* aFrame )
+ 
+         wxString libDescription = ( *rowResult )->Description();
+ 
++        if( summary )
++        {
++            std::vector<LIB_TREE_ITEM*> items;
++
++            for( const std::unique_ptr<LIB_ITEM_SUMMARY>& item : summary->items )
++                items.push_back( item.get() );
++
++            for( const wxString& column : summary->extraFields )
++                addColumnIfNecessary( column );
++
++            addFunc( lib, items, libDescription );
++            continue;
++        }
++
+         std::vector<LIB_SYMBOL*> libSymbols = m_adapter->GetSymbols( lib );
+ 
+         for( const wxString& column : m_adapter->GetAvailableExtraFields( lib ) )
+@@ -169,7 +186,7 @@ void SYMBOL_TREE_MODEL_ADAPTER::AddLibraries( SCH_BASE_FRAME* aFrame )
+ 
+                 UTF8 utf8Lib( nickname );
+ 
+-                std::vector<LIB_SYMBOL*> symbols;
++                std::vector<LIB_TREE_ITEM*> symbols;
+ 
+                 std::copy_if( libSymbols.begin(), libSymbols.end(),
+                               std::back_inserter( symbols ),
+@@ -183,7 +200,7 @@ void SYMBOL_TREE_MODEL_ADAPTER::AddLibraries( SCH_BASE_FRAME* aFrame )
+         }
+         else
+         {
+-            addFunc( lib, libSymbols, libDescription );
++            addFunc( lib, { libSymbols.begin(), libSymbols.end() }, libDescription );
+         }
+     }
+ 
+@@ -207,7 +224,7 @@ void SYMBOL_TREE_MODEL_ADAPTER::AddLibraries( SCH_BASE_FRAME* aFrame )
+                 },
+                 m_check_pending_libraries_timer->GetId() );
+ 
+-        m_check_pending_libraries_timer->Start( 1000 );
++        m_check_pending_libraries_timer->Start( 500 );
+     }
+ 
+     m_tree.AssignIntrinsicRanks( m_shownColumns );
+diff --git a/eeschema/widgets/panel_symbol_chooser.cpp b/eeschema/widgets/panel_symbol_chooser.cpp
+index 6ecc88a..003cc6b 100644
+--- a/eeschema/widgets/panel_symbol_chooser.cpp
++++ b/eeschema/widgets/panel_symbol_chooser.cpp
+@@ -181,6 +181,8 @@ PANEL_SYMBOL_CHOOSER::PANEL_SYMBOL_CHOOSER( SCH_BASE_FRAME* aFrame, wxWindow* aP
+                            already_placed, false, true )
+             .m_IsAlreadyPlacedGroup = true;
+ 
++    // The tree fills in as the libraries are read.
++    libmgr->SummarizeLibraries();
+     adapter->AddLibraries( m_frame );
+ 
+     // -------------------------------------------------------------------------------------
+diff --git a/include/libraries/library_manager.h b/include/libraries/library_manager.h
+index 6cbd9d5..8aa06d5 100644
+--- a/include/libraries/library_manager.h
++++ b/include/libraries/library_manager.h
+@@ -21,6 +21,7 @@
+ #ifndef LIBRARY_MANAGER_H
+ #define LIBRARY_MANAGER_H
+ 
++#include <functional>
+ #include <future>
+ #include <memory>
+ #include <mutex>
+@@ -94,6 +95,12 @@ public:
+     /// The type of library table this adapter works with
+     virtual LIBRARY_TABLE_TYPE Type() const = 0;
+ 
++    /**
++     * KiCad AI: true if libraries are read the first time something is asked of them.  A library
++     * that has not been read yet then counts as available, as long as its row is in the table.
++     */
++    virtual bool LoadsOnDemand() const { return false; }
++
+     /// Retrieves the global library table for this adapter type
+     LIBRARY_TABLE* GlobalTable() const;
+ 
+@@ -153,7 +160,8 @@ public:
+     void CheckTableRow( LIBRARY_TABLE_ROW& aRow );
+ 
+     /// Loads all available libraries for this adapter type in the background
+-    void AsyncLoad();
++    /// @param aOnly if given, only the rows it accepts are loaded
++    void AsyncLoad( const std::function<bool( const LIBRARY_TABLE_ROW& )>& aOnly = {} );
+ 
+     virtual std::optional<LIB_STATUS> LoadOne( LIB_DATA* aLib ) = 0;
+ 
+diff --git a/include/libraries/library_summary.h b/include/libraries/library_summary.h
+new file mode 100644
+index 0000000..50dce82
+--- /dev/null
++++ b/include/libraries/library_summary.h
+@@ -0,0 +1,230 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef LIBRARY_SUMMARY_H
++#define LIBRARY_SUMMARY_H
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <functional>
++#include <future>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <vector>
++
++#include <lib_tree_item.h>
++#include <thread_pool.h>
++
++/**
++ * KiCad AI: what a chooser shows of a symbol or footprint, without its pins, pads or graphics.
++ *
++ * Reading every library in full to list its names took more than 1.5 GB.
++ */
++class LIB_ITEM_SUMMARY : public LIB_TREE_ITEM
++{
++public:
++    explicit LIB_ITEM_SUMMARY( LIB_TREE_ITEM& aItem ) :
++            m_id( aItem.GetLIB_ID() ),
++            m_name( aItem.GetName() ),
++            m_nickname( aItem.GetLibNickname() ),
++            m_desc( aItem.GetDesc() ),
++            m_footprint( aItem.GetFootprint() ),
++            m_terms( aItem.GetSearchTerms() ),
++            m_pinCount( aItem.GetPinCount() ),
++            m_isRoot( aItem.IsRoot() ),
++            m_isPower( aItem.IsPowerSymbol() )
++    {
++        aItem.GetChooserFields( m_fields );
++
++        if( int units = aItem.GetSubUnitCount(); units > 1 )
++        {
++            for( int unit = 1; unit <= units; ++unit )
++                m_units.push_back( aItem.GetUnitName( unit ) );
++        }
++    }
++
++    LIB_ID   GetLIB_ID() const override { return m_id; }
++    wxString GetName() const override { return m_name; }
++    wxString GetLibNickname() const override { return m_nickname; }
++    wxString GetDesc() override { return m_desc; }
++    wxString GetFootprint() override { return m_footprint; }
++    int      GetPinCount() override { return m_pinCount; }
++    bool     IsRoot() const override { return m_isRoot; }
++    bool     IsPowerSymbol() const override { return m_isPower; }
++    int      GetSubUnitCount() const override { return static_cast<int>( m_units.size() ); }
++
++    std::vector<SEARCH_TERM>& GetSearchTerms() override { return m_terms; }
++
++    void GetChooserFields( std::map<wxString, wxString>& aColumnMap ) override { aColumnMap = m_fields; }
++
++    wxString GetUnitName( int aUnit ) const override
++    {
++        return aUnit >= 1 && aUnit <= GetSubUnitCount() ? m_units[aUnit - 1] : wxString();
++    }
++
++private:
++    LIB_ID                       m_id;
++    wxString                     m_name;
++    wxString                     m_nickname;
++    wxString                     m_desc;
++    wxString                     m_footprint;
++    std::vector<SEARCH_TERM>     m_terms;
++    std::map<wxString, wxString> m_fields;
++    std::vector<wxString>        m_units;
++    int                          m_pinCount;
++    bool                         m_isRoot;
++    bool                         m_isPower;
++};
++
++
++struct LIB_SUMMARY
++{
++    wxString  uri;
++    long long timestamp = 0;
++
++    std::vector<std::unique_ptr<LIB_ITEM_SUMMARY>> items;
++    std::vector<wxString>                          extraFields;
++};
++
++
++/**
++ * KiCad AI: reads libraries in the background one by one, keeps their summary and frees them.
++ */
++class LIB_SUMMARIZER
++{
++public:
++    struct WORK
++    {
++        wxString  nickname;
++        wxString  uri;
++        long long timestamp;
++
++        /// Runs in a worker thread.  Reads the library with a plugin of its own and fills in the
++        /// summary; whatever it opens must be closed when it returns.
++        std::function<void( LIB_SUMMARY& )> read;
++    };
++
++    ~LIB_SUMMARIZER()
++    {
++        m_state->abort = true;
++        Wait();
++    }
++
++    /// Reads what is not summarized yet or has changed on disk.  Returns immediately.
++    void Start( std::vector<WORK> aWork )
++    {
++        std::erase_if( m_futures,
++                       []( const std::future<void>& aFuture )
++                       {
++                           return aFuture.wait_for( std::chrono::seconds( 0 ) ) == std::future_status::ready;
++                       } );
++
++        // Whoever is reading now will be asked again the next time a chooser opens.
++        if( !m_futures.empty() )
++            return;
++
++        std::erase_if( aWork,
++                       [&]( const WORK& aItem )
++                       {
++                           std::lock_guard lock( m_state->mutex );
++                           auto            it = m_state->summaries.find( aItem.nickname );
++
++                           if( it == m_state->summaries.end() )
++                               return false;
++
++                           if( it->second->uri == aItem.uri && it->second->timestamp == aItem.timestamp )
++                               return true;
++
++                           m_state->summaries.erase( it );
++                           return false;
++                       } );
++
++        // Few at a time: the memory of the libraries that are open at once is what this avoids.
++        constexpr size_t WORKERS = 8;
++
++        auto         work = std::make_shared<std::vector<WORK>>( std::move( aWork ) );
++        auto         next = std::make_shared<std::atomic<size_t>>( 0 );
++        thread_pool& tp = GetKiCadThreadPool();
++        const size_t workers = std::min( { WORKERS, work->size(), std::max<size_t>( 1, tp.get_thread_count() / 2 ) } );
++
++        for( size_t w = 0; w < workers; ++w )
++        {
++            m_futures.emplace_back( tp.submit_task(
++                    [state = m_state, work, next]()
++                    {
++                        for( size_t i = next->fetch_add( 1 ); i < work->size() && !state->abort; i = next->fetch_add( 1 ) )
++                        {
++                            const WORK& item = ( *work )[i];
++                            auto        summary = std::make_shared<LIB_SUMMARY>();
++
++                            summary->uri = item.uri;
++                            summary->timestamp = item.timestamp;
++
++                            try
++                            {
++                                item.read( *summary );
++                            }
++                            catch( ... )
++                            {
++                                // An unreadable library is listed empty; using it tells why.
++                                summary->items.clear();
++                            }
++
++                            std::lock_guard lock( state->mutex );
++                            state->summaries[item.nickname] = std::move( summary );
++                        }
++                    }, BS::pr::low ) );
++        }
++    }
++
++    void Wait()
++    {
++        for( std::future<void>& future : m_futures )
++        {
++            if( future.valid() )
++                future.wait();
++        }
++
++        m_futures.clear();
++    }
++
++    /// The summary of the library, or nullptr if it has not been read yet.
++    std::shared_ptr<LIB_SUMMARY> Get( const wxString& aNickname ) const
++    {
++        std::lock_guard lock( m_state->mutex );
++        auto            it = m_state->summaries.find( aNickname );
++
++        return it == m_state->summaries.end() ? nullptr : it->second;
++    }
++
++private:
++    struct STATE
++    {
++        std::mutex                                       mutex;
++        std::map<wxString, std::shared_ptr<LIB_SUMMARY>> summaries;
++        std::atomic<bool>                                abort = false;
++    };
++
++    std::shared_ptr<STATE>         m_state = std::make_shared<STATE>();
++    std::vector<std::future<void>> m_futures;
++};
++
++#endif // LIBRARY_SUMMARY_H
+diff --git a/pcbnew/drc/drc_test_provider_library_parity.cpp b/pcbnew/drc/drc_test_provider_library_parity.cpp
+index b4d86e0..be9eb79 100644
+--- a/pcbnew/drc/drc_test_provider_library_parity.cpp
++++ b/pcbnew/drc/drc_test_provider_library_parity.cpp
+@@ -1135,7 +1135,7 @@ bool DRC_TEST_PROVIDER_LIBRARY_PARITY::Run()
+ 
+             continue;
+         }
+-        else if( !adapter->IsLibraryLoaded( libName ) )
++        else if( !adapter->EnsureLoaded( libName ) )
+         {
+             if( !m_drcEngine->IsErrorLimitExceeded( DRCE_LIB_FOOTPRINT_ISSUES ) )
+             {
+diff --git a/pcbnew/footprint_library_adapter.cpp b/pcbnew/footprint_library_adapter.cpp
+index 8bb1c8d..d142007 100644
+--- a/pcbnew/footprint_library_adapter.cpp
++++ b/pcbnew/footprint_library_adapter.cpp
+@@ -167,10 +167,140 @@ std::optional<LIB_STATUS> FOOTPRINT_LIBRARY_ADAPTER::LoadOne( const wxString& ni
+ }
+ 
+ 
++bool FOOTPRINT_LIBRARY_ADAPTER::EnsureLoaded( const wxString& aNickname )
++{
++    if( IsLibraryLoaded( aNickname ) )
++        return true;
++
++    if( !HasLibrary( aNickname, true ) )
++        return false;
++
++    static std::mutex demandMutex;
++    std::lock_guard   demand( demandMutex );
++
++    // Reading a library twice would free footprints that someone already has.
++    BlockUntilLoaded();
++
++    if( std::optional<LIB_STATUS> status = GetLibraryStatus( aNickname );
++        status && ( status->load_status == LOAD_STATUS::LOADED
++                    || status->load_status == LOAD_STATUS::LOAD_ERROR ) )
++    {
++        return status->load_status == LOAD_STATUS::LOADED;
++    }
++
++    LIBRARY_RESULT<LIB_DATA*> result = loadIfNeeded( aNickname );
++
++    if( !result.has_value() || !*result )
++        return false;
++
++    LIB_DATA* lib = *result;
++
++    try
++    {
++        enumerateLibrary( lib, getUri( lib->row ) );
++        lib->status.load_status = LOAD_STATUS::LOADED;
++    }
++    catch( IO_ERROR& e )
++    {
++        lib->status.load_status = LOAD_STATUS::LOAD_ERROR;
++        lib->status.error = LIBRARY_ERROR( { e.What() } );
++        wxLogTrace( traceLibraries, "FP: %s: plugin threw exception: %s", aNickname, e.What() );
++    }
++
++    return lib->status.load_status == LOAD_STATUS::LOADED;
++}
++
++
++void FOOTPRINT_LIBRARY_ADAPTER::SummarizeLibraries()
++{
++    auto isKiCad =
++            []( const LIBRARY_TABLE_ROW& aRow )
++            {
++                return PCB_IO_MGR::EnumFromStr( aRow.Type() ) == PCB_IO_MGR::KICAD_SEXP;
++            };
++
++    AsyncLoad( [&]( const LIBRARY_TABLE_ROW& aRow ) { return !isKiCad( aRow ); } );
++
++    std::vector<LIB_SUMMARIZER::WORK> work;
++    std::unique_ptr<PCB_IO>           stamps( PCB_IO_MGR::FindPlugin( PCB_IO_MGR::KICAD_SEXP ) );
++
++    for( const LIBRARY_TABLE_ROW* row : m_manager.Rows( Type() ) )
++    {
++        const wxString nickname = row->Nickname();
++
++        if( row->Disabled() || !isKiCad( *row ) || IsLibraryLoaded( nickname ) )
++            continue;
++
++        // The table and the project cannot be asked from the worker threads
++        const wxString uri = getUri( row );
++        const auto     options = row->GetOptionsMap();
++
++        work.push_back( { nickname, uri, stamps->GetLibraryTimestamp( uri ),
++                          [nickname, uri, options]( LIB_SUMMARY& aSummary )
++                          {
++                              KIID_NIL_SET_RESET      noIds;
++                              std::unique_ptr<PCB_IO> io( PCB_IO_MGR::FindPlugin( PCB_IO_MGR::KICAD_SEXP ) );
++                              wxArrayString           names;
++
++                              io->FootprintEnumerate( names, uri, false, &options );
++
++                              for( const wxString& name : names )
++                              {
++                                  // Borrowed from the plugin, which is freed with its footprints below
++                                  auto* footprint = const_cast<FOOTPRINT*>(
++                                          io->GetEnumeratedFootprint( uri, name, &options ) );
++
++                                  if( !footprint )
++                                      continue;
++
++                                  LIB_ID id = footprint->GetFPID();
++                                  id.SetLibNickname( nickname );
++                                  footprint->SetFPID( id );
++                                  aSummary.items.push_back( std::make_unique<LIB_ITEM_SUMMARY>( *footprint ) );
++                              }
++
++                              io->ClearCachedFootprints( uri );
++                          } } );
++    }
++
++    m_summarizer.Start( std::move( work ) );
++}
++
++
++void FOOTPRINT_LIBRARY_ADAPTER::WaitForSummaries()
++{
++    BlockUntilLoaded();
++    m_summarizer.Wait();
++}
++
++
++std::vector<LIB_TREE_ITEM*> FOOTPRINT_LIBRARY_ADAPTER::GetChooserItems( const wxString&               aNickname,
++                                                                        std::shared_ptr<LIB_SUMMARY>& aKeep )
++{
++    std::vector<LIB_TREE_ITEM*> items;
++
++    aKeep = IsLibraryLoaded( aNickname ) ? nullptr : m_summarizer.Get( aNickname );
++
++    if( aKeep )
++    {
++        for( const std::unique_ptr<LIB_ITEM_SUMMARY>& item : aKeep->items )
++            items.push_back( item.get() );
++    }
++    else
++    {
++        for( FOOTPRINT* footprint : GetFootprints( aNickname, true ) )
++            items.push_back( footprint );
++    }
++
++    return items;
++}
++
++
+ std::vector<FOOTPRINT*> FOOTPRINT_LIBRARY_ADAPTER::GetFootprints( const wxString& aNickname, bool aBestEfforts )
+ {
+     std::vector<FOOTPRINT*> footprints;
+ 
++    EnsureLoaded( aNickname );
+     std::shared_lock lock( PreloadedFootprintsMutex );
+     auto it = PreloadedFootprints.Get().find( aNickname );
+ 
+@@ -193,6 +323,8 @@ std::vector<wxString> FOOTPRINT_LIBRARY_ADAPTER::GetFootprintNames( const wxStri
+     wxArrayString namesAS;
+     std::vector<wxString> names;
+ 
++    EnsureLoaded( aNickname );
++
+     if( std::optional<const LIB_DATA*> maybeLib = fetchIfLoaded( aNickname ) )
+     {
+         const LIB_DATA* lib = *maybeLib;
+@@ -223,6 +355,7 @@ long long FOOTPRINT_LIBRARY_ADAPTER::GenerateTimestamp( const wxString* aNicknam
+ 
+     if( aNickname )
+     {
++        EnsureLoaded( *aNickname );
+         wxCHECK( HasLibrary( *aNickname, true ), hash );
+ 
+         if( std::optional<const LIB_DATA*> r = fetchIfLoaded( *aNickname ); r.has_value() )
+@@ -298,6 +431,8 @@ void FOOTPRINT_LIBRARY_ADAPTER::RefreshChangedLibraries()
+ 
+ bool FOOTPRINT_LIBRARY_ADAPTER::FootprintExists( const wxString& aNickname, const wxString& aName )
+ {
++    EnsureLoaded( aNickname );
++
+     if( std::optional<const LIB_DATA*> maybeLib = fetchIfLoaded( aNickname ) )
+     {
+         const LIB_DATA* lib = *maybeLib;
+@@ -314,6 +449,8 @@ bool FOOTPRINT_LIBRARY_ADAPTER::FootprintExists( const wxString& aNickname, cons
+ 
+ FOOTPRINT* FOOTPRINT_LIBRARY_ADAPTER::LoadFootprint( const wxString& aNickname, const wxString& aName, bool aKeepUUID )
+ {
++    EnsureLoaded( aNickname );
++
+     // First check if the footprint is in PreloadedFootprints and clone from there.
+     // This avoids re-parsing the file and keeps FP_CACHE from being repopulated.
+     {
+@@ -396,6 +533,7 @@ FOOTPRINT_LIBRARY_ADAPTER::SAVE_T FOOTPRINT_LIBRARY_ADAPTER::SaveFootprint( cons
+                                                                             bool aOverwrite )
+ {
+     wxCHECK( aFootprint, SAVE_SKIPPED );
++    EnsureLoaded( aNickname );
+ 
+     if( std::optional<const LIB_DATA*> lib = fetchIfLoaded( aNickname ) )
+     {
+@@ -479,6 +617,8 @@ FOOTPRINT_LIBRARY_ADAPTER::SAVE_T FOOTPRINT_LIBRARY_ADAPTER::SaveFootprint( cons
+ 
+ void FOOTPRINT_LIBRARY_ADAPTER::DeleteFootprint( const wxString& aNickname, const wxString& aFootprintName )
+ {
++    EnsureLoaded( aNickname );
++
+     if( std::optional<const LIB_DATA*> lib = fetchIfLoaded( aNickname ) )
+     {
+         std::lock_guard pluginGuard( pluginMutex( aNickname ) );
+@@ -521,6 +661,8 @@ bool FOOTPRINT_LIBRARY_ADAPTER::IsFootprintLibWritable( const wxString& aLib )
+ {
+     // Route through fetchIfLoaded() so LOAD_ERROR sentinel entries, which carry a null
+     // plugin, are filtered out instead of dereferenced.
++    EnsureLoaded( aLib );
++
+     if( std::optional<const LIB_DATA*> lib = fetchIfLoaded( aLib ) )
+     {
+         std::lock_guard pluginGuard( pluginMutex( aLib ) );
+diff --git a/pcbnew/footprint_library_adapter.h b/pcbnew/footprint_library_adapter.h
+index e812f70..0f38dd7 100644
+--- a/pcbnew/footprint_library_adapter.h
++++ b/pcbnew/footprint_library_adapter.h
+@@ -28,6 +28,7 @@
+ #include <lib_id.h>
+ #include <core/leak_at_exit.h>
+ #include <libraries/library_manager.h>
++#include <libraries/library_summary.h>
+ #include <pcb_io/pcb_io.h>
+ #include <project.h>
+ 
+@@ -48,6 +49,8 @@ public:
+ 
+     LIBRARY_TABLE_TYPE Type() const override { return LIBRARY_TABLE_TYPE::FOOTPRINT; }
+ 
++    bool LoadsOnDemand() const override { return true; }
++
+     static wxString GlobalPathEnvVariableName();
+ 
+     /// Loads or reloads the given library, if it exists
+@@ -56,6 +59,28 @@ public:
+     /// Loads or reloads the given library, if it exists
+     std::optional<LIB_STATUS> LoadOne( const wxString& aNickname );
+ 
++    /// KiCad AI: reads the library now if it had not been read yet.  True if it is loaded.
++    bool EnsureLoaded( const wxString& aNickname );
++
++    /**
++     * KiCad AI: prepares in the background what a chooser lists, without keeping the libraries in
++     * memory.  Those that are not KiCad folders are loaded as usual.
++     */
++    void SummarizeLibraries();
++
++    /// Waits until every library is either summarized or loaded.
++    void WaitForSummaries();
++
++    /// What a chooser lists of a library that is not loaded, or nullptr if there is no summary.
++    std::shared_ptr<LIB_SUMMARY> GetSummary( const wxString& aNickname ) const
++    {
++        return m_summarizer.Get( aNickname );
++    }
++
++    /// The footprints of the library as a chooser lists them: loaded ones if it is in use, else its
++    /// summary.  @a aKeep must outlive the list.
++    std::vector<LIB_TREE_ITEM*> GetChooserItems( const wxString& aNickname, std::shared_ptr<LIB_SUMMARY>& aKeep );
++
+     /**
+      * Retrieves a list of footprints contained in a given loaded library
+      * @param aNickname is the library to query
+@@ -205,6 +230,8 @@ private:
+     /// Filesystem timestamps from when PreloadedFootprints was last populated, guarded by
+     /// PreloadedFootprintsMutex.  Static so it shares the lifetime of the cache it describes.
+     static LEAK_AT_EXIT<std::map<wxString, long long>> PreloadedTimestamps;
++
++    LIB_SUMMARIZER m_summarizer;
+ };
+ 
+ #endif //FOOTPRINT_LIBRARY_ADAPTER_H
+diff --git a/pcbnew/fp_tree_model_adapter.cpp b/pcbnew/fp_tree_model_adapter.cpp
+index 35de7e7..efe7e33 100644
+--- a/pcbnew/fp_tree_model_adapter.cpp
++++ b/pcbnew/fp_tree_model_adapter.cpp
+@@ -60,12 +60,8 @@ void FP_TREE_MODEL_ADAPTER::AddLibraries( EDA_BASE_FRAME* aParent )
+         bool pinned = alg::contains( cfg->m_Session.pinned_fp_libs, libName )
+                         || alg::contains( project.m_PinnedFootprintLibs, libName );
+ 
+-        std::vector<FOOTPRINT*> footprints = m_libs->GetFootprints( libName, true );
+-        std::vector<LIB_TREE_ITEM*> treeItems;
+-        treeItems.reserve( footprints.size() );
+-
+-        for( FOOTPRINT* fp : footprints )
+-            treeItems.push_back( fp );
++        std::shared_ptr<LIB_SUMMARY> summary;
++        std::vector<LIB_TREE_ITEM*>  treeItems = m_libs->GetChooserItems( libName, summary );
+ 
+         DoAddLibrary( libName, *m_libs->GetLibraryDescription( libName ), treeItems, pinned, true );
+     }
+diff --git a/pcbnew/pcbnew.cpp b/pcbnew/pcbnew.cpp
+index 81ad2ee..9845a69 100644
+--- a/pcbnew/pcbnew.cpp
++++ b/pcbnew/pcbnew.cpp
+@@ -131,6 +131,9 @@ static wxString filterFootprints( const wxString& aFilterJson )
+             }
+         }
+ 
++        if( input.value( "prepare", false ) )
++            zeroFilters = false;
++
+         bool hasFilters = ( pinCount > 0 || !filterMatchers.empty() );
+ 
+         if( zeroFilters && !hasFilters )
+@@ -158,28 +161,27 @@ static wxString filterFootprints( const wxString& aFilterJson )
+         if( !adapter )
+             return wxS( "[]" );
+ 
+-        adapter->AsyncLoad();
+-        adapter->BlockUntilLoaded();
++        adapter->SummarizeLibraries();
++
++        // The chooser has just opened: this is ready by the time a symbol is picked in it.
++        if( input.value( "prepare", false ) )
++            return wxS( "[]" );
++
++        adapter->WaitForSummaries();
+ 
+-        // Iterate through preloaded footprints directly instead of re-reading from disk
+         json output = json::array();
+         int  count = 0;
+ 
+         for( const wxString& nickname : adapter->GetLibraryNames() )
+         {
+-            std::vector<FOOTPRINT*> footprints = adapter->GetFootprints( nickname, true );
++            std::shared_ptr<LIB_SUMMARY> summary;
+ 
+-            for( FOOTPRINT* fp : footprints )
++            for( LIB_TREE_ITEM* fp : adapter->GetChooserItems( nickname, summary ) )
+             {
+-                if( !fp )
+-                    continue;
+-
+                 // Pin count filter
+                 if( pinCount > 0 )
+                 {
+-                    int fpPadCount = fp->GetUniquePadCount( DO_NOT_INCLUDE_NPTH );
+-
+-                    if( fpPadCount != pinCount )
++                    if( fp->GetPinCount() != pinCount )
+                         continue;
+                 }
+ 
+@@ -194,9 +196,9 @@ static wxString filterFootprints( const wxString& aFilterJson )
+ 
+                         // If filter contains ':', include library nickname in match string
+                         if( matcher->GetPattern().Contains( wxS( ":" ) ) )
+-                            name = fp->GetFPID().GetLibNickname().wx_str().Lower() + wxS( ":" );
++                            name = fp->GetLIB_ID().GetLibNickname().wx_str().Lower() + wxS( ":" );
+ 
+-                        name += fp->GetFPID().GetLibItemName().wx_str().Lower();
++                        name += fp->GetLIB_ID().GetLibItemName().wx_str().Lower();
+ 
+                         if( matcher->Find( name ) )
+                         {
+@@ -209,7 +211,7 @@ static wxString filterFootprints( const wxString& aFilterJson )
+                         continue;
+                 }
+ 
+-                wxString libId = fp->GetFPID().Format();
++                wxString libId = fp->GetLIB_ID().Format();
+                 output.push_back( libId.ToStdString() );
+ 
+                 if( ++count >= maxResults )
+@@ -800,8 +802,8 @@ void IFACE::PreloadLibraries( KIWAY* aKiway )
+             int elapsed = 0;
+             bool aborted = false;
+ 
+-            reporter->Report( _( "Loading Footprint Libraries" ) );
+-            adapter->AsyncLoad();
++            // KiCad AI: each library is read when it is first used, and all of them only when the
++            // footprint chooser or editor needs the whole list.
+ 
+             while( true )
+             {
+diff --git a/pcbnew/pcbnew_jobs_handler.cpp b/pcbnew/pcbnew_jobs_handler.cpp
+index 096fd21..5ca0b0f 100644
+--- a/pcbnew/pcbnew_jobs_handler.cpp
++++ b/pcbnew/pcbnew_jobs_handler.cpp
+@@ -2300,10 +2300,7 @@ int PCBNEW_JOBS_HANDLER::JobExportDrc( JOB* aJob )
+     if( !brd )
+         return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
+ 
+-    // Running DRC requires libraries be loaded, so make sure they have been
+-    FOOTPRINT_LIBRARY_ADAPTER* adapter = PROJECT_PCB::FootprintLibAdapter( brd->GetProject() );
+-    adapter->AsyncLoad();
+-    adapter->BlockUntilLoaded();
++    // DRC reads the libraries that the board uses, one by one (KiCad AI)
+ 
+     if( drcJob->GetConfiguredOutputPath().IsEmpty() )
+     {
+diff --git a/pcbnew/widgets/panel_footprint_chooser.cpp b/pcbnew/widgets/panel_footprint_chooser.cpp
+index d439e5d..2e9ac3c 100644
+--- a/pcbnew/widgets/panel_footprint_chooser.cpp
++++ b/pcbnew/widgets/panel_footprint_chooser.cpp
+@@ -70,8 +70,8 @@ PANEL_FOOTPRINT_CHOOSER::PANEL_FOOTPRINT_CHOOSER( PCB_BASE_FRAME* aFrame, wxTopL
+ 
+     // Ensure libraries are loaded before building the tree. This is necessary when the footprint
+     // chooser is opened from contexts that don't preload libraries (e.g., from Eeschema).
+-    footprints->AsyncLoad();
+-    footprints->BlockUntilLoaded();
++    footprints->SummarizeLibraries();
++    footprints->WaitForSummaries();
+     footprints->RefreshChangedLibraries();
+ 
+     m_adapter = FP_TREE_MODEL_ADAPTER::Create( aFrame, footprints );

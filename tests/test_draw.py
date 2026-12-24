@@ -17,7 +17,7 @@ from fakesheet import LIBS, FakeEditor  # noqa: E402
 from kicad_ai.draw import wiring  # noqa: E402
 from kicad_ai.draw.link import EditorError, EditorLink  # noqa: E402
 from kicad_ai.draw.tools import (describe, draw_steps, layout_report,  # noqa: E402
-                                  register_draw_tools, snapshot)
+                                  register_draw_tools, snapshot, tidiness_report)
 
 
 def draw(ed, *steps):
@@ -280,15 +280,47 @@ class DrawTests(unittest.TestCase):
         out = draw(ed, {"do": "set", "ref": "R1", "value": "2k"})
         self.assertEqual(out["layout"]["cruces"], 1)
 
+    def loads(self, y1, y2):
+        """Dos cargas a masa, como las de un relé: la primera a la izquierda."""
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 101.6, "y": y1},
+             {"do": "place", "lib": "Device:R", "ref": "R2", "x": 116.84, "y": y2},
+             {"do": "power", "name": "GND", "pin": "R1.2"}, {"do": "power", "name": "GND", "pin": "R2.2"})
+        return ed
+
+    def test_twin_loads_out_of_line_are_told(self):
+        self.assertEqual(tidiness_report(self.loads(101.6, 101.6).state()), [])
+        [said] = tidiness_report(self.loads(101.6, 109.22).state())
+        self.assertIn("R1 y R2 van a GND y no están en la misma fila", said)
+        # Muy lejos una de otra son de otro bloque.
+        self.assertEqual(tidiness_report(self.loads(101.6, 152.4).state()), [])
+
+    def test_a_name_or_a_wire_over_a_part_is_told(self):
+        ed = self.loads(101.6, 101.6)
+        ed.do({"op": "label", "x": 99.06, "y": 101.6, "text": "activo", "kind": "local", "side": "right"})
+        self.assertIn("la etiqueta activo está encima de R1", tidiness_report(ed.state()))
+        ed.labels.clear()
+        ed.do({"op": "wire", "points": [[96.52, 101.6], [106.68, 101.6]]})
+        self.assertEqual(tidiness_report(ed.state()), ["un cable atraviesa R1"])
+        out = draw(ed, {"do": "set", "ref": "R1", "value": "2k"})
+        self.assertIn("un cable atraviesa R1", out["estetica"]["arreglar"])
+
+    def test_a_name_on_its_own_wire_is_fine(self):
+        ed = self.loads(101.6, 101.6)
+        ed.do({"op": "wire", "points": [[101.6, 97.79], [101.6, 91.44], [90.17, 91.44]]})
+        ed.do({"op": "label", "x": 91.44, "y": 91.44, "text": "salida", "kind": "local", "side": "right"})
+        self.assertEqual(tidiness_report(ed.state()), [])
+
     def test_a_clean_circuit_says_nothing_and_the_rules_are_told(self):
         ed = FakeEditor()
         out = draw(ed, *RECTIFIER)
         self.assertNotIn("layout", out)
+        self.assertNotIn("estetica", out)
         tools = {}
         register_draw_tools(lambda name, desc, *a: (lambda f: tools.setdefault(name, desc)),
                             ed.link)
         rules = tools["sch_draw"]
-        for rule in ("izquierda", "derecha", "masa abajo", "10 mm", "2x2", "layout"):
+        for rule in ("izquierda", "derecha", "masa abajo", "10 mm", "2x2", "layout", "misma fila", "estetica"):
             self.assertIn(rule, rules)
 
     def test_the_copy_for_the_erc_finds_the_project_libraries(self):
@@ -390,6 +422,30 @@ class DrawTests(unittest.TestCase):
         draw(ed, RECTIFIER[0], RECTIFIER[1], RECTIFIER[5])
         seen = describe(ed.state())
         self.assertEqual(seen["unconnected_pins"], ["V1.2", "R1.2"])
+
+    def test_clear_empties_the_sheet(self):
+        fake = FakeEditor()
+        draw_steps(fake.link, RECTIFIER, 0)
+        out = draw_steps(fake.link, [{"do": "clear"}], 0)
+        self.assertEqual((out["done"], out.get("failed")), (1, None))
+        self.assertFalse(fake.items or fake.wires or fake.labels)
+
+    def test_a_silent_editor_is_asked_again_only_to_read(self):
+        link, seen = EditorLink(), []
+        link.attach(lambda call, order: seen.append(order["op"]) or (
+            link.answer(call, {"ok": True}) if len(seen) == 2 else None))
+        self.assertTrue(link.do("state", timeout=0.05)["ok"])
+        seen.clear()
+        with self.assertRaises(EditorError):
+            link.do("wire", timeout=0.05)
+        self.assertEqual(seen, ["wire"])
+
+    def test_finding_a_symbol_never_waits_for_the_editor(self):
+        tools, link = {}, EditorLink()
+        link.attach(lambda *_: self.fail("no hace falta el editor"))
+        register_draw_tools(lambda name, *_a: lambda f: tools.setdefault(name, f), link, lambda: "")
+        with mock.patch("kicad_ai.components.panel.search", return_value={"hits": []}):
+            self.assertEqual(tools["sch_find_symbol"]({"query": "ESP32-S3"}), {"symbols": []})
 
     def test_waits_while_the_person_is_busy(self):
         ed = FakeEditor()

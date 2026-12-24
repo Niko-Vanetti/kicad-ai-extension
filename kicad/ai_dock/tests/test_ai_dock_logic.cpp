@@ -424,6 +424,17 @@ static void TestTicks()
     CHECK( r.lo < 2.5 && r.hi > 2.5 );
     r = PadRange( 0, 0 );
     CHECK( r.lo == -1.0 && r.hi == 1.0 );
+
+    // Microvoltios de fuga con todo apagado: se ven como cero, no como una señal.
+    auto quiet = NoiseFloor( 3e-6, 50e-6, 5.0, "V" );
+    CHECK( quiet.first == 0.0 && quiet.second >= 0.1 );
+    CHECK( NoiseFloor( 0.0, 50e-6, 50e-6, "V" ).second == 1e-3 );
+    CHECK( NoiseFloor( -50e-6, -3e-6, 5.0, "V" ).second == 0.0 );
+    // Una señal de verdad no cambia, y una casi plana lejos de cero queda en el centro.
+    CHECK( NoiseFloor( 0.0, 5.0, 5.0, "V" ).second == 5.0 );
+    CHECK( NoiseFloor( 0.0, 2e-6, 2e-6, "A" ).second == 2e-6 );
+    quiet = NoiseFloor( 4.9999, 5.0, 5.0, "V" );
+    CHECK( quiet.first < 4.96 && quiet.second > 5.04 - 0.01 );
 }
 
 
@@ -455,8 +466,6 @@ static void TestStats()
     CHECK( InterpolateAt( { 0, 1 }, { 4, 6 }, -3 ) == 4.0 );
     CHECK( InterpolateAt( { 0, 1 }, { 4, 6 }, 9 ) == 6.0 );
     CHECK( std::isnan( InterpolateAt( {}, {}, 0 ) ) );
-
-    CHECK( SimAnalysisIds().front() == "live" );
 }
 
 
@@ -649,6 +658,23 @@ static void TestLiveScope()
     CHECK( points.front() >= 4999 );
     CHECK( PlotPoints( x, y, 0.0, 0.05, 200 ).size() <= 52 );
     CHECK( PlotPoints( {}, {}, 0.0, 1.0, 200 ).empty() );
+
+    CHECK( VisibleSpan( { 0, 1, 2, 3, 4 }, 1.5, 2.5 ) == ( std::pair<size_t, size_t>( 1, 4 ) ) );
+    CHECK( VisibleSpan( { 0, 1 }, 5, 6 ) == ( std::pair<size_t, size_t>( 1, 2 ) ) );
+    CHECK( VisibleSpan( {}, 0, 1 ) == ( std::pair<size_t, size_t>( 0, 0 ) ) );
+    CHECK( std::isnan( SampleAt( { 2, 3 }, { 5, 5 }, 1 ) ) && SampleAt( { 2, 3 }, { 5, 5 }, 9 ) == 5 );
+
+    // Historial: señal guardada desde 10, pantalla de 5 y presente en 30.
+    HISTORY_VIEW view;
+    CHECK( !view.Active() && view.Right( 30 ) == 30 );
+    view.MoveTo( 22, 10, 5, 30 );
+    CHECK( view.Active() && view.Right( 30 ) == 22 && view.Right( 40 ) == 22 );
+    view.MoveTo( 3, 10, 5, 30 );
+    CHECK( view.Right( 30 ) == 15 ); // no pasa de lo guardado
+    view.MoveTo( 31, 10, 5, 30 );
+    CHECK( !view.Active() ); // vuelve a seguir al presente
+    view.MoveTo( 11, 10, 5, 12 );
+    CHECK( !view.Active() ); // todavía no hay una pantalla completa que mirar
 
     PLOT_RANGE range = PadRange( -1, 1 );
     CHECK( SteadyRange( range, -0.9, 0.9 ).hi == range.hi );
@@ -905,10 +931,50 @@ void TestProbes()
     set.Remove( 0 );
     CHECK( set.All().size() == 1 && set.All()[0].net == "/DAC" );
 
+    // Con todas escondidas la pantalla lo dice; una sonda recién puesta se ve.
+    CHECK( !set.AllHidden() && !PROBE_SET().AllHidden() );
+    set.All()[0].hidden = true;
+    CHECK( set.AllHidden() );
+    set.Put( -1, { "/ADC" } );
+    CHECK( !set.AllHidden() );
+
     const SEGMENT_HIT hit = NearestOnSegment( 5, 3, 0, 0, 10, 0 );
     CHECK( hit.x == 5 && hit.y == 0 && hit.distance == 3 );
     CHECK( NearestOnSegment( 13, 4, 0, 0, 10, 0 ).distance == 5 );
     CHECK( NearestOnSegment( 3, 4, 0, 0, 0, 0 ).distance == 5 );
+}
+
+
+void TestWrapGaps()
+{
+    auto width = []( const std::string& aLine ) { return static_cast<int>( aLine.size() ); };
+
+    for( const std::string text : { "uno dos tres cuatro", "uno\ndos tres cuatro\n\ncinco",
+                                    "a\n\n\nb c", "palabralarguisima y mas", "\nx", "" } )
+    {
+        const std::vector<std::string> lines = WrapText( text, 9, width );
+        const std::vector<std::string> gaps = WrapGaps( text, lines );
+        std::string                    joined;
+
+        for( size_t i = 0; i < lines.size(); ++i )
+            joined += gaps[i] + lines[i];
+
+        CHECK( joined == text );
+    }
+}
+
+
+void TestProjects()
+{
+    CHECK( SafeProjectName( "Sensor temperatura" ) == "Sensor temperatura" );
+    CHECK( SafeProjectName( " ../..\\malo:1* " ) == "malo_1_" );
+    CHECK( SafeProjectName( "Señal v1.2." ) == "Señal v1.2" );
+    CHECK( SafeProjectName( ".." ).empty() );
+    CHECK( SafeProjectName( " / " ).empty() );
+
+    CHECK( ManagerChatWidth( 1500, 500, 300, 900 ) == 900 );
+    CHECK( ManagerChatWidth( 1100, 500, 300, 900 ) == 600 );
+    CHECK( ManagerChatWidth( 600, 500, 300, 900 ) == 300 );
 }
 
 
@@ -922,14 +988,6 @@ int main()
     CHECK( result.TraceOf( { "R1" } ) == -1 );
     CHECK( result.TraceOf( { "out2" } ) == 3 );
     TestProbes();
-    double p, n;
-    CHECK( !result.Voltage( "GND", n ) );
-    result.kind = "op";
-    result.values = { { "out", "V", -2 }, { "in", "V", 3 }, { "R1", "A", 1 } };
-    CHECK( result.Voltage( "GND", n ) && n == 0 );
-    CHECK( result.Voltage( "out", p ) && result.Voltage( "in", n ) && p - n == -5 );
-    CHECK( !result.Voltage( "R1", p ) );
-    CHECK( !result.Voltage( "missing", p ) );
     TestContrast();
     TestPaletteReadable();
     TestWrapBasic();
@@ -964,6 +1022,8 @@ int main()
     TestLiveClock();
     TestSwitchFinger();
     TestFootprintPack();
+    TestWrapGaps();
+    TestProjects();
 
     if( g_failures )
     {

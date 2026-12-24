@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import wiring
-from .link import EditorBusy, EditorError, EditorLink
-from .sheet import LiveSheet, SheetError, room
+from .link import EditorBusy, EditorError, EditorLink, EditorStopped
+from .sheet import LiveSheet, SheetError, _grow, _touch, room
 from .wiring import Cell, cell
 
 MODEL_FILES = {".mod", ".lib", ".sub", ".cir", ".inc", ".sp", ".spice", ".ibs", ".va"}
-_ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete")
+_ACTIONS = ("place", "power", "connect", "label", "set", "move", "disconnect", "delete", "clear")
 
 
 def _mm(box) -> list[float]:
@@ -137,6 +137,52 @@ def layout_report(state: dict) -> dict[str, Any]:
     return out
 
 
+def _rail(state: dict, symbol: dict) -> tuple[str, int] | None:
+    """El símbolo de alimentación del que cuelga una pieza de dos pines, y en qué lado."""
+    for side, pin in enumerate(sorted(symbol["pins"], key=lambda p: (p["at"][1], p["at"][0]))):
+        near = [s["value"] or s["lib"].split(":")[-1] for s, _p in wiring.cluster_at(state, cell(pin["at"])).pins if s["power"]]
+        if near:
+            return near[0], side
+    return None
+
+
+def tidiness_report(state: dict) -> list[str]:
+    """Lo que una persona ve feo de un vistazo: nombres encima de piezas o cables, cables que
+    atraviesan una pieza y piezas gemelas que casi están en fila."""
+    out: list[str] = []
+    symbols = state["symbols"]
+    parts = [s for s in symbols if not s["power"]]
+    bodies = [(s["ref"] if not s["power"] else s["value"], s["id"], s["body"]) for s in symbols]
+    names = [(f"la etiqueta {la['text']}", la["id"], la["box"]) for la in state["labels"]] \
+        + [(f"el texto de {s['ref']}", s["id"], t) for s in parts for t in s["texts"]]
+    # Las cajas de KiCad llevan un margen alrededor de la letra.
+    names = [(who, key, _grow(box, -0.4)) for who, key, box in names]
+    for k, (who, key, box) in enumerate(names):
+        out += [f"{who} está encima de {ref}" for ref, other, body in bodies
+                if other != key and _touch(box, body)]
+        out += [f"{who} está encima de {other}" for other, other_key, b in names[k + 1:]
+                if other_key != key and _touch(box, b)]
+    for w in state["wires"]:
+        (ax, ay), (bx, by) = w["a"], w["b"]
+        line = (min(ax, bx) - 0.01, min(ay, by) - 0.01, max(ax, bx) + 0.01, max(ay, by) + 0.01)
+        out += [f"un cable atraviesa {ref}" for ref, _key, body in bodies
+                if _touch(line, _grow(body, -0.3))]
+        # Un nombre se apoya en su propio cable; cortado por otro no se lee.
+        out += [f"un cable tacha {who}" for who, _key, b in names if _touch(line, _grow(b, -0.3))]
+    pairs = [s for s in parts if len(s["pins"]) == 2]
+    hung = {s["id"]: _rail(state, s) for s in pairs}
+    for k, a in enumerate(pairs):
+        for b in pairs[k + 1:]:
+            if a["lib"] != b["lib"] or hung[a["id"]] is None or hung[a["id"]] != hung[b["id"]]:
+                continue
+            if any(s["pins"][0]["at"][0] != s["pins"][1]["at"][0] for s in (a, b)):
+                continue                        # solo las que cuelgan en vertical
+            dx, dy = abs(a["at"][0] - b["at"][0]), abs(a["at"][1] - b["at"][1])
+            if 0.01 < dy <= 10 and dx <= 30:
+                out.append(f"{a['ref']} y {b['ref']} van a {hung[a['id']][0]} y no están en la misma fila")
+    return list(dict.fromkeys(out))
+
+
 def say(step: dict) -> str:
     """Lo que se lee en el chat mientras se hace un paso."""
     do = step.get("do")
@@ -158,6 +204,8 @@ def say(step: dict) -> str:
         return "Soltando " + ", ".join(step.get("pins") or [])
     if do == "delete":
         return "Quitando " + ", ".join(step.get("refs") or [])
+    if do == "clear":
+        return "Vaciando la hoja"
     return str(do)
 
 
@@ -198,6 +246,8 @@ def run_step(sheet: LiveSheet, step: dict) -> dict:
         note = sheet.disconnect(*_need(step, "pins"))
     elif do == "delete":
         note = sheet.delete(*_need(step, "refs"))
+    elif do == "clear":
+        note = sheet.clear()
     else:
         raise SheetError(f"No conozco el paso «{do}». Valen: {', '.join(_ACTIONS)}.")
     return {"note": note} if note else {}
@@ -217,7 +267,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                     placed.append(out)
                 elif out.get("note"):
                     notes.append(f"{say(step)}: {out['note']}")
-            except EditorBusy:
+            except (EditorBusy, EditorStopped):
                 raise
             except (SheetError, EditorError) as err:
                 failed.append({"step": i, "what": say(step), "error": str(err)})
@@ -243,6 +293,10 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                          "cruces": sum(v["cruces"] for v in messy.values()) // 2,
                          "esquinas_de_mas": sum(v["esquinas_de_mas"] for v in messy.values()),
                          "consejo": "Recoloca las piezas de esas redes y vuelve a unirlas."}
+    if ugly := tidiness_report(sheet.state):
+        out["estetica"] = {"arreglar": ugly[:20],
+                           "consejo": "Mueve esas piezas o etiquetas antes de dar el dibujo por "
+                                      "terminado. Lo que ya estaba así antes, solo si te lo piden."}
     if after.get("unconnected_pins"):
         out["unconnected_pins"] = after["unconnected_pins"]
     out["saved"] = False
@@ -255,9 +309,16 @@ def snapshot(link: EditorLink | None, folder: str) -> str | None:
     if link is None or not link.ready:
         return None
     try:
-        out = link.do("snapshot", dir=str(folder))
+        return copy_open(link, folder)
+    except EditorStopped:
+        raise
     except EditorError:
         return None
+
+
+def copy_open(link: EditorLink, folder: str) -> str:
+    """Lo mismo que `snapshot`, pero dice por qué no se pudo."""
+    out = link.do("snapshot", dir=str(folder))
     source, copy = Path(out["source"]), Path(out["path"])
     for ext in (".kicad_pro", ".sim.json", ".wbk"):
         side = source.with_suffix(ext)
@@ -317,7 +378,8 @@ _STEP = {"type": "object", "properties": {
     "required": ["do"]}
 
 
-def register_draw_tools(tool: Callable, link: EditorLink) -> None:
+def register_draw_tools(tool: Callable, link: EditorLink,
+                        project: Callable[[], str] | None = None) -> None:
     @tool("sch_look",
           "Lee el esquema abierto en KiCad tal como se ve, con lo no guardado: piezas con sus "
           "pines y medidas en mm, qué une cada red, pines sueltos y etiquetas.")
@@ -331,24 +393,28 @@ def register_draw_tools(tool: Callable, link: EditorLink) -> None:
           ["query"])
     def _(args) -> Any:
         from ..components.panel import search
-        project = None
-        if link.ready:
-            project = str(Path(link.do("state")["file"]).parent)
-        found = search(args["query"], project, limit=12)
+        # La carpeta ya se sabe: buscar no espera al editor.
+        opened = project() if project else ""
+        found = search(args["query"], str(Path(opened).parent) if opened else None, limit=12)
         return {"symbols": [{k: r[k] for k in ("lib_id", "value", "description", "footprint", "sim")
                              if r.get(k)} for r in found["hits"]]}
 
     @tool("sch_draw",
           "Dibuja en el esquema abierto, a la vista de la persona, un paso tras otro: pone piezas, "
           "las une con cables (el recorrido lo busca la herramienta), pone alimentación y "
-          "etiquetas, cambia valores, mueve, suelta y borra. Cada paso se deshace con Ctrl+Z. No "
+          "etiquetas, cambia valores, mueve, suelta y borra; «clear» vacía la hoja entera, para "
+          "empezar de cero cuando la persona lo pide. Cada paso se deshace con Ctrl+Z. No "
           "guarda el archivo. Colocación: entrada a la izquierda y salida a la derecha; "
           "alimentación arriba y masa abajo; deja 10 mm o más entre piezas y sitio para los "
           "textos; alinea los pines que se unen en la misma fila o columna; un puente de diodos "
-          "va en un cuadrado de 2x2. Una resistencia o un condensador en rot 0 va en vertical "
+          "va en un cuadrado de 2x2; las piezas gemelas (cargas, pull-ups, desacoplos) "
+          "van en la misma fila, a la misma distancia y con su masa a la misma altura; "
+          "si dos salidas van a cargas vecinas, la de fuera pasa por arriba y la de dentro por "
+          "abajo, sin cruzarse; ningún nombre queda encima de una pieza o de otro cable. Una "
+          "resistencia o un condensador en rot 0 va en vertical "
           "(pin 1 arriba) y en rot 90 en horizontal. Pon primero las piezas y después únelas. Si "
           "la respuesta trae «layout», esas redes cruzan otras o dan vueltas: recoloca y une otra "
-          "vez.",
+          "vez. Si trae «estetica», corrígelo también: el esquema tiene que verse limpio.",
           {"steps": {"type": "array", "items": _STEP}}, ["steps"])
     def _(args) -> Any:
         return draw_steps(link, args["steps"])
@@ -362,8 +428,5 @@ def register_draw_tools(tool: Callable, link: EditorLink) -> None:
     @tool("sch_check", "Pasa el ERC de KiCad al esquema tal como se ve ahora, sin guardarlo.")
     def _(args) -> Any:
         with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:
-            path = snapshot(link, tmp)
-            if not path:
-                raise EditorError("Guarda el esquemático una primera vez para poder revisarlo.")
-            found = erc(path)
+            found = erc(copy_open(link, tmp))
         return {"violations": found, "count": len(found)}

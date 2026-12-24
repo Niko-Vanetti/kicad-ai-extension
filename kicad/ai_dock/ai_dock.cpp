@@ -84,6 +84,10 @@ struct FRAME_INFO
     /// Alto en que se dejó al encogerlo; si cambió, la persona lo movió y manda lo suyo.
     int toolsFitted = 0;
 
+    /// Ventana principal: ancho que puso el programa al chat y el que eligió la persona.
+    int chatFitted = 0;
+    int chatWanted = 0;
+
     /// La pestaña activa de la columna es Propiedades (y no la IA).
     bool propertiesTab = false;
 };
@@ -254,6 +258,58 @@ void FitToolsPane( EDA_BASE_FRAME* aFrame, FRAME_INFO& aInfo )
 }
 
 
+/// En la ventana principal el chat ocupa lo que sobra al lado de los lanzadores.
+void FitManagerChat( EDA_BASE_FRAME* aFrame, FRAME_INFO& aInfo )
+{
+    wxAuiManager&  mgr = *aInfo.auiMgr;
+    wxAuiPaneInfo& chat = mgr.GetPane( ASSISTANT_PANE_NAME );
+    int            launcher = 0;
+
+    if( !chat.IsOk() || !chat.IsShown() )
+        return;
+
+    for( size_t i = 0; i < mgr.GetAllPanes().GetCount(); ++i )
+    {
+        const wxAuiPaneInfo& pane = mgr.GetAllPanes().Item( i );
+
+        if( pane.IsShown() && pane.dock_direction == wxAUI_DOCK_CENTER )
+            launcher = std::max( launcher, pane.rect.width );
+    }
+
+    const int width = chat.rect.width;
+
+    if( width <= 0 )
+        return;
+
+    if( aInfo.chatFitted && width != aInfo.chatFitted )
+        aInfo.chatWanted = width;       // la persona movió el separador
+
+    const int room = launcher + width;
+    const int least = aFrame->FromDIP( 300 );
+    const int target = aInfo.chatWanted
+                               ? std::clamp( aInfo.chatWanted, least, std::max( least, room - least ) )
+                               : ManagerChatWidth( room, aFrame->FromDIP( 530 ), least,
+                                                   aFrame->FromDIP( 1000 ) );
+
+    if( std::abs( target - width ) > aFrame->FromDIP( 2 ) )
+    {
+        const wxSize best = chat.best_size;
+        const wxSize min = chat.min_size;
+
+#if wxCHECK_VERSION( 3, 3, 1 )
+        chat.dock_size = target;
+#endif
+        chat.BestSize( target, best.y ).MinSize( target, min.y ).Fixed();
+        mgr.Update();
+        chat.Resizable();
+        mgr.Update();
+        chat.BestSize( best ).MinSize( min );
+    }
+
+    aInfo.chatFitted = chat.rect.width;
+}
+
+
 /**
  * En una ventana estrecha los laterales se comían el lienzo entero. Se ocultan primero los
  * de la izquierda (Propiedades, Jerarquía…) y después el asistente, y vuelven solos cuando
@@ -269,7 +325,14 @@ void FitSidePanes( EDA_BASE_FRAME* aFrame )
         return;
     }
 
-    FRAME_INFO&   info = it->second;
+    FRAME_INFO& info = it->second;
+
+    if( info.editor == MANAGER_NAME )
+    {
+        FitManagerChat( aFrame, info );
+        return;
+    }
+
     wxAuiManager& mgr = *info.auiMgr;
     const int     available = aFrame->GetClientSize().x;
 
@@ -863,6 +926,54 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
                                   ACTION_CONDITIONS().Check( shown( ASSISTANT_PANE_NAME ) ) );
         actionMgr->SetConditions( AI_ACTIONS::showTools,
                                   ACTION_CONDITIONS().Check( shown( TOOLS_PANE_NAME ) ) );
+    }
+}
+
+
+void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
+{
+    THEME::Refresh();
+    Frames()[aFrame] = FRAME_INFO{ &aAuiMgr, MANAGER_NAME };
+
+    PANE_STATE        state;
+    const std::string key = Key( MANAGER_NAME, "asistente" );
+    const bool        shown = !LoadState( state ) || !state.count( key ) || state[key];
+
+    AI_CHAT_PANEL* chat = new AI_CHAT_PANEL( aFrame, aFrame );
+    aAuiMgr.AddPane( chat, MakePaneInfo( ASSISTANT_PANE_NAME, T( "Trace PCB" ) )
+                                   .Right()
+                                   .Layer( 1 )
+                                   .Floatable( false )
+                                   .Movable( false )
+                                   .MinSize( aFrame->FromDIP( wxSize( 300, 200 ) ) )
+                                   .BestSize( aFrame->FromDIP( wxSize( 420, 600 ) ) )
+                                   .Show( shown ) );
+
+    aFrame->Bind( wxEVT_SIZE,
+                  [aFrame]( wxSizeEvent& aEvent )
+                  {
+                      aEvent.Skip();
+                      aFrame->CallAfter( [aFrame]() { FitSidePanes( aFrame ); } );
+                  } );
+
+    aFrame->Bind( wxEVT_DESTROY,
+                  [aFrame]( wxWindowDestroyEvent& aEvent )
+                  {
+                      if( aEvent.GetEventObject() == aFrame )
+                          Frames().erase( aFrame );
+
+                      aEvent.Skip();
+                  } );
+
+    if( TOOL_MANAGER* toolMgr = aFrame->GetToolManager() )
+    {
+        toolMgr->GetActionManager()->SetConditions(
+                AI_ACTIONS::showAssistant,
+                ACTION_CONDITIONS().Check(
+                        [&aAuiMgr]( const SELECTION& )
+                        {
+                            return aAuiMgr.GetPane( ASSISTANT_PANE_NAME ).IsShown();
+                        } ) );
     }
 }
 

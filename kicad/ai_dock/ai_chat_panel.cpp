@@ -18,6 +18,8 @@
 #include <paths.h>
 #include <project.h>
 
+#include <wx/clipbrd.h>
+#include <wx/dataobj.h>
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
 #include <wx/dialog.h>
@@ -52,6 +54,39 @@ std::vector<wxString> Wrap( wxDC& aDc, const wxString& aText, int aWidth )
     return out;
 }
 
+
+std::vector<wxString> Gaps( const wxString& aText, const std::vector<wxString>& aLines )
+{
+    std::vector<std::string> lines;
+    std::vector<wxString>    out;
+
+    for( const wxString& line : aLines )
+        lines.push_back( std::string( line.ToUTF8() ) );
+
+    for( const std::string& gap : WrapGaps( std::string( aText.ToUTF8() ), lines ) )
+        out.push_back( wxString::FromUTF8( gap ) );
+
+    return out;
+}
+
+
+wxString Plain( const wxString& aMarkdown )
+{
+    return wxString::FromUTF8( PlainFromMarkdown( std::string( aMarkdown.ToUTF8() ) ) );
+}
+
+
+bool Copy( const wxString& aText )
+{
+    if( aText.IsEmpty() || !wxTheClipboard->Open() )
+        return false;
+
+    const bool ok = wxTheClipboard->SetData( new wxTextDataObject( aText ) );
+    wxTheClipboard->Flush();    // sigue ahí al cerrar KiCad
+    wxTheClipboard->Close();
+    return ok;
+}
+
 } // namespace
 
 
@@ -73,6 +108,26 @@ CHAT_VIEW::CHAT_VIEW( wxWindow* aParent ) :
     Bind( wxEVT_LEFT_DOWN, &CHAT_VIEW::onMouse, this );
     Bind( wxEVT_LEFT_UP, &CHAT_VIEW::onMouse, this );
     Bind( wxEVT_LEAVE_WINDOW, &CHAT_VIEW::onMouse, this );
+
+    Bind( wxEVT_RIGHT_UP, &CHAT_VIEW::onRightUp, this );
+
+    // Antes que los atajos del editor: Ctrl+C con el foco aquí copia del chat, no del esquema.
+    Bind( wxEVT_CHAR_HOOK, &CHAT_VIEW::onCharHook, this );
+    Bind( wxEVT_MOUSE_CAPTURE_LOST,
+          [this]( wxMouseCaptureLostEvent& aEvent )
+          {
+              m_selecting = false;
+              aEvent.Skip();
+          } );
+
+    m_copiedTimer.SetOwner( this );
+    Bind( wxEVT_TIMER,
+          [this]( wxTimerEvent& )
+          {
+              m_copied = -1;
+              Refresh();
+          },
+          m_copiedTimer.GetId() );
 
     m_busyTimer.SetOwner( this );
     Bind( wxEVT_TIMER,
@@ -137,16 +192,12 @@ void CHAT_VIEW::SetBusy( bool aBusy )
 }
 
 
-const std::vector<wxString>& CHAT_VIEW::Examples()
+void CHAT_VIEW::SetWelcome( const wxString& aSubtitle, const std::vector<wxString>& aExamples )
 {
-    static const std::vector<wxString> examples = {
-        T( "Revisa la placa completa y dime todo lo que esté mal" ),
-        T( "Calcula las resistencias de pull-up del bus I²C" ),
-        T( "Busca un diodo TVS para proteger el conector USB" ),
-        T( "Simula 5 ms con los motores en marcha" ),
-    };
-
-    return examples;
+    m_subtitle = aSubtitle;
+    m_examples = aExamples;
+    relayout();
+    Refresh();
 }
 
 
@@ -212,14 +263,17 @@ void CHAT_VIEW::EndStep( int aStep, bool aOk, const wxString& aSummary )
 }
 
 
-void CHAT_VIEW::EndAllSteps()
+void CHAT_VIEW::EndAllSteps( bool aStopped )
 {
     for( CHAT_MESSAGE& msg : m_messages )
     {
         if( msg.role == CHAT_MESSAGE::ROLE::TOOL && msg.state == CHAT_MESSAGE::STATE::RUNNING )
         {
-            msg.state = CHAT_MESSAGE::STATE::DONE;
+            msg.state = aStopped ? CHAT_MESSAGE::STATE::FAILED : CHAT_MESSAGE::STATE::DONE;
             msg.until = wxGetUTCTimeMillis();
+
+            if( aStopped )
+                msg.summary = T( "Parado" );
         }
     }
 
@@ -275,6 +329,8 @@ void CHAT_VIEW::scrollToEnd()
 void CHAT_VIEW::ClearMessages()
 {
     m_messages.clear();
+    clearSelection();
+    m_copied = -1;
     relayout();
     Scroll( 0, 0 );
     Refresh();
@@ -298,6 +354,7 @@ void CHAT_VIEW::relayout()
     const int padX = FromDIP( 11 );
     const int padY = FromDIP( 8 );
     const int lineH = dc.GetCharHeight() + FromDIP( 3 );
+    const int copySide = FromDIP( 20 );
     int       y = margin;
 
     if( m_messages.empty() )
@@ -309,7 +366,7 @@ void CHAT_VIEW::relayout()
         const int room = GetClientSize().y - 2 * margin - lineH - FromDIP( 44 );
         y = 0;
 
-        for( const wxString& example : Examples() )
+        for( const wxString& example : m_examples )
         {
             int lines = static_cast<int>( Wrap( dc, example, textW ).size() );
             int h = lines * lineH + 2 * padY;
@@ -347,16 +404,23 @@ void CHAT_VIEW::relayout()
             int bw = textW + 2 * padX;
             int bh = static_cast<int>( item.lines.size() ) * lineH + 2 * padY;
             item.bubble = wxRect( width - margin - bw, y, bw, bh );
+            item.origin = item.bubble.GetPosition() + wxPoint( padX, padY );
+            item.gaps = Gaps( msg.text, item.lines );
+            item.copy = wxRect( width - margin - copySide, y + bh + FromDIP( 2 ), copySide, copySide );
             break;
         }
 
         case CHAT_MESSAGE::ROLE::ASSISTANT:
         {
             int indent = FromDIP( 24 );
-            wxString text = wxString::FromUTF8( PlainFromMarkdown( std::string( msg.text.ToUTF8() ) ) );
+            wxString text = Plain( msg.text );
             item.lines = Wrap( dc, text, width - 2 * margin - indent );
             int bh = static_cast<int>( item.lines.size() ) * lineH;
             item.bubble = wxRect( margin + indent, y, width - 2 * margin - indent, bh );
+            item.origin = item.bubble.GetPosition();
+            item.gaps = Gaps( text, item.lines );
+            item.copy = wxRect( margin + indent - FromDIP( 3 ), y + bh + FromDIP( 2 ), copySide,
+                                copySide );
             break;
         }
 
@@ -387,6 +451,8 @@ void CHAT_VIEW::relayout()
             item.lines = Wrap( dc, msg.text, width - 2 * margin - 2 * padX - FromDIP( 3 ) );
             int bh = static_cast<int>( item.lines.size() ) * lineH + 2 * padY;
             item.bubble = wxRect( margin, y, width - 2 * margin, bh );
+            item.origin = item.bubble.GetPosition() + wxPoint( padX + FromDIP( 3 ), padY );
+            item.gaps = Gaps( msg.text, item.lines );
             break;
         }
         }
@@ -394,7 +460,8 @@ void CHAT_VIEW::relayout()
         // Los pasos seguidos van juntos, como una lista.
         const bool stepNext = msg.role == CHAT_MESSAGE::ROLE::TOOL && i + 1 < m_messages.size()
                               && m_messages[i + 1].role == CHAT_MESSAGE::ROLE::TOOL;
-        y = item.bubble.GetBottom() + FromDIP( stepNext ? 8 : 14 );
+        y = item.copy.IsEmpty() ? item.bubble.GetBottom() + FromDIP( stepNext ? 8 : 14 )
+                                : item.copy.GetBottom() + FromDIP( 8 );
         m_layout.push_back( std::move( item ) );
     }
 
@@ -411,6 +478,7 @@ void CHAT_VIEW::relayout()
 
 void CHAT_VIEW::onSize( wxSizeEvent& aEvent )
 {
+    clearSelection();   // las líneas se parten por otro sitio
     relayout();
     Refresh();
     aEvent.Skip();
@@ -449,10 +517,9 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
     aGc->DrawText( T( "¿Qué diseñamos hoy?" ), ( aSize.x - tw ) / 2.0, top );
     top += static_cast<int>( th ) + FromDIP( 6 );
 
-    wxString subtitle = T( "Pídeme una revisión, un cálculo o una pieza." );
     aGc->SetFont( theme.Font(), theme.Muted() );
-    aGc->GetTextExtent( subtitle, &tw, &th );
-    aGc->DrawText( subtitle, std::max( 0.0, ( aSize.x - tw ) / 2.0 ), top );
+    aGc->GetTextExtent( m_subtitle, &tw, &th );
+    aGc->DrawText( m_subtitle, std::max( 0.0, ( aSize.x - tw ) / 2.0 ), top );
     top += subtitleH + FromDIP( 14 );
 
     wxClientDC dc( this );
@@ -478,7 +545,7 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
         aGc->SetFont( theme.Font(), theme.Text() );
         int ty = rc.y + FromDIP( 8 );
 
-        for( const wxString& line : Wrap( dc, Examples()[i], rc.width - FromDIP( 40 ) ) )
+        for( const wxString& line : Wrap( dc, m_examples[i], rc.width - FromDIP( 40 ) ) )
         {
             aGc->DrawText( line, rc.x + FromDIP( 32 ), ty );
             ty += lineH;
@@ -584,12 +651,13 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
     const int padX = FromDIP( 11 );
     const int padY = FromDIP( 8 );
 
-    for( const LAYOUT_ITEM& item : m_layout )
+    for( size_t index = 0; index < m_layout.size(); ++index )
     {
+        const LAYOUT_ITEM&  item = m_layout[index];
         const CHAT_MESSAGE& msg = m_messages[item.messageIndex];
         const wxRect&       rc = item.bubble;
 
-        if( rc.GetBottom() < viewY || rc.y > viewY + size.y )
+        if( std::max( rc.GetBottom(), item.copy.GetBottom() ) < viewY || rc.y > viewY + size.y )
             continue;
 
         int ty = rc.y;
@@ -636,10 +704,31 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
             break;
         }
 
+        paintSelection( gc.get(), index );
+        gc->SetFont( theme.Font(), msg.role == CHAT_MESSAGE::ROLE::NOTICE ? theme.Muted()
+                                                                          : theme.Text() );
+
         for( const wxString& line : item.lines )
         {
             gc->DrawText( line, tx, ty );
             ty += lineH;
+        }
+
+        if( !item.copy.IsEmpty() )
+        {
+            const bool   hover = m_hoverCopy == static_cast<int>( index );
+            const bool   copied = m_copied == static_cast<int>( item.messageIndex );
+            const double side = FromDIP( 13 );
+            const wxRect2DDouble box( item.copy.x + ( item.copy.width - side ) / 2,
+                                      item.copy.y + ( item.copy.height - side ) / 2, side, side );
+
+            if( hover )
+                FillRoundRect( gc.get(), wxRect2DDouble( item.copy.x, item.copy.y, item.copy.width,
+                                                         item.copy.height ),
+                               FromDIP( 5 ), theme.Bg2() );
+
+            DrawIcon( gc.get(), copied ? ICON::CHECK : ICON::COPY, box,
+                      copied ? theme.Accent() : hover ? theme.Text() : theme.Dim() );
         }
     }
 
@@ -686,6 +775,77 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
 
     if( !m_messages.empty() )
     {
+        const wxPoint pos = CalcUnscrolledPosition( aEvent.GetPosition() );
+        int           copy = -1;
+        bool          text = false;
+
+        for( size_t i = 0; i < m_layout.size() && !aEvent.Leaving(); ++i )
+        {
+            if( m_layout[i].copy.Contains( pos ) )
+                copy = static_cast<int>( i );
+
+            text |= !m_layout[i].gaps.empty() && m_layout[i].bubble.Contains( pos );
+        }
+
+        if( m_selecting )
+        {
+            // Fuera de la vista se sigue seleccionando, y la conversación se desplaza.
+            if( const int y = aEvent.GetPosition().y; y < 0 || y > GetClientSize().y )
+                Scroll( -1, GetViewStart().y + ( y < 0 ? -1 : 1 ) );
+
+            m_caret = textAt( CalcUnscrolledPosition( aEvent.GetPosition() ) );
+
+            if( aEvent.LeftUp() )
+            {
+                m_selecting = false;
+
+                if( HasCapture() )
+                    ReleaseMouse();
+            }
+
+            Refresh();
+            return;
+        }
+
+        if( aEvent.LeftDown() )
+        {
+            SetFocus();
+            clearSelection();
+
+            if( copy >= 0 )
+            {
+                const size_t message = m_layout[copy].messageIndex;
+
+                if( Copy( messageText( m_messages[message] ) ) )
+                {
+                    m_copied = static_cast<int>( message );
+                    m_copiedTimer.StartOnce( 1500 );
+                }
+            }
+            else
+            {
+                m_anchor = m_caret = textAt( pos );
+                m_selecting = true;
+
+                if( !HasCapture() )
+                    CaptureMouse();
+            }
+
+            Refresh();
+            return;
+        }
+
+        SetCursor( copy >= 0 ? wxCursor( wxCURSOR_HAND )
+                   : text    ? wxCursor( wxCURSOR_IBEAM )
+                             : wxNullCursor );
+
+        if( copy != m_hoverCopy )
+        {
+            m_hoverCopy = copy;
+            SetToolTip( copy >= 0 ? T( "Copiar este mensaje" ) : wxString() );
+            Refresh();
+        }
+
         aEvent.Skip();
         return;
     }
@@ -705,7 +865,7 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
     {
         wxCommandEvent evt( wxEVT_BUTTON, GetId() );
         evt.SetEventObject( this );
-        evt.SetString( Examples()[hit] );
+        evt.SetString( m_examples[hit] );
         ProcessWindowEvent( evt );
         return;
     }
@@ -719,11 +879,229 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
 }
 
 
+int CHAT_VIEW::lineHeight() const
+{
+    wxClientDC dc( const_cast<CHAT_VIEW*>( this ) );
+    dc.SetFont( THEME::Get().Font() );
+    return dc.GetCharHeight() + FromDIP( 3 );
+}
+
+
+CHAT_VIEW::TEXT_POS CHAT_VIEW::textAt( const wxPoint& aPos ) const
+{
+    TEXT_POS  out;
+    const int lineH = lineHeight();
+
+    for( size_t i = 0; i < m_layout.size(); ++i )
+    {
+        const LAYOUT_ITEM& item = m_layout[i];
+
+        if( item.gaps.empty() )
+            continue;       // los pasos de la IA no se seleccionan
+
+        if( aPos.y < item.bubble.y && i > 0 )
+            break;          // entre dos mensajes: el final del de arriba
+
+        const int row = std::clamp( ( aPos.y - item.origin.y ) / lineH, 0,
+                                    static_cast<int>( item.lines.size() ) - 1 );
+        out = { i, static_cast<size_t>( row ), item.lines[row].length() };
+
+        if( aPos.y > item.bubble.GetBottom() )
+            continue;
+
+        wxClientDC dc( const_cast<CHAT_VIEW*>( this ) );
+        dc.SetFont( THEME::Get().Font() );
+        wxArrayInt widths;
+        dc.GetPartialTextExtents( item.lines[row], widths );
+        const int x = aPos.x - item.origin.x;
+
+        for( size_t col = 0; col < widths.size(); ++col )
+        {
+            if( x < ( ( col ? widths[col - 1] : 0 ) + widths[col] ) / 2 )
+            {
+                out.col = col;
+                break;
+            }
+        }
+
+        break;
+    }
+
+    return out;
+}
+
+
+void CHAT_VIEW::clearSelection()
+{
+    m_anchor = m_caret = TEXT_POS();
+}
+
+
+void CHAT_VIEW::paintSelection( wxGraphicsContext* aGc, size_t aItem ) const
+{
+    const TEXT_POS from = std::min( m_anchor, m_caret );
+    const TEXT_POS to = std::max( m_anchor, m_caret );
+
+    if( from == to || aItem < from.item || aItem > to.item )
+        return;
+
+    const LAYOUT_ITEM& item = m_layout[aItem];
+    const int          lineH = lineHeight();
+    const wxColour     accent = THEME::Get().Accent();
+
+    wxClientDC dc( const_cast<CHAT_VIEW*>( this ) );
+    dc.SetFont( THEME::Get().Font() );
+    aGc->SetPen( *wxTRANSPARENT_PEN );
+    aGc->SetBrush( wxBrush( wxColour( accent.Red(), accent.Green(), accent.Blue(), 90 ) ) );
+
+    for( size_t row = 0; row < item.lines.size(); ++row )
+    {
+        const TEXT_POS begin{ aItem, row, 0 };
+        const TEXT_POS end{ aItem, row, item.lines[row].length() };
+
+        if( end < from || to < begin )
+            continue;
+
+        const size_t a = std::max( begin, from ).col;
+        const size_t b = std::min( end, to ).col;
+        const int    x0 = dc.GetTextExtent( item.lines[row].Left( a ) ).x;
+        const int    x1 = dc.GetTextExtent( item.lines[row].Left( b ) ).x;
+
+        if( x1 > x0 )
+            aGc->DrawRectangle( item.origin.x + x0, item.origin.y + static_cast<int>( row ) * lineH,
+                                x1 - x0, lineH );
+    }
+}
+
+
+wxString CHAT_VIEW::selectedText() const
+{
+    const TEXT_POS from = std::min( m_anchor, m_caret );
+    const TEXT_POS to = std::max( m_anchor, m_caret );
+    wxString       out;
+
+    for( size_t i = from.item; from != to && i <= to.item && i < m_layout.size(); ++i )
+    {
+        const LAYOUT_ITEM& item = m_layout[i];
+
+        if( item.gaps.empty() )
+            continue;
+
+        for( size_t row = 0; row < item.lines.size(); ++row )
+        {
+            const TEXT_POS begin{ i, row, 0 };
+            const TEXT_POS end{ i, row, item.lines[row].length() };
+
+            if( end < from || to < begin )
+                continue;
+
+            if( !out.IsEmpty() )
+                out += row ? item.gaps[row] : wxString( wxS( "\n\n" ) );
+
+            const size_t a = std::max( begin, from ).col;
+            out += item.lines[row].Mid( a, std::min( end, to ).col - a );
+        }
+    }
+
+    return out;
+}
+
+
+wxString CHAT_VIEW::messageText( const CHAT_MESSAGE& aMessage ) const
+{
+    if( aMessage.role != CHAT_MESSAGE::ROLE::TOOL )
+        return aMessage.role == CHAT_MESSAGE::ROLE::ASSISTANT ? Plain( aMessage.text ) : aMessage.text;
+
+    wxString out = aMessage.text;
+
+    for( const wxString& more : { aMessage.detail, aMessage.summary } )
+    {
+        if( !more.IsEmpty() )
+            out << wxS( "\n  " ) << more;
+    }
+
+    return out;
+}
+
+
+wxString CHAT_VIEW::allText() const
+{
+    wxString out;
+
+    for( const CHAT_MESSAGE& msg : m_messages )
+    {
+        if( !out.IsEmpty() )
+            out << wxS( "\n\n" );
+
+        if( msg.role == CHAT_MESSAGE::ROLE::USER )
+            out << T( "Yo:" ) << wxS( "\n" );
+        else if( msg.role == CHAT_MESSAGE::ROLE::ASSISTANT )
+            out << wxS( "Trace PCB:\n" );
+
+        out << messageText( msg );
+    }
+
+    return out;
+}
+
+
+void CHAT_VIEW::onCharHook( wxKeyEvent& aEvent )
+{
+    const int key = aEvent.GetKeyCode();
+
+    if( aEvent.GetModifiers() == wxMOD_CONTROL && ( key == 'C' || key == WXK_INSERT ) )
+    {
+        Copy( selectedText() );
+        return;
+    }
+
+    if( aEvent.GetModifiers() == wxMOD_CONTROL && key == 'A' && !m_layout.empty() )
+    {
+        m_anchor = TEXT_POS();
+        m_caret = textAt( wxPoint( 0, m_contentHeight + 1 ) );
+        Refresh();
+        return;
+    }
+
+    aEvent.Skip();
+}
+
+
+void CHAT_VIEW::onRightUp( wxMouseEvent& aEvent )
+{
+    if( m_messages.empty() )
+        return;
+
+    const wxPoint pos = CalcUnscrolledPosition( aEvent.GetPosition() );
+    wxString      message;
+
+    for( const LAYOUT_ITEM& item : m_layout )
+    {
+        if( item.bubble.Contains( pos ) || item.copy.Contains( pos ) )
+            message = messageText( m_messages[item.messageIndex] );
+    }
+
+    const wxString selected = selectedText();
+    const wxString all = allText();
+    const MENU_IDS ids( 3 );
+    wxMenu         menu;
+    menu.Append( ids[0], T( "Copiar lo seleccionado" ) )->Enable( !selected.IsEmpty() );
+    menu.Append( ids[1], T( "Copiar este mensaje" ) )->Enable( !message.IsEmpty() );
+    menu.Append( ids[2], T( "Copiar toda la conversación" ) );
+
+    const int picked = GetPopupMenuSelectionFromUser( menu, aEvent.GetPosition() );
+
+    if( ids.Contains( picked ) )
+        Copy( ids.Index( picked ) == 0 ? selected : ids.Index( picked ) == 1 ? message : all );
+}
+
+
 // ---------------------------------------------------------------- AI_CHAT_PANEL
 
-AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
+AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
         wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                 wxBORDER_NONE | wxTAB_TRAVERSAL )
+                 wxBORDER_NONE | wxTAB_TRAVERSAL, CHAT_WINDOW_NAME ),
+        m_manager( aManager )
 {
     const THEME& theme = THEME::Get();
     SetBackgroundColour( theme.Well() );
@@ -735,17 +1113,10 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     m_problemList = new PROBLEM_LIST( problems );
     problems->Body()->Add( m_problemList, 1, wxEXPAND );
 
-    CARD* chat = new CARD( this, T( "Chat" ), FromDIP( 200 ), 3 );
+    CARD* chat = new CARD( this, aManager ? T( "Trace PCB" ) : T( "Chat" ), FromDIP( 200 ), 3 );
 
     m_engine = std::make_unique<AI_ENGINE>();
     loadSettings();
-
-    m_modelButton = new FLAT_BUTTON( chat, wxID_ANY, ChipLabel( wxString::FromUTF8( m_provider ),
-                                                            wxString::FromUTF8( m_model ) ),
-                               FLAT_BUTTON::KIND::CHIP,
-                               ICON::NONE, ICON::CHEVRON_DOWN );
-    m_modelButton->SetToolTip( T( "Elegir con qué IA hablar y su modelo" ) );
-    chat->Head()->Add( m_modelButton, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
 
     FLAT_BUTTON* newChat = new FLAT_BUTTON( chat, wxID_ANY, wxEmptyString,
                                             FLAT_BUTTON::KIND::GHOST, ICON::NEW_CHAT );
@@ -755,6 +1126,23 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
 
     m_view = new CHAT_VIEW( chat );
 
+    if( aManager )
+    {
+        m_view->SetWelcome( T( "Creo el proyecto y empiezo el esquema." ),
+                            { T( "Hazme una placa con un ESP32 y un sensor de temperatura" ),
+                              T( "Crea un proyecto para un cargador USB-C de una celda de litio" ),
+                              T( "Abre el último proyecto en el que trabajé" ),
+                              T( "Revisa la placa del proyecto abierto y dime qué está mal" ) } );
+    }
+    else
+    {
+        m_view->SetWelcome( T( "Pídeme una revisión, un cálculo o una pieza." ),
+                            { T( "Revisa la placa completa y dime todo lo que esté mal" ),
+                              T( "Calcula las resistencias de pull-up del bus I²C" ),
+                              T( "Busca un diodo TVS para proteger el conector USB" ),
+                              T( "Simula 5 ms con los motores en marcha" ) } );
+    }
+
     // Caja de texto con el botón de enviar.
     m_input = new TEXT_BOX( chat, T( "Escribe a Trace PCB…" ), true );
 
@@ -763,20 +1151,36 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     m_send->SetSquare( FromDIP( 30 ) );
     m_send->SetToolTip( T( "Enviar (Intro). Mayús + Intro para otra línea." ) );
 
+    // El modelo se elige donde se escribe, junto a enviar.
+    m_modelButton = new FLAT_BUTTON( m_input, wxID_ANY,
+                                     ChipLabel( wxString::FromUTF8( m_provider ),
+                                                wxString::FromUTF8( m_model ) ),
+                                     FLAT_BUTTON::KIND::GHOST, ICON::NONE, ICON::CHEVRON_DOWN );
+    m_modelButton->SetToolTip( T( "Elegir con qué IA hablar y su modelo" ) );
+
     wxSizer* footer = m_input->GetFooterSizer();
+    footer->Add( m_modelButton, 0, wxALIGN_CENTER_VERTICAL );
     footer->AddStretchSpacer();
     footer->Add( m_send, 0, wxALIGN_CENTER_VERTICAL );
 
     wxBoxSizer* top = new wxBoxSizer( wxVERTICAL );
-    top->Add( problems, 0, wxEXPAND | wxALL, FromDIP( CARD_GAP ) );
-    top->Add( chat, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( CARD_GAP ) );
+    top->Add( problems, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( CARD_GAP ) );
+    top->Add( chat, 1, wxEXPAND | wxALL, FromDIP( CARD_GAP ) );
+    problems->Show( !aManager );
     chat->Body()->Add( m_view, 1, wxEXPAND );
     chat->Body()->Add( m_input, 0, wxEXPAND | wxALL, FromDIP( 7 ) );
     SetSizer( top );
 
     newChat->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onNewChat, this );
     m_modelButton->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onModelMenu, this );
-    m_send->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { Send(); } );
+    m_send->Bind( wxEVT_BUTTON,
+                  [this]( wxCommandEvent& )
+                  {
+                      if( m_busy )
+                          stopAnswer();
+                      else
+                          Send();
+                  } );
     m_input->GetTextCtrl()->Bind( wxEVT_KEY_DOWN, &AI_CHAT_PANEL::onKeyDown, this );
 
     m_problemList->SetStatus( T( "Abre o guarda la placa del proyecto para revisarla." ) );
@@ -814,7 +1218,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
     wxFileName build( m_engine->EngineDir(), wxS( "release.txt" ) );
     build.AppendDir( wxS( "kicad_ai" ) );
 
-    if( build.FileExists() )
+    if( build.FileExists() && !aManager )   // ahí no se arranca el motor hasta que se escribe
     {
         m_engine->Request( { { "cmd", "update" },
                              { "settings", std::string( PATHS::GetUserSettingsPath().ToUTF8() ) } },
@@ -839,6 +1243,27 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent ) :
                       m_input->SetValue( aEvent.GetString() );
                       m_input->GetTextCtrl()->SetFocus();
                   } );
+
+    if( aManager )
+    {
+        m_drawer = MakeDrawer( MANAGER_NAME, aManager );
+        return;
+    }
+
+    // Un encargo que llega del chat de la ventana principal.
+    Bind( wxEVT_MENU,
+          [this]( wxCommandEvent& aEvent )
+          {
+              if( !m_configured && !m_busy )
+              {
+                  loadSettings();   // allí pudo elegirse la IA con este editor ya abierto
+                  updateChip();
+              }
+
+              aEvent.SetInt( m_busy ? 2 : 1 );
+              Ask( aEvent.GetString() );
+          },
+          CHAT_TASK_ID );
 }
 
 
@@ -861,8 +1286,8 @@ wxString AI_CHAT_PANEL::ChipLabel( const wxString& aProviderName, const wxString
     // descripción emergente.
     wxString label = aModel.IsEmpty() ? name : aModel.AfterLast( '/' );
 
-    if( label.length() > 18 )
-        label = label.Left( 17 ) + wxString::FromUTF8( "…" );
+    if( label.length() > 30 )
+        label = label.Left( 29 ) + wxString::FromUTF8( "…" );
 
     return label;
 }
@@ -911,7 +1336,9 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
 {
     m_busy = aBusy;
     m_view->SetBusy( aBusy );
-    m_send->Enable( !aBusy );
+    m_send->SetIcon( aBusy ? ICON::STOP : ICON::SEND );
+    m_send->SetToolTip( aBusy ? T( "Parar la respuesta (Esc)" )
+                              : T( "Enviar (Intro). Mayús + Intro para otra línea." ) );
     m_modelButton->Enable( !aBusy );
 }
 
@@ -1022,6 +1449,7 @@ void AI_CHAT_PANEL::forgetKey()
 {
     KIPLATFORM::SECRETS::DeleteSecret( SECRET_SERVICE, wxString::FromUTF8( m_provider ) );
     m_sessionKeys.erase( m_provider );
+    m_models.erase( m_provider );
     m_configured = false;
     m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, T( "Olvidé la clave de API de este proveedor." ) } );
 }
@@ -1029,6 +1457,7 @@ void AI_CHAT_PANEL::forgetKey()
 
 void AI_CHAT_PANEL::setSignedIn( const std::string& aProvider, bool aSignedIn )
 {
+    m_models.erase( aProvider );    // otra cuenta puede tener otros modelos
     for( PROVIDER_INFO& provider : m_providers )
     {
         if( provider.id == aProvider )
@@ -1104,7 +1533,7 @@ void AI_CHAT_PANEL::withProviders( std::function<void()> aThen, std::function<vo
         return;
     }
 
-    m_engine->Request( { { "cmd", "hello" } },
+    m_engine->Request( { { "cmd", "hello" }, { "window", m_manager ? "manager" : "editor" } },
             [this, aThen, aFailed]( const nlohmann::json& aEvent )
             {
                 if( Str( aEvent, "type" ) != "hello" )
@@ -1208,7 +1637,8 @@ void AI_CHAT_PANEL::configure( const std::string& aProvider, const std::string& 
         return;
     }
 
-    nlohmann::json request = { { "cmd", "configure" }, { "provider", aProvider } };
+    nlohmann::json request = { { "cmd", "configure" }, { "provider", aProvider },
+                               { "window", m_manager ? "manager" : "editor" } };
 
     if( !aModel.empty() )
         request["model"] = aModel;
@@ -1378,7 +1808,7 @@ void AI_CHAT_PANEL::pickModel( const PROVIDER_INFO& aProvider, std::function<voi
                 menu.Append( otherId, T( "Escribir el nombre de otro modelo…" ) );
 
                 int picked = m_modelButton->GetParent()->GetPopupMenuSelectionFromUser(
-                        menu, m_modelButton->GetPosition() + wxPoint( 0, m_modelButton->GetSize().y ) );
+                        menu, m_modelButton->GetPosition() );
 
                 std::string chosen;
 
@@ -1414,13 +1844,21 @@ void AI_CHAT_PANEL::Send()
 
     m_input->GetTextCtrl()->SetFocus();
     setBusy( true );
+    const int turn = ++m_sendTurn;
 
     // El texto sigue en la caja hasta que de verdad se envía: si algo falla, no se pierde.
-    auto giveBack = [this]() { setBusy( false ); };
+    auto giveBack = [this, turn]()
+    {
+        if( turn == m_sendTurn )
+            setBusy( false );
+    };
 
     withProviders(
-            [this, text, giveBack]()
+            [this, text, turn, giveBack]()
             {
+                if( turn != m_sendTurn )
+                    return;     // se paró antes de enviar
+
                 const PROVIDER_INFO* provider = findProvider( m_provider );
 
                 if( m_configured && !( provider && provider->UsesLogin() && !provider->signedIn ) )
@@ -1442,14 +1880,46 @@ void AI_CHAT_PANEL::Send()
                     return;
                 }
 
-                configure( m_provider, m_model, [this, text]() { sendToEngine( text ); }, giveBack );
+                configure( m_provider, m_model,
+                           [this, text, turn]()
+                           {
+                               if( turn == m_sendTurn )
+                                   sendToEngine( text );
+                           },
+                           giveBack );
             },
             giveBack );
 }
 
 
+void AI_CHAT_PANEL::stopAnswer()
+{
+    if( !m_busy )
+        return;
+
+    if( !m_answering )
+    {
+        // Todavía se preparaba la IA: el texto se queda en la caja.
+        ++m_sendTurn;
+        setBusy( false );
+        return;
+    }
+
+    if( m_stopped )
+        return;
+
+    m_stopped = true;
+    m_engine->Request( { { "cmd", "stop" } }, nullptr );    // el «done» llega enseguida
+
+    if( m_drawer )
+        m_drawer( { { "op", "finish" } } );                 // quita lo iluminado
+}
+
+
 void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
 {
+    m_answering = true;
+    m_stopped = false;
     m_view->Add( { CHAT_MESSAGE::ROLE::USER, aText } );
     m_input->Clear();
     setBusy( true );
@@ -1457,7 +1927,7 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
     m_turnUsedTools = false;
 
     // La IA tiene que saber qué archivos están abiertos aunque KiCad no le conteste.
-    wxFileName schematic( m_frame ? m_frame->Prj().GetProjectFullName() : wxString() );
+    wxFileName schematic( projectFile() );
 
     if( !schematic.GetName().IsEmpty() )
         schematic.SetExt( wxS( "kicad_sch" ) );
@@ -1528,7 +1998,13 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                 }
                 else if( type == "done" )
                 {
-                    m_view->EndAllSteps();
+                    m_view->EndAllSteps( m_stopped );
+
+                    if( m_stopped )
+                        m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, T( "Paraste la respuesta." ) } );
+
+                    m_answering = false;
+                    m_stopped = false;
                     setBusy( false );
                     m_hasAnswer = false;
 
@@ -1544,6 +2020,19 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
 
 void AI_CHAT_PANEL::onCanvasOrder( const nlohmann::json& aEvent )
 {
+    // Cambiar de proyecto puede abrir ventanas de KiCad: se hace fuera de la lectura del motor.
+    if( m_manager && !m_inOrder )
+    {
+        CallAfter(
+                [this, aEvent]()
+                {
+                    m_inOrder = true;
+                    onCanvasOrder( aEvent );
+                    m_inOrder = false;
+                } );
+        return;
+    }
+
     nlohmann::json result = { { "ok", false }, { "error", "Este editor no se puede dibujar." } };
 
     if( auto it = aEvent.find( "order" ); m_drawer && it != aEvent.end() && it->is_object() )
@@ -1592,63 +2081,132 @@ void AI_CHAT_PANEL::onModelMenu( wxCommandEvent& )
     withProviders(
             [this]()
             {
-                wxMenu         menu;
-                const MENU_IDS ids( 505 ); // proveedores, modelo y cuenta
-                const int      firstId = ids[0];
-                int       index = 0;
-
-                for( const PROVIDER_INFO& provider : m_providers )
-                {
-                    wxString label = provider.name;
-
-                    if( provider.status == "planned" )
-                        label += T( " (más adelante)" );
-
-                    wxMenuItem* item = menu.AppendCheckItem( firstId + index++, label );
-                    item->Check( provider.id == m_provider );
-                    item->Enable( provider.status != "planned" );
-                }
-
                 const PROVIDER_INFO* current = findProvider( m_provider );
-                const int            modelId = firstId + 500;
-                const int            forgetId = firstId + 501;
-                const int            usageId = firstId + 502;
-                const int            otherId = firstId + 503;
-                const int            logoutId = firstId + 504;
+                const wxString       key = current && current->NeedsKey() ? loadKey( m_provider )
+                                                                          : wxString();
 
-                if( current )
+                // La lista se pide una vez, y solo si no hay que entrar en ninguna cuenta.
+                if( !current || m_models.count( m_provider )
+                    || ( current->NeedsKey() && key.IsEmpty() && !current->hasEnvKey )
+                    || ( current->UsesLogin() && !current->signedIn ) )
                 {
-                    menu.AppendSeparator();
-
-                    menu.Append( modelId, T( "Cambiar el modelo…" ) );
-
-                    if( current->NeedsKey() && !loadKey( m_provider ).IsEmpty() )
-                        menu.Append( forgetId, T( "Olvidar la clave de API" ) );
-
-                    if( current->UsesLogin() && current->signedIn )
-                    {
-                        menu.Append( usageId, T( "Ver el uso de mi plan de ChatGPT" ) );
-                        menu.Append( otherId, T( "Usar otra cuenta de ChatGPT…" ) );
-                        menu.Append( logoutId, T( "Cerrar sesión de ChatGPT" ) );
-                    }
+                    showModelMenu();
+                    return;
                 }
 
-                int picked = m_modelButton->GetParent()->GetPopupMenuSelectionFromUser(
-                        menu, m_modelButton->GetPosition() + wxPoint( 0, m_modelButton->GetSize().y ) );
+                const std::string id = m_provider;
+                nlohmann::json    request = { { "cmd", "models" }, { "provider", id } };
 
-                if( picked == modelId )
-                    chooseModel();
-                else if( picked == forgetId )
-                    forgetKey();
-                else if( picked == usageId )
-                    wxLaunchDefaultBrowser( wxS( "https://chatgpt.com/settings/usage" ) );
-                else if( picked == otherId )
-                    login( m_provider, true, [this]() { chooseModel(); } );
-                else if( picked == logoutId )
-                    logout( m_provider );
-                else if( picked >= firstId && picked < firstId + index )
-                    chooseProvider( m_providers[picked - firstId] );
+                if( !key.IsEmpty() )
+                    request["api_key"] = std::string( key.ToUTF8() );
+
+                m_engine->Request( request,
+                        [this, id]( const nlohmann::json& aEvent )
+                        {
+                            for( const nlohmann::json& model :
+                                 aEvent.value( "models", nlohmann::json::array() ) )
+                            {
+                                if( model.is_string() )
+                                    m_models[id].push_back( model.get<std::string>() );
+                            }
+
+                            // Sin lista (sin red, por ejemplo) quedan los proveedores.
+                            showModelMenu();
+                        } );
             } );
+}
+
+
+void AI_CHAT_PANEL::showModelMenu()
+{
+    // Un solo menú: los modelos a un clic y, debajo, el proveedor y la cuenta.
+    constexpr int        PROVIDERS = 500;
+    constexpr size_t     MODELS = 40;
+    wxMenu               menu;
+    wxMenu*              providers = new wxMenu;
+    const MENU_IDS       ids( PROVIDERS + 5 + static_cast<int>( MODELS ) );
+    const PROVIDER_INFO* current = findProvider( m_provider );
+    const int            otherModelId = ids[PROVIDERS];
+    const int            forgetId = ids[PROVIDERS + 1];
+    const int            usageId = ids[PROVIDERS + 2];
+    const int            otherId = ids[PROVIDERS + 3];
+    const int            logoutId = ids[PROVIDERS + 4];
+    const int            firstModel = ids[PROVIDERS + 5];
+
+    for( size_t i = 0; i < m_providers.size() && i < PROVIDERS; ++i )
+    {
+        const PROVIDER_INFO& provider = m_providers[i];
+        wxString             label = provider.name;
+
+        if( provider.status == "planned" )
+            label += T( " (más adelante)" );
+
+        wxMenuItem* item = providers->AppendCheckItem( ids[static_cast<int>( i )], label );
+        item->Check( provider.id == m_provider );
+        item->Enable( provider.status != "planned" );
+    }
+
+    std::vector<std::string> models;
+
+    if( auto it = m_models.find( m_provider ); current && it != m_models.end() )
+        models = it->second;
+
+    // El que está en uso se ve siempre, aunque la lista sea larga.
+    if( auto it = std::find( models.begin(), models.end(), m_model );
+        it != models.end() && it - models.begin() >= static_cast<ptrdiff_t>( MODELS ) )
+    {
+        std::rotate( models.begin(), it, it + 1 );
+    }
+
+    models.resize( std::min( models.size(), MODELS ) );
+
+    for( size_t i = 0; i < models.size(); ++i )
+    {
+        menu.AppendCheckItem( firstModel + static_cast<int>( i ), wxString::FromUTF8( models[i] ) )
+                ->Check( models[i] == m_model );
+    }
+
+    if( current )
+    {
+        menu.Append( otherModelId, models.empty() ? T( "Cambiar el modelo…" )
+                                                  : T( "Otro modelo…" ) );
+        menu.AppendSeparator();
+    }
+
+    menu.AppendSubMenu( providers, current ? T( "Proveedor: " ) + current->name.BeforeFirst( '(' ).Trim()
+                                           : T( "Elegir proveedor" ) );
+
+    if( current && current->NeedsKey() && !loadKey( m_provider ).IsEmpty() )
+        menu.Append( forgetId, T( "Olvidar la clave de API" ) );
+
+    if( current && current->UsesLogin() && current->signedIn )
+    {
+        menu.Append( usageId, T( "Ver el uso de mi plan de ChatGPT" ) );
+        menu.Append( otherId, T( "Usar otra cuenta de ChatGPT…" ) );
+        menu.Append( logoutId, T( "Cerrar sesión de ChatGPT" ) );
+    }
+
+    // Desde el borde de arriba del botón: abajo no hay sitio y el sistema lo abre hacia arriba.
+    const int picked = m_modelButton->GetParent()->GetPopupMenuSelectionFromUser(
+            menu, m_modelButton->GetPosition() );
+
+    if( picked == otherModelId )
+        chooseModel();
+    else if( picked == forgetId )
+        forgetKey();
+    else if( picked == usageId )
+        wxLaunchDefaultBrowser( wxS( "https://chatgpt.com/settings/usage" ) );
+    else if( picked == otherId )
+        login( m_provider, true, [this]() { chooseModel(); } );
+    else if( picked == logoutId )
+        logout( m_provider );
+    else if( picked >= firstModel && picked < firstModel + static_cast<int>( models.size() ) )
+    {
+        if( const std::string chosen = models[picked - firstModel]; chosen != m_model || !m_configured )
+            configure( m_provider, chosen, nullptr );
+    }
+    else if( picked >= ids[0] && picked < ids[0] + static_cast<int>( m_providers.size() ) )
+        chooseProvider( m_providers[picked - ids[0]] );
 }
 
 
@@ -1659,6 +2217,12 @@ void AI_CHAT_PANEL::onKeyDown( wxKeyEvent& aEvent )
     if( ( key == WXK_RETURN || key == WXK_NUMPAD_ENTER ) && !aEvent.ShiftDown() )
     {
         Send();
+        return;
+    }
+
+    if( key == WXK_ESCAPE && m_busy )
+    {
+        stopAnswer();
         return;
     }
 
@@ -1793,18 +2357,23 @@ void AI_CHAT_PANEL::DetachCanvas()
 }
 
 
+wxString AI_CHAT_PANEL::projectFile() const
+{
+    const EDA_BASE_FRAME* frame = m_manager ? m_manager : m_frame;
+    return frame ? frame->Prj().GetProjectFullName() : wxString();
+}
+
+
 wxString AI_CHAT_PANEL::boardPath() const
 {
-    if( !m_frame )
-        return wxEmptyString;
+    if( m_frame )
+    {
+        if( wxFileName current( m_frame->GetCurrentFileName() ); current.GetExt() == wxS( "kicad_pcb" ) )
+            return current.GetFullPath();
+    }
 
-    wxFileName current( m_frame->GetCurrentFileName() );
-
-    if( current.GetExt() == wxS( "kicad_pcb" ) )
-        return current.GetFullPath();
-
-    // En el esquemático, la placa del mismo proyecto.
-    wxFileName project( m_frame->Prj().GetProjectFullName() );
+    // En el esquemático y en la ventana principal, la placa del mismo proyecto.
+    wxFileName project( projectFile() );
 
     if( !project.IsOk() || project.GetName().IsEmpty() )
         return wxEmptyString;
@@ -1845,6 +2414,9 @@ long long AI_CHAT_PANEL::reviewStamp( const wxString& aBoard ) const
 
 void AI_CHAT_PANEL::RefreshProblems()
 {
+    if( m_manager )
+        return;     // sin lista de problemas
+
     if( m_checking )
     {
         m_checkAgain = true;

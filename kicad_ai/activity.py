@@ -23,6 +23,10 @@ _KINDS = (
     ("read_url", "web", "Leyendo una página"),
     ("web_fetch", "web", "Leyendo una página"),
     ("web_search", "web", "Buscando en internet"),
+    ("project_list", "read", "Mirando tus proyectos"),
+    ("project_create", "draw", "Creando el proyecto"),
+    ("project_open", "read", "Abriendo el proyecto"),
+    ("project_editor", "draw", "Abriendo el editor"),
     ("sch_look", "read", "Mirando el esquema"),
     ("sch_find_symbol", "parts", "Buscando un símbolo"),
     ("sch_draw", "draw", "Dibujando en el esquema"),
@@ -130,6 +134,10 @@ def describe(name: str, args: Any) -> dict:
         steps = args.get("steps")
         if isinstance(steps, list):
             detail = "1 paso" if len(steps) == 1 else f"{len(steps)} pasos"
+    elif name == "project_editor":
+        detail = "Placa" if args.get("editor") == "board" else "Esquema"
+    elif name.startswith("project_"):
+        detail = PurePath(str(args.get("name") or args.get("project") or "").replace("\\", "/")).name
     elif address := next((args[k] for k in _ADDRESS if args.get(k)), None):
         parsed = urlparse(str(address))
         detail = parsed.netloc.removeprefix("www.") or str(address)
@@ -163,11 +171,22 @@ def summarize(name: str, args: Any, result: Any) -> str:
         return ""
     if error := result.get("error"):
         return _short(error)
+    if name == "project_editor":
+        return {"started": "encargo pasado a su chat",
+                "waiting": "su chat está ocupado: el encargo espera en su caja"}.get(
+                    str(result.get("task")), "abierto")
+    if name in ("project_create", "project_open"):
+        parts = PurePath(str(result.get("folder") or "").replace("\\", "/")).parts
+        return _short("en …/" + "/".join(parts[-2:])) if parts else ""
     if name.startswith("calc_"):
         return " · ".join(_quantities(result, skip=args))
     if name == "sch_draw" and isinstance(done := result.get("done"), (list, int)):
         count = done if isinstance(done, int) else len(done)
-        return "1 paso hecho" if count == 1 else f"{count} pasos hechos"
+        failed = len(result.get("failed") or [])
+        if failed and not count:
+            return "no salió" if failed == 1 else "no salió ningún paso"
+        text = "1 paso hecho" if count == 1 else f"{count} pasos hechos"
+        return text + (f" · {failed} sin hacer" if failed else "")
     for key, one, many in _COUNTED:
         value = result.get(key)
         if isinstance(value, (list, dict)):
@@ -198,6 +217,12 @@ class Narrator:
         with self._lock:
             self._summaries.clear()
         self._open.clear()
+
+    def next(self) -> "Narrator":
+        """Otro narrador que sigue la numeración: el de una respuesta parada ya no cuenta."""
+        other = Narrator()
+        other._last = self._last
+        return other
 
     @property
     def current(self) -> int | None:

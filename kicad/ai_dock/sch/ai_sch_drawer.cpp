@@ -177,6 +177,23 @@ private:
 
     KIGFX::VIEW* canvasView() const { return m_frame->GetCanvas()->GetView(); }
 
+    /// Si la persona tiene algo cogido o a medio dibujar.
+    bool halfDone() const
+    {
+        const SELECTION& selection = m_frame->GetCurrentSelection();
+
+        if( SCH_LINE_WIRE_BUS_TOOL::IsDrawingLineWireOrBus( selection ) )
+            return true;
+
+        for( const EDA_ITEM* item : selection )
+        {
+            if( item->GetEditFlags() & ( IS_NEW | IS_MOVING | IS_PASTED ) )
+                return true;
+        }
+
+        return false;
+    }
+
     /// No se toca nada mientras la persona mueve, dibuja o tiene un diálogo abierto.
     void checkFree() const
     {
@@ -187,6 +204,11 @@ private:
             if( dialog && dialog->IsModal() )
                 throw ORDER_ERROR{ wxS( "Hay un diálogo de KiCad abierto." ), true };
         }
+
+        // Una herramienta elegida pero sin nada a medias (la persona pasó al chat y la dejó
+        // puesta) se suelta sola, como con Esc.
+        for( int i = 0; i < 3 && !m_frame->ToolStackIsEmpty() && !halfDone(); ++i )
+            m_frame->GetToolManager()->RunAction( ACTIONS::cancelInteractive );
 
         if( !m_frame->ToolStackIsEmpty() )
             throw ORDER_ERROR{ wxS( "La persona está usando una herramienta del editor." ), true };

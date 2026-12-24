@@ -44,6 +44,11 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(summarize("sch_check", {}, {"violations": []}), "sin avisos")
         self.assertEqual(summarize("calc_i2c_pullup", {"vdd": 3.3}, {"r_ohm": 4700.0}), "4,7 kΩ")
         self.assertEqual(summarize("rules_list", {}, {"otra": 1}), "")
+        self.assertEqual(summarize("sch_draw", {}, {"done": 2}), "2 pasos hechos")
+        self.assertEqual(summarize("sch_draw", {}, {"done": 0, "failed": [1, 2]}),
+                         "no salió ningún paso")
+        self.assertEqual(summarize("sch_draw", {}, {"done": 1, "failed": [1]}),
+                         "1 paso hecho · 1 sin hacer")
 
     def test_steps_are_numbered_and_closed_in_order(self):
         story = Narrator()

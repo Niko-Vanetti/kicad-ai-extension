@@ -99,6 +99,9 @@ class OpenAIResponsesSession(Session):
     def reset(self) -> None:
         self._input = []
 
+    def _mend(self) -> None:
+        self._input = list(self._input)
+
     def send(self, user_text: str) -> Iterator[Event]:
         self._input.append({"role": "user", "content": user_text})
         for _ in range(MAX_STEPS):

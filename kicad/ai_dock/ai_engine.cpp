@@ -7,6 +7,7 @@
 #include "ai_engine.h"
 #include "ai_dock_theme.h"
 
+#include <algorithm>
 #include <vector>
 
 #include <paths.h>
@@ -19,6 +20,7 @@
 #endif
 
 #include <wx/filename.h>
+#include <wx/log.h>
 #include <wx/process.h>
 #include <wx/stream.h>
 #include <wx/utils.h>
@@ -193,6 +195,7 @@ bool AI_ENGINE::start( wxString& aError )
     m_process->Redirect();
 
     m_stdout.Clear();
+    m_outbox.clear();
     m_stderrTail.clear();
     m_pid = wxExecute( argv.data(), wxEXEC_ASYNC | wxEXEC_HIDE_CONSOLE, m_process, &env );
 
@@ -243,27 +246,42 @@ void AI_ENGINE::Request( nlohmann::json aRequest, LISTENER aListener )
     if( aListener )
         m_pending[id] = { std::move( aListener ), streaming };
 
-    if( !write( aRequest ) )
-    {
-        PENDING pending = std::move( m_pending[id] );
-        m_pending.erase( id );
-        aListener = std::move( pending.listener );
-        fail( T( "No pude escribir al motor de IA." ) );
-    }
+    // Si el motor se cerró, onTerminate() avisa a quien espera.
+    write( aRequest );
 }
 
 
-bool AI_ENGINE::write( const nlohmann::json& aRequest )
+void AI_ENGINE::write( const nlohmann::json& aRequest )
 {
-    if( !m_process || !m_process->GetOutputStream() )
-        return false;
-
     std::string line = aRequest.dump( -1, ' ', false, nlohmann::json::error_handler_t::replace );
     line += '\n';
 
-    wxOutputStream* out = m_process->GetOutputStream();
-    out->Write( line.data(), line.size() );
-    return out->IsOk() && out->LastWrite() == line.size();
+    m_outbox += line;
+    flush();
+}
+
+
+void AI_ENGINE::flush()
+{
+    // La tubería no espera: en Windows admite 8 KB y rechaza el resto. Una hoja mediana ocupa
+    // más, y si se da por escrita el motor recibe media línea y se queda esperando.
+    wxLogNull quiet;
+    size_t    done = 0;
+
+    for( int waits = 0; m_process && m_process->GetOutputStream() && done < m_outbox.size(); )
+    {
+        wxOutputStream* out = m_process->GetOutputStream();
+        out->Write( m_outbox.data() + done, std::min<size_t>( m_outbox.size() - done, 4096 ) );
+
+        if( const size_t written = out->LastWrite() )
+            done += written;
+        else if( ++waits > 5 )
+            break;          // el motor va con retraso: se sigue en el próximo tic
+        else
+            wxMilliSleep( 1 );
+    }
+
+    m_outbox.erase( 0, done );
 }
 
 
@@ -353,6 +371,9 @@ void AI_ENGINE::failPending( const wxString& aMessage )
 
 void AI_ENGINE::onTimer( wxTimerEvent& )
 {
+    if( !m_outbox.empty() )
+        flush();
+
     readOutput();
 }
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import itertools
 import threading
 import time
+import weakref
 from typing import Callable
 
 BUSY_S = 45.0       # lo que se espera a que la persona suelte el editor
@@ -18,15 +19,27 @@ class EditorError(RuntimeError):
     """El editor no pudo hacer la orden."""
 
 
+class EditorTimeout(EditorError):
+    """El editor no contestó."""
+
+
 class EditorBusy(EditorError):
     """La persona está a media acción en el editor."""
 
 
+class EditorStopped(EditorError):
+    """La persona paró la respuesta: no se dibuja nada más."""
+
+    def __init__(self) -> None:
+        super().__init__("La persona paró la respuesta.")
+
+
 class EditorLink:
     def __init__(self) -> None:
+        self._stopped: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
         self._send: Callable[[int, dict], None] | None = None
         self._ids = itertools.count(1)
-        self._waiting: dict[int, tuple[threading.Event, list]] = {}
+        self._waiting: dict[int, tuple[threading.Event, list, threading.Thread]] = {}
         self._lock = threading.Lock()
         self.on_progress: Callable[[str], None] | None = None
 
@@ -45,8 +58,20 @@ class EditorLink:
             waiting[1].append(result)
             waiting[0].set()
 
+    def stop(self, thread: threading.Thread) -> None:
+        """Lo que pida ese hilo desde ahora falla, y deja de esperar lo que tuviera pedido."""
+        self._stopped.add(thread)
+        with self._lock:
+            waiting = [w for w in self._waiting.values() if w[2] is thread]
+        for w in waiting:
+            w[0].set()
+
+    def _check(self) -> None:
+        if threading.current_thread() in self._stopped:
+            raise EditorStopped()
+
     def progress(self, text: str) -> None:
-        if self.on_progress:
+        if self.on_progress and threading.current_thread() not in self._stopped:
             self.on_progress(text)
 
     def _once(self, order: dict, timeout: float) -> dict:
@@ -56,12 +81,14 @@ class EditorLink:
         call = next(self._ids)
         event, box = threading.Event(), []
         with self._lock:
-            self._waiting[call] = (event, box)
+            self._waiting[call] = (event, box, threading.current_thread())
+        self._check()
         send(call, order)
         if not event.wait(timeout):
             with self._lock:
                 self._waiting.pop(call, None)
-            raise EditorError("El editor no contestó a tiempo.")
+            raise EditorTimeout("El editor no contestó a tiempo.")
+        self._check()
         return box[0]
 
     def do(self, op: str, timeout: float = 20.0, **args) -> dict:
@@ -70,7 +97,13 @@ class EditorLink:
         end = time.monotonic() + BUSY_S
         told = False
         while True:
-            out = self._once(order, timeout)
+            self._check()
+            try:
+                out = self._once(order, timeout)
+            except EditorTimeout:
+                if op not in ("state", "snapshot"):     # repetir un dibujo lo haría dos veces
+                    raise
+                out = self._once(order, timeout)
             if out.get("ok"):
                 return out
             if not out.get("busy"):

@@ -92,6 +92,12 @@ void AfterLayoutRestore( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr );
  */
 void Uninstall( EDA_BASE_FRAME* aFrame );
 
+/**
+ * El chat de la ventana principal, a la derecha de los lanzadores: crea y abre proyectos y pasa
+ * el encargo al editor. Va después de los demás AddPane() y antes de Update().
+ */
+void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr );
+
 /// Añade las dos entradas a Ver > Paneles.
 void AddPanelsToMenu( ACTION_MENU* aShowHidePanels );
 

@@ -81,7 +81,8 @@ class ShowTests(unittest.TestCase):
 
         def send(call, order):
             self.orders.append(order)
-            self.link.answer(call, {"ok": True})
+            self.link.answer(call, {"ok": True, "symbols": self.symbols})
+        self.symbols = [{"pins": [{"net": "/SALIDA"}, {"net": "GND"}]}]
         self.send = send
 
     def test_sim_show_asks_the_panel(self):
@@ -89,8 +90,12 @@ class ShowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Abre el esquema"):
             run("sim_show", {})
         self.link.attach(self.send)
-        self.assertTrue(run("sim_show", {"probes": ["SALIDA"]})["started"])
-        self.assertEqual(self.orders, [{"op": "simulate", "probes": ["SALIDA"]}])
+        out = run("sim_show", {"probes": ["SALIDA", "OUT"]})
+        self.assertEqual((out["started"], out["no_existen"]), (True, ["OUT"]))
+        self.assertEqual(self.orders[-1], {"op": "simulate", "probes": ["SALIDA"]})
+        self.symbols = []
+        with self.assertRaisesRegex(ValueError, "ningún circuito"):
+            run("sim_show", {})
 
     def test_the_open_sheet_is_read_from_the_screen(self):
         with tempfile.TemporaryDirectory() as tmp:
