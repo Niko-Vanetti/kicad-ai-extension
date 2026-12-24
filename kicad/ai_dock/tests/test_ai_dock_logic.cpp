@@ -581,6 +581,82 @@ void TestPlainFromMarkdown()
 }
 
 
+void TestMarkdownBlocks()
+{
+    using KIND = TEXT_BLOCK::KIND;
+
+    TEXT_RUNS runs = InlineRuns( "Usa **C2** y `GPIO **8**` en [TI](https://ti.com/x)." );
+    CHECK( runs.size() == 7 );
+    CHECK( runs[1] == ( TEXT_RUN{ "C2", STYLE_BOLD, "" } ) );
+    CHECK( runs[3] == ( TEXT_RUN{ "GPIO **8**", STYLE_CODE, "" } ) );
+    CHECK( runs[5] == ( TEXT_RUN{ "TI", STYLE_LINK, "https://ti.com/x" } ) );
+    // Una dirección suelta también es un enlace, sin el punto de la frase.
+    runs = InlineRuns( "Ver https://ti.com/a_b.pdf." );
+    CHECK( runs.size() == 3 && runs[1].url == "https://ti.com/a_b.pdf" && runs[2].text == "." );
+    CHECK( InlineRuns( "**U1 `IN`**" )[1].style == ( STYLE_BOLD | STYLE_CODE ) );
+    CHECK( InlineRuns( "***ojo***" )[0].style == ( STYLE_BOLD | STYLE_ITALIC ) );
+    CHECK( InlineRuns( "archivo [a](file:///C:/a.pdf)" ).size() == 1 );
+
+    const std::vector<TEXT_BLOCK> b = MarkdownBlocks(
+            "Listo.\n\n## Qué hice\n- **U1**\n  - dentro\n    sigue\n\n1. uno\n12) doce\n\n---\n"
+            "> nota\n```c\nint a;\n\n  b\n```\n| Pin | Uso |\n|---|:--|\n| `a|b` | x |\nfin\n" );
+    CHECK( b.size() == 12 );
+    CHECK( b[0].kind == KIND::TEXT && !b[0].apart );
+    CHECK( b[1].kind == KIND::HEADING && b[1].level == 2 && b[1].apart );
+    CHECK( b[1].runs[0].text == "Qué hice" && b[1].runs[0].style == STYLE_BOLD );
+    CHECK( b[2].kind == KIND::ITEM && b[2].level == 0 && b[2].marker == "•" && !b[2].apart );
+    CHECK( b[3].level == 1 && b[4].level == 1 && b[4].marker.empty() );
+    CHECK( b[5].marker == "1." && b[6].marker == "12)" );
+    CHECK( b[7].kind == KIND::RULE );
+    CHECK( b[8].kind == KIND::QUOTE && b[8].runs[0].text == "nota" );
+    CHECK( b[9].kind == KIND::CODE && b[9].code == ( std::vector<std::string>{ "int a;", "", "  b" } ) );
+    CHECK( b[10].kind == KIND::TABLE && b[10].header && b[10].table.size() == 2 );
+    CHECK( b[10].table[1].size() == 2 && b[10].table[1][0][0].text == "a|b" );
+    CHECK( b[11].runs[0].text == "fin" );
+    // Lo que no es Markdown sigue siendo texto.
+    CHECK( MarkdownBlocks( "3.3 V y -5 V" )[0].kind == KIND::TEXT );
+    CHECK( MarkdownBlocks( "-5 V" )[0].kind == KIND::TEXT );
+    CHECK( MarkdownBlocks( "#12 roto" )[0].kind == KIND::TEXT );
+    CHECK( MarkdownBlocks( "" ).empty() && MarkdownBlocks( "\n\n" ).empty() );
+    CHECK( MarkdownBlocks( "```\na" ).back().code.size() == 1 );      // aún sin cerrar
+
+    CHECK( CloseMarks( "uno\n- **Tens" ) == "uno\n- **Tens**" );
+    CHECK( CloseMarks( "va **" ) == "va " );
+    CHECK( CloseMarks( "el `GPI" ) == "el `GPI`" );
+    CHECK( CloseMarks( "**a** y `b`" ) == "**a** y `b`" );
+    CHECK( CloseMarks( "```\nint **p" ) == "```\nint **p" );
+
+    const MEASURE_RUN measure = []( const std::string& aText, unsigned )
+    {
+        double n = 0;
+
+        for( char c : aText )
+            n += ( static_cast<unsigned char>( c ) & 0xC0 ) != 0x80;
+
+        return n;
+    };
+
+    std::vector<RUN_LINE> lines = WrapRuns( InlineRuns( "uno **dos tres**: cuatro" ), 9, measure );
+    CHECK( lines.size() == 3 );
+    CHECK( RunsText( lines[0].runs ) == "uno dos" && lines[0].runs.size() == 2 );
+    CHECK( RunsText( lines[1].runs ) == "tres:" && lines[1].gap == " " );
+    CHECK( RunsText( lines[2].runs ) == "cuatro" );
+    lines = WrapRuns( InlineRuns( "ñandúñandú ya" ), 4, measure );
+    CHECK( lines.size() == 4 && lines[1].gap.empty() && RunsText( lines[0].runs ) == "ñand" );
+    CHECK( RunsText( lines[2].runs ) == "dú" && RunsText( lines[3].runs ) == "ya" );
+    CHECK( WrapRuns( {}, 10, measure ).size() == 1 );
+
+    CHECK( ChopCode( "  añadir", 4 ) == ( std::vector<std::string>{ "  añ", "adir" } ) );
+    CHECK( ChopCode( "", 4 ).size() == 1 );
+    CHECK( ChopCode( "int a = 18; // -> /PWM_IN", 20 ) == ( std::vector<std::string>{ "int a = 18; // -> ", "/PWM_IN" } ) );
+    CHECK( ChopCode( "abcdefghi", 4 ) == ( std::vector<std::string>{ "abcd", "efgh", "i" } ) );
+
+    CHECK( ColumnWidths( { 10, 20 }, 100 ) == ( std::vector<double>{ 10, 20 } ) );
+    CHECK( ColumnWidths( { 10, 200, 90 }, 110 ) == ( std::vector<double>{ 10, 50, 50 } ) );
+    CHECK( ColumnWidths( {}, 110 ).empty() );
+}
+
+
 void TestTraceLoader()
 {
     TRACE_FRAME f = TraceLoaderFrame( 0 );
@@ -611,6 +687,7 @@ static void TestLabels()
     CHECK( NetLabel( "/hoja/Net-_D1-A_" ) == "/hoja/Net-(D1-A)" );
     CHECK( NetLabel( "/rect_out" ) == "/rect_out" );
     CHECK( NetLabel( "Net-_" ) == "Net-_" );
+    CHECK( NetLabel( "U1|Net-_U1-EN_" ) == "U1 · Net-(U1-EN)" );
 }
 
 
@@ -921,6 +998,10 @@ void TestProbes()
     set.Put( -1, { "DAC", 0, 'o', true, 5, 6 } ); // la misma red: se mueve, no se repite
     CHECK( set.All().size() == 2 );
     CHECK( set.All()[0].x == 5 );
+    const SIM_PROBE chip{ "U1|/OUT", 0, 'a' };
+    CHECK( chip.Part() == "U1" && chip.Through() == "/OUT" );
+    CHECK( set.All()[1].Part() == "R1" && set.All()[1].Through().empty() );
+    CHECK( !SameNet( "U1|/OUT", "U1|GND" ) && SameNet( "U1|Net-(U1-EN)", "U1|Net-_U1-EN_" ) );
     CHECK( set.Requests() == ( std::vector<std::string>{ "DAC", "i(R1)" } ) );
 
     set.Put( -1, { "R1" } ); // una red llamada como la pieza no es su corriente
@@ -1066,6 +1147,7 @@ int main()
     TestFirmware();
     TestModules();
     TestPlainFromMarkdown();
+    TestMarkdownBlocks();
     TestTraceLoader();
     TestScrollThumb();
     TestLabels();

@@ -213,8 +213,8 @@ del banco `<proyecto>.sim.json` si existe, si no del esquema (`.tran`, `.ac`,
 
 En el osciloscopio, el cursor sigue al ratón y las lecturas de la derecha dan
 el valor en ese instante, el mínimo, el máximo, la media, el valor eficaz y la
-frecuencia. Las sondas se ponen arrastrándolas: sobre un cable miden su tensión y
-sobre una pieza, su corriente, que va en el eje de la derecha. Tocar una sonda la oculta o la muestra.
+frecuencia. Hay dos sondas, que se arrastran al esquema: la del punto mide la tensión de un cable y la de la
+flecha, la corriente que entra en una pieza (en un chip o un transistor, por la pata elegida), que va en el eje de la derecha. Tocar una sonda la oculta o la muestra.
 
 ![Osciloscopio con cursor y corriente en R1](img/captura-fase5-osciloscopio.png)
 

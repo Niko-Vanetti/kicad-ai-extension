@@ -1370,9 +1370,16 @@ void PROBE_SOURCE::onPaint( wxPaintEvent& )
 
         if( m_tip == '+' )
             gc->StrokeLine( cx, cy - r / 2, cx, cy + r / 2 );
+
+        if( m_tip == 'a' )      // una flecha: corriente
+        {
+            gc->StrokeLine( cx + r / 2, cy, cx + r * 0.05, cy - r * 0.42 );
+            gc->StrokeLine( cx + r / 2, cy, cx + r * 0.05, cy + r * 0.42 );
+        }
     }
 
-    const wxString text = !m_down ? m_label : m_over.IsEmpty() ? T( "Suéltala en un cable" ) : m_over;
+    const wxString text = !m_down ? m_label : !m_over.IsEmpty() ? m_over
+                          : m_tip == 'a' ? T( "Suéltala en una pieza" ) : T( "Suéltala en un cable" );
     double         tw = 0, th = 0;
     gc->SetFont( theme.Font(), theme.Text() );
     gc->GetTextExtent( text, &tw, &th );
@@ -1387,7 +1394,7 @@ namespace
 constexpr int    FOLLOW_TICK_MS = 300;
 constexpr size_t HISTORY_POINTS = 200000; ///< por curva: varios minutos de señal
 constexpr int    SETTLE_MS = 700;     ///< se vuelve a simular cuando la persona deja de editar
-const char*      NO_PROBES = "Arrastra la sonda a un cable del esquema para ver su señal.";
+const char*      NO_PROBES = "Arrastra una sonda al esquema para ver el voltaje de un cable o la corriente de una pieza.";
 const char*      ALL_HIDDEN = "Tus sondas están ocultas. Haz clic en su nombre para verlas.";
 } // namespace
 
@@ -1524,28 +1531,40 @@ wxWindow* AI_TOOLS_PANEL::buildSimulationPage( wxWindow* aParent )
     page->SetBackgroundColour( theme.Well() );
 
     wxPanel* probes = MakeColumn( page, T( "Sondas" ),
-                                  T( "Suéltala en un cable para ver su voltaje, o en una pieza "
-                                     "para ver su corriente." ),
+                                  T( "Arrastra una al esquema: la del punto mide voltaje; la de la "
+                                     "flecha, corriente." ),
                                   FromDIP( 210 ), &m_probeList );
 
     // Las sondas se agarran de aquí.
-    m_probeSource = new PROBE_SOURCE( probes, 'o', T( "Arrástrame a un cable" ) );
-    m_probeSource->SetToolTip( T( "Arrástrala hasta un cable o una pieza del esquema" ) );
-    m_probeSource->OnDrag = [this]( const wxPoint& aScreen )
+    auto makeSource = [&]( char aTip, const wxString& aLabel, const wxString& aToolTip )
     {
-        SIM_PROBE probe;
-        probe.channel = m_probes.All().size();
-        return OnDragProbe ? OnDragProbe( probe, aScreen ) : wxString();
-    };
-    m_probeSource->OnDrop = [this]( const wxPoint& aScreen ) { dropProbe( aScreen ); };
-    m_probeSource->OnCancel = [this]()
-    {
-        if( OnCancelProbe )
-            OnCancelProbe();
+        PROBE_SOURCE* source = new PROBE_SOURCE( probes, aTip, aLabel );
+        source->SetToolTip( aToolTip );
+        source->OnDrag = [this, aTip]( const wxPoint& aScreen )
+        {
+            SIM_PROBE probe;
+            probe.tip = aTip;
+            probe.channel = m_probes.All().size();
+            return OnDragProbe ? OnDragProbe( probe, aScreen ) : wxString();
+        };
+        source->OnDrop = [this]( const wxPoint& aScreen ) { dropProbe( aScreen ); };
+        source->OnCancel = [this]()
+        {
+            if( OnCancelProbe )
+                OnCancelProbe();
+        };
+        return source;
     };
 
+    m_voltSource = makeSource( 'o', T( "Voltaje de un cable" ),
+                               T( "Arrástrala hasta un cable o una pata del esquema" ) );
+    m_ampSource = makeSource( 'a', T( "Corriente de una pieza" ),
+                              T( "Arrástrala hasta una pieza. En un chip o un transistor, a la pata "
+                                 "que quieras medir. Positiva si la corriente entra en la pieza." ) );
+
     wxSizer* body = static_cast<CARD*>( probes )->Body();
-    body->Insert( 0, m_probeSource, 0, wxEXPAND | wxBOTTOM, FromDIP( 8 ) );
+    body->Insert( 0, m_voltSource, 0, wxEXPAND | wxBOTTOM, FromDIP( 5 ) );
+    body->Insert( 1, m_ampSource, 0, wxEXPAND | wxBOTTOM, FromDIP( 8 ) );
 
     m_probeList->OnRowClicked = [this]( int aRow )
     {
@@ -2601,7 +2620,8 @@ void AI_TOOLS_PANEL::pushProbes()
         marks[i].channel = trace >= 0 ? trace : i;
     }
 
-    m_probeSource->SetChannel( marks.size() );
+    m_voltSource->SetChannel( marks.size() );
+    m_ampSource->SetChannel( marks.size() );
 
     if( OnProbes )
         OnProbes( marks );

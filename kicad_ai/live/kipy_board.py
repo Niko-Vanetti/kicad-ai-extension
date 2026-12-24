@@ -46,6 +46,7 @@ class KipyBoard:
             return self._kicad
         try:
             from kipy import KiCad
+            from kipy.errors import ApiError
             from kipy.errors import ConnectionError as KiConnectionError
         except ImportError as exc:
             raise BoardGone("Falta el paquete kicad-python en el entorno del plugin.") from exc
@@ -55,6 +56,8 @@ class KipyBoard:
         except KiConnectionError as exc:
             raise BoardGone("KiCad no responde. Abre el editor de PCB y activa el servidor "
                             "de API en Preferencias > Plugins.") from exc
+        except ApiError as exc:          # con solo el esquema abierto no contesta ni la versión
+            raise BoardGone("No hay ninguna placa abierta en KiCad.") from exc
         self._kicad = kicad
         return kicad
 
@@ -74,7 +77,10 @@ class KipyBoard:
 
     def _board(self):
         kicad = self._connect()
-        return self._call(kicad.get_board)
+        try:
+            return self._call(kicad.get_board)
+        except ApplyError as exc:        # solo el esquema abierto: nadie atiende la placa
+            raise BoardGone("No hay ninguna placa abierta en KiCad.") from exc
 
     # ---- foto ---------------------------------------------------------------
 

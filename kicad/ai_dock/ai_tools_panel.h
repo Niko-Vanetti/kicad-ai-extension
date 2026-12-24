@@ -321,7 +321,8 @@ private:
     wxSimplebook* m_book;
     wxSizer*      m_simToolbar;
     FLAT_BUTTON*  m_simulate = nullptr;
-    PROBE_SOURCE* m_probeSource = nullptr;
+    PROBE_SOURCE* m_voltSource = nullptr;
+    PROBE_SOURCE* m_ampSource = nullptr;
     FLAT_BUTTON*  m_playButton = nullptr;
     FLAT_BUTTON*  m_stepButton = nullptr;
     FLAT_BUTTON*  m_resetButton = nullptr;

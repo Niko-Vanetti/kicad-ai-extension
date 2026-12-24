@@ -388,7 +388,8 @@ class LiveSession:
         snap = self.snapshot
         selection = [snap.label(i) for i in snap.selection] if snap else []
         return {
-            "conectado": self.connected,
+            "placa_abierta": self.connected,
+            **({} if self.connected else {"motivo": self.last_error}),
             "kicad_ocupado": self.busy,
             "placa": snap.board_name if snap else None,
             "seleccion_de_la_persona": selection,

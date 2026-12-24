@@ -209,7 +209,7 @@ class LiveTests(unittest.TestCase):
         sim.command("set", {"control": "V1"})
         self.assertTrue(wait_for(lambda: min(self.recent(events, 0, 3)) < 0.1), self.errors)
         self.assertGreater(max(self.recent(events, 0, 20)), 3.2)
-        self.assertEqual(sorted(events[0]["nets"]), ["/in", "/out", "R1", "V1"])
+        self.assertEqual(sorted(events[0]["nets"]), ["/in", "/out", "R1", "U1|/in", "U1|/out", "U1|GND", "V1"])
         self.assertTrue(all(abs(v["v(/in)"]) < 3.4 for _, v in list(sim._seen)))
         sim.stop()
         self.assertTrue(wait_for(lambda: mcu.stopped))

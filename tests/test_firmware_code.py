@@ -82,7 +82,8 @@ class ShowTests(unittest.TestCase):
         def send(call, order):
             self.orders.append(order)
             self.link.answer(call, {"ok": True, "symbols": self.symbols})
-        self.symbols = [{"pins": [{"net": "/SALIDA"}, {"net": "GND"}]}]
+        self.symbols = [{"ref": "R1", "pins": [{"net": "/SALIDA"}, {"net": "GND"}]},
+                        {"ref": "U1", "pins": [{"net": "/SALIDA"}, {"net": "GND"}, {"net": "VCC"}, {"net": ""}]}]
         self.send = send
 
     def test_sim_show_asks_the_panel(self):
@@ -93,6 +94,9 @@ class ShowTests(unittest.TestCase):
         out = run("sim_show", {"probes": ["SALIDA", "OUT"]})
         self.assertEqual((out["started"], out["no_existen"]), (True, ["OUT"]))
         self.assertEqual(self.orders[-1], {"op": "simulate", "probes": ["SALIDA"]})
+        out = run("sim_show", {"probes": ["i(r1)", "i(U1|salida)", "i(U1)", "i(U9)", "i(U1|OTRA)"]})
+        self.assertEqual(self.orders[-1]["probes"], ["i(R1)", "i(U1|/SALIDA)"])
+        self.assertEqual(out["no_existen"], ["i(U1)", "i(U9)", "i(U1|OTRA)"])
         self.symbols = []
         with self.assertRaisesRegex(ValueError, "ningún circuito"):
             run("sim_show", {})
