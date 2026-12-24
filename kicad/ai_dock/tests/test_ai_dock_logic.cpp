@@ -455,8 +455,6 @@ static void TestStats()
     CHECK( InterpolateAt( { 0, 1 }, { 4, 6 }, -3 ) == 4.0 );
     CHECK( InterpolateAt( { 0, 1 }, { 4, 6 }, 9 ) == 6.0 );
     CHECK( std::isnan( InterpolateAt( {}, {}, 0 ) ) );
-
-    CHECK( SimAnalysisIds().front() == "live" );
 }
 
 
@@ -649,6 +647,23 @@ static void TestLiveScope()
     CHECK( points.front() >= 4999 );
     CHECK( PlotPoints( x, y, 0.0, 0.05, 200 ).size() <= 52 );
     CHECK( PlotPoints( {}, {}, 0.0, 1.0, 200 ).empty() );
+
+    CHECK( VisibleSpan( { 0, 1, 2, 3, 4 }, 1.5, 2.5 ) == ( std::pair<size_t, size_t>( 1, 4 ) ) );
+    CHECK( VisibleSpan( { 0, 1 }, 5, 6 ) == ( std::pair<size_t, size_t>( 1, 2 ) ) );
+    CHECK( VisibleSpan( {}, 0, 1 ) == ( std::pair<size_t, size_t>( 0, 0 ) ) );
+    CHECK( std::isnan( SampleAt( { 2, 3 }, { 5, 5 }, 1 ) ) && SampleAt( { 2, 3 }, { 5, 5 }, 9 ) == 5 );
+
+    // Historial: señal guardada desde 10, pantalla de 5 y presente en 30.
+    HISTORY_VIEW view;
+    CHECK( !view.Active() && view.Right( 30 ) == 30 );
+    view.MoveTo( 22, 10, 5, 30 );
+    CHECK( view.Active() && view.Right( 30 ) == 22 && view.Right( 40 ) == 22 );
+    view.MoveTo( 3, 10, 5, 30 );
+    CHECK( view.Right( 30 ) == 15 ); // no pasa de lo guardado
+    view.MoveTo( 31, 10, 5, 30 );
+    CHECK( !view.Active() ); // vuelve a seguir al presente
+    view.MoveTo( 11, 10, 5, 12 );
+    CHECK( !view.Active() ); // todavía no hay una pantalla completa que mirar
 
     PLOT_RANGE range = PadRange( -1, 1 );
     CHECK( SteadyRange( range, -0.9, 0.9 ).hi == range.hi );
@@ -929,14 +944,6 @@ int main()
     CHECK( result.TraceOf( { "R1" } ) == -1 );
     CHECK( result.TraceOf( { "out2" } ) == 3 );
     TestProbes();
-    double p, n;
-    CHECK( !result.Voltage( "GND", n ) );
-    result.kind = "op";
-    result.values = { { "out", "V", -2 }, { "in", "V", 3 }, { "R1", "A", 1 } };
-    CHECK( result.Voltage( "GND", n ) && n == 0 );
-    CHECK( result.Voltage( "out", p ) && result.Voltage( "in", n ) && p - n == -5 );
-    CHECK( !result.Voltage( "R1", p ) );
-    CHECK( !result.Voltage( "missing", p ) );
     TestContrast();
     TestPaletteReadable();
     TestWrapBasic();

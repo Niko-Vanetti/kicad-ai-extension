@@ -36,6 +36,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace AI_DOCK
@@ -1362,50 +1363,8 @@ struct SIM_RESULT
         return -1;
     }
 
-    /// El nombre con el que el multímetro conoce una red del esquema.
-    std::string ValueName( const std::string& aNet ) const
-    {
-        for( const SIM_VALUE& v : values )
-        {
-            if( v.unit == "V" && SameNet( v.name, aNet ) )
-                return v.name;
-        }
-
-        return aNet;
-    }
-
-    bool Voltage( const std::string& aName, double& aValue ) const
-    {
-        if( kind != "op" )
-            return false;
-
-        if( aName == "GND" )
-        {
-            aValue = 0;
-            return true;
-        }
-
-        for( const SIM_VALUE& v : values )
-        {
-            if( v.name == aName && v.unit == "V" && std::isfinite( v.value ) )
-            {
-                aValue = v.value;
-                return true;
-            }
-        }
-        return false;
-    }
-
     bool Empty() const { return traces.empty() && values.empty(); }
 };
-
-
-/// Análisis del desplegable, en el orden del menú.
-inline const std::vector<std::string>& SimAnalysisIds()
-{
-    static const std::vector<std::string> ids = { "live", "auto", "tran", "op", "ac" };
-    return ids;
-}
 
 
 /**
@@ -1636,6 +1595,49 @@ inline double ParseEng( const std::string& aText )
 }
 
 
+/// Como InterpolateAt, pero antes de que empiece la curva no hay valor (NaN).
+inline double SampleAt( const std::vector<double>& aX, const std::vector<double>& aY, double aAt )
+{
+    return aX.empty() || aAt < aX.front() ? std::nan( "" ) : InterpolateAt( aX, aY, aAt );
+}
+
+
+/// Los índices [primero, último) de lo que cae entre aFrom y aTo, con un punto de más por cada
+/// lado para que la línea llegue al borde. aX va en orden.
+inline std::pair<size_t, size_t> VisibleSpan( const std::vector<double>& aX, double aFrom,
+                                              double aTo )
+{
+    const size_t first = std::lower_bound( aX.begin(), aX.end(), aFrom ) - aX.begin();
+    const size_t last = std::upper_bound( aX.begin(), aX.end(), aTo ) - aX.begin();
+    return { first > 0 ? first - 1 : 0, std::min( aX.size(), last + 1 ) };
+}
+
+
+/// Qué trozo de la señal viva se mira: el presente o un momento anterior.
+class HISTORY_VIEW
+{
+public:
+    bool   Active() const { return std::isfinite( m_right ); }
+    void   Clear() { m_right = std::nan( "" ); }
+
+    /// El borde derecho de la pantalla.
+    double Right( double aNow ) const { return Active() ? m_right : aNow; }
+
+    /// Lleva el borde derecho a aRight, sin pasar de lo guardado (desde aOldest); al llegar al
+    /// presente vuelve a seguirlo.
+    void MoveTo( double aRight, double aOldest, double aSpan, double aNow )
+    {
+        m_right = std::max( aRight, aOldest + aSpan );
+
+        if( !std::isfinite( m_right ) || m_right >= aNow )
+            Clear();
+    }
+
+private:
+    double m_right = std::nan( "" );
+};
+
+
 /// Los puntos que hace falta dibujar en aColumns columnas: de cada una, el mínimo y el máximo.
 inline std::vector<size_t> PlotPoints( const std::vector<double>& aX, const std::vector<double>& aY,
                                        double aFrom, double aTo, int aColumns )
@@ -1646,11 +1648,8 @@ inline std::vector<size_t> PlotPoints( const std::vector<double>& aX, const std:
     if( n == 0 || !( aTo > aFrom ) || aColumns < 1 )
         return out;
 
-    // Un punto de más por cada lado para que la línea llegue al borde.
-    size_t first = std::lower_bound( aX.begin(), aX.begin() + n, aFrom ) - aX.begin();
-    size_t last = std::upper_bound( aX.begin(), aX.begin() + n, aTo ) - aX.begin();
-    first = first > 0 ? first - 1 : 0;
-    last = std::min( n, last + 1 );
+    auto [first, last] = VisibleSpan( aX, aFrom, aTo );
+    last = std::min( n, last );
 
     if( last - first <= static_cast<size_t>( 2 * aColumns ) )
     {

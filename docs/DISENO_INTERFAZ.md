@@ -230,9 +230,8 @@ Si el esquema tiene cambios sin guardar, el título lo avisa: se simula lo
 guardado. Las sondas clavadas en el lienzo y los modos de vista sobre el
 esquema llegan después.
 
-Reproducir, pausa, paso y reinicio recorren el resultado ya calculado: una línea
-avanza por la pantalla y cada sonda da su valor en ese punto. Voltaje y Corriente
-eligen qué se mide y vuelven a simular.
+Estas capturas son de la fase 5. Los análisis fijos y las dos puntas del multímetro
+ya no están en el panel: todo es en vivo, como se cuenta en «La simulación viva».
 
 En una ventana estrecha se ocultan primero los paneles de la izquierda
 (Propiedades, Jerarquía) y después el asistente, para dejar al menos 320 px al
@@ -240,9 +239,10 @@ lienzo. Vuelven solos al ensancharla.
 
 ### La simulación viva
 
-Al abrir, el análisis es «En vivo»: la señal corre sin parar y la persona pausa, avanza un paso, cambia
+La simulación siempre es en vivo: la señal corre sin parar y la persona pausa, avanza un paso, cambia
 la velocidad o el tiempo en pantalla. Bajo la pantalla salen los mandos del circuito: fuentes,
-interruptores y botones, que cambian la señal en marcha. Se simula lo que hay en pantalla, aunque no
+interruptores y botones, que cambian la señal en marcha. Arrastrando la señal, o con la rueda, se ve lo
+que ya pasó, también en pausa o detenida; «Volver al presente» o un doble clic regresan. Se simula lo que hay en pantalla, aunque no
 esté guardado.
 
 Si el esquema tiene un ESP32 y el proyecto trae su código, el programa se compila para la PC y corre a
