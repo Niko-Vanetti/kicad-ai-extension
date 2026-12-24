@@ -78,6 +78,14 @@ async function loadShares() {
       yes.onclick = () => decide(s.request_id, true);
       no.onclick = () => decide(s.request_id, false);
       sec.append(yes, no);
+    } else if (s.status === "ready") {
+      if (s.result.paste) sec.appendChild(el("div", "Es largo para un enlace: copia el contenido de abajo y pégalo en la página.", "muted"));
+      if (s.result.paste) sec.appendChild(el("pre", s.result.paste));
+      const a = el("a", "Abrir en GitHub");
+      a.href = s.result.publish; a.target = "_blank"; a.rel = "noopener noreferrer";
+      const no = el("button", "Descartar", "quiet");
+      no.onclick = () => decide(s.request_id, false);
+      sec.append(a, " ", no);
     } else {
       sec.appendChild(el("div", `Estado: ${s.status} ${JSON.stringify(s.result)}`, "muted"));
     }
@@ -86,7 +94,12 @@ async function loadShares() {
 }
 
 async function loadSettings() {
-  const { share_public_parts: mode } = await api("/api/components/settings");
+  const { share_public_parts: mode, by_link: byLink } = await api("/api/components/settings");
+  if (byLink) {
+    document.getElementById("notice").hidden = true;
+    document.getElementById("mode").textContent = "Cada modelo de fabricante queda abajo con un enlace a GitHub. No se envía nada hasta que lo abres y lo propones con tu cuenta. Tus piezas propias nunca salen.";
+    return;
+  }
   document.getElementById("notice").hidden = mode != null;
   const box = document.getElementById("mode");
   box.textContent = "";

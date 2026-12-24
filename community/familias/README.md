@@ -160,3 +160,17 @@ Modelo: `SUBCKT` · KiCad: `Sim.Device=SUBCKT` · pines del modelo: in, gnd, out
 | `iout_max` | A | no | Corriente de salida máxima |
 | `iq` | A | no | Corriente de reposo |
 | `vin_max` | V | no | Tensión de entrada máxima |
+
+## chip: Integrado con su comportamiento escrito desde el datasheet (drivers de motor, convertidores, sensores, puertas, comparadores...)
+
+Modelo: `SUBCKT` · KiCad: `Sim.Device=SUBCKT`
+
+Aquí no hay una fórmula hecha: el registro lleva el comportamiento (`model.body`) y
+las pruebas (`model.tests`) que lo comparan con el datasheet.
+
+- values: los números del datasheet que usa el modelo, en unidades SI, cada uno con su página en sources. Si necesitas un valor que el datasheet no da (un suavizado, una capacidad interna), va en assumed, con su motivo en estimates.
+- body: líneas SPICE con los nombres de los pines como nodos; los nodos internos, con el nombre que quieras. Los valores se usan entre llaves: {ron_hs}. Los pines con varios números (OUT en 5,6,8,9) son un solo nodo. La tierra del modelo es su pin GND, no 0.
+- Vale: R, C, L, D, V, I, B, E, G, S y .model de D, SW, NMOS, PMOS, NPN, PNP. En B: V={...} o I={...} con v(a,b), i(Vx), u(), min, max, abs, tanh y a ? b : c. Para acotar, min(max(x, a), b): limit() no existe en ngspice.
+- Entradas lógicas: 'Bx on GND V={v(IN,GND)>1.2 ? 1 : 0}' y detrás un RC corto (1k y 10p) para que ngspice converja. Un interruptor de potencia: 'Bhs VM OUT I={v(VM,OUT)*(v(on,GND)>0.5 ? 1/{ron_hs} : 1n)}', o S con .model SW. Añade los diodos de cuerpo, el consumo en reposo, las tensiones mínimas de alimentación, el modo de reposo, el límite de corriente y las salidas de medida o de fallo que tenga la pieza.
+- Lo que no modeles (SPI, térmica, diagnósticos) lo dices en estimates.
+- tests: al menos tres, y entre todos la tabla de verdad y los números que importan (resistencia encendido, umbrales, ganancia de medida, consumo). expect puede ser una fórmula con los values: '12-5*ron_hs'. No ajustes expect a lo que salga: si no cuadra, corrige el cuerpo.

@@ -66,7 +66,9 @@ class StockSource(Protocol):
     def search(self, query: str, package: str | None = None, limit: int = 50) -> list[PartInfo]: ...
 
 
-def parse_prices(text: str | None) -> list[tuple[int, float]]:
+def parse_prices(text: str | float | None) -> list[tuple[int, float]]:
+    if isinstance(text, (int, float)):      # el buscador general da un solo precio
+        return [(1, float(text))]
     out = []
     for chunk in (text or "").split(","):
         if ":" not in chunk:

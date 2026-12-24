@@ -52,6 +52,8 @@ class FakeEditor:
             return {"ok": False, "busy": True, "error": "La persona está usando una herramienta."}
         if op == "state":
             return {"ok": True, **self.state()}
+        if op == "library":
+            return {"ok": True}
         if op == "symbol":
             if o["lib"] not in LIBS:
                 return {"ok": False, "error": f"No está el símbolo «{o['lib']}» en las bibliotecas."}

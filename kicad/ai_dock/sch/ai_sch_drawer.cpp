@@ -26,6 +26,9 @@
 #include <io/io_mgr.h>
 #include <lib_id.h>
 #include <lib_symbol.h>
+#include <libraries/library_manager.h>
+#include <pgm_base.h>
+#include <remote_symbol_import_utils.h>
 #include <sch_commit.h>
 #include <sch_connection.h>
 #include <sch_draw_panel.h>
@@ -164,6 +167,9 @@ public:
 
         if( op == "delete" )
             return remove( aOrder );
+
+        if( op == "library" )
+            return library( aOrder );
 
         if( op == "undo" )
             return undo( static_cast<int>( N( aOrder, "steps", 1 ) ) );
@@ -954,6 +960,31 @@ private:
 
         push( commit, wxS( "borrar" ) );
         return { { "removed", items.size() } };
+    }
+
+    /// Da de alta (o vuelve a leer) la biblioteca de piezas que creó la IA.
+    json library( const json& aOrder )
+    {
+        const wxString   name = S( aOrder, "name" );
+        LIBRARY_MANAGER& manager = Pgm().GetLibraryManager();
+
+        for( const auto& [type, path] :
+             { std::pair{ LIBRARY_TABLE_TYPE::SYMBOL, wxFileName( S( aOrder, "symbols" ) ) },
+               std::pair{ LIBRARY_TABLE_TYPE::FOOTPRINT, wxFileName( S( aOrder, "footprints" ) ) } } )
+        {
+            if( name.IsEmpty() || !( path.FileExists() || path.DirExists() ) )
+                continue;
+
+            wxString error;
+
+            if( !EnsureRemoteLibraryEntry( type, path, name, true, true, error ) )
+                throw ORDER_ERROR{ error };
+
+            manager.ReloadLibraryEntry( type, name, LIBRARY_TABLE_SCOPE::GLOBAL );
+            manager.LoadLibraryEntry( type, name );
+        }
+
+        return json::object();
     }
 
     json undo( int aSteps )

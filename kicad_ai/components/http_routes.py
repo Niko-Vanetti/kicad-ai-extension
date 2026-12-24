@@ -36,7 +36,8 @@ def handle_get(handler, path: str) -> None:
     if path == "/api/components/shares":
         return handler._json(200, {"shares": SHARE_QUEUE.pending()})
     if path == "/api/components/settings":
-        return handler._json(200, {"share_public_parts": SHARE_POLICY.get()})
+        return handler._json(200, {"share_public_parts": SHARE_POLICY.get(),
+                                   "by_link": backend_from_env().by_link})
     if path == "/api/components/library":
         return handler._json(200, {"components": LocalLibrary().entries()})
     return handler._json(404, {"error": "No existe"})

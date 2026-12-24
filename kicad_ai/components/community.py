@@ -10,8 +10,10 @@
 - SharePolicy: esa preferencia, guardada en ~/.kicad-ai/settings.json.
 - offer_share: lo que pasa al crear un componente. Las piezas de fabricante
   se comparten por defecto; las propias (origin="propio") nunca salen.
-- Backends de subida: ExportBackend (guarda el archivo para subirlo a mano)
-  y GitHubBackend (fork + rama + pull request con el token de la persona).
+- Backends de subida: GhCli (pull request con la sesión de GitHub que la
+  persona ya tiene en este equipo: sale solo), GitHubBackend (lo mismo con un
+  token), LinkBackend (sin sesión: un enlace a GitHub con el archivo ya
+  escrito) y ExportBackend (guarda el archivo si no hay base configurada).
 
 La base vive en el repositorio público DEFAULT_REPO; KICAD_AI_COMMUNITY_INDEX
 y KICAD_AI_COMMUNITY_REPO la cambian (vacías la desactivan).
@@ -24,9 +26,12 @@ import json
 import os
 import re
 import secrets
+import shutil
+import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -127,7 +132,7 @@ class ShareRequest:
     id: str
     record: ComponentRecord
     created: float
-    status: str = "waiting_for_user"     # waiting_for_user | approved | rejected | sent | failed
+    status: str = "waiting_for_user"     # waiting_for_user | approved | ready | rejected | sent | failed
     result: dict = field(default_factory=dict)
 
     def summary(self) -> dict:
@@ -146,6 +151,7 @@ class ShareRequest:
 
 class ShareBackend:
     name = "base"
+    by_link = False      # True: nada sale hasta que la persona lo propone en GitHub
 
     def submit(self, rec: ComponentRecord) -> dict:
         raise NotImplementedError
@@ -166,6 +172,43 @@ class ExportBackend(ShareBackend):
         return {"saved": str(path),
                 "next": "Súbelo a la base comunitaria con un pull request en la carpeta "
                         + repo_path(rec).rsplit("/", 1)[0]}
+
+
+MAX_LINK = 4300     # GitHub responde con un error a partir de unos 4.500 caracteres
+
+
+def upload_text(rec: ComponentRecord) -> str:
+    """El registro tal como se propone: una sección por línea, para que quepa en
+    un enlace, y sin el detalle de la simulación, que GitHub repite al revisarlo."""
+    data = rec.to_dict()
+    data["validation"] = {k: v for k, v in rec.validation.items()
+                          if k in ("simulator", "passed", "date")}
+    rows = (f"{json.dumps(k)}: " + json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+            for k, v in data.items())
+    return "{\n" + ",\n".join(rows) + "\n}\n"
+
+
+class LinkBackend(ShareBackend):
+    """La página de GitHub con el modelo ya escrito. La persona lo revisa y lo
+    propone con su propia cuenta: aquí no se usa ningún token."""
+
+    name = "link"
+    by_link = True
+
+    def __init__(self, repo: str = DEFAULT_REPO):
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+            raise ValueError("repo debe ser propietario/nombre")
+        self.repo = repo
+
+    def submit(self, rec: ComponentRecord) -> dict:
+        folder, name = repo_path(rec).rsplit("/", 1)
+        page = f"https://github.com/{self.repo}/new/main/{folder}?"
+        text = upload_text(rec)
+        url = page + urllib.parse.urlencode({"filename": name, "value": text}, safe=":,/@")
+        if len(url) <= MAX_LINK:
+            return {"publish": url}
+        # No cabe en un enlace: la ventana lo copia y la persona lo pega.
+        return {"publish": page + urllib.parse.urlencode({"filename": name}), "paste": text}
 
 
 class GitHubBackend(ShareBackend):
@@ -196,8 +239,11 @@ class GitHubBackend(ShareBackend):
     def submit(self, rec: ComponentRecord) -> dict:
         upstream = self._call("GET", f"/repos/{self.repo}")
         default = upstream["default_branch"]
-        fork = self._call("POST", f"/repos/{self.repo}/forks", {"default_branch_only": True})
-        fork_name = fork["full_name"]
+        if (upstream.get("permissions") or {}).get("push"):
+            fork_name = self.repo           # quien mantiene la base no necesita una copia
+        else:
+            fork_name = self._call("POST", f"/repos/{self.repo}/forks",
+                                   {"default_branch_only": True})["full_name"]
         for _ in range(10):  # el fork tarda unos segundos en existir
             try:
                 ref = self._call("GET", f"/repos/{fork_name}/git/ref/heads/{default}")
@@ -209,16 +255,61 @@ class GitHubBackend(ShareBackend):
         branch = f"componente/{rec.id.replace('/', '-')}-{secrets.token_hex(3)}"
         self._call("POST", f"/repos/{fork_name}/git/refs",
                    {"ref": f"refs/heads/{branch}", "sha": ref["object"]["sha"]})
-        self._call("PUT", f"/repos/{fork_name}/contents/{repo_path(rec)}", {
-            "message": f"Añade {rec.manufacturer} {rec.mpn} ({rec.family})",
-            "content": base64.b64encode(rec.to_json().encode()).decode(),
-            "branch": branch})
+        body = {"message": f"Añade {rec.manufacturer} {rec.mpn} ({rec.family})",
+                "content": base64.b64encode(rec.to_json().encode()).decode(), "branch": branch}
+        where = f"/repos/{fork_name}/contents/{repo_path(rec)}"
+        try:                                # si la pieza ya estaba, esto es una versión nueva
+            body["sha"] = self._call("GET", f"{where}?ref={branch}")["sha"]
+            body["message"] = body["message"].replace("Añade", "Actualiza")
+        except (urllib.error.HTTPError, KeyError):
+            pass
+        self._call("PUT", where, body)
         owner = fork_name.split("/")[0]
         pr = self._call("POST", f"/repos/{self.repo}/pulls", {
             "title": f"[{rec.family}] {rec.manufacturer} {rec.mpn}",
             "head": f"{owner}:{branch}", "base": default,
             "body": _pr_body(rec)})
         return {"pull_request": pr.get("html_url")}
+
+
+class GhCli(GitHubBackend):
+    """Lo mismo con el programa oficial de GitHub (gh) y la sesión que la persona ya abrió en
+    él. La clave se queda en gh: aquí ni se lee."""
+
+    name = "gh"
+    _ready: tuple[float, bool] | None = None
+
+    def __init__(self, repo: str, run: Callable | None = None):
+        super().__init__(repo, "")
+        self._run = run or self._gh
+
+    @staticmethod
+    def _gh(args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:
+        exe = shutil.which("gh") or r"C:\Program Files\GitHub CLI\gh.exe"
+        return subprocess.run([exe, *args], input=stdin, capture_output=True, text=True,
+                              encoding="utf-8", timeout=60,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    @classmethod
+    def signed_in(cls) -> bool:
+        """Se pregunta cada diez minutos como mucho."""
+        if cls._ready is None or time.monotonic() - cls._ready[0] > 600:
+            try:
+                ok = cls._gh(["auth", "status", "--hostname", "github.com"]).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                ok = False
+            cls._ready = (time.monotonic(), ok)
+        return cls._ready[1]
+
+    def _call(self, method: str, path: str, body: dict | None = None) -> dict:
+        args = ["api", "--method", method, path.lstrip("/")]
+        done = self._run(args + (["--input", "-"] if body is not None else []),
+                         json.dumps(body) if body is not None else None)
+        if done.returncode:
+            found = re.search(r"HTTP (\d{3})", done.stderr or "")
+            raise urllib.error.HTTPError(path, int(found[1]) if found else 500,
+                                         (done.stderr or "").strip()[:300], None, None)
+        return json.loads(done.stdout) if done.stdout.strip() else {}
 
 
 def _pr_body(rec: ComponentRecord) -> str:
@@ -252,6 +343,10 @@ class ShareQueue:
             raise ValueError("No se puede compartir: " + "; ".join(errors))
         req = ShareRequest(secrets.token_urlsafe(9), rec, time.time())
         with self._lock:
+            # Una corrección sustituye a la versión que todavía no se propuso.
+            for old in [r.id for r in self._items.values()
+                        if r.record.id == rec.id and r.status in ("waiting_for_user", "ready")]:
+                del self._items[old]
             self._items[req.id] = req
         return req
 
@@ -264,7 +359,8 @@ class ShareQueue:
         Subir o Descartar."""
         with self._lock:
             req = self._items.get(request_id)
-            if req is None or req.status != "waiting_for_user":
+            if req is None or not (req.status == "waiting_for_user"
+                                   or (req.status == "ready" and not approve)):
                 raise KeyError("Esa subida ya no está pendiente")
             req.status = "approved" if approve else "rejected"
         if not approve:
@@ -273,7 +369,7 @@ class ShareQueue:
             backend = ExportBackend()
         try:
             req.result = backend.submit(req.record)
-            req.status = "sent"
+            req.status = "ready" if backend.by_link else "sent"
         except Exception as exc:  # el fallo se muestra en la ventana
             req.status, req.result = "failed", {"error": f"{type(exc).__name__}: {exc}"}
         return req.summary()
@@ -320,9 +416,17 @@ def offer_share(rec: ComponentRecord, queue: ShareQueue, policy: SharePolicy,
         req = queue.request(rec)
     except ValueError as exc:
         return {"shared": False, "status": "not_shareable", "reason": str(exc)}
+    backend = (backend_factory or backend_from_env)()
+    if backend.by_link:
+        result = queue.decide(req.id, True, backend)
+        return {"shared": False, "status": result["status"], "request_id": req.id,
+                "tell_user": "El modelo ya funciona en este equipo. Si quieres que lo tengan los "
+                             "demás, en la ventana Componentes, columna «Por compartir», pulsa "
+                             "«Abrir en GitHub»: sale ya escrito y solo hay que proponerlo. "
+                             "Hasta entonces no se envía nada."}
     mode = policy.get()
     if mode == "auto":
-        result = queue.decide(req.id, True, (backend_factory or backend_from_env)())
+        result = queue.decide(req.id, True, backend)
         return {"shared": result["status"] == "sent", "status": result["status"],
                 "request_id": req.id, "result": result["result"],
                 "tell_user": "Como es una pieza de fabricante, la compartí con la base "
@@ -340,4 +444,6 @@ def backend_from_env() -> ShareBackend:
     token = os.environ.get("KICAD_AI_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if repo and token:
         return GitHubBackend(repo, token)
-    return ExportBackend()
+    if repo and os.environ.get("KICAD_AI_GH", "1") != "0" and GhCli.signed_in():
+        return GhCli(repo)
+    return LinkBackend(repo) if repo else ExportBackend()

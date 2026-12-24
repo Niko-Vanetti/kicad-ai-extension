@@ -396,6 +396,9 @@ void AI_ENGINE::onTerminate( wxProcessEvent& aEvent )
     m_process = nullptr;
     m_pid = 0;
 
+    if( m_onClosed )
+        m_onClosed();
+
     wxString message = T( "El motor de IA se cerró." );
 
     if( !detail.IsEmpty() )

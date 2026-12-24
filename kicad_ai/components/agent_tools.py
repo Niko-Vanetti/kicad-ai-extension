@@ -6,11 +6,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
-from .builder import build_component, derive_component
+from ..parts import shelf
+from . import chip
+from .builder import build_chip, build_component, derive_component
 from .community import CommunityIndex, SharePolicy, ShareQueue, offer_share
 from .datasheet import read_pdf_text
 from .families import FAMILIES, get_family
-from .kicad_link import sim_fields
+from .kicad_link import MODELS_FILE, sim_fields, update_model
 from .library import LocalLibrary, rank_equivalents
 from .record import ComponentRecord, sha256_file
 from .runner import find_runner
@@ -33,8 +35,20 @@ _PIN_MAP = {"type": "object",
 _LINKS = {"type": "object",
           "description": "Símbolos y footprints que YA existen en las bibliotecas de KiCad, "
                          "de extensiones o del usuario y que encajan con la pieza: "
-                         "{'symbols': ['Device:Q_NMOS'], 'footprints': [...]}. No se "
-                         "crean símbolos ni footprints nuevos."}
+                         "{'symbols': ['Device:Q_NMOS'], 'footprints': [...]}. Si KiCad no los "
+                         "trae, se crean antes con part_make."}
+_CHIP = {
+    "function": {"type": "string", "description": "chip: qué hace, en pocas palabras y en genérico: "
+                 "«medio puente con medida de corriente»"},
+    "body": {"type": "array", "items": {"type": "string"},
+             "description": "chip: líneas SPICE del modelo (ver component_family_schema)"},
+    "tests": {"type": "array", "items": {"type": "object"},
+              "description": "chip: pruebas contra el datasheet (ver component_family_schema)"},
+    "assumed": {"type": "object", "description": "chip: valores que el datasheet no da"},
+    "estimates": {"type": "array", "items": {"type": "string"},
+                  "description": "chip: qué se supuso y qué no hace el modelo"},
+    "base_id": {"type": "string", "description": "chip: id de una pieza que funciona igual. Se "
+                "reutilizan su body y sus tests, y solo das los values del nuevo datasheet"}}
 _PROPIO = {"type": "boolean",
            "description": "true si es una pieza propia (un semiconductor inventado, un "
                           "diseño interno) sin número de parte público: se queda solo en "
@@ -60,14 +74,40 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
                              queue: ShareQueue | None = None,
                              runner_factory: Callable = find_runner,
                              policy: SharePolicy | None = None,
-                             backend_factory: Callable | None = None) -> None:
+                             backend_factory: Callable | None = None,
+                             refresh: Callable[[], str] | None = None,
+                             project: Callable[[], str] | None = None) -> None:
+    """refresh: hace que el editor abierto vea la biblioteca de piezas creadas."""
     library = library or LocalLibrary()
     index = index or CommunityIndex()
     queue = queue or SHARE_QUEUE
     policy = policy or SHARE_POLICY
 
+    def _dress(rec: ComponentRecord, out: dict) -> dict:
+        """El símbolo creado en este equipo lleva ya su simulación, y el proyecto, el modelo."""
+        fields = sim_fields(rec)
+        if shelf.set_fields(shelf.safe_name(rec.mpn), fields):
+            out["symbol"] = f"{shelf.NICK}:{shelf.safe_name(rec.mpn)}"
+            note = refresh() if refresh else ""
+            out["use"] = note or ("Ponlo con sch_draw: ese símbolo ya trae su huella, su 3D y su "
+                                  "simulación.")
+        else:
+            out["fields"] = fields
+        opened = project() if project else ""
+        if opened and (Path(opened).parent / MODELS_FILE).is_file():
+            update_model(Path(opened).parent, rec)
+        return out
+
+    def _base(rec_id: str) -> ComponentRecord:
+        rec = library.get(rec_id)
+        if rec is None and index.configured:
+            rec = index.fetch(rec_id)
+        if rec is None:
+            raise KeyError(f"No encuentro {rec_id}")
+        return rec
+
     def _save_and_share(rec: ComponentRecord) -> dict:
-        out = _summary(rec, library.save(rec))
+        out = _dress(rec, _summary(rec, library.save(rec)))
         out["community"] = offer_share(rec, queue, policy, backend_factory)
         return out
 
@@ -83,6 +123,8 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
           "Úsalo antes de leer el datasheet.",
           {"family": _FAMILY}, ["family"])
     def _(args):
+        if args["family"] == chip.FAMILY:
+            return chip.GUIDE
         return get_family(args["family"]).schema()
 
     @tool("datasheet_read",
@@ -112,11 +154,16 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
     @tool("component_search",
           "Busca un componente simulado antes de crearlo: primero en la biblioteca local, "
           "luego en la base comunitaria. Con family y specs propone equivalentes cuyo "
-          "modelo se puede reutilizar cambiando solo los valores que difieren.",
+          "modelo se puede reutilizar cambiando solo los valores que difieren. Para un integrado "
+          "(family chip) da function y pins: devuelve los que funcionan parecido, para no "
+          "escribir otro modelo desde cero.",
           {"mpn": {"type": "string", "description": "Número de parte del fabricante"},
            "family": _FAMILY,
            "specs": {"type": "object", "description": "Valores clave de la pieza buscada"},
-           "polarity": {"type": "string", "description": "'n' o 'p' para MOSFET"}})
+           "polarity": {"type": "string", "description": "'n' o 'p' para MOSFET"},
+           "function": {"type": "string", "description": "chip: qué hace, en pocas palabras"},
+           "pins": {"type": "array", "items": {"type": "string"},
+                    "description": "chip: nombres de sus pines"}})
     def _(args):
         result: dict[str, Any] = {"community_configured": index.configured}
         if args.get("mpn"):
@@ -134,35 +181,77 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
                     result["community_equivalents"] = index.equivalents(fam, specs, 5, pol)
                 except Exception as exc:
                     result["community_error"] = str(exc)
+        if args.get("function"):
+            pool = {e["id"]: e for e in library.entries()}
+            try:
+                pool = {**{e["id"]: e for e in index.entries()}, **pool}
+            except Exception as exc:
+                result["community_error"] = str(exc)
+            result["similar"] = chip.similar(args["function"], args.get("pins") or [], pool.values())
+            result["hint"] = ("Si alguno funciona igual, míralo con component_get y usa component_build "
+                              "con base_id: solo das los valores de la pieza nueva. Si no, escribe el "
+                              "modelo con component_family_schema(chip).")
+            return result
         result["hint"] = ("distance < 0.1: casi igual, usa component_derive con los valores "
                           "que cambian. Si no hay nada parecido, crea uno con component_build.")
         return result
+
+    @tool("component_get",
+          "El modelo completo de una pieza, de este equipo o de la base compartida: valores, cuerpo "
+          "SPICE, pruebas y suposiciones. Para reutilizarlo en otra que funciona parecido.",
+          {"id": {"type": "string"}}, ["id"])
+    def _(args):
+        rec = _base(args["id"])
+        return {"id": rec.id, "values": rec.values, "sources": rec.sources, "package": rec.package,
+                "pin_map": rec.kicad["pin_map"], "datasheet": rec.datasheet.get("url", ""),
+                "model": rec.model, "derived_from": rec.derived_from}
 
     @tool("component_build",
           "Crea el componente simulado desde los valores del datasheet: calcula los "
           "parámetros SPICE de la familia, los afina con ngspice y comprueba cada valor "
           "contra el datasheet. Lo guarda en la biblioteca local del usuario. Si es una "
           "pieza de fabricante se comparte con la base comunitaria según lo que la "
-          "persona eligió en la ventana Componentes; las piezas propias nunca salen.",
+          "persona eligió en la ventana Componentes; las piezas propias nunca salen. Para un "
+          "integrado cualquiera usa family chip: escribes su comportamiento y sus pruebas, y se "
+          "guarda solo si todas pasan.",
           {"family": _FAMILY, "mpn": {"type": "string"},
            "manufacturer": {"type": "string"},
            "package": {"type": "string", "description": "Encapsulado, por ejemplo TO-220AB"},
-           "values": _VALUES, "sources": _SOURCES, "pin_map": _PIN_MAP, "links": _LINKS,
+           "values": _VALUES, "sources": _SOURCES, "pin_map": _PIN_MAP, "links": _LINKS, **_CHIP,
            "datasheet_path": {"type": "string", "description": "PDF usado (para su huella)"},
            "datasheet_url": {"type": "string", "description": "Enlace oficial del datasheet"},
            "propio": _PROPIO},
-          ["family", "mpn", "manufacturer", "values", "sources", "pin_map"])
+          ["family", "mpn", "manufacturer", "values", "sources"])
     def _(args):
         ds = {}
         if args.get("datasheet_url"):
             ds["url"] = args["datasheet_url"]
         if args.get("datasheet_path"):
             ds["sha256"] = sha256_file(Path(args["datasheet_path"]).expanduser())
+        origin = "propio" if args.get("propio") else "fabricante"
+        cad = shelf.load_cad(args["mpn"])
+        if args["family"] == chip.FAMILY:
+            pin_map = args.get("pin_map") or (shelf.model_pins(cad["pins"]) if cad else None)
+            if not pin_map:
+                raise ValueError("Falta pin_map (número de pin -> nombre), o crea antes la pieza con "
+                                 "part_make y el mismo mpn")
+            rec = build_chip(args["mpn"], args["manufacturer"], args["values"], pin_map,
+                             args["sources"], args.get("function", ""), args.get("body"),
+                             args.get("tests"), args.get("package", ""), ds, args.get("assumed"),
+                             args.get("estimates"),
+                             _base(args["base_id"]) if args.get("base_id") else None, cad, origin)
+            if not rec.validation["passed"]:
+                return {"saved": False, "checks": rec.validation["checks"],
+                        "next": "Corrige el cuerpo del modelo (o el valor mal leído) y repite. No "
+                                "cambies lo que el datasheet dice que debe salir."}
+            return _save_and_share(rec)
+        if not args.get("pin_map"):
+            raise ValueError("Falta pin_map: número de pin -> pin del modelo")
         rec = build_component(args["family"], args["mpn"], args["manufacturer"],
                               args["values"], args["pin_map"], args["sources"],
                               runner_factory(), args.get("package", ""), ds,
-                              args.get("links"),
-                              origin="propio" if args.get("propio") else "fabricante")
+                              args.get("links"), origin=origin)
+        rec.cad = cad
         return _save_and_share(rec)
 
     @tool("component_derive",
@@ -176,26 +265,34 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
            "datasheet_url": {"type": "string"}, "propio": _PROPIO},
           ["base_id", "mpn", "manufacturer", "changes", "sources"])
     def _(args):
-        base = library.get(args["base_id"])
-        if base is None and index.configured:
-            base = index.fetch(args["base_id"])
-        if base is None:
-            raise KeyError(f"No encuentro {args['base_id']}")
+        base = _base(args["base_id"])
+        if base.family == chip.FAMILY:
+            raise ValueError("Para un chip usa component_build con base_id")
         ds = {"url": args["datasheet_url"]} if args.get("datasheet_url") else None
         rec = derive_component(base, args["mpn"], args["manufacturer"], args["changes"],
                                args["sources"], runner_factory(), args.get("pin_map"),
                                args.get("package"), ds,
                                "propio" if args.get("propio") else "fabricante")
+        rec.cad = shelf.load_cad(args["mpn"])
         return _save_and_share(rec)
 
     @tool("component_use_community",
-          "Descarga un componente de la base comunitaria a la biblioteca local.",
+          "Trae un componente de la base comunitaria a este equipo: su modelo de simulación y, si "
+          "KiCad no los trae, su símbolo, su huella y su 3D.",
           {"id": {"type": "string"}}, ["id"])
     def _(args):
         if not index.configured:
             raise RuntimeError("La base comunitaria todavía no está configurada")
         rec = index.fetch(args["id"])
-        return _summary(rec, library.save(rec))
+        out = _summary(rec, library.save(rec))
+        if rec.cad:
+            from ..modules.kicad_libs import LibIndex
+            made = shelf.make(rec.mpn, rec.cad, LibIndex(), rec.datasheet.get("url", ""))
+            if not made["ok"]:
+                return {**out, "error": "No pude crear su huella: " + "; ".join(made["errors"])}
+            shelf.save_cad(rec.mpn, rec.cad)
+            out.update({k: made[k] for k in ("footprint", "model3d")})
+        return _dress(rec, out)
 
     @tool("component_sim_fields",
           "Campos de simulación de KiCad 10 (Sim.Device, Sim.Type, Sim.Params, Sim.Pins y, "

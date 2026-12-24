@@ -93,6 +93,8 @@ class FitTests(unittest.TestCase):
     def test_every_family_has_schema(self):
         for fam in FAMILIES.values():
             s = fam.schema()
+            if fam.id == "chip":            # sus valores los decide cada pieza
+                continue
             self.assertTrue(s["fields"], fam.id)
             self.assertTrue(all(f["unit"] is not None for f in s["fields"]), fam.id)
 

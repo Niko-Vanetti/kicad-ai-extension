@@ -16,7 +16,6 @@ Sobre ese circuito se aplican, sin tocar el esquemático:
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -36,6 +35,23 @@ def spice_node(net: str) -> str:
     if net.strip().lower() in GROUND_NAMES:
         return "0"
     return re.sub(r"[\s=(),]", "_", net.strip())
+
+
+_INCLUDE_RE = re.compile(r'^(\s*\.(?:include|inc|lib)\s+")([^"]+)(")', re.I | re.M)
+
+
+def models_from(netlist: str, copy: str | Path, source: str | Path) -> str:
+    """El netlist de una copia temporal, con sus modelos apuntando a la carpeta del
+    original: la copia se borra antes de que termine de usarse la simulación."""
+    here, there = Path(copy).resolve().parent, Path(source).resolve().parent
+
+    def real(m: re.Match) -> str:
+        try:
+            model = there / Path(m.group(2)).resolve().relative_to(here)
+        except ValueError:
+            return m.group(0)
+        return f"{m.group(1)}{model.as_posix()}{m.group(3)}" if model.is_file() else m.group(0)
+    return _INCLUDE_RE.sub(real, netlist)
 
 
 @dataclass
@@ -149,10 +165,13 @@ class Circuit:
         return circuit
 
     @classmethod
-    def from_schematic(cls, sch_path: str | Path, kicad_cli: str = "kicad-cli") -> "Circuit":
+    def from_schematic(cls, sch_path: str | Path, kicad_cli: str = "kicad-cli",
+                       source: str | Path | None = None) -> "Circuit":
         """Exporta el esquemático (con sus hojas jerárquicas) a SPICE con
-        kicad-cli de KiCad 10 y lo lee. No modifica el esquemático."""
-        exe = shutil.which(kicad_cli)
+        kicad-cli de KiCad 10 y lo lee. No modifica el esquemático. `source` es el
+        original cuando se lee una copia: los modelos se toman de su carpeta."""
+        from .panel import find_kicad_cli
+        exe = find_kicad_cli(None if kicad_cli == "kicad-cli" else kicad_cli)
         if not exe:
             raise FileNotFoundError("No encontré kicad-cli. Viene con KiCad 10.")
         with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:
@@ -160,7 +179,8 @@ class Circuit:
             subprocess.run([exe, "sch", "export", "netlist", "--format", "spice",
                             "--output", str(out), str(sch_path)],
                            check=True, capture_output=True, text=True, timeout=120)
-            return cls.from_spice(out.read_text(errors="replace"))
+            netlist = out.read_text(errors="replace")
+            return cls.from_spice(models_from(netlist, sch_path, source) if source else netlist)
 
     # ---- salida ----
     def to_spice(self, analysis: str, extra: list[str] | None = None,

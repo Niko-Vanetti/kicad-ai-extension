@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import re
 
-import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -166,7 +165,8 @@ class Schematic:
 
     @classmethod
     def from_file(cls, sch_path: str | Path, kicad_cli: str = "kicad-cli") -> "Schematic":
-        exe = shutil.which(kicad_cli)
+        from .panel import find_kicad_cli
+        exe = find_kicad_cli(None if kicad_cli == "kicad-cli" else kicad_cli)
         if not exe:
             raise FileNotFoundError("No encontré kicad-cli. Viene con KiCad 10.")
         with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:

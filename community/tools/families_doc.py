@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from kicad_ai.components import FAMILIES
+from kicad_ai.components.chip import GUIDE
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -21,7 +22,13 @@ def render() -> str:
     for fid, fam in FAMILIES.items():
         head = (f"Modelo: `{fam.spice_type}` · KiCad: `Sim.Device={fam.sim_device}`"
                 + (f" `Sim.Type={fam.sim_type}`" if fam.sim_type else "")
-                + f" · pines del modelo: {', '.join(fam.pins)}")
+                + (f" · pines del modelo: {', '.join(fam.pins)}" if fam.pins else ""))
+        if fid == "chip":
+            lines += [f"## {fid}: {fam.title}", "", head, "",
+                      "Aquí no hay una fórmula hecha: el registro lleva el comportamiento (`model.body`) y",
+                      "las pruebas (`model.tests`) que lo comparan con el datasheet.", ""]
+            lines += [f"- {text}" for text in GUIDE["how"]] + [""]
+            continue
         lines += [f"## {fid}: {fam.title}", "", head, "",
                   "| Valor | Unidad | Obligatorio | Qué es |", "|---|---|---|---|"]
         for f in fam.schema()["fields"]:

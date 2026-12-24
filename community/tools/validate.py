@@ -24,9 +24,10 @@ try:
 except ImportError:  # en CI se instala; en local es opcional
     jsonschema = None
 
-from kicad_ai.components import FAMILIES, find_runner
-from kicad_ai.components.builder import validate
-from kicad_ai.components.record import part_id, validate_record_dict
+from kicad_ai.components import find_runner
+from kicad_ai.components.builder import validate_record
+from kicad_ai.components.community import privacy_problems
+from kicad_ai.components.record import ComponentRecord, part_id, validate_record_dict
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = json.loads((ROOT / "schema" / "component.schema.json").read_text(encoding="utf-8"))
@@ -43,6 +44,7 @@ def check_file(path: Path, simulate: bool, runner) -> list[str]:
         errors += [f"esquema: {e.message}" for e in jsonschema.Draft202012Validator(SCHEMA).iter_errors(d)]
     if errors:
         return errors
+    errors += privacy_problems(ComponentRecord.from_dict(d))
     if d.get("origin", "fabricante") != "fabricante":
         errors.append("solo se aceptan piezas de fabricante; las propias no se comparten")
     rec_id = part_id(d["family"], d["manufacturer"], d["mpn"])
@@ -55,10 +57,10 @@ def check_file(path: Path, simulate: bool, runner) -> list[str]:
         if runner is None:
             errors.append("ngspice no está instalado: no se pudo simular")
         else:
-            result = validate(FAMILIES[d["family"]], d["model"]["params"], d["values"], runner)
+            result = validate_record(d, runner)
             for row in result.get("checks", []):
                 if not row["passed"]:
-                    errors.append(f"{row['name']}: simulado {row.get('simulated')} frente a "
+                    errors.append(f"{row['name']}: simulado {row.get('simulated') or row.get('error')} frente a "
                                   f"{row['target']} del datasheet (tolerancia {row['tolerance_pct']} %)")
     return errors
 

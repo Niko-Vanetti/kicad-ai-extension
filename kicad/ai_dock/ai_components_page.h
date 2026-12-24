@@ -89,6 +89,7 @@ private:
     void refreshShares();
     void showShares( const nlohmann::json& aEvent );
     void decideShare( bool aApprove );
+    void openShare();
     void setPolicy( const std::string& aValue );
     void rewrapDescription();
 
@@ -111,7 +112,9 @@ private:
     wxWindow*     m_shareCol;
     ROW_LIST*     m_shareList;
     wxStaticText* m_shareInfo;
+    wxStaticText* m_policyTitle;
     FLAT_BUTTON*  m_upload;
+    FLAT_BUTTON*  m_openGitHub;
     FLAT_BUTTON*  m_discard;
     FLAT_BUTTON*  m_askEach;
     FLAT_BUTTON*  m_always;

@@ -28,7 +28,8 @@ def register_ficha_tools(tool) -> None:
 
     @tool("datasheet_download",
           "Baja a este equipo una hoja de datos en PDF desde la página del fabricante y devuelve su "
-          "ruta, lista para datasheet_read. No acepta otras páginas.",
+          "ruta, lista para datasheet_read. No acepta otras páginas. Las de Texas Instruments están en "
+          "https://www.ti.com/lit/gpn/<pieza sin el encapsulado>, p. ej. .../gpn/drv8876.",
           {"url": {"type": "string", "description": "Enlace directo al PDF"}}, ["url"])
     def _(args):
         return {"path": str(download(args["url"]))}

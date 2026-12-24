@@ -1,9 +1,9 @@
 """Registro de un componente simulado: el archivo JSON que se guarda en la
 biblioteca local y que se comparte con la base comunitaria.
 
-Un registro guarda solo el modelo de simulación y cómo se vincula con piezas
-que ya existen en KiCad (símbolo, footprint y orden de pines). No crea
-símbolos ni footprints nuevos.
+Un registro guarda el modelo de simulación, cómo se vincula con su símbolo y,
+si KiCad no trae la pieza, los datos con los que se crean símbolo, huella y 3D
+(cad).
 """
 
 from __future__ import annotations
@@ -70,6 +70,8 @@ class ComponentRecord:
     license: str = DATA_LICENSE                  # licencia de los datos de la base
     origin: str = "fabricante"
     schema: int = SCHEMA_VERSION
+    # Con qué se crean su símbolo, su huella y su 3D si KiCad no los trae (kicad_ai/parts).
+    cad: dict[str, Any] | None = None
 
     @property
     def id(self) -> str:
@@ -77,6 +79,8 @@ class ComponentRecord:
 
     def to_dict(self) -> dict:
         d = asdict(self)
+        if not self.cad:
+            d.pop("cad")
         return {"id": self.id, **d}
 
     def to_json(self) -> str:
@@ -92,6 +96,9 @@ class ComponentRecord:
 
     def key_specs(self) -> dict[str, float]:
         from .families import get_family
+        if self.family == "chip":
+            return {k: float(v) for k, v in self.values.items()
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)}
         fam = get_family(self.family)
         out = {}
         for name in fam.key_specs:
@@ -105,9 +112,32 @@ class ComponentRecord:
 
 _ALLOWED_TOP = {"id", "schema", "family", "mpn", "manufacturer", "values", "model", "kicad",
                 "sources", "datasheet", "package", "aliases", "derived_from", "validation",
-                "version", "status", "license", "origin"}
+                "version", "status", "license", "origin", "cad"}
 _SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 _MODEL_NAME = re.compile(r"^KAI_[A-Z0-9_]{1,56}$")
+
+
+def _cad_problems(cad: dict, pin_map: dict) -> list[str]:
+    """Símbolo y huella: que se puedan crear y que hablen de los mismos pines."""
+    from ..parts.footprint import check, clean_pads
+    from ..parts.symbol import clean_pins
+    try:
+        numbers = [n for p in clean_pins(cad.get("pins")) for n in p["num"]]
+        extra = set(cad) - {"description", "prefix", "package", "pins", "measures", "body",
+                            "footprint", "model3d"}
+        if extra:
+            return ["cad con campos desconocidos: " + ", ".join(sorted(extra))]
+        if missing := sorted(set(pin_map) - set(numbers)):
+            return [f"el símbolo no tiene los pines {', '.join(missing)}"]
+        source = cad.get("footprint") or {}
+        if source.get("pads"):
+            report = check(clean_pads(source["pads"]), numbers, cad.get("measures"))
+            if len(report["measured"]) < 3:
+                report["errors"].append("faltan medidas del datasheet que cuadren con la huella")
+            return ["huella: " + e for e in report["errors"]]
+        return [] if source.get("kicad") or source.get("lcsc") else ["cad no dice qué huella usa"]
+    except (ValueError, TypeError, KeyError, AttributeError) as err:
+        return [f"cad: {err}"]
 
 
 def validate_record_dict(d: dict) -> list[str]:
@@ -138,7 +168,7 @@ def validate_record_dict(d: dict) -> list[str]:
     if not _MODEL_NAME.match(name):
         errors.append("model.name debe ser KAI_ seguido de mayúsculas, números o _")
     params = d["model"].get("params")
-    if not isinstance(params, dict) or not params:
+    if not isinstance(params, dict) or (not params and d["family"] != "chip"):
         errors.append("model.params vacío")
     else:
         for k, v in params.items():
@@ -152,11 +182,16 @@ def validate_record_dict(d: dict) -> list[str]:
     pin_map = d["kicad"].get("pin_map", {})
     if not isinstance(pin_map, dict) or not pin_map:
         errors.append("kicad.pin_map vacío: falta el orden de pines del encapsulado")
+    elif d["family"] == "chip":
+        from .chip import problems
+        errors += problems(d["model"], d["values"], pin_map)
     else:
         fam_pins = set(FAMILIES[d["family"]].pins)
         bad = [p for p in pin_map.values() if p not in fam_pins]
         if bad:
             errors.append(f"pin_map usa pines que el modelo no tiene: {bad}")
+    if d.get("cad"):
+        errors += _cad_problems(d["cad"], pin_map)
     text_blob = json.dumps(d, ensure_ascii=False)
     if re.search(r"(?i)(\.include|\.lib\s|\.control|shell\b|system\s*\()", text_blob):
         errors.append("el registro no puede llevar comandos SPICE (.include, .control...)")

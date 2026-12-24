@@ -2111,8 +2111,14 @@ void AI_TOOLS_PANEL::onLiveEvent( const nlohmann::json& aEvent )
         {
             m_liveTitle << T( " · puse " );
 
-            for( size_t i = 0; i < assumed.size(); ++i )
+            // Con más de tres el título no cabe; los botones de abajo ya las enseñan todas.
+            const size_t shown = assumed.size() > 3 ? 2 : assumed.size();
+
+            for( size_t i = 0; i < shown; ++i )
                 m_liveTitle << ( i ? wxS( ", " ) : wxS( "" ) ) << W( assumed[i].get<std::string>() );
+
+            if( shown < assumed.size() )
+                m_liveTitle << wxString::Format( T( " y %d más" ), int( assumed.size() - shown ) );
         }
 
         if( m_unsaved )

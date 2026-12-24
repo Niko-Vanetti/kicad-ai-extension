@@ -22,7 +22,27 @@ jobs:
       - name: Instalar ngspice
         run: |
           sudo apt-get update
-          sudo apt-get install -y ngspice
+          sudo apt-get install -y ngspice libngspice0
           pip install jsonschema
       - name: Formato, fuentes, privacidad y simulación
         run: PYTHONPATH=extension python tools/validate.py --simular
+  # Lo que sube quien mantiene la base entra solo si la revisión pasa y solo toca parts/. Lo de
+  # los demás espera a que alguien lo mire.
+  fusionar:
+    needs: validar
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'componente/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - run: |
+          if gh pr diff "$PR" --repo "$GITHUB_REPOSITORY" --name-only | grep -qvE '^parts/[a-z]+/[a-z0-9-]+/[a-z0-9-]+\.json$'; then
+            echo "Toca algo más que piezas: lo revisa una persona."; exit 0
+          fi
+          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash --delete-branch
+          gh workflow run index.yml --repo "$GITHUB_REPOSITORY"

@@ -66,6 +66,31 @@ class NgspiceCLI:
         return values
 
 
+class NgspiceDLL:
+    """La biblioteca de ngspice que trae KiCad: en Windows no viene el programa suelto."""
+
+    name = "ngspice"
+
+    def version(self) -> str:
+        return "de KiCad 10"
+
+    def run(self, netlist: str) -> dict[str, float]:
+        from ..sim.engine import NgspiceShared, SimulationError, find_library
+        try:
+            log = NgspiceShared.get(find_library()).script(netlist)
+        except SimulationError as exc:
+            raise SpiceError(f"ngspice no pudo simular:\n{exc}") from exc
+        values = {}
+        for key, raw in _KAI.findall("\n".join(log)):
+            try:
+                values[key] = float(raw)
+            except ValueError:
+                continue
+        if not values:
+            raise SpiceError("ngspice no devolvió resultados:\n" + "\n".join(log[-8:]))
+        return values
+
+
 _LIBRARY_SUFFIXES = (".so", ".dll", ".dylib")
 
 
@@ -83,4 +108,7 @@ def find_runner() -> NgspiceCLI | None:
     if not exe and lib_or_exe and not _is_library(lib_or_exe):
         exe = lib_or_exe
     exe = exe or shutil.which("ngspice")
-    return NgspiceCLI(exe) if exe else None
+    if exe:
+        return NgspiceCLI(exe)
+    from ..sim.engine import find_library
+    return NgspiceDLL() if find_library() else None
