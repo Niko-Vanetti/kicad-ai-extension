@@ -218,9 +218,15 @@ class PanelBridge:
                           "model": request.get("model") or None})
 
     def _models(self, rid, request: dict) -> None:
-        from providers.registry import list_models
-        models = list_models(str(request.get("provider", "")), request.get("api_key") or None)
-        self._reply(rid, {"type": "models", "models": list(models)})
+        """En su propio hilo: un proveedor lento no deja esperando al chat ni a los demás."""
+        def ask() -> None:
+            from providers.registry import list_models
+            try:
+                models = list_models(str(request.get("provider", "")), request.get("api_key") or None)
+                self._reply(rid, {"type": "models", "models": list(models)})
+            except Exception as exc:  # noqa: BLE001  (el fallo se enseña en el selector)
+                self._reply(rid, _error(exc))
+        threading.Thread(target=ask, daemon=True, name="modelos").start()
 
     def _login(self, rid, cmd: str, new_account: bool) -> None:
         """Entra en ChatGPT por el navegador, o sale. Va en su hilo: espera a la persona."""

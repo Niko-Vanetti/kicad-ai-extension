@@ -399,6 +399,10 @@ void MODEL_PICKER::dismiss()
 
     m_closing = true;
     Hide();
+
+    if( OnClosed )
+        OnClosed();
+
     Destroy();
 }
 

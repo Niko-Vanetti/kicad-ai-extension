@@ -35,7 +35,10 @@ _FOOTPRINT = {
             "zone": {"type": "string", "enum": ["solid", "relief"], "description": "solid en los pads de calor o de "
                      "mucha corriente; relief donde el datasheet pide alivio térmico"},
             "paste": {"type": "object", "description": "Pasta por ventanas, del plano «solder paste»: {grid: [3, 2], "
-                      "cover: 0.7} o {windows: [[x, y, w, h], ...]}"},
+                      "cover: 0.7} o {windows: [[x, y, w, h], ...]} con el centro medido desde el de la huella"},
+            "mask": {"type": "object", "description": "Solo si el plano marca «metal under solder mask»: el pad lleva las "
+                     "medidas del cobre (línea a trazos) y aquí van las aberturas de la máscara, {windows: [[x, y, w, h], "
+                     "...]}. Una abertura con forma se hace con varias ventanas que se tocan"},
             "points": {"type": "array", "description": "polygon: [[x, y], ...] en mm",
                        "items": {"type": "array", "items": {"type": "number"}}},
             "row": {"type": "object", "description": "Una fila de pads iguales (w, h y shape van en el pad): el "

@@ -73,6 +73,8 @@ _BOARD = (
      r"copper (area|pour|plane|plating)|heat ?sink|exposed (thermal )?pad|thermal pad|ground plane|power ?pad\b"),
     ("anchos", "Pistas anchas y cortas", r"as wide as|wide (trace|pcb|copper|and short)|thick trace|short and wide"
      r"|high[- ]current path"),
+    ("mascara", "Máscara de soldadura que abre menos que el cobre (campo mask de los pads)",
+     r"metal under\s+solder mask[\s\S]{20,}?metal under\s+solder mask"),
     ("pasta", "Pasta de soldar por ventanas", r"solder paste example|stencil"),
     ("cristal", "Cristal y sus condensadores", r"crystal (oscillator|load|layout)|load capacitors"),
     ("antena", "Zona libre de la antena", r"antenna (area|keep|clearance|placement)"),
@@ -114,7 +116,7 @@ def topics(path: str | Path) -> list[dict]:
             continue
         n, m = hits[0]
         page = dict(text)[n]
-        line = " ".join(page[max(0, m.start() - 60):m.end() + 60].split())
+        line = " ".join(page[max(0, m.start() - 60):m.end() + 60][:200].split())
         out.append({"id": tid, "title": TITLES[tid], "kind": "sim" if tid in SIM_TOPICS else "board",
                     "pages": [k for k, _ in hits][:6], "quote": line})
     return out + _headings(text, out)

@@ -107,7 +107,8 @@ def number(expr: Any, values: dict) -> float:
             return _OPS[type(node.op)](walk(node.left), walk(node.right))
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             return -walk(node.operand)
-        raise ValueError(f"No entiendo «{expr}»: usa números, los values y + - * /")
+        what = node.id if isinstance(node, ast.Name) else type(node).__name__
+        raise ValueError(f"No entiendo «{what}» en «{expr}»: valen números, los nombres de values y assumed, y + - * /")
     try:
         out = walk(ast.parse(str(expr)[:200], mode="eval"))
     except (SyntaxError, ZeroDivisionError, OverflowError) as err:
@@ -115,6 +116,11 @@ def number(expr: Any, values: dict) -> float:
     if isinstance(out, complex) or not math.isfinite(out):
         raise ValueError(f"«{expr}» no da un número")
     return out
+
+
+def known(model: dict, values: dict, test: dict) -> dict:
+    """Los nombres que valen en expect: los del datasheet, los supuestos y los de esa prueba."""
+    return {**model.get("params", {}), **values, **dict(test.get("set") or {})}
 
 
 def problems(model: dict, values: dict, pin_map: dict) -> list[str]:
@@ -141,7 +147,7 @@ def problems(model: dict, values: dict, pin_map: dict) -> list[str]:
         out.append(f"hacen falta al menos {MIN_TESTS} pruebas")
     for t in tests:
         try:
-            number(t["expect"], {**values, **dict(t.get("set") or {})})
+            number(t["expect"], known(model, values, t))
             deck({**model, "name": "KAI_X"}, values, t)
             if not str(t.get("source") or "").strip():
                 raise ValueError("no dice de qué página sale lo esperado")
@@ -341,7 +347,7 @@ def run_tests(model: dict, values: dict) -> list[dict]:
     results = _together([(model, t) for t in model["tests"]], values)
     rows = []
     for t, out in zip(model["tests"], results):
-        want = number(t["expect"], {**values, **dict(t.get("set") or {})})
+        want = number(t["expect"], known(model, values, t))
         slack = max(abs(want) * float(t.get("tol_pct", 5)) / 100, float(t.get("tol_abs") or 0))
         row: dict[str, Any] = {"name": str(t.get("name", "")), "description": t.get("source", ""),
                                "target": want, "tolerance_pct": float(t.get("tol_pct", 5))}

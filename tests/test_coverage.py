@@ -103,6 +103,17 @@ def test_paste_windows_and_filled_vias():
     assert float(size[0]) * float(size[1]) * 4 == pytest.approx(12 * 0.64)
 
 
+def test_mask_opens_less_than_the_copper():
+    from kicad_ai.parts.footprint import picture
+    pads = clean_pads([{"num": "1", "x": 0, "y": 0, "w": 4, "h": 2, "shape": "rect",
+                        "mask": {"windows": [[0, -0.5, 3.8, 0.4], [-1, 0.3, 0.3, 1.2]]}}])
+    text = footprint_text("X", pads, {"w": 5, "l": 5})
+    assert '(layers "F.Cu")' in text and text.count('(layers "F.Mask")') == 2 == text.count('(layers "F.Paste")')
+    assert picture(pads, {"w": 5, "l": 5})["data"]
+    with pytest.raises(ValueError, match="máscara .* se sale 0.50 mm"):
+        clean_pads([{"num": "1", "x": 0, "y": 0, "w": 4, "h": 2, "mask": {"windows": [[2, 0, 1, 1]]}}])
+
+
 def _part(ref, value, lib="Device:C", **nets):
     lib, name = lib.split(":")
     return Component(ref, value, lib=lib, part=name,
@@ -139,6 +150,17 @@ def test_the_board_brings_its_own_rules(kit):
     assert judge(pcb(12, True)) == {"near": True, "copper": True}
     assert judge(pcb(30, False)) == {"near": False, "copper": None}
     assert judge(pcb(None, True))["external"] is False
+
+
+def test_vias_of_several_pads_count_together():
+    from kicad_ai.layout import evaluate
+    pads = "".join(f'(pad "{n}" smd rect (at {x} 0) (size 1 1) (layers "F.Cu") (net "OUT"))'
+                   f'(pad "{n}" thru_hole circle (at {x} 0) (size 0.4 0.4) (drill 0.2) (layers "*.Cu") (net "OUT"))'
+                   for n, x in ((5, 0), (6, 2)))
+    b = Board.from_pcb_text('(kicad_pcb (footprint "a:b" (layer "F.Cu") (at 9 9 90) (property "Reference" "U1")' + pads + "))")
+    rule = {"ref": "U1", "kind": "thermal_vias", "value": 2, "source": {"document": "d", "quote": "q"}}
+    assert [f.ok for f in evaluate(b, [{**rule, "pad": "5,6"}])] == [True]
+    assert [f.ok for f in evaluate(b, [{**rule, "pad": "5"}])] == [False]
 
 
 def test_topics_tool_and_guide_are_json(kit, tmp_path):

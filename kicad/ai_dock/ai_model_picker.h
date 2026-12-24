@@ -35,6 +35,9 @@ public:
     /// A quién se le pide un modelo que no está en la lista, al escribir su nombre.
     void SetCustomTarget( const std::string& aProvider, const std::string& aName );
 
+    /// Se llama al cerrarse, elija o no.
+    std::function<void()> OnClosed;
+
 private:
     void onPaint( wxPaintEvent& aEvent );
     void onCharHook( wxKeyEvent& aEvent );

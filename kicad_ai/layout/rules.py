@@ -421,17 +421,21 @@ def _from_footprints(board: Board, found: dict[str, Shape]) -> list[Finding]:
 
 def _thermal(board: Board, s: Shape, pad: str, need: float, fid: str, source: str,
              verified: bool) -> Finding:
-    same = [q for q in s.pads if str(q["pad"]) == str(pad)]
+    wanted = str(pad).split(",")                # varios pads de la misma red cuentan juntos
+    same = [q for q in s.pads if str(q["pad"]) in wanted]
     if not same:
         return Finding(fid, s.ref, "ruteo", None, "Vías térmicas", f"{s.ref} no tiene el pad {pad}",
                        f"≥ {need:g} vías", source, verified, x=s.x, y=s.y, layer=s.layer)
     big = max(same, key=lambda q: q["w"] * q["h"])
 
+    faces = [max((q for q in same if str(q["pad"]) == n), key=lambda q: q["w"] * q["h"])
+             for n in dict.fromkeys(str(q["pad"]) for q in same)]
+
     def inside(x, y):
-        dx, dy = _rot(x - big["x"], y - big["y"], -s.angle)
         # El giro propio del pad no se guarda aparte: valen las dos orientaciones.
-        return any(abs(dx) <= w / 2 and abs(dy) <= h / 2
-                   for w, h in ((big["w"], big["h"]), (big["h"], big["w"])))
+        return any(abs(dx) <= w / 2 and abs(dy) <= h / 2 for f in faces
+                   for dx, dy in [_rot(x - f["x"], y - f["y"], -s.angle)]
+                   for w, h in ((f["w"], f["h"]), (f["h"], f["w"])))
     n = sum(1 for v in board.vias if v.net == big["net"] and inside(v.x, v.y))
     n += sum(1 for q in s.pads if q["drill"] and q["net"] == big["net"] and inside(q["x"], q["y"]))
     return Finding(fid, s.ref, "ruteo", n >= need, "Faltan vías térmicas",
@@ -476,6 +480,8 @@ def _saved(board: Board, found: dict[str, Shape], rule: dict, i: int) -> Finding
 
     if s is None:
         return result(None, "Pieza que no está en la placa", f"No encuentro {ref}", "")
+    if kind == "note":
+        return result(None, "Lo pide el datasheet y se mira a mano", rule["text"], "")
     if kind == "external":
         return result(False, "Falta una pieza que pide el datasheet", f"{ref}: no hay {rule['need']} entre "
                       + " y ".join(rule["nets"]), rule["need"], nets=rule["nets"])

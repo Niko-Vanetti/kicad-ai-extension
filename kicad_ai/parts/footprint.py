@@ -24,6 +24,7 @@ def clean_pads(pads: list[dict]) -> list[dict]:
     pad: {num, x, y, w, h, shape, rot, drill, points, zone, paste}. points (polygon) son
     coordenadas de la huella. zone: solid (unido entero al cobre, para calor y corriente) o relief
     (con alivio térmico). paste: ventanas de pasta [[x, y, w, h], ...] o {grid: [nx, ny], cover: 0.7}.
+    mask: lo mismo para la máscara de soldadura, si el plano la abre más pequeña que el cobre.
     Una fila: {row: {first, count, step, x, y, dx, dy}, w, h, shape}.
     """
     out = []
@@ -68,14 +69,16 @@ def _pad(pad: dict) -> dict:
         if pad["zone"] not in ZONES:
             raise ValueError(f"zone del pad {num} es solid o relief")
         out["zone"] = pad["zone"]
-    if pad.get("paste"):
-        out["paste"] = _windows(out, pad["paste"])
-    return {k: ([[round(n, 4) for n in row] for row in v] if k in ("points", "paste") else
+    for kind in ("paste", "mask"):
+        if pad.get(kind):
+            out[kind] = _windows(out, pad[kind], "pasta" if kind == "paste" else "máscara")
+    return {k: ([[round(n, 4) for n in row] for row in v] if k in ("points", "paste", "mask") else
                 round(v, 4) if isinstance(v, float) else v) for k, v in out.items()}
 
 
-def _windows(pad: dict, paste) -> list[list[float]]:
-    """Las ventanas de pasta: un pad grande con toda la pasta levanta la pieza y deja huecos."""
+def _windows(pad: dict, paste, what: str) -> list[list[float]]:
+    """Las ventanas de pasta (con toda la pasta, un pad grande levanta la pieza y deja huecos) o de
+    máscara (cuando el cobre es mayor que la parte que se suelda)."""
     if isinstance(paste, dict) and paste.get("windows"):
         paste = paste["windows"]
     if isinstance(paste, dict):
@@ -90,9 +93,15 @@ def _windows(pad: dict, paste) -> list[list[float]]:
     out = [[float(n) for n in row] for row in paste]
     shape = outline(pad)
     for x, y, w, h in out:
-        if min(w, h) < 0.15 or not all(_inside((x + sx * w * 0.49, y + sy * h * 0.49), shape)
-                                       for sx in (-1, 1) for sy in (-1, 1)):
-            raise ValueError(f"una ventana de pasta del pad {pad['num']} se sale del pad o es más chica de 0,15 mm")
+        if min(w, h) < 0.15:
+            raise ValueError(f"la ventana de {what} [{x:g}, {y:g}, {w:g}, {h:g}] del pad {pad['num']} mide menos de 0,15 mm")
+        # Los planos redondean: se admite que la ventana asome 0,05 mm.
+        over = max((0.0 if _inside(c, shape) else min(_to_edge(c, *e) for e in zip(shape, shape[1:] + shape[:1])))
+                   for c in ((x + sx * w / 2, y + sy * h / 2) for sx in (-1, 1) for sy in (-1, 1)))
+        if over > 0.051:
+            raise ValueError(f"la ventana de {what} [{x:g}, {y:g}, {w:g}, {h:g}] (centro y tamaño) se sale {over:.2f} mm "
+                             f"del pad {pad['num']}, que va de x {min(p[0] for p in shape):g} a {max(p[0] for p in shape):g} "
+                             f"e y {min(p[1] for p in shape):g} a {max(p[1] for p in shape):g}")
     return out
 
 
@@ -304,10 +313,15 @@ def _pad_text(p: dict) -> str:
         return (f"\t(pad {quote(p['num'])} thru_hole circle (at {p['x']:.4f} {p['y']:.4f}) (size {p['w']:g} {p['h']:g}) "
                 f"(drill {hole:g}) (property pad_prop_heatsink) (layers \"*.Cu\") (zone_connect 2))\n")
     zone = f"\t\t(zone_connect {ZONES[p['zone']]})\n" if p.get("zone") else ""
-    if p.get("paste"):
-        whole = _pad_text({k: v for k, v in p.items() if k != "paste"}).replace(' "F.Paste"', "")
-        return whole + "".join(f"\t(pad \"\" smd roundrect (at {x:.4f} {y:.4f}) (size {w:.4f} {h:.4f}) (layers \"F.Paste\") "
-                               f"(roundrect_rratio {min(0.25, 0.05 / min(w, h)):.4f}))\n" for x, y, w, h in p["paste"])
+    windows = {"F.Paste": p.get("paste") or p.get("mask") or [], "F.Mask": p.get("mask") or []}
+    if any(windows.values()):
+        out = _pad_text({k: v for k, v in p.items() if k not in ("paste", "mask")})
+        for layer, rows in windows.items():
+            if rows:
+                out = out.replace(f' "{layer}"', "", 1)
+        return out + "".join(f"\t(pad \"\" smd roundrect (at {x:.4f} {y:.4f}) (size {w:.4f} {h:.4f}) (layers {quote(layer)}) "
+                             f"(roundrect_rratio {min(0.25, 0.05 / min(w, h)):.4f}))\n"
+                             for layer, rows in windows.items() for x, y, w, h in rows)
     layers = '"*.Cu" "*.Mask"' if hole else '"F.Cu" "F.Mask" "F.Paste"'
     head = f"\t(pad {quote(p['num'])} {'thru_hole' if hole else 'smd'} "
     if p["shape"] == "polygon":
@@ -373,7 +387,8 @@ _FONT = {"0": (7, 5, 5, 5, 7), "1": (2, 6, 2, 2, 7), "2": (7, 1, 7, 4, 7), "3": 
 
 
 def picture(pads: list[dict], body: dict, side: int = 900) -> dict:
-    """La huella vista desde arriba, con sus números, para compararla con el plano."""
+    """La huella vista desde arriba, con sus números, para compararla con el plano. El contorno verde
+    es la abertura de la máscara, el gris la pasta y los círculos blancos las vías."""
     from ..components.pdf_image import _png
     shapes = [outline(p) for p in pads]
     a, b = float(body["w"]) / 2, float(body["l"]) / 2
@@ -388,7 +403,16 @@ def picture(pads: list[dict], body: dict, side: int = 900) -> dict:
         if 0 <= px < w and 0 <= py < h:
             rgb[(py * w + px) * 3:(py * w + px) * 3 + 3] = bytes(color)
 
-    for s in shapes:
+    def box(x, y, bw, bh, color):
+        for k in (0, 1):
+            left, right = int((x - bw / 2 - x0) * scale) + k, int((x + bw / 2 - x0) * scale) - k
+            up, down = int((y - bh / 2 - y0) * scale) + k, int((y + bh / 2 - y0) * scale) - k
+            for px in range(left, right + 1):
+                dot(px, up, color), dot(px, down, color)
+            for py in range(up, down + 1):
+                dot(left, py, color), dot(right, py, color)
+
+    for s in (outline(p) for p in pads if not p.get("via")):
         pts = [((x - x0) * scale, (y - y0) * scale) for x, y in s]
         for py in range(max(0, int(min(q[1] for q in pts))), min(h, int(max(q[1] for q in pts)) + 1)):
             cut = sorted(p[0] + (py + 0.5 - p[1]) * (q[0] - p[0]) / (q[1] - p[1])
@@ -406,6 +430,18 @@ def picture(pads: list[dict], body: dict, side: int = 900) -> dict:
         for x in (-a, a):
             dot(int((x - x0) * scale), y, (40, 40, 200))
     for p in pads:
+        for x, y, ww, wh in p.get("paste") or []:
+            box(x, y, ww, wh, (90, 90, 90))
+        for x, y, ww, wh in p.get("mask") or []:
+            box(x, y, ww, wh, (0, 150, 60))
+        if p.get("via"):
+            r = p["drill"] / 2 * scale
+            for i in range(-int(r) - 1, int(r) + 2):
+                for j in range(-int(r) - 1, int(r) + 2):
+                    if i * i + j * j <= r * r:
+                        dot(int((p["x"] - x0) * scale) + i, int((p["y"] - y0) * scale) + j,
+                            (255, 255, 255) if i * i + j * j < (r - 2) ** 2 else (0, 0, 0))
+            continue
         cx, cy = _anchor(outline(p)) if p["shape"] == "polygon" else (p["x"], p["y"])
         text = [c for c in p["num"].upper() if c in _FONT][:4]
         k = max(2, min(6, int(min(p["w"], p["h"]) * scale / 8)))

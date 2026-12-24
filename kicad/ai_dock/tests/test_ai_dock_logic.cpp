@@ -20,6 +20,7 @@
 
 #include "ai_fp_pack.h"
 #include "ai_dock_logic.h"
+#include "ai_model_list.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -978,8 +979,54 @@ void TestProjects()
 }
 
 
+static void testModelList()
+{
+    CHECK( ModelName( "anthropic/claude-opus-5-5" ) == "Claude Opus 5.5" );
+    CHECK( ModelName( "gpt-6.2-sol" ) == "GPT 6.2 Sol" );
+    CHECK( ModelName( "gemini-4-helium" ) == "Gemini 4 Helium" );
+    CHECK( ModelName( "qwen3:8b" ) == "Qwen3 8b" );
+    CHECK( ModelName( "" ).empty() );
+    CHECK( ModelName( "/" ) == "/" );
+
+    using KIND = PICK_ROW::KIND;
+    const std::vector<PICK_ROW> rows = {
+        { KIND::HEADER, "Recientes" },
+        { KIND::MODEL, "Gemini 4 Neon", "Google", "gemini", "gemini-4-neon" },
+        { KIND::HEADER, "Google Gemini" },
+        { KIND::MODEL, "Gemini 4 Neon", "", "gemini", "gemini-4-neon" },
+        { KIND::MODEL, "Gemini 4 Helium", "", "gemini", "gemini-4-helium" },
+        { KIND::NOTE, "Pidiendo la lista" },
+        { KIND::HEADER, "Conectar otro proveedor" },
+        { KIND::ACTION, "OpenAI", "Clave de API", "openai", "connect" },
+    };
+
+    CHECK( FilterRows( rows, "  " ).size() == rows.size() );
+    CHECK( FilterRows( rows, "NEON" ).size() == 2 );            // un reciente no sale dos veces
+    CHECK( FilterRows( rows, "gemini helium" ).size() == 2 );
+    CHECK( FilterRows( rows, "clave" ).size() == 2 );
+    CHECK( FilterRows( rows, "nada de esto" ).empty() );
+    CHECK( NextPickable( rows, -1, 1 ) == 1 );
+    CHECK( NextPickable( rows, 4, 1 ) == 7 );
+    CHECK( NextPickable( rows, 1, -1 ) == 7 );
+    CHECK( NextPickable( {}, -1, 1 ) == -1 );
+    CHECK( NextPickable( { { KIND::NOTE, "x" } }, 0, 1 ) == -1 );
+
+    RECENT_MODELS recents = ParseRecents( "gemini|a;;|b;openai|;ollama|qwen3:8b" );
+    CHECK( recents.size() == 2 );
+    PushRecent( recents, "ollama", "qwen3:8b" );
+    CHECK( SerializeRecents( recents ) == "ollama|qwen3:8b;gemini|a" );
+
+    for( const char* model : { "1", "2", "3", "4", "5" } )
+        PushRecent( recents, "p", model );
+
+    PushRecent( recents, "p", "" );
+    CHECK( recents.size() == 4 && recents.front().second == "5" );
+}
+
+
 int main()
 {
+    testModelList();
     SIM_RESULT result;
     result.traces = { { "out", "V", {}, {} }, { "in", "V", {}, {}, false },
                       { "R1", "A", {}, {} }, { "out2", "dB", {}, {} } };

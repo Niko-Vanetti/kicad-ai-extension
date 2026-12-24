@@ -22,7 +22,7 @@ from . import shelf
 
 PARTS = {"C": r"C\d", "R": r"R\d", "L": r"(L|FB)\d", "D": r"D\d", "Y": r"(Y|X)\d"}
 WORDS = {"C": "un condensador", "R": "una resistencia", "L": "un inductor", "D": "un diodo", "Y": "un cristal"}
-KINDS = {"thermal_vias": "vías mínimas en ese pad", "min_width": "mm mínimos de pista", "copper": "mm² mínimos de cobre",
+KINDS = {"thermal_vias": "vías mínimas entre todos los pads de pins", "min_width": "mm mínimos de pista", "copper": "mm² mínimos de cobre",
          "clearance": "mm mínimos hasta otras redes", "max_length": "mm máximos de pista", "edge": "mm máximos al borde"}
 NOTES_OK = {"pasta", "aislamiento", "antena", "cristal", "anchos"}
 
@@ -100,6 +100,8 @@ def gaps(path, cad: dict, pads: list[dict], official: bool) -> list[str]:
             done = bool(drilled) or ruled
         elif tid == "pasta":
             done = done or official or any(p.get("paste") for p in pads)
+        elif tid == "mascara":
+            done = official or any(p.get("mask") for p in pads)
         elif tid == "cobre":
             done = any(r["kind"] in ("copper", "thermal_vias") and tid in r["covers"] for r in board.get("rules", []))
         if not done:
@@ -210,9 +212,11 @@ def rules_for(board) -> list[dict]:
         for row in spec.get("rules", []):
             base = {"ref": ref, "kind": row["kind"], "value": row["value"], "verified": True, "source": source(row)}
             if row["kind"] == "thermal_vias":
-                out += [{**base, "pad": p} for p in row["pins"]]
+                out.append({**base, "pad": ",".join(row["pins"])})
             elif row["kind"] == "edge":
                 out.append(base)
             elif live := sorted({nets[p] for p in row["pins"] if nets.get(p)}):
                 out.append({**base, "nets": live, "pad": row["pins"][0], "layers": row.get("layers") or []})
+        out += [{"ref": ref, "kind": "note", "text": f"{ref}: {row.get('text') or row['quote']}", "verified": True,
+                 "pad": str(k), "source": source(row)} for k, row in enumerate(spec.get("notes", []))]
     return out
