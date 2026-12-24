@@ -117,13 +117,13 @@
      "items": {
       "type": "string"
      },
-     "maxItems": 200,
+     "maxItems": 400,
      "description": "chip: líneas SPICE; solo elementos que calculan"
     },
     "tests": {
      "type": "array",
      "minItems": 3,
-     "maxItems": 40,
+     "maxItems": 200,
      "items": {
       "type": "object",
       "required": [
@@ -134,6 +134,16 @@
       ]
      },
      "description": "chip: qué se conecta, qué se mide y qué dice el datasheet que debe salir"
+    },
+    "coverage": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "topic"
+      ]
+     },
+     "description": "chip: cada cosa que nombra el datasheet, con el valor que manda en ella y las pruebas que la comprueban"
     }
    }
   },
@@ -292,7 +302,26 @@
     },
     "footprint": {
      "type": "object",
-     "description": "kicad: la que ya trae KiCad; lcsc: número de LCSC con dibujo público; pads: copiada del plano"
+     "description": "kicad: la que ya trae KiCad; lcsc: número de LCSC con dibujo público; pads: copiada del plano; vias: las térmicas, en los sitios del plano"
+    },
+    "board": {
+     "type": "object",
+     "additionalProperties": false,
+     "description": "Lo que el datasheet exige alrededor: piezas externas, vías, cobre, anchos y notas, con su cita y su página",
+     "properties": {
+      "external": {
+       "type": "array"
+      },
+      "rules": {
+       "type": "array"
+      },
+      "notes": {
+       "type": "array"
+      },
+      "skip": {
+       "type": "array"
+      }
+     }
     },
     "measures": {
      "type": "array",

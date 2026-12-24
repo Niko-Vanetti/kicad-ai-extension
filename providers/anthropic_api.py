@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 from .base import (STOPPED, Event, HttpError, ProviderError, Session, ToolExecutor, ToolSpec, explain,
-                   run_tool)
+                   run_tool, unreachable)
 
 DEFAULT_MODEL = "claude-opus-5-5"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -20,7 +20,7 @@ SERVER_TOOLS = [
     {"type": "web_search_20260318", "name": "web_search"},
     {"type": "web_fetch_20260318", "name": "web_fetch"},
 ]
-MAX_STEPS = 40
+MAX_STEPS = 80
 
 
 def _client(api_key: str | None):
@@ -40,7 +40,7 @@ def _friendly():
     except anthropic.APIStatusError as exc:
         raise HttpError(exc.status_code, "", explain("Claude", exc.status_code, exc.message)) from exc
     except anthropic.APIConnectionError as exc:
-        raise ProviderError(f"No pude conectar con Claude: {exc}") from exc
+        raise unreachable("Claude", exc.__cause__ or exc) from exc
 
 
 def list_models(api_key: str | None) -> list[str]:

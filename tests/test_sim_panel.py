@@ -275,5 +275,50 @@ def test_copy_keeps_the_models_of_the_project(tmp_path):
     assert models_from(other, copy / "a.kicad_sch", project / "a.kicad_sch") == other
 
 
+class PeopleValues(unittest.TestCase):
+    """Los valores como los escribe la gente, no como los quiere ngspice."""
+
+    def test_quantity(self):
+        from kicad_ai.sim.values import quantity
+        for text, value in (("100nF/50V", 1e-7), ("0805 4k7 1%", 4700), ("1F", 1), ("4,7uF 16V", 4.7e-6),
+                            ("10K", 1e4), ("2M2", 2.2e6), ("1meg", 1e6), ("33R", 33), ("10 k", 10),
+                            ("10uF_X7R", 1e-5), (".1u", 1e-7), ("1e3", 1000)):
+            self.assertAlmostEqual(quantity(text) / value, 1, 6, text)
+        for text in ("", "R", "abc", "5%", "∞", "NaN", "uF", "BC547"):
+            self.assertIsNone(quantity(text), text)
+
+    def _tidy(self, line, value):
+        from types import SimpleNamespace
+        from kicad_ai.sim.values import tidy_values
+        circuit = Circuit.from_spice(f"x\n.param rx=5\n{line}\nV1 a 0 5\n")
+        return circuit, *tidy_values(circuit, {line.split()[0]: SimpleNamespace(value=value)})
+
+    def test_what_is_understood_is_fixed(self):
+        circuit, done, wrong = self._tidy("C1 a 0 1F", "1F")     # para ngspice, un femtofaradio
+        self.assertEqual((circuit.part("C1").rest, done, wrong), ("1", [], []))
+        circuit, done, wrong = self._tidy("R1 a 0 DNP", "DNP")
+        self.assertEqual(([p.ref for p in circuit.parts], done), (["V1"], ["R1 sin montar"]))
+        for rest in ("rx", "{rx}", "4.7k", "10Meg"):             # esto ya lo lee bien ngspice
+            circuit, done, wrong = self._tidy(f"R1 a 0 {rest}", rest)
+            self.assertEqual((circuit.part("R1").rest, wrong), (rest, []))
+
+    def test_the_rest_names_the_part(self):
+        from kicad_ai.sim.values import wrong_values
+        for rest, said in (("R", "R1 (pone «R»)"), ("", "R1 (vacío)"), ("-10k", "en negativo")):
+            _circuit, _done, wrong = self._tidy(f"R1 a 0 {rest}", rest or "~")
+            self.assertIn(said, wrong_values(wrong))
+
+    def test_no_ground(self):
+        from kicad_ai.sim.values import without_ground
+        self.assertTrue(without_ground(Circuit.from_spice("x\nR1 a b 1k\nV1 a b 5\n")))
+        for node in ("0", "GND", "/GND", "VSS"):
+            self.assertFalse(without_ground(Circuit.from_spice(f"x\nR1 a {node} 1k\n")), node)
+
+    def test_load_errors_say_what_to_do(self):
+        from kicad_ai.sim.panel import load_error
+        self.assertIn("«diode.mod»", load_error(
+            "Error loading simulation model: could not find base model '1N4148' in library 'diode.mod'"))
+        self.assertIn("dañado", load_error("Failed to load schematic"))
+
 if __name__ == "__main__":
     unittest.main()

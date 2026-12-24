@@ -67,6 +67,17 @@ def find_kicad_cli(hint: str | None = None) -> str | None:
     return None
 
 
+def load_error(detail: str) -> str:
+    """Lo que dijo kicad-cli al no poder sacar el circuito, con qué hacer."""
+    missing = re.search(r"could not find (?:base )?model '([^']*)' in library '([^']*)'", detail)
+    if missing:
+        return (f"Falta el modelo de simulación «{missing[1]}»: no está en «{missing[2]}». Pon ese "
+                "archivo en la carpeta del proyecto o cambia el modelo en las propiedades de la pieza.")
+    if "Failed to load schematic" in detail or "cargar el esquema" in detail:
+        return "No pude abrir el esquema: el archivo está vacío o dañado."
+    return f"No pude leer el esquemático para simularlo. {detail}"
+
+
 def export_netlist(schematic: Path, kicad_cli: str | None) -> str:
     exe = find_kicad_cli(kicad_cli)
     if not exe:
@@ -75,11 +86,11 @@ def export_netlist(schematic: Path, kicad_cli: str | None) -> str:
         out = Path(tmp) / "circuito.cir"
         proc = subprocess.run([exe, "sch", "export", "netlist", "--format", "spice",
                                "--output", str(out), str(schematic)],
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         if proc.returncode != 0 or not out.exists():
             detail = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or [""]
-            raise PanelSimError(f"No pude leer el esquemático para simularlo. {detail[0]}")
-        return out.read_text(errors="replace")
+            raise PanelSimError(load_error(detail[0]))
+        return out.read_text(encoding="utf-8", errors="replace")
 
 
 # Cómo lee ngspice los modelos según el proyecto («model_mode» de KiCad, en el
@@ -401,6 +412,12 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
     circuit = Circuit.from_spice(netlist)
     if not circuit.parts:
         raise PanelSimError("El esquemático no tiene piezas que se puedan simular.")
+    from .values import NO_GROUND, tidy_values, without_ground, wrong_values
+    tidied, wrong = tidy_values(circuit, components)
+    if wrong:
+        raise PanelSimError(wrong_values(wrong))
+    if without_ground(circuit):
+        raise PanelSimError(NO_GROUND)
     switches, relays, motion = add_switches(circuit, netlist, schematic, kicad_cli, components)
 
     bench_path = path.with_suffix(".sim.json")
@@ -426,6 +443,7 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
                                           [*(n for s in switches for n in s.nets), *powered]])
         assumed = said_once(assumed + apply_chosen(circuit, path))
         session = SimSession(circuit=circuit)
+    assumed = tidied + assumed
     session.limit_s = LIMIT_S
     session.compat = model_mode(path)
     session.folder = str(path.parent)

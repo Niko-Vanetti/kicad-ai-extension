@@ -478,9 +478,9 @@ def from_audit(board: Board) -> list[Problem]:
 
 def from_layout(board: Board, board_path: str | None = None) -> list[Problem]:
     """Reglas de colocación y ruteo de los datasheets que no se cumplen."""
-    from .layout import evaluate, load_rules
+    from .layout import evaluate, rules_of
     out = []
-    for f in evaluate(board, load_rules(board_path or board.source)):
+    for f in evaluate(board, rules_of(board, board_path)):
         if f.ok is not False:
             continue
         detail = f"{f.measured}. Se pide: {f.limit}. Fuente: {f.source}."
@@ -546,10 +546,20 @@ def from_faults(components, board: Board | None = None) -> list[Problem]:
     return out
 
 
+def from_missing(components: dict) -> list[Problem]:
+    """Piezas externas que el datasheet de un integrado exige y el esquema no tiene."""
+    from .parts.board import missing
+    return [Problem(id=f"externa-{m['ref']}-{_slug(m['text'])}", category="error", title="Falta una pieza que pide el datasheet",
+                    summary=m["text"], detail=f"{m['text']}. Datasheet, pág. {m['page']}: «{m['quote']}».",
+                    near={"ref": m["ref"]}, source=f"Datasheet, pág. {m['page']}",
+                    search=f"{m['text']}. Ponlo tú.") for m in missing(components)]
+
+
 def schematic_problems(schematic: str, kicad_cli: str | None = None) -> list[Problem]:
     """Lo que se puede saber del esquema sin placa y sin simular."""
     from .sim.panel import components_of
-    problems = from_faults(components_of(schematic, kicad_cli).values())
+    components = components_of(schematic, kicad_cli)
+    problems = from_faults(components.values()) + from_missing(components)
     for p in problems:
         p.place = f"esquema · {p.near['ref']}"
     return problems

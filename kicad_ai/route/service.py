@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..fab.gerbers import run_drc
-from ..layout.rules import evaluate, load_rules, rules_path
+from ..layout.rules import evaluate, rules_of, rules_path
 from ..sim.board import Board
 from . import engine
 from .guide import (EXACT, MANUAL, Intent, build_guide, default_clearance, guide_classes,
@@ -106,7 +106,7 @@ def propose(board_path: str, intents: list[dict] | None = None, mode: str = "avi
     dru = src.with_suffix(".kicad_dru")
     rules = dru.read_text(encoding="utf-8") if dru.is_file() else ""
     original = Board.from_pcb_file(str(src))
-    layout_rules = load_rules(src)
+    layout_rules = rules_of(original, src)
     misplaced = [f for f in evaluate(original, layout_rules)
                  if f.stage == "colocacion" and f.ok is False]
     if misplaced and mode == "completar" and not ignore_placement:

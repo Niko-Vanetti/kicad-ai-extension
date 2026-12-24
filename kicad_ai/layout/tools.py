@@ -7,7 +7,7 @@ import re
 from ..components.datasheet import read_pdf_text
 from ..fab.service import board_path_from
 from ..sim.board import Board
-from .rules import PLACEMENT, ROUTING, evaluate, load_rules, save_rules
+from .rules import PLACEMENT, ROUTING, evaluate, rules_of, save_rules
 
 LAYOUT_RE = re.compile(
     r"layout|land pattern|footprint|placement|place the|as close as|thermal (via|pad)|exposed pad|"
@@ -75,11 +75,12 @@ def register_layout_tools(tool, bridge) -> None:
 
     @tool("layout_check",
           "Comprueba la colocación y el ruteo contra las reglas de cada pieza: conectores en el "
-          "borde según el plano del fabricante, antena del ESP32, y las que guardaste de los "
-          "datasheets. Donde falla da un sitio sugerido. Hazlo antes de rutear.", pcb)
+          "borde según el plano del fabricante, antena del ESP32, las que trae cada pieza de la "
+          "biblioteca y las que guardaste de los datasheets. Donde falla da un sitio sugerido. Hazlo antes de rutear.", pcb)
     def _(args):
         path = board_path_from(bridge, args.get("pcb_path"))
-        found = evaluate(Board.from_pcb_file(path), load_rules(path))
+        board = Board.from_pcb_file(path)
+        found = evaluate(board, rules_of(board, path))
         return {"fallan": [f.to_dict() for f in found if f.ok is False],
                 "cumplen": [f"{f.measured} (pide {f.limit})" for f in found if f.ok],
                 "sin_comprobar": [f"{f.ref}: {f.measured}" for f in found if f.ok is None],

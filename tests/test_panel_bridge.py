@@ -11,6 +11,8 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -251,6 +253,40 @@ class PanelBridgeTests(unittest.TestCase):
         events = run([{"id": 3, "cmd": "send", "text": "hola"}], controller)
         self.assertEqual([e["type"] for e in events], ["error", "done"])
         self.assertIn("Elige un proveedor", events[0]["text"])
+
+    def test_a_denied_model_is_named_so_the_panel_drops_it(self):
+        from providers.base import HttpError
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, KICAD_AI_HOME=home):
+            for provider, retired in (("gemini", "viejo-1"), ("ollama", None)):
+                controller = FakeController(fail=HttpError(404, "", "no está"))
+                controller.provider_id = provider
+                controller._session = SimpleNamespace(_model="viejo-1")
+                events = run([{"id": 3, "cmd": "send", "text": "hola"}], controller)
+                self.assertEqual(events[0].get("retired"), retired)
+
+    def test_hopping_between_tabs_does_not_pile_up_work(self):
+        out, reads, first, gate = [], [], threading.Event(), threading.Event()
+        bridge = PanelBridge(lambda e: out.append(json.loads(e) if isinstance(e, str) else e),
+                             controller=FakeController())
+
+        def answer(n):
+            reads.append(n)
+            first.set()
+            gate.wait(5)
+            if n == 9:
+                return {"type": "error", "text": "ay"}
+            return {"type": "fab", "n": n}
+        bridge._view("fab", 0, lambda: answer(0))
+        self.assertTrue(first.wait(5))
+        for n in range(1, 40):
+            bridge._view("fab", n, lambda n=n: answer(n))
+        gate.set()
+        bridge.wait(5)
+        self.assertEqual(reads, [0, 39])        # la que iba en marcha y la última
+        self.assertEqual(sorted(e["id"] for e in out), list(range(40)))
+        bridge._view("fab", 50, lambda: answer(9))
+        bridge.wait(5)
+        self.assertEqual(out[-1]["text"], "ay")
 
     def test_empty_message_and_bad_json_are_reported(self):
         events = run(["{no es json", {"id": 4, "cmd": "send", "text": "   "},

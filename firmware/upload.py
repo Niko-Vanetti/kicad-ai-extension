@@ -637,7 +637,12 @@ def check_upload_pcb(pcb_text: str, target_id: str | None = None,
                      mcu_ref: str | None = None) -> UploadReport:
     """Subida por la PCB terminada: el firmware entra por el conector o los pads de
     programación de la placa, y solo cuenta el cobre que existe."""
-    board, data = Board.from_pcb(pcb_text)
+    return check_read_pcb(*Board.from_pcb(pcb_text), target_id, mcu_ref)
+
+
+def check_read_pcb(board: Board, data: PcbData, target_id: str | None = None,
+                   mcu_ref: str | None = None) -> UploadReport:
+    """Lo mismo con la placa ya leída: leerla es casi todo el tiempo."""
     report = check_board(board, target_id, mcu_ref, source="pcb")
     report.unrouted = describe_unrouted(data)
     if report.unrouted:

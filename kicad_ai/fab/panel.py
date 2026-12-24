@@ -225,7 +225,7 @@ def prepare(board_path: str, boards: int, kicad_cli: str | None = None, runner=N
     asm = res.get("assembly", {})
     summary = {
         "out_dir": res["out_dir"],
-        "drc": {k: res.get("drc", {}).get(k) for k in ("violations", "unconnected", "by_type",
+        "drc": {k: res.get("drc", {}).get(k) for k in ("violations", "errors", "unconnected", "by_type",
                                                          "first", "report")},
         "gerbers_zip": res.get("gerbers", {}).get("zip", ""),
         "gerber_files": len(res.get("gerbers", {}).get("files", [])),

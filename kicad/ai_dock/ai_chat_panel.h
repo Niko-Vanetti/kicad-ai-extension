@@ -16,6 +16,7 @@
 
 #include "ai_canvas_ops.h"
 #include "ai_dock_widgets.h"
+#include "ai_model_list.h"
 
 #include <functional>
 #include <map>
@@ -28,6 +29,7 @@
 #include <wx/scrolwin.h>
 #include <wx/time.h>
 #include <wx/timer.h>
+#include <wx/weakref.h>
 
 #include <compare>
 
@@ -182,6 +184,7 @@ private:
 
 class AI_ENGINE;
 class CANVAS_LINK;
+class MODEL_PICKER;
 class PROBLEM_LIST;
 
 
@@ -251,7 +254,16 @@ public:
 private:
     void onNewChat( wxCommandEvent& aEvent );
     void onModelMenu( wxCommandEvent& aEvent );
-    void showModelMenu();
+
+    /// Abre el selector con el grupo de aFocus primero, o con el que está en uso.
+    void openPicker( const std::string& aFocus = std::string() );
+    void fillPicker();
+    void onPicked( const PICK_ROW& aRow );
+
+    /// Con este ya se puede hablar: tiene clave, sesión, o no los necesita.
+    bool connected( const PROVIDER_INFO& aProvider ) const;
+    void loadModels( const PROVIDER_INFO& aProvider );
+    std::function<void()> announce( const std::string& aProvider );
 
     /// Para la respuesta en marcha.
     void stopAnswer();
@@ -267,8 +279,7 @@ private:
                     std::function<void()> aThen, std::function<void()> aFailed = nullptr );
 
     void chooseProvider( const PROVIDER_INFO& aProvider );
-    void chooseModel();
-    void pickModel( const PROVIDER_INFO& aProvider, std::function<void()> aThen );
+    void pickModel( const PROVIDER_INFO& aProvider );
     bool ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey );
     void forgetKey();
 
@@ -318,6 +329,12 @@ private:
     bool                       m_stopped = false;   ///< la persona paró esta respuesta
     int                        m_sendTurn = 0;      ///< cambia al parar antes de enviar
     std::map<std::string, std::vector<std::string>> m_models; ///< modelos ya pedidos, por proveedor
+    std::map<std::string, std::string> m_modelErrors;         ///< por qué no llegó una lista
+    std::set<std::string>      m_loading;                     ///< listas pedidas y sin contestar
+    RECENT_MODELS              m_recents;
+    wxWeakRef<MODEL_PICKER>    m_picker;
+    std::string                m_pickFocus;
+    wxLongLong                 m_pickerClosed = 0;
     size_t                     m_answer = 0;    ///< mensaje que recibe el texto en curso
     bool                       m_hasAnswer = false;
 

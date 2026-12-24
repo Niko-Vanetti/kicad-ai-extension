@@ -5,6 +5,7 @@
  */
 
 #include "ai_chat_panel.h"
+#include "ai_model_picker.h"
 #include "ai_activity.h"
 #include "ai_canvas_link.h"
 #include "ai_engine.h"
@@ -1270,6 +1271,12 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
 
 AI_CHAT_PANEL::~AI_CHAT_PANEL()
 {
+    if( m_picker )
+    {
+        m_picker->OnClosed = nullptr;
+        m_picker->Destroy();
+    }
+
     m_boardTimer.Stop();
     DetachCanvas();
 }
@@ -1285,7 +1292,8 @@ wxString AI_CHAT_PANEL::ChipLabel( const wxString& aProviderName, const wxString
 
     // El panel es estrecho: con modelo elegido basta su nombre; el proveedor va en la
     // descripción emergente.
-    wxString label = aModel.IsEmpty() ? name : aModel.AfterLast( '/' );
+    wxString label = aModel.IsEmpty() ? name
+                                      : wxString::FromUTF8( ModelName( std::string( aModel.ToUTF8() ) ) );
 
     if( label.length() > 30 )
         label = label.Left( 29 ) + wxString::FromUTF8( "…" );
@@ -1390,6 +1398,7 @@ void AI_CHAT_PANEL::loadSettings()
     KEY_VALUES values = ParseKeyValues( std::string( content.ToUTF8() ) );
     m_provider = values["proveedor"];
     m_model = values["modelo"];
+    m_recents = ParseRecents( values["recientes"] );
     m_clickKey = ParseClickKey( values["tecla_recomendacion"] );
 }
 
@@ -1407,6 +1416,7 @@ void AI_CHAT_PANEL::saveSettings() const
     {
         std::string text = SerializeKeyValues( { { "proveedor", m_provider },
                                                  { "modelo", m_model },
+                                                 { "recientes", SerializeRecents( m_recents ) },
                                                  { "tecla_recomendacion", ClickKeyId( m_clickKey ) } },
                                                "Asistente de KiCad AI: IA elegida. Las claves "
                                                "de API van en el almacén seguro del sistema." );
@@ -1459,6 +1469,8 @@ void AI_CHAT_PANEL::forgetKey()
 void AI_CHAT_PANEL::setSignedIn( const std::string& aProvider, bool aSignedIn )
 {
     m_models.erase( aProvider );    // otra cuenta puede tener otros modelos
+    m_modelErrors.erase( aProvider );
+
     for( PROVIDER_INFO& provider : m_providers )
     {
         if( provider.id == aProvider )
@@ -1623,7 +1635,7 @@ void AI_CHAT_PANEL::configure( const std::string& aProvider, const std::string& 
                        return;
 
                    if( aModel.empty() )
-                       pickModel( *findProvider( aProvider ), nullptr );
+                       pickModel( *findProvider( aProvider ) );
                    else
                        configure( aProvider, aModel, nullptr );
                } );
@@ -1664,6 +1676,7 @@ void AI_CHAT_PANEL::configure( const std::string& aProvider, const std::string& 
                 m_provider = aProvider;
                 m_model = aModel;
                 m_configured = true;
+                PushRecent( m_recents, aProvider, aModel );
                 saveSettings();
                 updateChip();
 
@@ -1718,117 +1731,43 @@ bool AI_CHAT_PANEL::ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey )
 }
 
 
-void AI_CHAT_PANEL::chooseProvider( const PROVIDER_INFO& aProvider )
+std::function<void()> AI_CHAT_PANEL::announce( const std::string& aProvider )
 {
-    std::string id = aProvider.id;
-
-    auto announce = [this, id]()
+    return [this, aProvider]()
     {
-        const PROVIDER_INFO* provider = findProvider( id );
-        wxString name = provider ? provider->name : wxString::FromUTF8( id );
+        const PROVIDER_INFO* provider = findProvider( aProvider );
+        wxString             name = provider ? provider->name : wxString::FromUTF8( aProvider );
 
         if( !m_model.empty() )
-            name << wxS( " (" ) << wxString::FromUTF8( m_model ) << wxS( ")" );
+            name = wxString::FromUTF8( ModelName( m_model ) ) + wxS( " · " ) + name.BeforeFirst( '(' ).Trim();
 
         m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, wxString::Format( T( "Ahora hablas con %s." ), name ) } );
     };
+}
 
+
+void AI_CHAT_PANEL::chooseProvider( const PROVIDER_INFO& aProvider )
+{
     // Sin modelo por defecto (Ollama, OpenRouter, el plan de ChatGPT...) hay que elegir uno.
     if( aProvider.defaultModel.empty() )
-        pickModel( aProvider, announce );
+        pickModel( aProvider );
     else
-        configure( id, aProvider.defaultModel, announce );
+        configure( aProvider.id, aProvider.defaultModel, announce( aProvider.id ) );
 }
 
 
-void AI_CHAT_PANEL::chooseModel()
+void AI_CHAT_PANEL::pickModel( const PROVIDER_INFO& aProvider )
 {
-    if( const PROVIDER_INFO* provider = findProvider( m_provider ) )
-        pickModel( *provider, nullptr );
-}
-
-
-void AI_CHAT_PANEL::pickModel( const PROVIDER_INFO& aProvider, std::function<void()> aThen )
-{
-    std::string id = aProvider.id;
+    const std::string id = aProvider.id;
 
     if( aProvider.UsesLogin() && !aProvider.signedIn )
     {
-        login( id, false, [this, id, aThen]() { pickModel( *findProvider( id ), aThen ); } );
+        login( id, false, [this, id]() { pickModel( *findProvider( id ) ); } );
         return;
     }
 
-    wxString key;
-
-    if( !ensureKey( aProvider, key ) )
-        return;
-
-    std::string    current = id == m_provider ? m_model : aProvider.defaultModel;
-    nlohmann::json request = { { "cmd", "models" }, { "provider", id } };
-
-    if( !key.IsEmpty() )
-        request["api_key"] = std::string( key.ToUTF8() );
-
-    m_engine->Request( request,
-            [this, id, current, aThen]( const nlohmann::json& aEvent )
-            {
-                std::vector<std::string> models;
-
-                if( Str( aEvent, "type" ) == "models" )
-                {
-                    for( const nlohmann::json& model : aEvent.value( "models", nlohmann::json::array() ) )
-                    {
-                        if( model.is_string() )
-                            models.push_back( model.get<std::string>() );
-                    }
-                }
-                else
-                {
-                    showError( id, aEvent );
-
-                    if( aEvent.value( "login", false ) )
-                        return;
-                }
-
-                wxMenu         menu;
-                const MENU_IDS ids( 1001 ); // modelos y "otro modelo"
-                const int      firstId = ids[0];
-                const size_t shown = std::min<size_t>( models.size(), 40 );
-
-                for( size_t i = 0; i < shown; ++i )
-                {
-                    wxMenuItem* item = menu.AppendCheckItem( firstId + static_cast<int>( i ),
-                                                             wxString::FromUTF8( models[i] ) );
-                    item->Check( models[i] == current );
-                }
-
-                if( shown )
-                    menu.AppendSeparator();
-
-                const int otherId = firstId + 1000;
-                menu.Append( otherId, T( "Escribir el nombre de otro modelo…" ) );
-
-                int picked = m_modelButton->GetParent()->GetPopupMenuSelectionFromUser(
-                        menu, m_modelButton->GetPosition() );
-
-                std::string chosen;
-
-                if( picked == otherId )
-                {
-                    wxTextEntryDialog dlg( wxGetTopLevelParent( this ), T( "Nombre del modelo" ),
-                                           T( "Modelo de IA" ), wxString::FromUTF8( current ) );
-
-                    if( dlg.ShowModal() == wxID_OK )
-                        chosen = std::string( dlg.GetValue().Trim().Trim( false ).ToUTF8() );
-                }
-                else if( picked >= firstId && picked < firstId + static_cast<int>( shown ) )
-                {
-                    chosen = models[picked - firstId];
-                }
-
-                if( !chosen.empty() && ( chosen != m_model || id != m_provider || !m_configured ) )
-                    configure( id, chosen, aThen );
-            } );
+    if( wxString key; ensureKey( aProvider, key ) )
+        openPicker( id );
 }
 
 
@@ -1996,6 +1935,16 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText )
                 {
                     showError( m_provider, aEvent );
                     m_hasAnswer = false;
+
+                    // La API negó el modelo: no se vuelve a ofrecer.
+                    if( const std::string gone = Str( aEvent, "retired" ); !gone.empty() )
+                    {
+                        if( auto it = m_models.find( m_provider ); it != m_models.end() )
+                            std::erase( it->second, gone );
+
+                        std::erase( m_recents, std::make_pair( m_provider, gone ) );
+                        saveSettings();
+                    }
                 }
                 else if( type == "done" )
                 {
@@ -2079,135 +2028,237 @@ void AI_CHAT_PANEL::onNewChat( wxCommandEvent& )
 
 void AI_CHAT_PANEL::onModelMenu( wxCommandEvent& )
 {
-    withProviders(
-            [this]()
-            {
-                const PROVIDER_INFO* current = findProvider( m_provider );
-                const wxString       key = current && current->NeedsKey() ? loadKey( m_provider )
-                                                                          : wxString();
+    // El mismo clic que cierra el selector por perder el foco no lo vuelve a abrir.
+    if( wxGetUTCTimeMillis() - m_pickerClosed < 250 )
+        return;
 
-                // La lista se pide una vez, y solo si no hay que entrar en ninguna cuenta.
-                if( !current || m_models.count( m_provider )
-                    || ( current->NeedsKey() && key.IsEmpty() && !current->hasEnvKey )
-                    || ( current->UsesLogin() && !current->signedIn ) )
+    withProviders( [this]() { openPicker(); } );
+}
+
+
+bool AI_CHAT_PANEL::connected( const PROVIDER_INFO& aProvider ) const
+{
+    if( aProvider.status == "planned" )
+        return false;
+
+    if( aProvider.NeedsKey() )
+        return aProvider.hasEnvKey || !loadKey( aProvider.id ).IsEmpty();
+
+    if( aProvider.UsesLogin() )
+        return aProvider.signedIn;
+
+    return aProvider.id == m_provider || aProvider.id == m_pickFocus;
+}
+
+
+void AI_CHAT_PANEL::openPicker( const std::string& aFocus )
+{
+    if( m_busy )
+        return;
+
+    m_pickFocus = aFocus.empty() ? m_provider : aFocus;
+    m_modelErrors.clear();
+
+    if( !m_picker )
+    {
+        MODEL_PICKER* picker = new MODEL_PICKER( m_modelButton,
+                                                 [this]( const PICK_ROW& aRow ) { onPicked( aRow ); } );
+        picker->OnClosed = [this]()
+        {
+            m_pickerClosed = wxGetUTCTimeMillis();
+            m_picker = nullptr;
+        };
+        m_picker = picker;
+    }
+
+    for( const PROVIDER_INFO& provider : m_providers )
+    {
+        if( connected( provider ) )
+            loadModels( provider );
+    }
+
+    fillPicker();
+}
+
+
+void AI_CHAT_PANEL::loadModels( const PROVIDER_INFO& aProvider )
+{
+    const std::string id = aProvider.id;
+
+    if( m_models.count( id ) || m_loading.count( id ) )
+        return;
+
+    nlohmann::json request = { { "cmd", "models" }, { "provider", id } };
+
+    if( const wxString key = aProvider.NeedsKey() ? loadKey( id ) : wxString(); !key.IsEmpty() )
+        request["api_key"] = std::string( key.ToUTF8() );
+
+    m_loading.insert( id );
+    m_engine->Request( request,
+            [this, id]( const nlohmann::json& aEvent )
+            {
+                m_loading.erase( id );
+
+                if( Str( aEvent, "type" ) == "models" )
                 {
-                    showModelMenu();
-                    return;
+                    std::vector<std::string>& models = m_models[id];
+                    models.clear();
+
+                    for( const nlohmann::json& model : aEvent.value( "models", nlohmann::json::array() ) )
+                    {
+                        if( model.is_string() )
+                            models.push_back( model.get<std::string>() );
+                    }
+                }
+                else
+                {
+                    if( aEvent.value( "login", false ) )
+                        setSignedIn( id, false );
+
+                    m_modelErrors[id] = Str( aEvent, "text" );
                 }
 
-                const std::string id = m_provider;
-                nlohmann::json    request = { { "cmd", "models" }, { "provider", id } };
-
-                if( !key.IsEmpty() )
-                    request["api_key"] = std::string( key.ToUTF8() );
-
-                m_engine->Request( request,
-                        [this, id]( const nlohmann::json& aEvent )
-                        {
-                            for( const nlohmann::json& model :
-                                 aEvent.value( "models", nlohmann::json::array() ) )
-                            {
-                                if( model.is_string() )
-                                    m_models[id].push_back( model.get<std::string>() );
-                            }
-
-                            // Sin lista (sin red, por ejemplo) quedan los proveedores.
-                            showModelMenu();
-                        } );
+                if( m_picker )
+                    fillPicker();
             } );
 }
 
 
-void AI_CHAT_PANEL::showModelMenu()
+void AI_CHAT_PANEL::fillPicker()
 {
-    // Un solo menú: los modelos a un clic y, debajo, el proveedor y la cuenta.
-    constexpr int        PROVIDERS = 500;
-    constexpr size_t     MODELS = 40;
-    wxMenu               menu;
-    wxMenu*              providers = new wxMenu;
-    const MENU_IDS       ids( PROVIDERS + 5 + static_cast<int>( MODELS ) );
-    const PROVIDER_INFO* current = findProvider( m_provider );
-    const int            otherModelId = ids[PROVIDERS];
-    const int            forgetId = ids[PROVIDERS + 1];
-    const int            usageId = ids[PROVIDERS + 2];
-    const int            otherId = ids[PROVIDERS + 3];
-    const int            logoutId = ids[PROVIDERS + 4];
-    const int            firstModel = ids[PROVIDERS + 5];
+    using KIND = PICK_ROW::KIND;
 
-    for( size_t i = 0; i < m_providers.size() && i < PROVIDERS; ++i )
+    auto utf = []( const wxString& aText ) { return std::string( aText.ToUTF8() ); };
+    auto shortName = [&]( const PROVIDER_INFO& aProvider )
+    { return utf( aProvider.name.BeforeFirst( '(' ).Trim() ); };
+
+    std::vector<PICK_ROW> rows;
+    auto add = [&]( KIND aKind, const std::string& aLabel, const std::string& aDetail = "",
+                    const std::string& aProvider = "", const std::string& aValue = "" )
+    { rows.push_back( { aKind, aLabel, aDetail, aProvider, aValue, false } ); };
+
+    // Primero el proveedor en uso, o el que se acaba de conectar.
+    std::vector<const PROVIDER_INFO*> on;
+    std::vector<const PROVIDER_INFO*> off;
+
+    for( const PROVIDER_INFO& provider : m_providers )
     {
-        const PROVIDER_INFO& provider = m_providers[i];
-        wxString             label = provider.name;
-
-        if( provider.status == "planned" )
-            label += T( " (más adelante)" );
-
-        wxMenuItem* item = providers->AppendCheckItem( ids[static_cast<int>( i )], label );
-        item->Check( provider.id == m_provider );
-        item->Enable( provider.status != "planned" );
+        if( connected( provider ) )
+            on.insert( provider.id == m_pickFocus ? on.begin() : on.end(), &provider );
+        else if( provider.status != "planned" )
+            off.push_back( &provider );
     }
 
-    std::vector<std::string> models;
-
-    if( auto it = m_models.find( m_provider ); current && it != m_models.end() )
-        models = it->second;
-
-    // El que está en uso se ve siempre, aunque la lista sea larga.
-    if( auto it = std::find( models.begin(), models.end(), m_model );
-        it != models.end() && it - models.begin() >= static_cast<ptrdiff_t>( MODELS ) )
+    // Con un solo proveedor y una lista corta los recientes estorban.
+    if( m_pickFocus == m_provider && m_recents.size() > 1 )
     {
-        std::rotate( models.begin(), it, it + 1 );
+        bool titled = false;
+
+        for( const auto& [id, model] : m_recents )
+        {
+            const PROVIDER_INFO* provider = findProvider( id );
+
+            if( !provider || !connected( *provider ) )
+                continue;
+
+            if( !titled )
+                add( KIND::HEADER, utf( T( "Recientes" ) ) );
+
+            titled = true;
+            add( KIND::MODEL, ModelName( model ), shortName( *provider ), id, model );
+            rows.back().current = id == m_provider && model == m_model;
+        }
     }
 
-    models.resize( std::min( models.size(), MODELS ) );
-
-    for( size_t i = 0; i < models.size(); ++i )
+    for( const PROVIDER_INFO* provider : on )
     {
-        menu.AppendCheckItem( firstModel + static_cast<int>( i ), wxString::FromUTF8( models[i] ) )
-                ->Check( models[i] == m_model );
+        add( KIND::HEADER, shortName( *provider ) );
+        std::vector<std::string> models;
+
+        if( auto it = m_models.find( provider->id ); it != m_models.end() )
+            models = it->second;
+
+        // El que está en uso se ve aunque la lista no haya llegado o ya no lo traiga.
+        // y va primero, para que al abrir no haya que buscarlo.
+        if( provider->id == m_provider && !m_model.empty() )
+        {
+            std::erase( models, m_model );
+            models.insert( models.begin(), m_model );
+        }
+
+        for( const std::string& model : models )
+        {
+            const std::string name = ModelName( model );
+            add( KIND::MODEL, name, "", provider->id, model );
+            rows.back().current = provider->id == m_provider && model == m_model;
+        }
+
+        if( m_loading.count( provider->id ) )
+            add( KIND::NOTE, utf( T( "Pidiendo la lista de modelos…" ) ) );
+        else if( auto it = m_modelErrors.find( provider->id ); it != m_modelErrors.end() )
+            add( KIND::NOTE, it->second.empty() ? utf( T( "No pude pedir la lista de modelos." ) ) : it->second );
+        else if( models.empty() )
+            add( KIND::NOTE, utf( T( "Este proveedor no dio ningún modelo." ) ) );
     }
 
-    if( current )
+    if( !off.empty() )
+        add( KIND::HEADER, utf( on.empty() ? T( "Elige con qué IA hablar" ) : T( "Conectar otro proveedor" ) ) );
+
+    for( const PROVIDER_INFO* provider : off )
     {
-        menu.Append( otherModelId, models.empty() ? T( "Cambiar el modelo…" )
-                                                  : T( "Otro modelo…" ) );
-        menu.AppendSeparator();
+        add( KIND::ACTION, shortName( *provider ),
+             utf( provider->NeedsKey() ? T( "Clave de API" )
+                                       : provider->UsesLogin() ? T( "Entrar con tu cuenta" ) : T( "En tu equipo" ) ),
+             provider->id, "connect" );
     }
 
-    menu.AppendSubMenu( providers, current ? T( "Proveedor: " ) + current->name.BeforeFirst( '(' ).Trim()
-                                           : T( "Elegir proveedor" ) );
-
-    if( current && current->NeedsKey() && !loadKey( m_provider ).IsEmpty() )
-        menu.Append( forgetId, T( "Olvidar la clave de API" ) );
-
-    if( current && current->UsesLogin() && current->signedIn )
+    if( const PROVIDER_INFO* current = findProvider( m_provider ); current && connected( *current ) )
     {
-        menu.Append( usageId, T( "Ver el uso de mi plan de ChatGPT" ) );
-        menu.Append( otherId, T( "Usar otra cuenta de ChatGPT…" ) );
-        menu.Append( logoutId, T( "Cerrar sesión de ChatGPT" ) );
+        const bool saved = current->NeedsKey() && !loadKey( m_provider ).IsEmpty();
+
+        if( saved || current->UsesLogin() )
+            add( KIND::HEADER, utf( T( "Tu cuenta" ) ) );
+
+        if( saved )
+            add( KIND::ACTION, utf( T( "Olvidar la clave de API" ) ), shortName( *current ), m_provider, "forget" );
+
+        if( current->UsesLogin() )
+        {
+            add( KIND::ACTION, utf( T( "Ver el uso de mi plan de ChatGPT" ) ), "", m_provider, "usage" );
+            add( KIND::ACTION, utf( T( "Usar otra cuenta de ChatGPT…" ) ), "", m_provider, "account" );
+            add( KIND::ACTION, utf( T( "Cerrar sesión de ChatGPT" ) ), "", m_provider, "logout" );
+        }
     }
 
-    // Desde el borde de arriba del botón: abajo no hay sitio y el sistema lo abre hacia arriba.
-    const int picked = m_modelButton->GetParent()->GetPopupMenuSelectionFromUser(
-            menu, m_modelButton->GetPosition() );
+    const PROVIDER_INFO* focus = findProvider( m_pickFocus );
+    m_picker->SetCustomTarget( focus && connected( *focus ) ? focus->id : std::string(),
+                               focus ? shortName( *focus ) : std::string() );
+    m_picker->SetRows( std::move( rows ) );
+}
 
-    if( picked == otherModelId )
-        chooseModel();
-    else if( picked == forgetId )
+
+void AI_CHAT_PANEL::onPicked( const PICK_ROW& aRow )
+{
+    const PROVIDER_INFO* provider = findProvider( aRow.provider );
+
+    if( m_busy || !provider )
+        return;
+
+    if( aRow.kind == PICK_ROW::KIND::MODEL )
+    {
+        if( aRow.value != m_model || aRow.provider != m_provider || !m_configured )
+            configure( aRow.provider, aRow.value, announce( aRow.provider ) );
+    }
+    else if( aRow.value == "connect" )
+        chooseProvider( *provider );
+    else if( aRow.value == "forget" )
         forgetKey();
-    else if( picked == usageId )
+    else if( aRow.value == "usage" )
         wxLaunchDefaultBrowser( wxS( "https://chatgpt.com/settings/usage" ) );
-    else if( picked == otherId )
-        login( m_provider, true, [this]() { chooseModel(); } );
-    else if( picked == logoutId )
+    else if( aRow.value == "account" )
+        login( m_provider, true, [this]() { openPicker(); } );
+    else if( aRow.value == "logout" )
         logout( m_provider );
-    else if( picked >= firstModel && picked < firstModel + static_cast<int>( models.size() ) )
-    {
-        if( const std::string chosen = models[picked - firstModel]; chosen != m_model || !m_configured )
-            configure( m_provider, chosen, nullptr );
-    }
-    else if( picked >= ids[0] && picked < ids[0] + static_cast<int>( m_providers.size() ) )
-        chooseProvider( m_providers[picked - ids[0]] );
 }
 
 

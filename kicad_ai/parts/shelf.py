@@ -9,7 +9,7 @@ from pathlib import Path
 from ..modules import sexpr
 from . import easyeda
 from .body import body_wrl
-from .footprint import check, clean_pads, footprint_text, pads_of
+from .footprint import add_vias, check, clean_pads, footprint_text, pads_of
 from .symbol import clean_pins, symbol_text
 
 NICK = "KiCad_AI"
@@ -135,6 +135,10 @@ def make(mpn: str, cad: dict, libs, datasheet: str = "", fields: dict | None = N
         pads, fp_id = clean_pads(source["pads"]), f"{NICK}:{name}"
     else:
         raise ValueError("footprint lleva «kicad», «lcsc» o «pads»")
+    if source.get("vias"):
+        if source.get("kicad"):
+            raise ValueError("Una huella de KiCad no se cambia: usa su variante ThermalVias, o copia los pads y las vías")
+        pads = add_vias(pads, source["vias"])
     if not (body.get("w") and body.get("l")):
         raise ValueError("Faltan las medidas del cuerpo (body.w y body.l) del datasheet")
 

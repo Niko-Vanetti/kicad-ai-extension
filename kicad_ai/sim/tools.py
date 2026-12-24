@@ -104,12 +104,16 @@ def register_sim_tools(tool: Callable, bridge, editor=None,
             circuit = Circuit.from_schematic(path, source=args["path"])
         SCHEMATIC.update(current=sch, path=args["path"])
         SESSION.circuit = circuit
-        assumed = fill_stimulus(SESSION.circuit)
+        from .values import NO_GROUND, tidy_values, without_ground, wrong_values
+        tidied, wrong = tidy_values(circuit, sch.components)
+        problems = ([wrong_values(wrong)] if wrong else []) + (
+            [NO_GROUND] if without_ground(circuit) else [])
+        assumed = tidied + fill_stimulus(SESSION.circuit)
         assumed = said_once(assumed + apply_chosen(SESSION.circuit, args["path"]))
         SESSION.lines.clear()
         SESSION.result = None
         return {**SESSION.summary(), "unsimulated": sch.unsimulated(),
-                "assumed_sources": assumed}
+                "assumed_sources": assumed, **({"problems": problems} if problems else {})}
 
     @tool("sim_set_source",
           "Pone o cambia una fuente solo para la simulación, sin tocar el esquemático: la "

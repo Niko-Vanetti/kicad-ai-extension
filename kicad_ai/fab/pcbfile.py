@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..modules.sexpr import without_fill
+
 _TOKEN = re.compile(r'\(|\)|"(?:\\.|[^"\\])*"|[^\s()"]+')
 
 
@@ -93,7 +95,7 @@ def read_board(path: str | Path) -> Board:
 
 
 def parse_board(text: str, path: str = "<texto>") -> Board:
-    root = parse_sexpr(text)
+    root = parse_sexpr(without_fill(text))
     if not root or root[0] != "kicad_pcb":
         raise ValueError("No es un archivo .kicad_pcb")
     layers = _child(root, "layers")

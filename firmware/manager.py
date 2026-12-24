@@ -117,7 +117,7 @@ class FirmwareManager:
         out = self.workdir / (path.stem + ".net")
         out.parent.mkdir(parents=True, exist_ok=True)
         done = subprocess.run(export_netlist_command(tools.kicad_cli, path, out),
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         if done.returncode != 0:
             raise FirmwareError("kicad-cli no pudo exportar la netlist:\n" + done.stderr[-2000:])
         return out.read_text(encoding="utf-8")

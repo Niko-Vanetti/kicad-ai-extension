@@ -311,6 +311,58 @@ class Catalog(Home):
         self.assertIn("no aceptó la clave", explain("Gemini", 400, "API key not valid"))
         self.assertIn("no tiene saldo", explain("OpenAI", 429, '{"code": "insufficient_quota"}'))
         self.assertIn("límite de uso", explain("OpenAI", 429, "slow down"))
+        for body in ('[{"error": {"code": 404, "message": "not found", "status": "X"}}]',
+                     '{"error": {"message": "not found"}}', '{"error": "not found"}',
+                     "<html><b>not</b>\n found</html>"):
+            self.assertTrue(explain("G", 404, body).endswith("(404): not found"), body)
+        self.assertIn("(500): []", explain("G", 500, "[]"))
+        gone = explain("Gemini", 404, "models/x-2.5 is no longer available. Please use gemini-3.5-flash-lite.")
+        self.assertIn("Su sustituto es gemini-3.5-flash-lite:", gone)
+        self.assertIn("Elige otro modelo", explain("G", 404, "please use up-to-date models"))
+
+    def test_a_stumble_does_not_kill_a_long_job(self):
+        from providers import openai_compat as C
+        from providers.base import unreachable
+        call = {"choices": [{"message": {"tool_calls": [{"id": "1", "function": {"name": "t", "arguments": "{}"}}]}}]}
+        end = {"choices": [{"message": {"content": "listo"}}]}
+        lost = unreachable("G", ConnectionResetError(10054, "x"))
+        self.assertNotIn("10054", str(lost))
+        self.assertIn("tardó demasiado", str(unreachable("G", TimeoutError())))
+        self.assertIn("Está abierto", str(unreachable("ollama", OSError(), True)))
+
+        def talk(*answers):
+            left = list(answers)
+
+            def transport(url, key, payload):
+                answer = left.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            session = C.OpenAICompatSession("s", [ToolSpec("t", "")], lambda n, a: "ok", "http://x", "m",
+                                            transport=transport)
+            return [e.get("text") for e in session.send("hola") if e["type"] in ("text", "notice")]
+
+        busy = HttpError(503, "", "G tiene un problema ahora mismo. Prueba en unos minutos.")
+        with mock.patch("time.sleep") as nap:
+            self.assertEqual(talk(busy, call, lost, lost, end)[-1], "listo")
+            self.assertEqual([c.args[0] for c in nap.call_args_list], [3, 3, 10])
+            nap.reset_mock()
+            for bad in (lost, HttpError(400, "", "no"), HttpError(429, "", "no tiene saldo")):
+                with self.assertRaises(ProviderError):      # esto no se arregla esperando
+                    talk(bad, end)
+            nap.assert_not_called()
+            with self.assertRaises(HttpError):
+                talk(busy, busy, busy, busy, end)
+
+    def test_a_model_the_api_denied_is_not_offered_again(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, KICAD_AI_HOME=home), \
+                mock.patch("providers.openai_compat.list_models", return_value=["gemini-2", "gemini-3"]):
+            registry.retire("gemini", "gemini-2")
+            self.assertEqual(registry.list_models("gemini", "k"), ["gemini-3"])
+            with mock.patch("time.time", return_value=time.time() + 8 * 86400):
+                self.assertEqual(len(registry.list_models("gemini", "k")), 2)
+            (Path(home) / "modelos_retirados.json").write_text("[1", encoding="utf-8")
+            self.assertEqual(len(registry.list_models("gemini", "k")), 2)
 
 
 if __name__ == "__main__":

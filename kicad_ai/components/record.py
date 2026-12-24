@@ -119,19 +119,21 @@ _MODEL_NAME = re.compile(r"^KAI_[A-Z0-9_]{1,56}$")
 
 def _cad_problems(cad: dict, pin_map: dict) -> list[str]:
     """Símbolo y huella: que se puedan crear y que hablen de los mismos pines."""
-    from ..parts.footprint import check, clean_pads
+    from ..parts.footprint import add_vias, check, clean_pads
     from ..parts.symbol import clean_pins
     try:
         numbers = [n for p in clean_pins(cad.get("pins")) for n in p["num"]]
         extra = set(cad) - {"description", "prefix", "package", "pins", "measures", "body",
-                            "footprint", "model3d"}
+                            "footprint", "model3d", "board"}
         if extra:
             return ["cad con campos desconocidos: " + ", ".join(sorted(extra))]
         if missing := sorted(set(pin_map) - set(numbers)):
             return [f"el símbolo no tiene los pines {', '.join(missing)}"]
+        from ..parts.board import clean
+        clean(cad.get("board"), numbers)
         source = cad.get("footprint") or {}
         if source.get("pads"):
-            report = check(clean_pads(source["pads"]), numbers, cad.get("measures"))
+            report = check(add_vias(clean_pads(source["pads"]), source.get("vias")), numbers, cad.get("measures"))
             if len(report["measured"]) < 3:
                 report["errors"].append("faltan medidas del datasheet que cuadren con la huella")
             return ["huella: " + e for e in report["errors"]]

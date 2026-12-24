@@ -31,6 +31,26 @@ PADS = [{"row": {"first": 1, "count": 3, "x": -1.5, "y": -0.65, "dx": 0, "dy": 0
 MEASURES = [{"pads": ["1", "2"], "dx": 0, "dy": 0.65, "source": "p. 9"},
             {"pads": ["1", "6"], "dx": 3.0, "source": "p. 9"},
             {"pad": "1", "w": 0.6, "h": 0.3, "source": "p. 9"}]
+def pdf_file(folder, *texts) -> str:
+    """Un PDF de verdad con una página por texto."""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    w = PdfWriter()
+    for text in texts:
+        page = w.add_blank_page(600, 800)
+        font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                                 NameObject("/BaseFont"): NameObject("/Helvetica")})
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): w._add_object(font)})})
+        body = DecodedStreamObject()
+        lines = "".join(f"({line}) Tj 0 -14 Td " for line in text.splitlines())
+        body.set_data(f"BT /F1 10 Tf 40 760 Td {lines}ET".encode("latin-1"))
+        page[NameObject("/Contents")] = w._add_object(body)
+    path = folder / "hoja.pdf"
+    w.write(str(path))
+    return str(path)
+
+
 PART = {"mpn": "MB-1", "description": "Medio puente", "pins": PINS, "footprint": {"pads": PADS},
         "measures": MEASURES, "body": {"w": 2.6, "l": 2.4, "h": 0.9},
         "datasheet_url": "https://www.ti.com/lit/gpn/mb-1"}
@@ -39,6 +59,8 @@ BODY = ["Bc c GND V={v(IN,GND)>{vih} && v(nSLEEP,GND)>{vih} ? 1 : 0}", "Rc c d 1
         "Bh VM OUT I={v(VM,OUT)*(v(d,GND)>0.5 ? 1/{ron_hs} : 1n)}",
         "Bl OUT GND I={v(OUT,GND)*(v(d,GND)>0.5 ? 1n : 1/{ron_ls})}"]
 TESTS = [
+    {"name": "umbral", "drive": {"VM": 12, "GND": 0, "IN": "PWL(0 0 3m 3)", "nSLEEP": 3.3}, "loads": ["R1 OUT GND 2.4"],
+     "stop": 0.003, "measure": "v(OUT,GND)", "take": "cross", "level": 6, "expect": "vih/1000", "tol_pct": 3, "source": "p. 1"},
     {"name": "alto", "drive": {"VM": 12, "GND": 0, "IN": 3.3, "nSLEEP": 3.3}, "loads": ["R1 OUT GND 2.4"],
      "measure": "v(OUT,GND)", "expect": "12*2.4/(2.4+ron_hs)", "tol_pct": 1, "source": "p. 1"},
     {"name": "bajo", "drive": {"VM": 12, "GND": 0, "IN": 0, "nSLEEP": 3.3}, "loads": ["R1 VM OUT 2.4"],
@@ -57,6 +79,8 @@ def kit(tmp_path, monkeypatch):
     """Las herramientas con una carpeta de datos vacía y un editor de mentira."""
     monkeypatch.setenv("KICAD_AI_HOME", str(tmp_path / "datos"))
     monkeypatch.setenv("KICAD_AI_GH", "0")
+    for d in (PART, CHIP):
+        monkeypatch.setitem(d, "datasheet_path", pdf_file(tmp_path, "MB-1 half bridge"))
     handlers = {}
 
     def tool(name, description, properties=None, required=None):
@@ -119,7 +143,7 @@ def test_chip_is_simulated_shared_and_reused(kit, tmp_path):
     other = handlers["component_build"]({
         "family": "chip", "mpn": "MB-2", "manufacturer": "Ej", "base_id": "chip/ej/mb-1",
         "values": {**VALUES, "ron_hs": 0.05}, "sources": {k: "p. 2" for k in VALUES},
-        "datasheet_url": "https://www.ti.com/lit/gpn/mb-2"})
+        "datasheet_url": "https://www.ti.com/lit/gpn/mb-2", "datasheet_path": CHIP["datasheet_path"]})
     assert other["validated"] and other["derived_from"]["changed"] == ["ron_hs"]
     cites = [t["source"] for t in handlers["component_get"]({"id": "chip/ej/mb-2"})["model"]["tests"]]
     assert all("p. 2" in c or "MB-1" in c for c in cites) and any("p. 2" in c for c in cites)
@@ -267,4 +291,4 @@ def test_a_model_that_never_ends_is_cut(monkeypatch):
         raise sp.TimeoutExpired("ngspice", 25)
     monkeypatch.setattr(chip.subprocess, "run", slow)
     rows = chip.run_tests(_record().model, VALUES)
-    assert len(rows) == 3 and all("no convergió" in r["error"] and not r["passed"] for r in rows)
+    assert len(rows) == len(TESTS) and all("no convergió" in r["error"] and not r["passed"] for r in rows)

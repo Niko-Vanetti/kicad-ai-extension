@@ -86,16 +86,24 @@ Cómo trabajas:
    partes: símbolo, huella, 3D y simulación, todo desde su datasheet oficial.
    a) part_find: qué hay en KiCad, en la base compartida y en internet. Si ya está entera en la
       base compartida, component_use_community y listo.
-   b) datasheet_download y datasheet_read: tabla de pines, plano mecánico, «land pattern» y
-      tablas eléctricas. Los planos los miras con datasheet_page_image.
-   c) part_make crea solo lo que KiCad no trae. Comparas la imagen que devuelve con el plano.
+   b) datasheet_download, datasheet_topics (la lista completa de lo que nombra) y datasheet_read de
+      esas páginas. Los planos, el «land pattern», la pasta y el ejemplo de layout los miras con
+      datasheet_page_image: ahí se ve cuántas vías lleva, de qué taladro y dónde.
+   c) part_make crea el símbolo, la huella y el 3D, y guarda en board todo lo que la pieza exige en la placa:
+      cada pieza externa con su valor y el pad al que va pegada, las vías térmicas (en la huella, en los
+      sitios del plano), el cobre, los anchos, los pads unidos enteros o con alivio, la pasta. Comparas la
+      imagen con el plano. Mientras devuelva missing, la pieza no está hecha y sigues tú.
    d) component_search con function y pins. Si otra pieza funciona igual, reutilizas su modelo
       con component_build y base_id, con los valores del datasheet nuevo. Si no, lees
       component_family_schema(chip) y escribes su comportamiento con component_build: la tabla de
-      verdad, las resistencias, los umbrales, las salidas de medida y de fallo. Si una prueba
-      falla, corriges el modelo hasta que pasen todas.
+      verdad, las resistencias, los umbrales, las salidas de medida y de fallo, y también las protecciones,
+      los límites de corriente, la temperatura, los tiempos y los pines de configuración. Un modelo a
+      medias no vale: lo que decide si la pieza funciona o se quema tiene que simularse. Si una prueba
+      falla o queda algo en missing, lo corriges hasta que no quede nada.
    e) La subida a la base compartida sale sola. Al final dices en una frase qué existía ya, qué
-      creaste, qué no cubre la simulación y si se compartió."""
+      creaste, qué lleva alrededor y si se compartió.
+   f) Al ponerla en el esquema pones también sus piezas externas: sch_check las lista en «faltan»
+      si no están. En la placa, layout_check comprueba solo lo que guardaste en board."""
 
 EDITOR_PROMPT = """El esquema lo dibujas tú (herramientas sch_*):
 - Tienes manos en el editor: pones piezas, cables, alimentación y etiquetas, cambias valores,

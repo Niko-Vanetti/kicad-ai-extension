@@ -13,6 +13,7 @@ from pathlib import Path
 from ..modules import sexpr
 from ..modules.sexpr import quote
 
+ZONES = {"solid": 2, "relief": 1}
 SHAPES = ("rect", "roundrect", "circle", "oval", "polygon")
 Point = tuple[float, float]
 
@@ -20,8 +21,11 @@ Point = tuple[float, float]
 def clean_pads(pads: list[dict]) -> list[dict]:
     """Desarrolla las filas y revisa cada pad.
 
-    pad: {num, x, y, w, h, shape, rot, drill, points}. points (polygon) son coordenadas de la
-    huella. Una fila: {row: {first, count, step, x, y, dx, dy}, w, h, shape}.
+    pad: {num, x, y, w, h, shape, rot, drill, points, zone, paste}. points (polygon) son
+    coordenadas de la huella. zone: solid (unido entero al cobre, para calor y corriente) o relief
+    (con alivio térmico). paste: ventanas de pasta [[x, y, w, h], ...] o {grid: [nx, ny], cover: 0.7}.
+    mask: lo mismo para la máscara de soldadura, si el plano la abre más pequeña que el cobre.
+    Una fila: {row: {first, count, step, x, y, dx, dy}, w, h, shape}.
     """
     out = []
     for pad in pads or []:
@@ -61,8 +65,79 @@ def _pad(pad: dict) -> dict:
         raise ValueError(f"Medidas del pad {num} fuera de lo razonable")
     if pad.get("drill"):
         out["drill"] = float(pad["drill"])
-    return {k: ([[round(a, 4), round(b, 4)] for a, b in v] if k == "points" else
+    if pad.get("zone"):
+        if pad["zone"] not in ZONES:
+            raise ValueError(f"zone del pad {num} es solid o relief")
+        out["zone"] = pad["zone"]
+    for kind in ("paste", "mask"):
+        if pad.get(kind):
+            out[kind] = _windows(out, pad[kind], "pasta" if kind == "paste" else "máscara")
+    return {k: ([[round(n, 4) for n in row] for row in v] if k in ("points", "paste", "mask") else
                 round(v, 4) if isinstance(v, float) else v) for k, v in out.items()}
+
+
+def _windows(pad: dict, paste, what: str) -> list[list[float]]:
+    """Las ventanas de pasta (con toda la pasta, un pad grande levanta la pieza y deja huecos) o de
+    máscara (cuando el cobre es mayor que la parte que se suelda)."""
+    if isinstance(paste, dict) and paste.get("windows"):
+        paste = paste["windows"]
+    if isinstance(paste, dict):
+        nx, ny = (int(n) for n in paste.get("grid") or (0, 0))
+        cover = float(paste.get("cover", 0.7))
+        if not (1 <= nx <= 12 and 1 <= ny <= 12 and 0.3 <= cover <= 1):
+            raise ValueError("paste lleva grid [nx, ny] y cover entre 0.3 y 1")
+        k = math.sqrt(cover)
+        sx, sy = pad["w"] / nx, pad["h"] / ny
+        paste = [[pad["x"] - pad["w"] / 2 + sx * (i + 0.5), pad["y"] - pad["h"] / 2 + sy * (j + 0.5), sx * k, sy * k]
+                 for i in range(nx) for j in range(ny)]
+    out = [[float(n) for n in row] for row in paste]
+    shape = outline(pad)
+    for x, y, w, h in out:
+        if min(w, h) < 0.15:
+            raise ValueError(f"la ventana de {what} [{x:g}, {y:g}, {w:g}, {h:g}] del pad {pad['num']} mide menos de 0,15 mm")
+        # Los planos redondean: se admite que la ventana asome 0,05 mm.
+        over = max((0.0 if _inside(c, shape) else min(_to_edge(c, *e) for e in zip(shape, shape[1:] + shape[:1])))
+                   for c in ((x + sx * w / 2, y + sy * h / 2) for sx in (-1, 1) for sy in (-1, 1)))
+        if over > 0.051:
+            raise ValueError(f"la ventana de {what} [{x:g}, {y:g}, {w:g}, {h:g}] (centro y tamaño) se sale {over:.2f} mm "
+                             f"del pad {pad['num']}, que va de x {min(p[0] for p in shape):g} a {max(p[0] for p in shape):g} "
+                             f"e y {min(p[1] for p in shape):g} a {max(p[1] for p in shape):g}")
+    return out
+
+
+def add_vias(pads: list[dict], vias: list[dict] | None) -> list[dict]:
+    """Vías térmicas o de potencia dentro de la huella, con el número de su pad.
+
+    {pad, drill, size, points: [[x, y], ...]} copiadas del plano, o pitch para llenar el pad."""
+    out = list(pads)
+    for v in vias or []:
+        homes = [p for p in pads if p["num"] == str(v.get("pad"))]
+        drill = float(v.get("drill") or 0)
+        size = float(v.get("size") or drill + 0.25)
+        if not homes or not 0.1 <= drill <= 1 or size < drill + 0.2:
+            raise ValueError("cada vía necesita su pad, drill entre 0.1 y 1 mm y size al menos 0.2 mm mayor")
+        points = [(float(x), float(y)) for x, y in v.get("points") or []]
+        if not points:
+            pitch = float(v.get("pitch") or 0)
+            if pitch < size + 0.1:
+                raise ValueError("faltan points (los sitios del plano) o pitch, la separación entre vías")
+            for home in homes:
+                nx, ny = (max(1, int((home[k] - size) / pitch + 1e-6) + 1) for k in ("w", "h"))
+                points += [(home["x"] + (i - (nx - 1) / 2) * pitch, home["y"] + (j - (ny - 1) / 2) * pitch)
+                           for i in range(nx) for j in range(ny)]
+        shapes = [outline(p) for p in homes]
+        points = [q for q in points if v.get("points") or any(_inside(q, s) for s in shapes)]
+        if len(points) > 200 or not points:
+            raise ValueError("entre 1 y 200 vías por pad")
+        for x, y in points:
+            if not any(_inside((x, y), s) for s in shapes):
+                raise ValueError(f"la vía en ({x:g}, {y:g}) cae fuera del pad {v['pad']}")
+        for i, a in enumerate(points):
+            if any(math.dist(a, b) < drill + 0.2 for b in points[i + 1:]):
+                raise ValueError(f"hay vías del pad {v['pad']} a menos de 0,2 mm entre taladros")
+        out += [{"num": str(v["pad"]), "shape": "circle", "x": round(x, 4), "y": round(y, 4), "w": size, "h": size,
+                 "rot": 0.0, "drill": drill, "via": True} for x, y in points]
+    return out
 
 
 def outline(pad: dict) -> list[Point]:
@@ -181,7 +256,7 @@ def footprint_text(name: str, pads: list[dict], body: dict, description: str = "
              "\t\t(effects (font (size 0.8 0.8) (thickness 0.12)))\n\t)\n"
            + f"\t(property \"Value\" {quote(name)} (at 0 {bottom + 0.9:.3f} 0) (layer \"F.Fab\")\n"
              "\t\t(effects (font (size 0.8 0.8) (thickness 0.12)))\n\t)\n"
-           + f"\t(attr {'through_hole' if any(p.get('drill') for p in pads) else 'smd'})\n"]
+           + f"\t(attr {'through_hole' if any(p.get('drill') for p in pads if not p.get('via')) else 'smd'})\n"]
     # Serigrafía: el contorno del cuerpo, cortado donde hay pads, y una marca en el pin 1.
     s = 0.11
     for x1, y1, x2, y2 in ((-a - s, -b - s, a + s, -b - s), (a + s, -b - s, a + s, b + s),
@@ -234,6 +309,19 @@ def _clear(seg, shapes, margin: float = 0.2):
 
 def _pad_text(p: dict) -> str:
     hole = p.get("drill")
+    if p.get("via"):                            # sin abrir la máscara: queda tapada
+        return (f"\t(pad {quote(p['num'])} thru_hole circle (at {p['x']:.4f} {p['y']:.4f}) (size {p['w']:g} {p['h']:g}) "
+                f"(drill {hole:g}) (property pad_prop_heatsink) (layers \"*.Cu\") (zone_connect 2))\n")
+    zone = f"\t\t(zone_connect {ZONES[p['zone']]})\n" if p.get("zone") else ""
+    windows = {"F.Paste": p.get("paste") or p.get("mask") or [], "F.Mask": p.get("mask") or []}
+    if any(windows.values()):
+        out = _pad_text({k: v for k, v in p.items() if k not in ("paste", "mask")})
+        for layer, rows in windows.items():
+            if rows:
+                out = out.replace(f' "{layer}"', "", 1)
+        return out + "".join(f"\t(pad \"\" smd roundrect (at {x:.4f} {y:.4f}) (size {w:.4f} {h:.4f}) (layers {quote(layer)}) "
+                             f"(roundrect_rratio {min(0.25, 0.05 / min(w, h)):.4f}))\n"
+                             for layer, rows in windows.items() for x, y, w, h in rows)
     layers = '"*.Cu" "*.Mask"' if hole else '"F.Cu" "F.Mask" "F.Paste"'
     head = f"\t(pad {quote(p['num'])} {'thru_hole' if hole else 'smd'} "
     if p["shape"] == "polygon":
@@ -242,14 +330,14 @@ def _pad_text(p: dict) -> str:
         pts = " ".join(f"(xy {x - ax:.4f} {y - ay:.4f})" for x, y in p["points"])
         return (head + f"custom (at {ax:.4f} {ay:.4f}) (size 0.1 0.1) (layers {layers})\n"
                 "\t\t(options (clearance outline) (anchor circle))\n\t\t(primitives\n"
-                f"\t\t\t(gr_poly (pts {pts}) (width 0) (fill yes))\n\t\t)\n\t)\n")
+                f"\t\t\t(gr_poly (pts {pts}) (width 0) (fill yes))\n\t\t)\n{zone}\t)\n")
     turn = f" {p['rot']:g}" if p["rot"] else ""
     extra = f" (drill {hole:g})" if hole else ""
     extra += f" (layers {layers})"
     if p["shape"] == "roundrect":
         extra += f" (roundrect_rratio {min(0.25, 0.05 / min(p['w'], p['h'])):.4f})"
     return head + (f"{p['shape']} (at {p['x']:.4f} {p['y']:.4f}{turn}) "
-                   f"(size {p['w']:.4f} {p['h']:.4f}){extra})\n")
+                   f"(size {p['w']:.4f} {p['h']:.4f}){extra}{zone.strip() and ' ' + zone.strip()})\n")
 
 
 def _anchor(poly: list[Point]) -> Point:
@@ -299,7 +387,8 @@ _FONT = {"0": (7, 5, 5, 5, 7), "1": (2, 6, 2, 2, 7), "2": (7, 1, 7, 4, 7), "3": 
 
 
 def picture(pads: list[dict], body: dict, side: int = 900) -> dict:
-    """La huella vista desde arriba, con sus números, para compararla con el plano."""
+    """La huella vista desde arriba, con sus números, para compararla con el plano. El contorno verde
+    es la abertura de la máscara, el gris la pasta y los círculos blancos las vías."""
     from ..components.pdf_image import _png
     shapes = [outline(p) for p in pads]
     a, b = float(body["w"]) / 2, float(body["l"]) / 2
@@ -314,7 +403,16 @@ def picture(pads: list[dict], body: dict, side: int = 900) -> dict:
         if 0 <= px < w and 0 <= py < h:
             rgb[(py * w + px) * 3:(py * w + px) * 3 + 3] = bytes(color)
 
-    for s in shapes:
+    def box(x, y, bw, bh, color):
+        for k in (0, 1):
+            left, right = int((x - bw / 2 - x0) * scale) + k, int((x + bw / 2 - x0) * scale) - k
+            up, down = int((y - bh / 2 - y0) * scale) + k, int((y + bh / 2 - y0) * scale) - k
+            for px in range(left, right + 1):
+                dot(px, up, color), dot(px, down, color)
+            for py in range(up, down + 1):
+                dot(left, py, color), dot(right, py, color)
+
+    for s in (outline(p) for p in pads if not p.get("via")):
         pts = [((x - x0) * scale, (y - y0) * scale) for x, y in s]
         for py in range(max(0, int(min(q[1] for q in pts))), min(h, int(max(q[1] for q in pts)) + 1)):
             cut = sorted(p[0] + (py + 0.5 - p[1]) * (q[0] - p[0]) / (q[1] - p[1])
@@ -332,6 +430,18 @@ def picture(pads: list[dict], body: dict, side: int = 900) -> dict:
         for x in (-a, a):
             dot(int((x - x0) * scale), y, (40, 40, 200))
     for p in pads:
+        for x, y, ww, wh in p.get("paste") or []:
+            box(x, y, ww, wh, (90, 90, 90))
+        for x, y, ww, wh in p.get("mask") or []:
+            box(x, y, ww, wh, (0, 150, 60))
+        if p.get("via"):
+            r = p["drill"] / 2 * scale
+            for i in range(-int(r) - 1, int(r) + 2):
+                for j in range(-int(r) - 1, int(r) + 2):
+                    if i * i + j * j <= r * r:
+                        dot(int((p["x"] - x0) * scale) + i, int((p["y"] - y0) * scale) + j,
+                            (255, 255, 255) if i * i + j * j < (r - 2) ** 2 else (0, 0, 0))
+            continue
         cx, cy = _anchor(outline(p)) if p["shape"] == "polygon" else (p["x"], p["y"])
         text = [c for c in p["num"].upper() if c in _FONT][:4]
         k = max(2, min(6, int(min(p["w"], p["h"]) * scale / 8)))

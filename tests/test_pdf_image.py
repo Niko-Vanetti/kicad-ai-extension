@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 from kicad_ai.components import pdf_image as P  # noqa: E402
 from kicad_ai.downloads import ensure_zip  # noqa: E402
 from providers.anthropic_api import AnthropicSession  # noqa: E402
-from providers.base import ProviderError, ToolSpec, run_tool  # noqa: E402
+from providers.base import HttpError, ToolSpec, run_tool  # noqa: E402
 from providers.openai_compat import OpenAICompatSession  # noqa: E402
 
 SPEC = ToolSpec("ver", "mira")
@@ -123,7 +123,7 @@ class Proveedores(unittest.TestCase):
         def transport(url, key, payload):
             self.sent.append(json.loads(json.dumps(payload["messages"])))
             if reject and "image_url" in json.dumps(payload["messages"]):
-                raise ProviderError("El proveedor respondió 400: no image input")
+                raise HttpError(400, "", "El proveedor respondió 400: no image input")
             if len(self.sent) == 1:
                 call = {"id": "c1", "function": {"name": "ver", "arguments": "{}"}}
                 return {"choices": [{"message": {"role": "assistant", "tool_calls": [call]}}]}

@@ -1,0 +1,32 @@
+diff --git a/common/api/api_server.cpp b/common/api/api_server.cpp
+--- a/common/api/api_server.cpp
++++ b/common/api/api_server.cpp
+@@ -39,6 +39,8 @@
+ 
+ #ifdef __UNIX__
+ #include <sys/file.h>
++#else
++#include <wx/msw/wrapwin.h>
+ #endif
+ 
+ using kiapi::common::ApiRequest, kiapi::common::ApiResponse, kiapi::common::ApiStatusCode;
+@@ -112,7 +114,18 @@ void KICAD_API_SERVER::Start()
+     }
+ #endif
+ 
+-    if( socket.Exists() )
++    bool taken = socket.Exists();
++
++#ifdef __WINDOWS__
++    // On Windows the socket is a named pipe, which never exists as a file.  Without this check a
++    // second KiCad would share the pipe name and its plugins would end up talking to the first one.
++    const wxString pipe = wxS( "\\\\.\\pipe\\" ) + socket.GetFullPath();
++
++    if( ::WaitNamedPipeW( pipe.wc_str(), 1 ) || ::GetLastError() != ERROR_FILE_NOT_FOUND )
++        taken = true;
++#endif
++
++    if( taken )
+     {
+         socket.SetFullName( wxString::Format( wxS( "api-%lu.sock" ), ::wxGetProcessId() ) );
+ 

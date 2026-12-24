@@ -498,5 +498,13 @@ def register_draw_tools(tool: Callable, link: EditorLink,
     @tool("sch_check", "Pasa el ERC de KiCad al esquema tal como se ve ahora, sin guardarlo.")
     def _(args) -> Any:
         with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:
-            found = erc(copy_open(link, tmp))
-        return {"violations": found, "count": len(found)}
+            copy = copy_open(link, tmp)
+            found = erc(copy)
+            from ..parts.board import missing
+            from ..sim.panel import components_of
+            lost = missing(components_of(copy, None))
+        out = {"violations": found, "count": len(found)}
+        if lost:
+            out["faltan"] = lost
+            out["next"] = "Pon tú las piezas de «faltan»: las exige el datasheet del integrado."
+        return out

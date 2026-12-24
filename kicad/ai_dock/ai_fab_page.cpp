@@ -712,16 +712,26 @@ void FAB_PAGE::showPrepared( const nlohmann::json& aPrepared )
 
     if( drc.contains( "violations" ) && drc["violations"].is_number() )
     {
-        const long long found = Int( drc, "violations" ) + Int( drc, "unconnected" );
-        problems = found > 0;
+        const long long errors = Int( drc, "errors" ) + Int( drc, "unconnected" );
+        const long long notices = Int( drc, "violations" ) - Int( drc, "errors" );
+        const wxString  some = Plural( notices, T( "aviso" ), T( "avisos" ) );
+        problems = errors > 0;
         text << wxS( "\n" );
 
-        if( !problems )
-            text << T( "El DRC de la fábrica no encontró problemas." );
+        if( problems )
+        {
+            text << T( "DRC de la fábrica: " ) << Plural( errors, T( "error" ), T( "errores" ) );
+
+            if( notices > 0 )
+                text << T( " y " ) << some;
+
+            text << T( "; corrige los errores con el DRC de KiCad antes de pedir." );
+        }
+        else if( notices > 0 )
+            text << T( "El DRC de la fábrica no encontró errores, solo " ) << some
+                 << T( " para mirar en KiCad." );
         else
-            text << T( "DRC de la fábrica: " )
-                 << Plural( found, T( "problema" ), T( "problemas" ) )
-                 << T( "; revísalos con el DRC de KiCad antes de pedir." );
+            text << T( "El DRC de la fábrica no encontró problemas." );
     }
     else
     {

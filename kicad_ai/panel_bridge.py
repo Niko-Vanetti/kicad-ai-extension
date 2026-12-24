@@ -106,6 +106,7 @@ class PanelBridge:
         self._live_thread: threading.Thread | None = None
         self._live_token: object | None = None
         self._lookups: list[threading.Thread] = []
+        self._views: dict[str, list] = {}   # vistas de una pestaña pedidas mientras se lee otra
         self._preparer: threading.Thread | None = None
         self._flasher: threading.Thread | None = None
         self._placer: threading.Thread | None = None
@@ -218,9 +219,15 @@ class PanelBridge:
                           "model": request.get("model") or None})
 
     def _models(self, rid, request: dict) -> None:
-        from providers.registry import list_models
-        models = list_models(str(request.get("provider", "")), request.get("api_key") or None)
-        self._reply(rid, {"type": "models", "models": list(models)})
+        """En su propio hilo: un proveedor lento no deja esperando al chat ni a los demás."""
+        def ask() -> None:
+            from providers.registry import list_models
+            try:
+                models = list_models(str(request.get("provider", "")), request.get("api_key") or None)
+                self._reply(rid, {"type": "models", "models": list(models)})
+            except Exception as exc:  # noqa: BLE001  (el fallo se enseña en el selector)
+                self._reply(rid, _error(exc))
+        threading.Thread(target=ask, daemon=True, name="modelos").start()
 
     def _login(self, rid, cmd: str, new_account: bool) -> None:
         """Entra en ChatGPT por el navegador, o sale. Va en su hilo: espera a la persona."""
@@ -269,12 +276,23 @@ class PanelBridge:
                         continue
                     say(_plain(event))
             except Exception as exc:
-                say(_error(exc))
+                say({**_error(exc), **self._retire_model(exc)})
             finally:
                 say({"type": "done"})
 
         self._worker = threading.Thread(target=run, name="kicad-ai-chat", daemon=True)
         self._worker.start()
+
+    def _retire_model(self, exc: BaseException) -> dict:
+        """Si la API negó el modelo, lo quita de la lista y se lo dice al panel."""
+        from providers.registry import get_entry, retire
+        model = getattr(getattr(self.controller(), "_session", None), "_model", "")
+        provider = self.controller().provider_id
+        if getattr(exc, "status", 0) != 404 or not model or not provider \
+                or get_entry(provider).get("auth") not in ("api_key", "chatgpt_login"):
+            return {}                       # uno local se puede instalar después
+        retire(provider, model)
+        return {"retired": model}
 
     def _stop_send(self) -> None:
         """Para la respuesta: el panel recibe su «done» ya, aunque la red siga ocupada."""
@@ -429,6 +447,34 @@ class PanelBridge:
         self._lookups.append(thread)
         thread.start()
 
+    def _view(self, page: str, rid, answer: Callable[[], dict]) -> None:
+        """La vista de una pestaña. Ir y venir entre pestañas pide lo mismo muchas veces, y leer
+        una placa grande cuesta segundos: mientras una lectura va en marcha solo se apunta la
+        última petición, y su respuesta vale para todas las que esperaban."""
+        with self._turn_lock:
+            waiting = self._views.get(page)
+            if waiting is not None:
+                waiting.append((rid, answer))
+                return
+            self._views[page] = [(rid, answer)]
+
+        def run() -> None:
+            while True:
+                with self._turn_lock:
+                    batch = self._views[page]
+                    if not batch:
+                        del self._views[page]
+                        return
+                    self._views[page] = []
+                out = batch[-1][1]()
+                for one, _ in batch:
+                    self._reply(one, out)
+
+        thread = threading.Thread(target=run, name=f"kicad-ai-{page}", daemon=True)
+        self._lookups = [t for t in self._lookups if t.is_alive()]
+        self._lookups.append(thread)
+        thread.start()
+
     def _fab(self, rid, request: dict) -> None:
         from .fab import panel as fab
         action = str(request.get("action") or "overview")
@@ -461,13 +507,17 @@ class PanelBridge:
                 raise ValueError(f"Acción desconocida: {action}")
             return {"type": "fab", "action": action, **out}
 
-        def run() -> None:
+        def answer() -> dict:
             try:
-                self._reply(rid, _plain(job()))
-            except Exception as exc:
-                self._reply(rid, {"type": "error", "action": action, "text": _message(exc)})
+                return _plain(job())
+            except Exception as exc:  # noqa: BLE001  (el fallo se enseña en la pestaña)
+                return {"type": "error", "action": action, "text": _message(exc)}
 
-        thread = threading.Thread(target=run, name=f"kicad-ai-fab-{action}", daemon=True)
+        if action == "overview":
+            self._view("fab", rid, answer)
+            return
+        thread = threading.Thread(target=lambda: self._reply(rid, answer()),
+                                  name=f"kicad-ai-fab-{action}", daemon=True)
         if action == "prepare":
             self._preparer = thread
         else:
@@ -508,13 +558,17 @@ class PanelBridge:
                 raise ValueError(f"Acción desconocida: {action}")
             return {"type": "firmware", "action": action, **out}
 
-        def run() -> None:
+        def answer() -> dict:
             try:
-                self._reply(rid, _plain(job()))
-            except Exception as exc:
-                self._reply(rid, {"type": "error", "action": action, "text": _message(exc)})
+                return _plain(job())
+            except Exception as exc:  # noqa: BLE001  (el fallo se enseña en la pestaña)
+                return {"type": "error", "action": action, "text": _message(exc)}
 
-        thread = threading.Thread(target=run, name=f"kicad-ai-firmware-{action}", daemon=True)
+        if action == "overview":
+            self._view("firmware", rid, answer)
+            return
+        thread = threading.Thread(target=lambda: self._reply(rid, answer()),
+                                  name=f"kicad-ai-firmware-{action}", daemon=True)
         if slow:
             self._flasher = thread
         else:
@@ -545,13 +599,17 @@ class PanelBridge:
                 raise ValueError(f"Acción desconocida: {action}")
             return {"type": "modules", "action": action, **out}
 
-        def run() -> None:
+        def answer() -> dict:
             try:
-                self._reply(rid, _plain(job()))
-            except Exception as exc:
-                self._reply(rid, {"type": "error", "action": action, "text": _message(exc)})
+                return _plain(job())
+            except Exception as exc:  # noqa: BLE001  (el fallo se enseña en la pestaña)
+                return {"type": "error", "action": action, "text": _message(exc)}
 
-        thread = threading.Thread(target=run, name=f"kicad-ai-modules-{action}", daemon=True)
+        if action == "overview":
+            self._view("modules", rid, answer)
+            return
+        thread = threading.Thread(target=lambda: self._reply(rid, answer()),
+                                  name=f"kicad-ai-modules-{action}", daemon=True)
         if action == "place":
             self._placer = thread
         else:

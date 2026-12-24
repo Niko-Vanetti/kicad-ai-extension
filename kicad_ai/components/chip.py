@@ -25,6 +25,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from .coverage import insensitive, shape_problems
+from .recipes import for_guide
+
 FAMILY = "chip"
 MIN_TESTS = 3
 LIMIT_S = 25
@@ -38,7 +41,8 @@ _SOURCE = re.compile(r"(?i)^(?:-?[\d.]+(?:e-?\d+)?[a-z]*|(?:pulse|sin|pwl|exp)\s
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
         ast.Div: operator.truediv, ast.Pow: operator.pow}
 
-GUIDE = {
+GUIDE: dict[str, Any] = {
+    "recipes": for_guide(),
     "family": FAMILY, "title": "Integrado: comportamiento escrito desde su datasheet",
     "how": [
         "values: los números del datasheet que usa el modelo, en unidades SI, cada uno con su "
@@ -55,7 +59,21 @@ GUIDE = {
         "I={v(VM,OUT)*(v(on,GND)>0.5 ? 1/{ron_hs} : 1n)}', o S con .model SW. Añade los diodos "
         "de cuerpo, el consumo en reposo, las tensiones mínimas de alimentación, el modo de "
         "reposo, el límite de corriente y las salidas de medida o de fallo que tenga la pieza.",
-        "Lo que no modeles (SPI, térmica, diagnósticos) lo dices en estimates.",
+        "Se modela TODO lo que nombra el datasheet (datasheet_topics te da la lista): límite y regulación de "
+        "corriente con sus tiempos, sobrecorriente, temperatura, tensión baja y alta con su histéresis, tiempo "
+        "muerto, rampas, retardos, despertar y reposo, borrado de fallos, niveles de los pines de configuración y "
+        "medida. Un pin con solo una resistencia a GND no hace nada y se rechaza. No hay modelos a medias.",
+        "También cada fila de las tablas eléctricas (parameters en datasheet_topics): nombra su símbolo en la fuente "
+        "del valor, 'p. 13, SRHSOFF LVL3', con un valor por nivel. Subida y bajada, lado alto y lado bajo son datos "
+        "distintos aunque se parezcan. Si una fila la comprueba una prueba sin tener valor propio, va en coverage con "
+        "su símbolo como topic. Todo valor tiene que salir en el expect de alguna prueba.",
+        "coverage: una fila por tema, {topic, value, tests}. value es el valor del modelo que manda en él; se "
+        "repite la prueba con otro valor y, si sale igual, no cuenta. Un umbral se comprueba barriendo la entrada "
+        "(PWL) y midiendo cuándo cruza, no con la entrada a fondo. Solo se deja fuera, con skip y la frase literal en quote, lo que "
+        "el datasheet da a otra variante, un bus de datos o algo que solo menciona.",
+        "recipes: bloques ya probados; cópialos con otros nombres de nodo y tus valores.",
+        "La temperatura es un valor más (ta en assumed, 25). La potencia por rth_ja da la de la pieza, y una prueba la "
+        "fuerza con set.",
         "tests: al menos tres, y entre todos la tabla de verdad y los números que importan "
         "(resistencia encendido, umbrales, ganancia de medida, consumo). expect puede ser una "
         "fórmula con los values: '12-5*ron_hs'. No ajustes expect a lo que salga: si no cuadra, "
@@ -64,14 +82,18 @@ GUIDE = {
     "test_format": {
         "name": "alto_con_5A", "drive": {"VM": 12, "GND": 0, "IN": "PULSE(0 3.3 0 1u 1u 50u 100u)"},
         "loads": ["R1 OUT GND 2.4"], "stop": 0.0002,
-        "measure": "v(OUT,GND)", "take": "last | avg | max | min | at | cross",
-        "at": 0.0001, "level": 6, "from": 0.0001,
+        "measure": "v(OUT,GND)", "take": "last | avg | max | min | pp | at | cross | between | freq",
+        "at": 0.0001, "level": 6, "level2": 10, "set": {"ta": 190}, "from": 0.0001,
         "expect": "12-5*ron_hs", "tol_pct": 5, "source": "p. 9, tabla 7.5",
-        "nota": "drive pone una fuente entre el pin y 0. i(PIN) es la corriente que entra por un "
+        "nota": "cases: la misma prueba con varios casos, "
+                "[{loads: ['R9 SR GND 22k'], expect: '9.6/sr_3'}, ...]: cada uno añade o cambia lo suyo (loads y drive se "
+                "suman). Úsalo para los niveles de un pin. drive pone una fuente entre el pin y 0. i(PIN) es la corriente que entra por un "
                 "pin de drive; i(R1), la de una carga. Para la "
                 "resistencia a 3,3 V de una salida de colector abierto: 'Vio io GND 3.3' y 'Rp io nFAULT "
                 "10k'. cross: segundos desde «from» hasta que "
-                "cruza «level». Sin stop se mide en continua. Un esperado de 0 usa tol_abs."},
+                "cruza «level». between: segundos entre cruzar «level» y cruzar después «level2» (o "
+                "«level» otra vez): rampas, tOFF, tiempo muerto. freq: ciclos por segundo que "
+                "cruzan «level». pp: máximo menos mínimo. set: valores solo para esa prueba. Sin stop se mide en continua. Un esperado de 0 usa tol_abs."},
 }
 
 
@@ -91,7 +113,8 @@ def number(expr: Any, values: dict) -> float:
             return _OPS[type(node.op)](walk(node.left), walk(node.right))
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             return -walk(node.operand)
-        raise ValueError(f"No entiendo «{expr}»: usa números, los values y + - * /")
+        what = node.id if isinstance(node, ast.Name) else type(node).__name__
+        raise ValueError(f"No entiendo «{what}» en «{expr}»: valen números, los nombres de values y assumed, y + - * /")
     try:
         out = walk(ast.parse(str(expr)[:200], mode="eval"))
     except (SyntaxError, ZeroDivisionError, OverflowError) as err:
@@ -99,6 +122,33 @@ def number(expr: Any, values: dict) -> float:
     if isinstance(out, complex) or not math.isfinite(out):
         raise ValueError(f"«{expr}» no da un número")
     return out
+
+
+def expand(tests: list[dict]) -> tuple[list[dict], dict[str, list[str]]]:
+    """Cada caso de una prueba, como prueba suelta. Devuelve también qué nombres salieron de cada una."""
+    out, names = [], {}
+    for t in tests or []:
+        cases = t.get("cases") if isinstance(t, dict) else None
+        if not cases:
+            out.append(t)
+            continue
+        if not isinstance(cases, list) or not all(isinstance(c, dict) for c in cases):
+            raise ValueError(f"cases de {t.get('name', '?')} es una lista de objetos")
+        base = {k: v for k, v in t.items() if k != "cases"}
+        for n, case in enumerate(cases, 1):
+            one = {**base, **case, "name": f"{t.get('name', 'prueba')}_{case.get('name', n)}"}
+            one["drive"] = {**dict(base.get("drive") or {}), **dict(case.get("drive") or {})}
+            one["loads"] = [*(base.get("loads") or []), *(case.get("loads") or [])]
+            if base.get("set") or case.get("set"):
+                one["set"] = {**dict(base.get("set") or {}), **dict(case.get("set") or {})}
+            out.append(one)
+            names.setdefault(str(t.get("name")), []).append(one["name"])
+    return out, names
+
+
+def known(model: dict, values: dict, test: dict) -> dict:
+    """Los nombres que valen en expect: los del datasheet, los supuestos y los de esa prueba."""
+    return {**model.get("params", {}), **values, **dict(test.get("set") or {})}
 
 
 def problems(model: dict, values: dict, pin_map: dict) -> list[str]:
@@ -111,20 +161,21 @@ def problems(model: dict, values: dict, pin_map: dict) -> list[str]:
         out.append("hay dos pines del modelo con el mismo nombre")
     if bad := sorted({str(p) for p in pin_map.values()} - set(pins)):
         out.append(f"pin_map usa pines que el modelo no tiene: {bad}")
-    if not body or len(body) > 200:
-        out.append("el cuerpo del modelo tiene entre 1 y 200 líneas")
+    if not body or len(body) > 400:
+        out.append("el cuerpo del modelo tiene entre 1 y 400 líneas")
     for line in body:
         if not isinstance(line, str) or "\n" in line or len(line) > 600 or not _LINE.match(line) \
                 or _BANNED.search(line):
             out.append(f"línea no permitida en el modelo: {str(line)[:80]}")
+    out += shape_problems(model)
     if not str(model.get("function") or "").strip():
         out.append("falta function: qué hace la pieza, en pocas palabras")
     tests = model.get("tests") or []
-    if not MIN_TESTS <= len(tests) <= 40:
-        out.append(f"hacen falta al menos {MIN_TESTS} pruebas")
+    if not MIN_TESTS <= len(tests) <= 200:
+        out.append(f"hacen falta entre {MIN_TESTS} y 200 pruebas")
     for t in tests:
         try:
-            number(t["expect"], values)
+            number(t["expect"], known(model, values, t))
             deck({**model, "name": "KAI_X"}, values, t)
             if not str(t.get("source") or "").strip():
                 raise ValueError("no dice de qué página sale lo esperado")
@@ -175,7 +226,11 @@ _MEASURE = re.compile(r"(?i)^([vi])\((\w+)(?:\s*,\s*(\w+))?\)$")
 
 
 def deck(model: dict, values: dict, test: dict) -> str:
-    """El circuito de una prueba."""
+    """El circuito de una prueba. set: valores puestos solo para ella, como la temperatura."""
+    if forced := dict(test.get("set") or {}):
+        if lost := sorted(set(forced) - set(model["params"])):
+            raise ValueError(f"set cambia {', '.join(lost)}, que el modelo no tiene")
+        model = {**model, "params": {**model["params"], **{k: float(v) for k, v in forced.items()}}}
     pins = set(model["pins"])
     lines, driven = [], set()
     for pin, wave in dict(test["drive"]).items():
@@ -248,7 +303,31 @@ def measure(result, test: dict) -> float:
             if (v1 - level) * (v2 - level) <= 0 and v1 != v2:
                 return x1 + (x2 - x1) * (level - v1) / (v2 - v1) - begin
         raise ValueError(f"la señal nunca cruza {level:g}")
+    if take == "pp":
+        return max(v for _, v in part) - min(v for _, v in part)
+    if take == "between":
+        first, second = float(test["level"]), float(test.get("level2", test["level"]))
+        start = _crossings(part, first)
+        if not start:
+            raise ValueError(f"la señal nunca cruza {first:g}")
+        after = [x for x in _crossings(part, second) if x > start[0]]
+        if not after:
+            raise ValueError(f"la señal no llega a {second:g} después de cruzar {first:g}")
+        return after[0] - start[0]
+    if take == "freq":
+        ups = _crossings(part, float(test["level"]), rising=True)
+        if len(ups) < 3:
+            raise ValueError("no hay tres ciclos que medir")
+        return (len(ups) - 1) / (ups[-1] - ups[0])
     raise ValueError(f"take no conoce «{take}»")
+
+
+def _crossings(part, level: float, rising: bool = False) -> list[float]:
+    out = []
+    for (x1, v1), (x2, v2) in zip(part, part[1:]):
+        if v1 != v2 and (v1 < level <= v2 or (not rising and v2 <= level < v1)):
+            out.append(x1 + (x2 - x1) * (level - v1) / (v2 - v1))
+    return out
 
 
 def _alone(job: str) -> dict:
@@ -281,13 +360,22 @@ def _job() -> None:
     print("\n" + json.dumps(out))
 
 
-def run_tests(model: dict, values: dict) -> list[dict]:
-    jobs = [json.dumps({"model": model, "values": values, "test": t}) for t in model["tests"]]
+def _together(pairs: list[tuple[dict, dict]], values: dict) -> list[dict]:
+    jobs = [json.dumps({"model": m, "values": values, "test": t}) for m, t in pairs]
     with ThreadPoolExecutor(4) as pool:
-        results = list(pool.map(_alone, jobs))
+        return list(pool.map(_alone, jobs))
+
+
+def unproven(model: dict, values: dict) -> list[str]:
+    """Temas cuya prueba no depende del valor que dicen comprobar."""
+    return insensitive(model, values, lambda pairs: [o.get("value") for o in _together(pairs, values)])
+
+
+def run_tests(model: dict, values: dict) -> list[dict]:
+    results = _together([(model, t) for t in model["tests"]], values)
     rows = []
     for t, out in zip(model["tests"], results):
-        want = number(t["expect"], values)
+        want = number(t["expect"], known(model, values, t))
         slack = max(abs(want) * float(t.get("tol_pct", 5)) / 100, float(t.get("tol_abs") or 0))
         row: dict[str, Any] = {"name": str(t.get("name", "")), "description": t.get("source", ""),
                                "target": want, "tolerance_pct": float(t.get("tol_pct", 5))}

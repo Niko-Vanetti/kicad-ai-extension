@@ -9,46 +9,36 @@ el símbolo ("IO4", "GPIO4/ADC1_CH4"...), de donde se saca el número de GPIO.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
-def _tokenize(text: str):
-    i, n = 0, len(text)
-    while i < n:
-        ch = text[i]
-        if ch in "()":
-            yield ch
-            i += 1
-        elif ch.isspace():
-            i += 1
-        elif ch == '"':
-            j = i + 1
-            buf = []
-            while j < n and text[j] != '"':
-                if text[j] == "\\" and j + 1 < n:
-                    j += 1
-                buf.append(text[j])
-                j += 1
-            yield ("str", "".join(buf))
-            i = j + 1
-        else:
-            j = i
-            while j < n and not text[j].isspace() and text[j] not in '()"':
-                j += 1
-            yield ("atom", text[i:j])
-            i = j
+# Una pieza por coincidencia: paréntesis, cadena (también sin cerrar al final) o símbolo.
+_TOKEN = re.compile(r'[()]|"((?:[^"\\]|\\.)*\\?)(?:"|\Z)|[^\s()"]+', re.S)
+_ESCAPE = re.compile(r"\\(.)", re.S)
 
 
-def parse_sexpr(text: str):
+def parse_sexpr(text: str) -> list:
+    """Los árboles del archivo, como listas y cadenas. Una barra invertida en una cadena deja
+    pasar el carácter siguiente tal cual. Va con una expresión regular y no carácter a carácter:
+    una placa de varios megas se lee en una fracción del tiempo."""
     stack: list[list] = [[]]
-    for tok in _tokenize(text):
-        if tok == "(":
-            stack.append([])
-        elif tok == ")":
+    top = stack[0]
+    for m in _TOKEN.finditer(text):
+        tok = m.group(0)
+        first = tok[0]
+        if first == "(":
+            top = []
+            stack.append(top)
+        elif first == ")":
             done = stack.pop()
-            stack[-1].append(done)
+            top = stack[-1]
+            top.append(done)
+        elif first == '"':
+            value = m.group(1)
+            top.append(_ESCAPE.sub(r"\1", value) if "\\" in value else value)
         else:
-            stack[-1].append(tok[1])
+            top.append(tok)
     return stack[0]
 
 
