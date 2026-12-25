@@ -8,11 +8,12 @@ filtros, pull-ups, compensaciones) y lo pega a ese pin con attach, si así queda
 
 from __future__ import annotations
 
+import math
 import re
 
 from . import spots, tree, wiring
 from .attach import attach
-from .sheet import LiveSheet, SheetError
+from .sheet import LiveSheet, NoRoom, SheetError
 from .squeeze import squeeze, squeeze_plan
 from .wiring import cell
 
@@ -214,31 +215,46 @@ def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = F
     else:
         blocks = [some for some in tree.titles_of(state).values() if some] or [[s["ref"] for s in state["symbols"] if not s["power"]]]
 
-    def closer(some: list[Group]) -> list[str]:
+    def closer(some: list[Group], tight: list[Group]) -> list[str]:
         out = []
-        for pin, to, parts, _away_now in some:
+        for g in some:
+            pin, to, parts, _away_now = g
             try:
                 out += sheet.keeping_nets(lambda pin=pin, parts=parts, to=to: attach(sheet, pin, parts, to, closer=True))["refs"]
+            except NoRoom:
+                tight.append(g)
             except SheetError:
-                continue        # no cabe mejor: se queda como estaba
+                continue        # no queda mejor: se queda como estaba
         return out
 
     framed = {r.lower() for some in blocks for r in some}
-    moved += closer([g for g in hung if _owner(g) not in framed])
+    moved += closer([g for g in hung if _owner(g) not in framed], [])
     # Y ahora cada bloque entero: huecos, cables con escalones y letras. Acercar las piezas antes no
     # siempre compensa: se prueba de las dos maneras y queda la que se ve mejor.
     for some in filter(None, blocks):
         mine, plan = [g for g in hung if _owner(g) in {r.lower() for r in some}], squeeze_plan(sheet, some)
+        found, best, orders = plan, plan.mess if plan else math.inf, [mine] if mine else []
+        again = [*mine]
+        while orders:
+            order, tight = orders.pop(0), []
 
-        def good(some=some, plan=plan) -> bool:
-            nonlocal found
-            found = squeeze_plan(sheet, some)
-            return found is None or plan is None or found.mess < plan.mess - 0.5
+            def good(some=some, order=order, tight=tight) -> bool:
+                nonlocal found, best
+                found = squeeze_plan(sheet, some)
+                if found is None:
+                    return True
+                better, best = found.mess < best - 0.5 or order is again, min(best, found.mess)
+                if tight and order is mine and len(mine) > 1:
+                    # Alguna no cupo: se prueba a ponerla antes que su vecina, y si no mejora, así.
+                    orders.append(tight + [g for g in mine if g not in tight])
+                    if better:
+                        orders.append(again)
+                    return False
+                return better
 
-        found = plan
-        if mine:
             try:
-                moved += sheet.keeping_nets(lambda mine=mine: closer(mine), good)
+                moved += sheet.keeping_nets(lambda order=order, tight=tight: closer(order, tight), good)
+                break
             except SheetError:
                 found = plan
         try:

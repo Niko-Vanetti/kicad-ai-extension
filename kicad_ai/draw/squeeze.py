@@ -25,6 +25,7 @@ SYMBOL = 30              # lo que cuesta otro símbolo de alimentación
 ROOT = 25               # lo que cuesta un cable que gira o se reparte pegado a la patilla
 LOOSE = 20              # lo que cuesta, en cada alimentación, un desacoplo suelto que podría ir en fila con sus gemelos
 THROUGH = 60            # lo que cuesta un cable por encima de una pieza
+CROSSED = 15            # lo que cuesta un cruce de dos cables
 STRUCK = 40             # lo que cuesta una etiqueta tachada por un cable
 WIRE, PULL, WALL = 100, 2, 30       # peso de acortar un cable, de juntar vecinos y de estrechar el bloque
 
@@ -284,6 +285,14 @@ def _struck(state: dict) -> list[tuple[Cell, Cell]]:
         (leg[:2], leg[2:]) for s in state["symbols"] for p in s["pins"] for leg in [spots._leg(s, p)]]
     return [(cell(a), cell(b)) for at, box in boxes for a, b in lines
             if touch(box, line(a, b, 0.0)) and not wiring.on_segment(at, cell(a), cell(b))]
+
+
+def _crossed(state: dict) -> int:
+    """Cuántas veces se cruzan dos cables que no van unidos."""
+    lines = [(cell(w["a"]), cell(w["b"])) for w in state["wires"]]
+    flat = [(min(a[0], b[0]), max(a[0], b[0]), a[1]) for a, b in lines if a[1] == b[1]]
+    tall = [(min(a[1], b[1]), max(a[1], b[1]), a[0]) for a, b in lines if a[0] == b[0]]
+    return sum(x0 < x < x1 and y0 < y < y1 for x0, x1, y in flat for y0, y1, x in tall)
 
 
 def _clear(state: dict) -> dict:
@@ -931,7 +940,7 @@ def mess(state: dict) -> float:
     wide = sum(max(b[k + 2] for b in boxes) - min(b[k] for b in boxes) for k in (0, 1))
     walls = wiring.Obstacles({**state, "wires": [], "junctions": []}, {cell(p["at"]) for s in state["symbols"] for p in s["pins"]}
                              | {cell(la["at"]) for la in state["labels"]})
-    return wide + STRUCK * len(_struck(state)) + SYMBOL * sum(s["power"] for s in state["symbols"]) + STAIR * _stairs(state) + 2 * LOOSE * _loose(state) + _cost(state, state["wires"], walls) + 25 * sum(names.messy(state, s) for s in state["symbols"] if s["texts"])
+    return wide + CROSSED * _crossed(state) + STRUCK * len(_struck(state)) + SYMBOL * sum(s["power"] for s in state["symbols"]) + STAIR * _stairs(state) + 2 * LOOSE * _loose(state) + _cost(state, state["wires"], walls) + 25 * sum(names.messy(state, s) for s in state["symbols"] if s["texts"])
 
 
 def better(state: dict) -> tuple[dict, dict[str, tuple]] | None:

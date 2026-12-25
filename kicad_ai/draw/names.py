@@ -88,7 +88,7 @@ def _own(s: dict) -> list[Box]:
     if len(s["pins"]) <= 2:
         return []
     legs = [spots._leg(s, p) for p in s["pins"]]
-    return [(b[0] - 1.4, b[1], b[2], b[3]) if b[3] - b[1] > b[2] - b[0] else (b[0], b[1] - 1.4, b[2], b[3]) for b in legs]
+    return [(b[0] - 1.9, b[1], b[2], b[3]) if b[3] - b[1] > b[2] - b[0] else (b[0], b[1] - 1.4, b[2], b[3]) for b in legs]
 
 
 def clutter(state: dict, but: str) -> tuple[list[Box], list[Box]]:

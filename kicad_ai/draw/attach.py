@@ -15,7 +15,7 @@ from itertools import chain
 from typing import Callable, Iterator
 
 from . import names, spots, wiring
-from .sheet import LiveSheet, SheetError
+from .sheet import LiveSheet, NoRoom, SheetError
 from .spots import BEND, EXIT, line, touch
 from .wiring import GRID, Point, cell, mm
 
@@ -379,7 +379,7 @@ def attach(sheet: LiveSheet, pin: str, parts: list[dict], to: str, closer: bool 
         if plan is None and not closer and sheet.grow_page():
             plan, gone, back = look()
         if plan is None:
-            raise SheetError(f"No hay sitio junto a {pin}: aparta lo que tiene al lado y repite.")
+            raise NoRoom(f"No hay sitio junto a {pin}: aparta lo que tiene al lado y repite.")
         # Las dos celdas son el tramo recto que `squeeze` deja a la salida de cada patilla.
         now = _reach(p["at"], got)
         if closer and _reach(p["at"], plan.parts) > 0.85 * now - (2.54 if now < 12 else 0):

@@ -180,6 +180,11 @@ class SqueezeTests(unittest.TestCase):
         self.assertEqual(new["labels"][0]["at"][1], pin[1])
         self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(state))
 
+    def test_crossed_wires_count_and_joined_ones_do_not(self):
+        flat = {"a": [0, 12.7], "b": [25.4, 12.7]}
+        self.assertEqual(squeeze._crossed({"wires": [flat, {"a": [12.7, 0], "b": [12.7, 25.4]}]}), 1)
+        self.assertEqual(squeeze._crossed({"wires": [flat, {"a": [12.7, 0], "b": [12.7, 12.7]}]}), 0)
+
     def test_undoing_a_touch_up_stops_where_it_began(self):
         self.draw(put("Device:R", "R1", 60, 80), put("Device:R", "R2", 90, 80))
         sheet = LiveSheet(self.ed.link, 0)

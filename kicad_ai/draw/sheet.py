@@ -38,6 +38,10 @@ class SheetError(ValueError):
     """Un paso mal pedido; la IA puede corregirlo."""
 
 
+class NoRoom(SheetError):
+    """La pieza no cabe al lado de su pin con lo que hay ahora."""
+
+
 def _union(boxes) -> Box:
     return min(b[0] for b in boxes), min(b[1] for b in boxes), \
         max(b[2] for b in boxes), max(b[3] for b in boxes)
