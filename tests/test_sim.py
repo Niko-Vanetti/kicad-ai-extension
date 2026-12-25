@@ -90,7 +90,7 @@ class NamesAndParsing(unittest.TestCase):
         deck = c.to_spice(".tran 1p 1n", extra, rename)
         self.assertIn("T_B_C1 B 0 B__C1 0", deck)
         self.assertIn("C1 B__C1 0 1n", deck)
-        self.assertIn(".options savecurrents", deck)
+        self.assertIn(".save @", deck)
 
     def test_delay_per_mm_fr4(self):
         self.assertTrue(5.5 < delay_ps_per_mm(4.3) < 7.5)

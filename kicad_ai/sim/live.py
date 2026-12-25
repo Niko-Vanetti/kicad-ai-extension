@@ -134,6 +134,7 @@ class LiveSim:
         self._sent = 0.0
         self._anchor = (0.0, 0.0)
         self._until = math.inf              # con «un paso», hasta dónde seguir
+        self._sources: dict[str, Callable[[float], float]] = {}
 
     # ---- ritmo ------------------------------------------------------------
     @property
@@ -148,16 +149,23 @@ class LiveSim:
     def _hold_clock(self) -> None:
         self._anchor = (self.now, time.monotonic())
 
+    _limit_step: Callable[[float], float] | None = None
+
     def _external(self, name: str, t: float) -> float:
-        control = self.controls.get(name)
+        route = self._sources.get(name)
+        if route is None:
+            route = self._sources[name] = self.route(name)
+        return route(t)
+
+    def route(self, name: str) -> Callable[[float], float]:
+        """La función del tiempo de una fuente externa: un mando, un fusible o un pin del programa."""
+        control = self.controls.get(name) or self.damage.fuses.get(name)
         if control is not None:
-            return control.at(t)
-        fuse = self.damage.source(name, t)
-        if fuse is not None:
-            return fuse
-        if self._mcu_burned():
-            return 0.0
-        return self.mcu[0].source(name, t, self.mcu[1]) if self.mcu else 0.0
+            return control.at
+        if not self.mcu:
+            return lambda t: 0.0
+        pin = self.mcu[0].route(name, self.mcu[1])
+        return lambda t: 0.0 if self._mcu_burned() else pin(t)
 
     def _mcu_burned(self) -> bool:
         return bool(self.mcu) and self.damage.burned(self.mcu[0].ref)
@@ -167,20 +175,29 @@ class LiveSim:
             return
         if self.mcu and not self._mcu_burned():
             self.mcu[0].step(t, values, self.mcu[1])
+        self._pace(t, values)
+
+    def _digest(self, t: float, values: dict[str, float]) -> bool:
+        """Lo que el punto cambia en las piezas. True si se acaba de quemar algo."""
+        for relay in self.ready.relays:
+            self.pulled[relay.ref] = relay.pulled(
+                values.get(f"v({relay.control})", 0.0), self.pulled[relay.ref])
+        return self.damage.step(t, values)
+
+    def _pace(self, t: float, values: dict[str, float]) -> None:
+        """Guarda el punto, lo manda y espera a que le toque según el reloj."""
         with self._wake:
             first = not self._started
             self.now = t
-            for relay in self.ready.relays:
-                self.pulled[relay.ref] = relay.pulled(
-                    values.get(f"v({relay.control})", 0.0), self.pulled[relay.ref])
+            burned = self._digest(t, values)
             self._seen.append((t, values))
             if first:
                 self._started = True
                 self._choose()
                 self._announce()
                 self._hold_clock()
-            if self.damage.step(t, values):
-                self.emit({"type": "sim_damage", "damage": self.damage.events()})
+            if burned:
+                self._tell_damage()
             self._pending.append((t, values))
             if t >= self._fit_at:
                 self._fit()
@@ -200,6 +217,9 @@ class LiveSim:
                         self._hold_clock()
                     return
                 self._wake.wait(min(ahead / self.rate, SEND_S))
+
+    def _tell_damage(self) -> None:
+        self.emit({"type": "sim_damage", "damage": self.damage.events()})
 
     def _fit(self) -> None:
         """Ajusta la pantalla al ritmo de la señal del programa: ni 50 ondas ni media."""
@@ -313,29 +333,39 @@ class LiveSim:
         with self._wake:
             self._wake.notify_all()
 
+    def _deck(self) -> tuple[str, str, str | None]:
+        """El circuito escrito, cómo se leen sus modelos y la carpeta de lo que citan."""
+        session = self.ready.session
+        return session.deck(), session.compat, session.folder
+
+    def _explain(self, err: SimulationError) -> Exception:
+        return explain(err, self.ready.netlist)
+
+    def _stop_programs(self) -> None:
+        if self.mcu:
+            self.mcu[1].stop()
+
     def run(self) -> None:
         """Corre hasta `stop`. Llamar desde un hilo propio."""
         library = engine.find_library()
         if not library:
             raise PanelSimError("La simulación viva usa la biblioteca de ngspice que viene con "
                                 "KiCad AI, y no la encontré.")
-        session = self.ready.session
         watcher = threading.Thread(target=self._wake_on_halt, daemon=True)
         watcher.start()
         try:
+            deck, compat, folder = self._deck()
             engine.NgspiceShared.get(library).run_live(
-                session.deck(), self._external, self._on_step, self._halt, session.compat,
-                session.folder)
+                deck, self._external, self._on_step, self._halt, compat, folder, self._limit_step)
         except SimulationError as err:
             if not self._started:
-                raise explain(err, self.ready.netlist) from err
+                raise self._explain(err) from err
             lines = [line for line in str(err).splitlines() if line.strip()]
             raise PanelSimError("ngspice no pudo seguir: "
                                 + (" · ".join(lines[-6:]) if lines else "se detuvo sin dar motivo.")) from err
         finally:
             self.stop()
-            if self.mcu:
-                self.mcu[1].stop()
+            self._stop_programs()
 
     def _wake_on_halt(self) -> None:
         # Otra simulación puede pedir la biblioteca con esta en pausa.

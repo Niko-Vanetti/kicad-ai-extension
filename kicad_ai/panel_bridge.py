@@ -20,6 +20,7 @@ Peticiones (entrada):
      "probes": ["/salida"], "auto": false, "kicad_cli": "ruta/a/kicad-cli", "source": "original.kicad_sch"}
     {"id": 16, "cmd": "sim_live", "action": "start", "schematic": "...", "window": 0.005}
     {"id": 17, "cmd": "sim_live", "action": "set", "control": "V1", "change": {"freq": 500}}
+    {"id": 18, "cmd": "real", "action": "start", "project": "carro.kicad_pro"}
     {"id": 8, "cmd": "components", "query": "diodo tvs", "project_dir": "carpeta"}
     {"id": 9, "cmd": "component", "lib_id": "Device:D_TVS", "project_dir": "carpeta"}
     {"id": 10, "cmd": "shares"}
@@ -52,6 +53,8 @@ sondas pedidas en "probes" (o las del banco si no viene); si no, las redes con n
 "sim_live" lleva la simulación viva (ver kicad_ai/sim/live.py): "start" devuelve sim_start,
 sim_state, sim_data y sim_serial sin parar y termina con {"type": "done"}; pause, resume, step,
 speed (value), set (control, change), probes y stop contestan "ok". Solo hay una a la vez.
+"real" lleva la simulación real, con todas las placas del proyecto a la vez (ver kicad_ai/sim/real.py): "scene" devuelve la
+mesa guardada y "save" (scene) la guarda; las demás son las de "sim_live", y manda además real_state con motores, LED y radio.
 "components" busca piezas en las bibliotecas que ya tiene el usuario y
 "component" da la ficha de una (ver kicad_ai/components/panel.py); las dos
 corren en otro hilo. "shares", "share_decide" y "share_policy" llevan la cola
@@ -179,6 +182,8 @@ class PanelBridge:
                 self._simulate(rid, request)
             elif cmd == "sim_live":
                 self._sim_live(rid, request)
+            elif cmd == "real":
+                self._real(rid, request)
             elif cmd == "fab":
                 self._fab(rid, request)
             elif cmd == "firmware":
@@ -387,30 +392,51 @@ class PanelBridge:
             self._reply(rid, {"type": "ok"})
             return
 
+        def make(say) -> tuple:
+            from pathlib import Path
+            from .sim.live import LiveSim
+            from .sim.live_firmware import start_program
+            from .sim.panel import prepare
+            schematic = str(request.get("schematic") or "")
+            source = request.get("source") or None
+            ready = prepare(schematic, _wanted_probes(request), request.get("kicad_cli") or None, source)
+            program, about = start_program(schematic, source, ready.session.circuit, request.get("kicad_cli") or None, say)
+            live = LiveSim(ready, lambda event: self._reply(rid, event),
+                           float(request["window"]) if request.get("window") else None,
+                           Path(source or schematic).stem, program and program[:2], about,
+                           request.get("auto") is not False)
+            return live, [program.folder] if program else []
+
+        self._start_live(rid, make)
+
+    def _real(self, rid, request: dict) -> None:
+        from .sim import real
+        action, project = str(request.get("action") or "start"), str(request.get("project") or "")
+        if action == "scene":
+            self._reply(rid, _plain({"type": "real_scene", **real.load_scene(project)}))
+        elif action == "save":
+            real.save_scene(project, dict(request.get("scene") or {}))
+            self._reply(rid, {"type": "ok"})
+        elif action == "start":
+            self._start_live(rid, lambda say: real.build(
+                project, lambda event: self._reply(rid, _plain(event)), request.get("scene") or None,
+                request.get("kicad_cli") or None, say))
+        else:
+            self._sim_live(rid, request)
+
+    def _start_live(self, rid, make: Callable[[Callable[[str], None]], tuple]) -> None:
+        """Prepara con `make` (la simulación y sus carpetas de trabajo) y corre, en su hilo, hasta que se pare."""
         before = self._stop_live()
         token = object()
         self._live_token = token
 
         def run() -> None:
-            program = None
+            folders: list = []
+            live = None
             try:
                 if before is not None:
                     before.join(10)
-                from pathlib import Path
-                from .sim.live import LiveSim
-                from .sim.live_firmware import start_program
-                from .sim.panel import prepare
-                schematic = str(request.get("schematic") or "")
-                source = request.get("source") or None
-                ready = prepare(schematic, _wanted_probes(request),
-                                request.get("kicad_cli") or None, source)
-                program, about = start_program(
-                    schematic, source, ready.session.circuit, request.get("kicad_cli") or None,
-                    lambda text: self._reply(rid, {"type": "sim_wait", "text": text}))
-                live = LiveSim(ready, lambda event: self._reply(rid, event),
-                               float(request["window"]) if request.get("window") else None,
-                               Path(source or schematic).stem, program and program[:2], about,
-                               request.get("auto") is not False)
+                live, folders = make(lambda text: self._reply(rid, {"type": "sim_wait", "text": text}))
                 if self._live_token is not token:    # se paró mientras se preparaba
                     return
                 self._live = live
@@ -418,10 +444,11 @@ class PanelBridge:
             except Exception as exc:
                 self._reply(rid, {"type": "error", "text": _message(exc)})
             finally:
-                if program is not None:
+                if live is not None:
+                    live._stop_programs()
+                for folder in folders:
                     import shutil
-                    program.mcu.stop()
-                    shutil.rmtree(program.folder, ignore_errors=True)
+                    shutil.rmtree(folder, ignore_errors=True)
                 if self._live_token is token:
                     self._live = None
                 self._reply(rid, {"type": "done"})
@@ -647,26 +674,33 @@ class PanelBridge:
         action = str(request.get("action") or "list")
         path, name = str(request.get("path") or ""), str(request.get("name") or "")
         paths = [str(p) for p in request.get("paths") or []]
+        whole = bool(request.get("whole", True))        # el proyecto con todas sus placas, o solo esa
 
         def job() -> dict:
             out: dict = {}
             if action == "blocks":
                 return {"path": path, "blocks": own.blocks(path)}
+            if action == "files":
+                return {"path": path, **own.files(path)}
             if action == "search":
                 return {"blocks": own.search(name)}
             if action == "removal":
-                return {"plan": own.removal(paths)}
+                return {"plan": own.removal(paths, whole)}
             if action == "take_out":
                 own.sweep(os.path.dirname(str(request.get("into") or "")))
                 return own.take_out(path, str(request.get("block") or ""), str(request.get("into") or ""))
             if action == "rename":
-                out["path"] = own.rename(path, name)
+                out["path"] = own.rename(path, name, whole)
             elif action == "duplicate":
                 out["path"] = own.duplicate(path, name)
+            elif action == "join":
+                out["path"] = own.join(path, paths)
+            elif action == "part":
+                own.part(path)
             elif action == "removed":
                 own.forget(paths)
             elif action != "list":
-                own.organize(action, name, paths, str(request.get("new") or ""))
+                own.organize(action, paths)
             return out | own.listing(str(request.get("root") or ""), [str(p) for p in request.get("recent") or []])
 
         def run() -> None:

@@ -315,18 +315,25 @@ En el panel de jerarquía, la hoja donde está la IA cambia su ícono por la mar
 A la izquierda salen todos los proyectos de la persona, no los archivos del que está abierto: los de la
 carpeta de proyectos de KiCad, los de Documentos, los que abrió hace poco y los de las carpetas que añada.
 
-- «Nuevo» pide un nombre y crea el proyecto vacío. Doble clic abre.
-- Los grupos se hacen arrastrando o con «Mover a…». Son una lista en `~/.kicad-ai/proyectos.json`: no
-  mueven ningún archivo.
-- Se eligen varios con Ctrl, Mayús o Ctrl+A. Borrar manda a la papelera, después de decir qué carpetas
+- Cada proyecto es una caja con su nombre. Al pulsarla se abre y queda solo ese, con lo suyo; «‹ Proyectos» vuelve.
+- La lista de proyectos es como la vista «Detalles» del Explorador: una línea por proyecto, con icono pequeño y columnas
+  (Nombre, Modificado y, si hay ancho, Carpetas y Ubicación). Pulsar una cabecera ordena por ella.
+- Un proyecto se ve por carpetas, por ejemplo «Dron» y «Control». Cada una tiene su PCB y sus esquemáticos, y no comparte
+  nada con las demás: ni redes, ni referencias, ni revisión. «Nueva carpeta» la crea dentro. El nombre de una carpeta es
+  el que la persona quiera y no cambia sus archivos.
+- Para KiCad cada placa es un proyecto normal. `<principal>.placas.json`, junto a la principal, dice cuáles van juntas
+  con rutas relativas: viaja con la carpeta y con git, y un KiCad corriente abre cada placa igual que siempre.
+- Pulsar una hoja o una PCB la abre; si es de otra placa, cambia a ella.
+- Dos proyectos que ya existen se juntan arrastrando uno sobre otro o con «Juntar». No se mueve ningún archivo, y
+  «Dejarla como proyecto aparte» lo deshace.
+- Se eligen varios con su casilla, Ctrl, Mayús o Ctrl+A. Borrar manda a la papelera, después de decir qué carpetas
   van y si dentro hay archivos que no son de KiCad. Un repositorio de git nunca se borra entero: solo los
   archivos del proyecto.
-- Al desplegar un proyecto salen sus bloques: cada marco con título y cada hoja. «Usar en…» copia uno en el
-  proyecto abierto y lo deja en el cursor. Van sus símbolos, huellas y modelos 3D, con referencias nuevas y
+- «Traer un bloque de otro proyecto» busca en los demás por título o por pieza: cada marco con título y cada hoja. Lo
+  copia en el abierto y lo deja en el cursor. Van sus símbolos, huellas y modelos 3D, con referencias nuevas y
   sin repetir nombres de red internos. Un cable que seguía hacia otro bloque se corta en el marco y lleva el
   nombre de su red. El trazado de la placa no viaja.
-- El buscador mira nombres, bloques y piezas: «buck» encuentra los de todos los proyectos.
-- La IA hace lo mismo con `project_blocks` y `sch_reuse`: antes de diseñar un bloque corriente mira si ya está hecho.
+- La IA hace lo mismo con `project_add_board`, `project_blocks` y `sch_reuse`: antes de diseñar un bloque corriente mira si ya está hecho.
 - Los archivos del proyecto abierto se recuperan en «···».
 - El motor que busca se cierra a los 25 segundos sin usarse, para no gastar memoria.
 

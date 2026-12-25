@@ -200,10 +200,29 @@ class Circuit:
         out += meters.lines if meters else []
         out += extra or []
         if save_currents:
-            out.append(".options savecurrents")
+            out += [".save all", *current_saves(out)]
         out.append(analysis)
         out.append(".end")
         return "\n".join(out) + "\n"
+
+
+_CURRENTS = {"r": ("i",), "c": ("i",), "l": ("i",), "d": ("id",), "s": ("i",), "b": ("i",), "g": ("i",),
+             "m": ("id", "ig", "is"), "j": ("id", "ig"), "q": ("ic", "ib", "ie")}
+_PIN_SWITCH = re.compile(r"s\w+_gpio\d+(_p)?\s")      # los mandos de los pines del ESP32: su corriente no la mira nadie
+
+
+def current_saves(lines: list[str], prefix: str = "") -> list[str]:
+    """Las órdenes para guardar la corriente de cada pieza. `.options savecurrents` haría lo mismo, pero se mete también
+    en los modelos de los fabricantes, y con uno dentro de otro ngspice corrompe su memoria y se cierra."""
+    wanted, depth = [], 0
+    for line in lines:
+        low = line.strip().lower()
+        depth += low.startswith(".subckt") - low.startswith(".ends")
+        if depth or not low or low[0] not in _CURRENTS or _PIN_SWITCH.match(low):
+            continue
+        ref = low.split(None, 1)[0]
+        wanted += [f"@{ref[0]}.{prefix}{ref}[{which}]" if prefix else f"@{ref}[{which}]" for which in _CURRENTS[ref[0]]]
+    return [".save " + " ".join(wanted[i:i + 8]) for i in range(0, len(wanted), 8)]
 
 
 def _join_continuations(text: str) -> list[str]:

@@ -6,8 +6,9 @@
 
 /**
  * @file ai_projects_panel.h
- * Todos los proyectos de la persona, a la izquierda de la ventana principal: abrirlos, agruparlos,
- * renombrarlos, duplicarlos, borrarlos y usar un bloque de uno en otro. Los busca el motor
+ * Los proyectos de la persona, a la izquierda de la ventana principal. Al pulsar uno se abre y queda
+ * solo él, con sus placas: cada una con su PCB y sus esquemáticos, sin mezclarse. También se renombran,
+ * duplican, juntan y borran, y desde un proyecto se trae un bloque de otro. Los busca el motor
  * (kicad_ai/proyectos.py). Se compila dentro del ejecutable kicad.
  */
 
@@ -27,6 +28,7 @@
 #include <wx/timer.h>
 
 class KICAD_MANAGER_FRAME;
+class wxSizerItem;
 class wxStaticText;
 
 namespace AI_DOCK
@@ -46,20 +48,27 @@ struct PROJECT_ROW
 {
     enum class KIND
     {
-        GROUP,
         PROJECT,
+        TITLE,      ///< el proyecto en el que se está
+        PART,       ///< una de sus carpetas: una placa con sus esquemáticos debajo
+        SECTION,
+        SHEET,
+        BOARD,
         BLOCK,
         NOTE
     };
 
     KIND        kind = KIND::NOTE;
     std::string text;
-    std::string detail;
+    std::string detail;    ///< a la derecha; en un proyecto, cuándo cambió
+    std::string count;     ///< cuántas carpetas tiene el proyecto
+    std::string place;     ///< en qué carpeta del disco está
     std::string path;      ///< el proyecto; en un bloque, el suyo
-    std::string id;        ///< el bloque, o el nombre del grupo
-    std::string group;
+    std::string id;        ///< el bloque o el archivo
     bool        open = false;       ///< desplegado
-    bool        current = false;    ///< el proyecto abierto en KiCad
+    int         depth = 0;          ///< cuánto cuelga una hoja
+    bool        loose = false;      ///< una hoja que no cuelga del esquema del proyecto
+    bool        current = false;    ///< el proyecto abierto en KiCad; en una carpeta, que es la única
 
     /// Lo que la distingue de las demás al rehacer la lista.
     std::string Key() const { return std::to_string( static_cast<int>( kind ) ) + path + "|" + id; }
@@ -79,8 +88,8 @@ private:
         std::string path;
         std::string name;
         std::string folder;
-        std::string group;
         double      changed = 0;
+        std::vector<std::string> boards;    ///< el proyecto de KiCad de cada placa; el primero es path
     };
 
     using DONE = std::function<void( const nlohmann::json& )>;
@@ -102,19 +111,31 @@ private:
 
     void activate( const PROJECT_ROW& aRow );
     void toggle( const PROJECT_ROW& aRow );
+
+    enum class VIEW
+    {
+        HOME,       ///< todos los proyectos
+        PROJECT,    ///< el abierto, con sus archivos
+        BLOCKS      ///< los bloques de los demás, para traer uno
+    };
+
+    void go( VIEW aView );
+    void loadFiles();
+    std::string filesStamp() const;
+    void rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& aTyped );
+    void rowsProject( std::vector<PROJECT_ROW>& aRows );
+    void rowsBlocks( std::vector<PROJECT_ROW>& aRows );
     void contextMenu( const PROJECT_ROW* aRow );
     void moreMenu();
-    void moveMenu();
 
     void openPath( const std::string& aPath );
     void create();
-    void rename( const std::string& aPath );
+    void addBoard();
+    void rename( const std::string& aPath, bool aWhole = true );
     void duplicate( const std::string& aPath );
-    void remove( const std::vector<std::string>& aPaths );
+    void remove( const std::vector<std::string>& aPaths, bool aWhole = true );
     void trash( const nlohmann::json& aPlan );
-    void moveTo( const std::vector<std::string>& aPaths, const std::string& aGroup );
-    void moveToNew( const std::vector<std::string>& aPaths );
-    void renameGroup( const std::string& aName );
+    void join( const std::string& aInto, const std::vector<std::string>& aPaths );
     void addFolder();
     void showFiles( bool aShow );
     bool filesShown() const;
@@ -129,19 +150,28 @@ private:
     wxPanel*                              m_bar;
     wxStaticText*                         m_barText;
     FLAT_BUTTON*                          m_barOpen;
-    FLAT_BUTTON*                          m_barMove;
+    FLAT_BUTTON*                          m_barJoin;
     FLAT_BUTTON*                          m_barDelete;
     wxTimer                               m_rest;        ///< cierra el motor cuando nadie lo usa
     wxTimer                               m_typing;
     std::vector<PROJECT>                  m_projects;
-    std::vector<std::string>              m_groups;
-    std::map<std::string, nlohmann::json> m_blocks;      ///< los de cada proyecto desplegado
-    std::set<std::string>                 m_unfolded;
+    VIEW                                  m_view = VIEW::HOME;
+    nlohmann::json                        m_files;       ///< las placas del proyecto abierto, con sus hojas
+    std::string                           m_filesStamp;
     nlohmann::json                        m_found;       ///< bloques que casan con lo que se busca
+    FLAT_BUTTON*                          m_back;
+    wxSizerItem*                          m_gap;
+    FLAT_BUTTON*                          m_new;
+    FLAT_BUTTON*                          m_add;         ///< otra placa en este proyecto
+    FLAT_BUTTON*                          m_bring;       ///< traer un bloque de otro proyecto
     wxString                              m_note;
     std::string                           m_lastOpen;
+    std::string                           m_reveal;      ///< la carpeta recién creada, para enseñarla
+    int                                   m_sort = 0;    ///< la columna que ordena la lista
+    bool                                  m_down = true;
     int                                   m_waiting = 0;
     int                                   m_searchTurn = 0;
+    bool                                  m_asked  = false;
     bool                                  m_loaded = false;
     wxLongLong                            m_listedAt = 0;
 };

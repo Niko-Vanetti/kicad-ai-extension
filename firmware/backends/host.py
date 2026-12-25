@@ -8,7 +8,7 @@ de entrada o pin de la flash.
 
 Nivel: API, no instrucciones. No corre el código máquina del chip, así que no
 ve errores del compilador de Espressif, del arranque ni de los periféricos que
-no están modelados (Wi-Fi, BLE, I2C, SPI, ADC de ESP-IDF, colas, semáforos).
+no están modelados (redes Wi-Fi, BLE, I2C, ADC de ESP-IDF, colas, semáforos).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .. import ksim, zigcc
+from .. import arduino_libs, ksim, zigcc
 from ..targets import LEVEL_HOST, Target
 from ..toolchain import LineSink, ToolStatus, run_streaming
 from .base import SimBackend, SimResult, SimRun, SimulationError
@@ -76,6 +76,7 @@ def collect_sources(project: Path) -> tuple[str, list[Path]]:
     return "idf", files
 
 
+ARDUINO_FLAGS = ["-DARDUINO=10819", "-DESP32", "-DARDUINO_ARCH_ESP32"]      # lo que define el núcleo ESP32 3.x
 CACHE_FORMAT = "ksim-cache-1"
 
 
@@ -199,7 +200,7 @@ class HostBackend(SimBackend):
         contenido de todo lo que entra: si nada cambió, no se compila nada."""
         if sim.project is None:
             raise SimulationError("El simulador propio necesita la carpeta del proyecto.")
-        project = Path(sim.project)
+        project = Path(sim.project).resolve()
         kind, sources = collect_sources(project)
         cc, cxx = self.compilers(tools, on_line)
         root = cache_root()
@@ -215,6 +216,16 @@ class HostBackend(SimBackend):
         for src in ksim.SOURCES_C:
             jobs.append(([*cc, "-std=gnu17"], src, False))
         if kind == "arduino":
+            cxx = [*cxx, *ARDUINO_FLAGS]
+            try:
+                folders, library = arduino_libs.resolve(project, sources)
+            except RuntimeError as exc:
+                raise SimulationError(str(exc)) from exc
+            for folder in folders:
+                inc += ["-I", str(folder)]
+            for src in library:
+                compiler = [*cc, *ARDUINO_FLAGS, "-std=gnu17"] if src.suffix == ".c" else [*cxx, "-std=gnu++17"]
+                jobs.append(([*compiler, "-w"], src, True))
             for src in ksim.SOURCES_CXX:
                 jobs.append(([*cxx, "-std=gnu++17"], src, False))
             text = arduino_translation_unit([s for s in sources if s.suffix == ".ino"])

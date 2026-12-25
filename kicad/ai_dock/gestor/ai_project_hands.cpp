@@ -17,6 +17,7 @@
 #include <file_history.h>
 #include <kicad_manager_frame.h>
 #include <kiway.h>
+#include <mail_type.h>
 #include <kiway_player.h>
 #include <paths.h>
 #include <project.h>
@@ -89,6 +90,15 @@ public:
 
         if( op == "project_close" )
             return close();
+
+        if( op == "project_file" )
+        {
+            // La hoja puede ser de otra placa del mismo proyecto, que es otro proyecto de KiCad.
+            if( const wxString own = Arg( aOrder, "project" ); !own.IsEmpty() )
+                load( wxFileName( own ) );
+
+            return file( Arg( aOrder, "file" ), aOrder.value( "loose", false ) );
+        }
 
         if( op == "project_reuse" )
             return reuse( Arg( aOrder, "file" ) );
@@ -253,6 +263,42 @@ private:
         // Windows no suelta una carpeta si es la de trabajo de un programa.
         wxLogNull noLog;
         wxSetWorkingDirectory( wxGetHomeDir() );
+        return json::object();
+    }
+
+    /// Abre una hoja o una placa del proyecto abierto, como el árbol de archivos de KiCad.
+    json file( wxString aFile, bool aLoose )
+    {
+        TOOL_MANAGER* tools = m_frame->GetToolManager();
+        const wxFileName fn( aFile );
+
+        if( !fn.FileExists() )
+            throw PROJECT_ERROR{ wxString::Format( T( "Ya no está %s." ), aFile ) };
+
+        if( fn.GetExt() == FILEEXT::KiCadPcbFileExtension )
+        {
+            if( fn.SameAs( wxFileName( m_frame->PcbFileName() ) ) )
+                tools->RunAction( KICAD_MANAGER_ACTIONS::editPCB );
+            else
+                tools->RunAction<wxString*>( KICAD_MANAGER_ACTIONS::editOtherPCB, &aFile );
+
+            return json::object();
+        }
+
+        if( aLoose )     // no cuelga del esquema del proyecto
+        {
+            tools->RunAction<wxString*>( KICAD_MANAGER_ACTIONS::editOtherSch, &aFile );
+            return json::object();
+        }
+
+        tools->RunAction( KICAD_MANAGER_ACTIONS::editSchematic );
+
+        if( m_frame->Kiway().Player( FRAME_SCH, false ) )
+        {
+            std::string packet = aFile.ToStdString();
+            m_frame->Kiway().ExpressMail( FRAME_SCH, MAIL_SCH_NAVIGATE_TO_SHEET, packet );
+        }
+
         return json::object();
     }
 

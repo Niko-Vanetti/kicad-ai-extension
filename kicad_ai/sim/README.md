@@ -213,3 +213,16 @@ y por USB (PA11/PA12), los dos con BOOT0. Reconoce el pin por su función en el
 símbolo (también `PB8-BOOT0` o `PG10-NRST`) o, si no la tiene, por el nombre
 de la net. El cargador no está en esos pines en todas las familias: la nota
 AN2606 de ST lo confirma para cada una.
+
+## Simulación real: varias placas a la vez
+
+`real.py` pone en un solo cálculo todas las placas de un proyecto, cada una en su subcircuito, con los motores y los
+cables que las unen (`motor.py`) y la radio entre sus ESP32 (`radios.py`, `firmware/simhost`: ESP-NOW y nRF24L01+).
+La escena se guarda junto al proyecto (`.real.json`) y el panel la lleva con la orden `real`.
+
+- El cálculo da pasos de hasta 1 ms y se detiene en cada flanco de los programas (`_limit_step`). Así va a la velocidad
+  del reloj en reposo y a la mitad con un PWM moviendo un motor.
+- Un PWM rápido se calcula a 125 Hz con el mismo ciclo. La bobina del motor crece en proporción para que la corriente no
+  se corte entre pulsos, que es lo que pasa a 20 kHz. No sirve para medir el rizado ni las pérdidas de conmutación.
+- La precisión es de mesa, no de laboratorio (`PRECISION`). Para medir fino está la simulación de una placa.
+- Todas las placas comparten la tierra. Si un cable une dos sin unir su GND, se avisa.

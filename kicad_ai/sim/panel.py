@@ -409,6 +409,10 @@ def components_of(schematic: str, kicad_cli: str | None) -> dict:
         return {}
 
 
+class NothingToSimulate(PanelSimError):
+    """Un esquema todavía vacío."""
+
+
 def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | None = None,
             source: str | None = None) -> Ready:
     """Lee el esquemático con su banco. `source` es el original cuando `schematic` es una
@@ -427,13 +431,17 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
         netlist = models_from(netlist, schematic, source)
     circuit = Circuit.from_spice(netlist)
     if not circuit.parts:
-        raise PanelSimError("El esquemático no tiene piezas que se puedan simular.")
+        raise NothingToSimulate("El esquemático no tiene piezas que se puedan simular.")
     from .values import NO_GROUND, tidy_values, without_ground, wrong_values
     tidied, wrong = tidy_values(circuit, components)
     if wrong:
         raise PanelSimError(wrong_values(wrong))
     if without_ground(circuit):
         raise PanelSimError(NO_GROUND)
+    from .radios import add_radios
+    radios = add_radios(circuit, components, {m.group(1) for m in NO_MODEL_RE.finditer(netlist)})
+    if radios:
+        netlist = NO_MODEL_RE.sub(lambda m: "" if m.group(1) in radios else m.group(0), netlist)
     switches, relays, motion = add_switches(circuit, netlist, schematic, kicad_cli, components)
 
     bench_path = path.with_suffix(".sim.json")

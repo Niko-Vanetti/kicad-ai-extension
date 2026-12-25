@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+from . import radios
 from .circuit import Circuit
 from .firmware_link import LiveWires
 from .panel import PanelSimError
@@ -70,13 +71,29 @@ def _export(cli: str, schematic: Path, out: Path) -> str:
     return out.read_text(encoding="utf-8")
 
 
+def _parts(board) -> dict:
+    """Las piezas de la netlist con sus pines, como las quiere `radios`."""
+    from .schematic import Component, Pin
+    return {ref: Component(ref, comp.get("value", ""), part=comp.get("part", ""), pins={
+        n["pin"]: Pin(n["pin"], n["pinfunction"] or "", n["pintype"] or "", n["net"]) for n in board.by_ref.get(ref, [])})
+        for ref, comp in board.comps.items()}
+
+
+def code_folder(schematic: str | Path) -> Path | None:
+    """La carpeta con el código del ESP32 de ese esquema, si tiene."""
+    from .. import firmware_panel
+    source = Path(schematic)
+    folder = firmware_panel._folder(source, firmware_panel._load_state(source))
+    return folder if firmware_panel._folder_info(folder, source)["kind"] else None
+
+
 def start_program(schematic: str, source: str | None, circuit: Circuit, kicad_cli: str | None,
-                  say: Callable[[str], None] = lambda text: None
+                  say: Callable[[str], None] = lambda text: None, mac: str = ""
                   ) -> tuple[LiveProgram | None, str]:
     """Compila y arranca el programa del ESP32 del esquema.
 
     Devuelve el programa y un aviso corto para la pantalla. Sin ESP32: (None, ""). Con ESP32 pero
-    sin código, el circuito corre con el chip apagado y el aviso lo dice."""
+    sin código, el circuito corre con el chip apagado y el aviso lo dice. `mac`: la dirección de radio de la placa."""
     if not _mentions_esp32(Path(schematic)):
         return None, ""
     from firmware.live_mcu import LiveMcu, LiveMcuError
@@ -109,15 +126,20 @@ def start_program(schematic: str, source: str | None, circuit: Circuit, kicad_cl
         probes = probes_from_nodes(parse_netlist(text), ref, pin_aliases(target.program))
         if not probes:
             raise PanelSimError(f"{ref} no tiene ningún GPIO conectado en el esquema.")
+        pins = {f"GPIO{p.gpio}": p.net for p in probes}
+        parts = _parts(board)
+        chips = radios.spi_chips(parts, pins)
+        env = {k: v for k, v in (("KSIM_SPI", chips), ("KSIM_MAC", mac)) if v}
         say(f"Compilando el programa de {ref} ({info['shown']})…")
         try:
-            mcu = LiveMcu.start(folder, target, work / "obra")
+            mcu = LiveMcu.start(folder, target, work / "obra", extra_env=env)
         except LiveMcuError as err:
             raise PanelSimError(f"El programa de {ref} no arrancó.\n{err}") from err
-        wires = LiveWires(ref, {f"GPIO{p.gpio}": p.net for p in probes})
+        wires = LiveWires(ref, pins)
+        wires.leave_out(radios.private_nets(parts, ref))
         program = LiveProgram(wires, mcu, ref, work)
         work = None
-        return program, f"{ref} con el código de «{info['shown']}»"
+        return program, " · ".join([f"{ref} con el código de «{info['shown']}»", *radios.missing(parts, chips)])
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)

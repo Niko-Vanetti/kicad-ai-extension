@@ -187,6 +187,9 @@ ExternalSource = Callable[[str, float], float]
 StepObserver = Callable[[float, dict[str, float]], None]
 
 
+STEP_GROWTH = 16
+
+
 class NgspiceShared:
     """Una instancia por proceso: ngspice compartido no es reentrante."""
 
@@ -200,12 +203,15 @@ class NgspiceShared:
         self._log: list[str] = []
         self._dead = False
         self._finished = threading.Event()
+        self._known: dict[bytes, str | None] = {}       # nombres ya traducidos: se piden en cada paso
+        self._sources: dict[bytes, str] = {}
         self.external: ExternalSource | None = None
         self.on_step: StepObserver | None = None
+        self.limit_step: Callable[[float], float] | None = None     # (tiempo) → lo más largo que puede ser el paso
         self._keep = [
             _SendChar(self._on_char), _SendStat(lambda *_: 0), _Exit(self._on_exit),
             _SendData(self._on_data), _SendInit(lambda *_: 0), _BGRun(self._on_thread),
-            _GetSrc(self._on_vsrc), _GetSrc(self._on_isrc), _GetSync(0),
+            _GetSrc(self._on_vsrc), _GetSrc(self._on_isrc), _GetSync(self._on_sync),
         ]
         lib = self._lib
         lib.ngSpice_Init.restype = ctypes.c_int
@@ -220,9 +226,7 @@ class NgspiceShared:
         lib.ngSpice_AllVecs.argtypes = [ctypes.c_char_p]
         lib.ngSpice_AllVecs.restype = ctypes.POINTER(ctypes.c_char_p)
         lib.ngSpice_Init(*self._keep[:6], None)
-        ident = ctypes.c_int(0)
-        lib.ngSpice_Init_Sync(self._keep[6], self._keep[7], self._keep[8],
-                              ctypes.byref(ident), None)
+        self._sync(False)
         if sys.platform.startswith("win") and not os.environ.get("SPICE_SCRIPTS"):
             # KiCad instala los modelos XSPICE aparte de la biblioteca y no
             # incluye spinit. Las comillas simples permiten rutas con espacios.
@@ -258,25 +262,45 @@ class NgspiceShared:
         if self.on_step is None or not data:
             return 0
         values: dict[str, float] = {}
-        time = 0.0
+        time, known, vectors = 0.0, self._known, data.contents.vecsa
         for k in range(data.contents.veccount):
-            vec = data.contents.vecsa[k].contents
-            name = vec.name.decode().lower()
+            vec = vectors[k].contents
             if vec.is_scale:
                 time = vec.creal
                 continue
-            key = canonical_name(name)
+            name = vec.name
+            try:
+                key = known[name]
+            except KeyError:
+                key = known[name] = canonical_name(name.decode().lower())
             if key:
                 values[key] = vec.creal
         self.on_step(time, values)
         return 0
 
     def _on_vsrc(self, value_ptr, time, name, _ident, _user):
-        value_ptr[0] = self.external(name.decode().lower(), time) if self.external else 0.0
+        known = self._sources.get(name)
+        if known is None:
+            known = self._sources[name] = name.decode().lower()
+        value_ptr[0] = self.external(known, time) if self.external else 0.0
         return 0
 
     def _on_isrc(self, value_ptr, time, name, _ident, _user):
         return self._on_vsrc(value_ptr, time, name, _ident, _user)
+
+    def _sync(self, on: bool) -> None:
+        """Con el control del paso conectado ngspice calcula de otra manera, más lento y menos fino en los flancos: solo
+        se conecta mientras alguien lo usa."""
+        self._lib.ngSpice_Init_Sync(self._keep[6], self._keep[7], self._keep[8] if on else _GetSync(0),
+                                    ctypes.byref(ctypes.c_int(0)), None)
+
+    def _on_sync(self, time, delta_ptr, _old, redo, _ident, _loc, _user):
+        if self.limit_step is not None:
+            most, wanted = self.limit_step(time), delta_ptr[0]
+            # Tras un flanco ngspice solo dobla el paso cada vez. Se le propone crecer más deprisa: si el error sale
+            # grande él mismo lo rechaza y repite, y entonces (`redo`) manda el suyo.
+            delta_ptr[0] = min(most, wanted if redo else wanted * STEP_GROWTH)
+        return 0
 
     def _unload(self) -> None:
         free = getattr(ctypes, "windll", None)
@@ -329,13 +353,16 @@ class NgspiceShared:
             raise SimulationError("\n".join(self._log[-15:]))
 
     def run_live(self, deck: str, external: ExternalSource, on_step: StepObserver,
-                 stop: threading.Event, compat: str = "", folder: str | None = None) -> None:
+                 stop: threading.Event, compat: str = "", folder: str | None = None,
+                 limit_step: Callable[[float], float] | None = None) -> None:
         """Corre sin fin hasta que se active `stop`. El ritmo lo pone `on_step`: puede
         esperar, pero tiene que volver en cuanto se active `stop`. No guarda resultado."""
         with self._lock:
             NgspiceShared._release = stop.set
             try:
                 self._load(deck, external, on_step, compat, folder)
+                self.limit_step = limit_step
+                self._sync(limit_step is not None)
                 self._finished.clear()
                 self._cmd("bg_run")
                 while not self._finished.wait(0.02) and not self._dead:
@@ -346,8 +373,9 @@ class NgspiceShared:
                     raise SimulationError("\n".join(self._log[-15:]))
             finally:
                 NgspiceShared._release = None
-                self.external = self.on_step = None
+                self.external = self.on_step = self.limit_step = None
                 if not self._dead:
+                    self._sync(False)
                     self._cmd("destroy all")
 
     def script(self, deck: str) -> list[str]:

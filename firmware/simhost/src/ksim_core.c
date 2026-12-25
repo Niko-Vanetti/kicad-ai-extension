@@ -12,6 +12,7 @@
  *   D <t_ns> <gpio> <0|1> nivel digital que el circuito pone en una entrada
  *   A <gpio> <mV>         tensión en un pin analógico (la lee el ADC)
  *   S <t_ns> <puerto> <hex>  bytes que llegan por la UART (lo que teclea la persona)
+ *   X y K                 radio: un paquete que llega y la respuesta al propio (ksim_air.h)
  *   F                     escribe una marca (0x1E y salto) en la consola serie
  *   Q                     termina
  *
@@ -32,6 +33,8 @@
 #include "ksim_target.h"
 #include "esp_err.h"
 #include "esp_system.h"
+#include "esp_wifi.h"
+#include "esp_now.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -75,6 +78,7 @@ extern void ksim_gpio_apply_input(int gpio, int level);   /* ksim_gpio.c */
 extern void ksim_gpio_set_analog(int gpio, int value);
 extern void ksim_gpio_set_mv(int gpio, int mv);
 extern void ksim_uart_feed(int port, const uint8_t *data, size_t n);
+extern void ksim_air_command(char kind, const char *args);   /* ksim_air.c */
 void app_main(void);
 
 uint64_t ksim_now_ns(void) { return now_ns; }
@@ -220,6 +224,15 @@ static void live_sync_locked(uint64_t next_ns) {
                 q += 2;
             }
             ksim_uart_feed(port, data, n);
+            if (pick() && pick()->wake_ns <= now_ns) next_ns = now_ns;
+            break;
+        }
+        case 'X': case 'K': {
+            char *q = line + 1;
+            unsigned long long ts = strtoull(q, &q, 10);
+            if (ts > now_ns) now_ns = ts < next_ns ? ts : next_ns;   /* como en D */
+            ksim_air_command(line[0], q);
+            fflush(events);
             if (pick() && pick()->wake_ns <= now_ns) next_ns = now_ns;
             break;
         }
@@ -508,6 +521,18 @@ const char *esp_err_to_name(esp_err_t code) {
     case ESP_ERR_NOT_FOUND: return "ESP_ERR_NOT_FOUND";
     case ESP_ERR_NOT_SUPPORTED: return "ESP_ERR_NOT_SUPPORTED";
     case ESP_ERR_TIMEOUT: return "ESP_ERR_TIMEOUT";
+    case ESP_ERR_WIFI_NOT_INIT: return "ESP_ERR_WIFI_NOT_INIT";
+    case ESP_ERR_WIFI_NOT_STARTED: return "ESP_ERR_WIFI_NOT_STARTED";
+    case ESP_ERR_WIFI_MODE: return "ESP_ERR_WIFI_MODE";
+    case ESP_ERR_ESPNOW_NOT_INIT: return "ESP_ERR_ESPNOW_NOT_INIT";
+    case ESP_ERR_ESPNOW_ARG: return "ESP_ERR_ESPNOW_ARG";
+    case ESP_ERR_ESPNOW_NO_MEM: return "ESP_ERR_ESPNOW_NO_MEM";
+    case ESP_ERR_ESPNOW_FULL: return "ESP_ERR_ESPNOW_FULL";
+    case ESP_ERR_ESPNOW_NOT_FOUND: return "ESP_ERR_ESPNOW_NOT_FOUND";
+    case ESP_ERR_ESPNOW_INTERNAL: return "ESP_ERR_ESPNOW_INTERNAL";
+    case ESP_ERR_ESPNOW_EXIST: return "ESP_ERR_ESPNOW_EXIST";
+    case ESP_ERR_ESPNOW_IF: return "ESP_ERR_ESPNOW_IF";
+    case ESP_ERR_ESPNOW_CHAN: return "ESP_ERR_ESPNOW_CHAN";
     default: return "UNKNOWN ERROR";
     }
 }

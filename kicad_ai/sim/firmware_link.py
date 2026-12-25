@@ -151,12 +151,18 @@ class LiveWires:
         self._pull_to = {f"v{ref}_{pin}_pv".lower(): pin for pin in pins}
         self._pull_on = {f"v{ref}_{pin}_pe".lower(): pin for pin in pins}
         self._keys = {pin: f"v({net.lower()})" for pin, net in self.pins.items() if net != "0"}
+        self._shown: dict[str, str] = {}
+
+    def leave_out(self, nets: set[str]) -> None:
+        """Redes que solo unen el chip con una radio que ya simula el programa: no hay nada eléctrico que calcular. Su
+        nivel se sigue viendo con una sonda."""
+        self._shown = {pin: self._keys.pop(pin) for pin, net in self.pins.items() if net in nets and pin in self._keys}
 
     def add_to(self, circuit: Circuit) -> None:
         circuit.parts = [p for p in circuit.parts if p.ref.lower() != self.ref.lower()]
         circuit.directives += [self.MODEL.format(ron=self.r_out_ohm), self.PULL]
         for pin, net in self.pins.items():
-            if net == "0":
+            if pin not in self._keys:
                 continue
             inner = f"{self.ref}_{pin}_mando".lower()
             name = f"{self.ref}_{pin}"
@@ -168,6 +174,16 @@ class LiveWires:
             circuit.add(f"V{name}_pe", [inner + "_pe", "0"], "dc 0 external", owner=self.ref)
             circuit.add(f"S{name}_p", [inner + "_pv", net, inner + "_pe", "0"], "kicad_ai_pull",
                         owner=self.ref)
+
+    def route(self, name: str, mcu):
+        """La función del tiempo que da el valor de una fuente. Se busca una vez; se llama miles por segundo."""
+        for names, value in ((self._enable, lambda pin: lambda t: 1.0 if pin in mcu.outputs else 0.0),
+                             (self._pull_on, lambda pin: lambda t: 1.0 if mcu.pulls.get(pin) else 0.0),
+                             (self._pull_to, lambda pin: lambda t: mcu.vdd if mcu.pulls.get(pin) == "up" else 0.0),
+                             (self._drive, lambda pin: lambda t: mcu.output_voltage(pin, t) if pin in mcu.outputs else 0.0)):
+            if name in names and (names is self._enable or names is self._drive or hasattr(mcu, "pulls")):
+                return value(names[name])
+        return lambda t: 0.0
 
     def source(self, name: str, t: float, mcu) -> float:
         if name in self._enable:
@@ -186,6 +202,8 @@ class LiveWires:
         for pin, key in self._keys.items():
             if pin not in mcu.outputs and key in values:
                 mcu.on_input(pin, t, values[key])
+        for pin, key in self._shown.items():
+            values[key] = mcu.output_voltage(pin, t) if pin in mcu.outputs else 0.0
 
 
 # ---------------------------------------------------------------------------
