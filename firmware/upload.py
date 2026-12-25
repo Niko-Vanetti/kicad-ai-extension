@@ -443,8 +443,10 @@ class UploadChecker:
                 ohms = [amount(self.b.comps[n["ref"]].get("value", "")) for n in self.b.others(net, ref)
                         if _prefix(n["ref"]) == "R" and is_gnd(self.b.two_terminal_other(n["ref"], net) or "")]
                 if len(alone) >= len(wanted) and not any(v and 4080 <= v <= 6120 for v in ohms):
-                    out.append(f"La línea {net.split('/')[-1]} de {ref} necesita 5,1 kΩ a GND"
-                               + (f" y tiene {ohms[0]:g} Ω." if ohms and ohms[0] else "."))
+                    has = f"{ohms[0] / 1000:g} kΩ".replace(".", ",") if ohms and ohms[0] else ""
+                    line = re.search(r"CC\d", net)
+                    out.append(f"La línea {line[0] if line else net.split('/')[-1]} de {ref} necesita 5,1 kΩ a GND"
+                               + (f" y tiene {has}." if has else "."))
         for name, nets in (("D+", usb["dp"]), ("D-", usb["dm"])):
             for net in sorted({n for one in nets if not _is_unconnected(one) for n in self.b.line(one)}):
                 for node in self.b.others(net):

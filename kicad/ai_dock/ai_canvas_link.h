@@ -93,6 +93,7 @@ struct PROBE_TARGET
 {
     std::string net;            ///< lo que pide la sonda (SIM_PROBE::net); vacío: nada
     bool        part = false;   ///< es la corriente de una pieza
+    bool        plug = false;   ///< es un conector donde entra el cable de programar
     VECTOR2D    point;          ///< donde se clava la punta
     BOX2D       box;            ///< la pieza
     std::vector<std::pair<VECTOR2D, VECTOR2D>> wires; ///< los cables de esa red a la vista
@@ -123,6 +124,9 @@ public:
 
     /// El cable de programar, dibujado sobre el conector donde está enchufado.
     void SetCable( const std::optional<SIM_PROBE>& aCable );
+
+    /// Los conectores donde cabe cada cable: vale soltarlo en el cuadro que lleva uno dentro.
+    void SetPorts( const std::vector<std::pair<char, std::string>>& aPorts ) { m_ports = aPorts; }
 
     /// Pasa una sonda por el lienzo (coordenadas de pantalla): se pega a la red que tenga
     /// cerca y la ilumina. Devuelve lo que mediría ahí; vacío si no hay nada.
@@ -184,6 +188,7 @@ private:
     LOCATOR                     m_probeLocator;
     std::vector<SIM_PROBE>      m_probes;
     std::optional<SIM_PROBE>    m_cable;
+    std::vector<std::pair<char, std::string>> m_ports;  ///< cable ('u' o 's') y conector
     std::vector<std::pair<MARK_SPOT, SIM_PROBE>> m_probeSpots;
     PICKER                      m_picker;
     std::optional<SIM_PROBE>    m_drag;       ///< la sonda que se está arrastrando
@@ -193,6 +198,7 @@ private:
     int                         m_dragFrom = -1; ///< índice en m_probeSpots si ya estaba puesta
     wxPoint                     m_dragStart;
     LOCATOR                     m_partLocator;
+    LOCATOR                     m_sheetLocator;
     std::vector<SIM_SWITCH>     m_switches;
     std::vector<std::vector<MARK_SPOT>> m_switchSpots; ///< por interruptor
     int                         m_overSwitch = -1;

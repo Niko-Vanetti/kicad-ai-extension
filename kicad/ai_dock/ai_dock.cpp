@@ -844,6 +844,11 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
         if( CANVAS_LINK* link = chat->CanvasLink() )
             link->SetCable( aCable );
     };
+    tools->GetFirmware()->OnPorts = [chat]( const std::vector<std::pair<char, std::string>>& aPorts )
+    {
+        if( CANVAS_LINK* link = chat->CanvasLink() )
+            link->SetPorts( aPorts );
+    };
 
     tools->OnBurned = [chat]( const std::vector<std::string>& refs )
     {

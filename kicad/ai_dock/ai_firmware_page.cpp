@@ -781,8 +781,10 @@ void FIRMWARE_PAGE::showUpload()
             detail << ( detail.IsEmpty() ? wxString() : wxString( wxS( "\n" ) ) )
                    << Join( warnings, wxS( "\n" ) );
 
-        rows.push_back( { pathOk ? theme.Ok() : theme.Error(), W( Str( path, "name" ) ), detail,
-                          pathOk ? T( "Listo" ) : T( "Falta cablear" ) } );
+        // Los datos llegan al chip, pero otra cosa del circuito impide subir: no está listo.
+        rows.push_back( { !pathOk ? theme.Error() : ok ? theme.Ok() : theme.Warn(),
+                          W( Str( path, "name" ) ), detail,
+                          !pathOk ? T( "Falta cablear" ) : ok ? T( "Listo" ) : T( "Llega al chip" ) } );
         rows.back().wrapDetail = true;
     }
 
@@ -818,6 +820,27 @@ void FIRMWARE_PAGE::showStatus()
 
     m_statusKeys.clear();
 
+    // El cable va primero: con el panel bajo solo se ven dos filas.
+    const nlohmann::json plug = Object( m_overview, "plug" );
+
+    if( !plug.empty() )
+    {
+        const nlohmann::json way = Object( m_overview, "upload" );
+        const bool           talks = way.empty() || Bool( way, "ok" );
+        rows.push_back( { talks ? theme.Ok() : theme.Error(), W( Str( plug, "name" ) ), wxEmptyString,
+                          wxString::Format( talks ? T( "Enchufado en %s · quitar" )
+                                                  : T( "En %s, no comunica · quitar" ),
+                                            W( Str( plug, "ref" ) ) ) } );
+        m_statusKeys.push_back( "unplug" );
+    }
+    else if( Bool( m_overview, "needs_plug" ) )
+    {
+        rows.push_back( { theme.Warn(), T( "Cable" ), wxEmptyString,
+                          Array( m_overview, "ports" ).empty() ? T( "No hay conector para subir" )
+                                                               : T( "Arrástralo al conector" ) } );
+        m_statusKeys.push_back( "wiring" );
+    }
+
     if( !Object( m_overview, "source" ).empty() )
     {
         const nlohmann::json folder = Object( m_overview, "folder" );
@@ -842,22 +865,6 @@ void FIRMWARE_PAGE::showStatus()
         rows.push_back( { ok ? theme.Ok() : theme.Error(), T( "Cableado" ), wxEmptyString,
                           ok ? wxString::Format( T( "Se sube por %s" ), W( Str( upload, "via" ) ) )
                              : T( "Falta cómo subir el firmware" ) } );
-        m_statusKeys.push_back( "wiring" );
-    }
-
-    const nlohmann::json plug = Object( m_overview, "plug" );
-
-    if( !plug.empty() )
-    {
-        rows.push_back( { theme.Ok(), W( Str( plug, "name" ) ), wxEmptyString,
-                          wxString::Format( T( "Enchufado en %s · quitar" ), W( Str( plug, "ref" ) ) ) } );
-        m_statusKeys.push_back( "unplug" );
-    }
-    else if( Bool( m_overview, "needs_plug" ) )
-    {
-        rows.push_back( { theme.Warn(), T( "Cable" ), wxEmptyString,
-                          Array( m_overview, "ports" ).empty() ? T( "No hay conector para subir" )
-                                                               : T( "Arrástralo al conector" ) } );
         m_statusKeys.push_back( "wiring" );
     }
 
@@ -889,8 +896,17 @@ void FIRMWARE_PAGE::showCable()
 {
     bool usb = false, serial = false;
 
+    std::vector<std::pair<char, std::string>> ports;
+
     for( const nlohmann::json& port : Array( m_overview, "ports" ) )
-        ( Str( port, "kind" ) == "usb" ? usb : serial ) = true;
+    {
+        const bool isUsb = Str( port, "kind" ) == "usb";
+        ( isUsb ? usb : serial ) = true;
+        ports.emplace_back( isUsb ? 'u' : 's', Str( port, "ref" ) );
+    }
+
+    if( OnPorts )
+        OnPorts( ports );
 
     const nlohmann::json plug = Object( m_overview, "plug" );
     m_usbCable->Show( usb );

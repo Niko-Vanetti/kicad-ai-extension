@@ -534,7 +534,8 @@ private:
             return;
 
         const std::string label = NetLabel( aTarget.net );
-        const wxString    text = aTarget.part ? wxString::Format( T( "Corriente de %s" ), U( label ) )
+        const wxString    text = aTarget.plug ? wxString::Format( T( "Enchufar en %s" ), U( label ) )
+                                 : aTarget.part ? wxString::Format( T( "Corriente de %s" ), U( label ) )
                                               : U( label );
         const double   half = 4.1 * aPx * std::max<size_t>( text.length(), 2 );
         const VECTOR2D c = aAt + VECTOR2D( 20 * aPx + half, -18 * aPx );
@@ -875,6 +876,9 @@ CANVAS_LINK::CANVAS_LINK( EDA_DRAW_FRAME* aFrame, const wxString& aEditor ) :
     if( auto it = Locators().find( aEditor + wxS( "-part" ) ); it != Locators().end() )
         m_partLocator = it->second( aFrame );
 
+    if( auto it = Locators().find( aEditor + wxS( "-sheet" ) ); it != Locators().end() )
+        m_sheetLocator = it->second( aFrame );
+
     if( auto it = Pickers().find( aEditor ); it != Pickers().end() )
         m_picker = it->second( aFrame );
 
@@ -1150,7 +1154,10 @@ void CANVAS_LINK::relocate()
                 query.nets = { probe.OnPart() ? probe.Through() : probe.net };
                 query.nearRef = probe.OnPart() ? probe.Part() : probe.net;
                 const LOCATOR& locate = probe.OnPart() ? m_partLocator : m_probeLocator;
-                const auto     spots = locate ? locate( query ) : std::vector<MARK_SPOT>();
+                auto           spots = locate ? locate( query ) : std::vector<MARK_SPOT>();
+
+                if( spots.empty() && probe.Cable() && m_sheetLocator )
+                    spots = m_sheetLocator( query );
 
                 if( spots.empty() )
                     continue;
@@ -1433,6 +1440,29 @@ PROBE_TARGET CANVAS_LINK::pick( const wxPoint& aClient, char aTip ) const
         PROBE_TARGET part = m_picker( world, 0, true );
         part.net = part.net.substr( 0, part.net.find( '|' ) );
         part.point = part.box.GetCenter();
+
+        // En un cuadro, el conector que lleva dentro.
+        for( const auto& [tip, ref] : m_ports )
+        {
+            if( !part.net.empty() || tip != aTip || !m_sheetLocator )
+                continue;
+
+            PROBLEM query;
+            query.nearRef = ref;
+
+            for( const MARK_SPOT& spot : m_sheetLocator( query ) )
+            {
+                if( spot.box.Contains( world ) )
+                {
+                    part.part = true;
+                    part.net = ref;
+                    part.box = spot.box;
+                    part.point = spot.center;
+                }
+            }
+        }
+
+        part.plug = !part.net.empty();
         return part;
     }
 

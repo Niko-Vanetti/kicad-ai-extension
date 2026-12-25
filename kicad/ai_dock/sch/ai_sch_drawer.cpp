@@ -1476,6 +1476,7 @@ private:
             m_frame->AddToScreen( sheet, screen() );
             commit.Added( sheet, screen() );
             m_frame->Schematic().RefreshHierarchy();
+            numberPages();
         }
         else
         {
@@ -1490,6 +1491,19 @@ private:
         json out = describe( sheet );
         out["moved"] = moved;
         return out;
+    }
+
+    /// Da número a las páginas que no lo tienen: la hoja nueva y las que se mudaron dentro de ella.
+    /// Sin él, KiCad avisa al abrir de que el archivo está dañado.
+    void numberPages()
+    {
+        SCH_SHEET_LIST pages = m_frame->Schematic().Hierarchy();
+
+        for( SCH_SHEET_PATH& page : pages )
+        {
+            if( !page.Last()->IsVirtualRootSheet() && page.GetPageNumber().IsEmpty() )
+                page.SetPageNumber( pages.GetNextPageNumber() );
+        }
     }
 
     /// Lleva elementos de esta hoja a la de dentro de un cuadro nuevo, en el mismo sitio. Las

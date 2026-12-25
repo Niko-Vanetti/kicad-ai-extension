@@ -74,6 +74,9 @@ public:
     /// Dónde está enchufado ahora, para dibujarlo; nada si no hay cable.
     std::function<void( const std::optional<SIM_PROBE>& )> OnCable;
 
+    /// Los conectores del circuito donde cabe cada cable.
+    std::function<void( const std::vector<std::pair<char, std::string>>& )> OnPorts;
+
     /// Lo enchufa en esa pieza; el motor dice si entra.
     void PlugCable( const SIM_PROBE& aCable );
 
