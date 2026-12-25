@@ -694,6 +694,7 @@ private:
                  { "extras", extras },
                  { "refs", refs },
                  { "sheets", sheets },
+                 { "undo", m_frame->GetUndoCommandCount() },
                  { "ports", ports } };
     }
 

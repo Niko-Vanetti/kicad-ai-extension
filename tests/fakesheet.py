@@ -96,8 +96,10 @@ class FakeEditor:
         if op == "undo":
             if not self.past:
                 return {"ok": True, "undone": 0}
-            self.items, self.wires, self.labels, self.others, self.page = self.past.pop()
-            return {"ok": True, "undone": 1}
+            steps = min(o.get("steps", 1), len(self.past))
+            for _ in range(steps):
+                self.items, self.wires, self.labels, self.others, self.page = self.past.pop()
+            return {"ok": True, "undone": steps}
         if op in ("symbol", "edit", "wire", "label", "delete", "block", "page"):
             self.past.append(copy.deepcopy(self._bags()))
         if op == "page":
@@ -236,7 +238,7 @@ class FakeEditor:
         boxes = [{**b, "empty": not any(self.saved.get(self.path(n), ({},))[0])} for n, b in self.boxes.items() if b["parent"] == self.here]
         ports = [] if main else [{k: p[k] for k in ("name", "type")} for p in self.boxes[self.here.strip("/").split("/")[-1]]["pins"]]
         return {"person": self.person and {**self.person, "here": self.person.get("sheet", self.here) == self.here}, "file": "C:/p/demo.kicad_sch", "sheet": self.here, "ports": ports, "extras": [],
-                "sheets": ["/", *map(self.path, self.boxes)], "page": list(self.page), "modified": True,
+                "sheets": ["/", *map(self.path, self.boxes)], "page": list(self.page), "modified": True, "undo": len(self.past),
                 "symbols": symbols, "others": [*self.others, *boxes],
                 "wires": [{"id": k, "net": "", **w} for k, w in self.wires.items()],
                 "labels": [{"id": k, **la} for k, la in self.labels.items()],

@@ -764,6 +764,8 @@ def register_draw_tools(tool: Callable, link: EditorLink,
         try:
             if not args.get("outside") and not args.get("inside"):
                 raise SheetError("Di qué cuadros quieres en outside o en inside.")
+            # Una hoja que ya no está (se deshizo) se ordena otra vez al volver a montarla.
+            link.tidied &= {p.strip("/").split("/")[-1].lower() for p in sheet.state["sheets"]}
             out = tree.build(sheet, args["outside"]) if args.get("outside") else {}
             if args.get("inside"):
                 try:

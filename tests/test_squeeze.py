@@ -11,7 +11,7 @@ sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
 
 from fakesheet import FakeEditor  # noqa: E402
 from kicad_ai.draw import names, squeeze  # noqa: E402
-from kicad_ai.draw.sheet import LiveSheet  # noqa: E402
+from kicad_ai.draw.sheet import LiveSheet, SheetError  # noqa: E402
 from kicad_ai.draw.tools import draw_steps, tidiness_report  # noqa: E402
 
 
@@ -179,6 +179,20 @@ class SqueezeTests(unittest.TestCase):
         new = squeeze._tags(state)
         self.assertEqual(new["labels"][0]["at"][1], pin[1])
         self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(state))
+
+    def test_undoing_a_touch_up_stops_where_it_began(self):
+        self.draw(put("Device:R", "R1", 60, 80), put("Device:R", "R2", 90, 80))
+        sheet = LiveSheet(self.ed.link, 0)
+        before, steps = sheet.state, len(self.ed.past)
+
+        def change():
+            sheet.link.do("wire", points=[(60, 60), (70, 60)])
+            sheet.link.do("wire", points=[(60, 50), (70, 50)])
+        for touch_up in (change, lambda: None):
+            with self.assertRaises(SheetError):
+                sheet.keeping_nets(touch_up, lambda: False)
+            self.assertEqual(len(self.ed.past), steps)
+            self.assertEqual(sheet.state, before)
 
     def test_random_sheets_keep_every_net(self):
         for seed in range(12):

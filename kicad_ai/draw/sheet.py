@@ -344,16 +344,10 @@ class LiveSheet:
                 out.setdefault(root(key), set()).add(key)
         return {frozenset(g) for g in out.values() if any(k[0] == "pin" for k in g)}
 
-    def _print(self) -> set:
-        """La huella del dibujo, para saber cuándo un deshacer lo dejó como estaba."""
-        return {(s["id"], *s["at"], s["rot"], s["mirror"]) for s in self.state["symbols"]} \
-            | {(w["id"], *w["a"], *w["b"]) for w in self.state["wires"]} \
-            | {(la["id"], *la["at"], la["text"]) for la in self.state["labels"]}
-
     def keeping_nets(self, change: Callable, good: Callable[[], bool] = lambda: True):
         """Hace un retoque de estética y, si cambia alguna conexión o no queda bien, lo deshace entero."""
         self.refresh()
-        nets, was = self.joined_pins(), self._print()
+        nets, depth = self.joined_pins(), self.state["undo"]
         ours, named = dict(self.link.ours), dict(self.link.named)
         error: Exception | None = None
         try:
@@ -366,9 +360,8 @@ class LiveSheet:
             raise error
         if same and good():
             return out
-        for _ in range(900):
-            if self._print() == was or not self.link.do("undo", steps=1).get("undone"):
-                break
+        # Solo lo de este retoque: ni un paso más, que antes puede haber hojas enteras recién montadas.
+        while (extra := self.state["undo"] - depth) > 0 and self.link.do("undo", steps=min(extra, 40)).get("undone"):
             self.refresh()
         self.link.ours.clear()
         self.link.ours.update(ours)
