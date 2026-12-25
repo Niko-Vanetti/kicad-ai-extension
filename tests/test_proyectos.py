@@ -118,13 +118,38 @@ def test_every_project_is_listed(two):
     assert {p["name"] for p in P.listing()["projects"]} == {"viejo", "nuevo"}
 
 
-def test_groups_do_not_move_files(two):
-    P.organize("group", "Potencia", [two[0]])
-    assert {p["name"]: p["group"] for p in P.listing()["projects"]} == {"viejo": "Potencia", "nuevo": ""}
-    P.organize("rename_group", "Potencia", new="Fuentes")
-    assert P.listing()["groups"] == ["Fuentes"] and Path(two[0]).is_file()
-    P.organize("drop_group", "Fuentes")
-    assert not any(p["group"] for p in P.listing()["projects"])
+def test_two_boards_are_one_project(two):
+    """El carro y su control: un solo proyecto en la lista, cada placa con sus esquemas y sin mover archivos."""
+    P.join(two[0], [two[1]])
+    only, = P.listing()["projects"]
+    assert only["path"] == two[0] and only["boards"] == list(two) and Path(two[1]).is_file()
+    P.rename(two[1], "Carro RC")
+    got = P.files(two[1])
+    assert got["name"] == "Carro RC" and [(b["name"], [s["name"] for s in b["sheets"]]) for b in got["parts"]] == [
+        ("viejo", ["viejo", "Sensores"]), ("nuevo", ["nuevo"])]
+    P.part(two[0])          # si se saca la principal, manda la siguiente
+    assert {p["name"] for p in P.listing()["projects"]} == {"viejo", "nuevo"}
+
+
+def test_a_board_changes_its_name_inside_the_project(two):
+    P.join(two[0], [two[1]])
+    fresh = P.rename(two[0], "Control", whole=False)
+    only, = P.listing()["projects"]
+    assert only["path"] == fresh and only["name"] == "viejo" and only["boards"] == [fresh, two[1]]
+
+
+def test_a_project_goes_and_is_copied_with_its_boards(two):
+    inside = project(Path(two[0]).parent, "Control", {"Control.kicad_sch": sch()})
+    P.join(two[0], [inside, two[1]])
+    plan, = P.removal([two[0]])
+    assert plan["whole"] and plan["items"] == [str(Path(two[0]).parent), str(Path(two[1]).parent)]
+    assert P.removal([inside], whole=False)[0]["items"] == [str(Path(inside).parent)]
+    copy = P.duplicate(two[0], "copia")
+    assert P.title(copy) == "copia" and [p.stem for p in P.boards(copy)] == ["viejo", "Control", "nuevo"]
+    assert all(Path(copy).parent in p.parents for p in P.boards(copy))
+    Path(inside).unlink()
+    P.forget([inside])
+    assert [p.stem for p in P.boards(two[0])] == ["viejo", "nuevo"]
 
 
 def test_frames_and_sheets_are_blocks(two):
@@ -172,14 +197,13 @@ def test_ports_of_a_sheet_become_names(two):
 
 
 def test_rename_and_duplicate(two):
-    P.organize("group", "Potencia", [two[0]])
     copy = P.duplicate(two[0], "copia")
     text = Path(copy).with_suffix(".kicad_sch").read_text(encoding="utf-8")
     assert '(project "copia"' in text and Path(two[0]).is_file()
     moved = P.rename(two[0], "Fuente 5 V")
     assert Path(moved).parent.name == "Fuente 5 V" and not Path(two[0]).exists()
     assert '(project "Fuente 5 V"' in Path(moved).with_suffix(".kicad_sch").read_text(encoding="utf-8")
-    assert {p["name"]: p["group"] for p in P.listing()["projects"]} == {"Fuente 5 V": "Potencia", "copia": "Potencia", "nuevo": ""}
+    assert {p["name"] for p in P.listing()["projects"]} == {"Fuente 5 V", "copia", "nuevo"}
 
 
 def test_rename_never_steps_on_another(two):
@@ -225,3 +249,19 @@ def test_a_wire_to_the_next_block_is_cut_at_the_frame(two):
     assert P._cut(inside, box, beyond) is None and P._points(inside) == [(110, 110), (120, 110)]
     loose = sexpr.parse(wire(20.32, 111.76, 111.76, 111.76))
     assert P._cut(loose, box, [])[1] == "ENTRADA"
+
+
+def test_what_opens_from_a_project(tmp_path):
+    """Al elegir un proyecto se ven sus hojas en orden, las sueltas y sus placas, sin las del vecino."""
+    home = tmp_path
+    path = project(home, "Carro", {"Carro.kicad_sch": sch(sheet("Motores", "Motores.kicad_sch"), sheet("Radio", "Radio.kicad_sch")),
+                                   "Motores.kicad_sch": sch(sheet("Puente H", "Puente.kicad_sch")),
+                                   "Puente.kicad_sch": sch(), "Radio.kicad_sch": sch(), "Pruebas.kicad_sch": sch()})
+    for name in ("Carro", "Mando", "Adaptador"):
+        (home / "Carro" / f"{name}.kicad_pcb").write_text("(kicad_pcb)", encoding="utf-8")
+    (home / "Carro" / "Mando.kicad_pro").write_text("{}", encoding="utf-8")
+    (home / "Carro" / "Mando.kicad_sch").write_text(sch(), encoding="utf-8")
+    got, = P.files(path)["parts"]
+    assert [(s["name"], s["depth"], s["loose"]) for s in got["sheets"]] == [
+        ("Carro", 0, False), ("Motores", 1, False), ("Puente H", 2, False), ("Radio", 1, False), ("Pruebas", 0, True)]
+    assert [b["name"] for b in got["boards"]] == ["Carro", "Adaptador"]

@@ -31,6 +31,7 @@ _KINDS = (
     ("project_blocks", "read", "Buscando un bloque ya hecho"),
     ("sch_reuse", "draw", "Reutilizando un bloque"),
     ("project_create", "draw", "Creando el proyecto"),
+    ("project_add_board", "draw", "Añadiendo la placa"),
     ("project_open", "read", "Abriendo el proyecto"),
     ("project_editor", "draw", "Abriendo el editor"),
     ("sch_look", "read", "Mirando el esquema"),
@@ -199,7 +200,7 @@ def summarize(name: str, args: Any, result: Any) -> str:
         wrong = sum(not c.get("passed", True) for c in result.get("checks") or [] if isinstance(c, dict))
         return "aún no vale: " + (f"{missing} {'punto' if missing == 1 else 'puntos'} del datasheet sin hacer" if missing
                                   else f"{wrong} {'prueba no pasa' if wrong == 1 else 'pruebas no pasan'}")
-    if name in ("project_create", "project_open"):
+    if name in ("project_create", "project_open", "project_add_board"):
         parts = PurePath(str(result.get("folder") or "").replace("\\", "/")).parts
         return _short("en …/" + "/".join(parts[-2:])) if parts else ""
     if name.startswith("calc_"):

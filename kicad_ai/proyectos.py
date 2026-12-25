@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Todos los proyectos de la persona y sus bloques, para organizarlos y reutilizarlos.
 
-Los grupos son solo una lista en `proyectos.json`: agrupar no mueve ningún archivo. Un bloque es lo que hay
+Un proyecto puede tener varias placas (un carro y su control). Cada una es un proyecto de KiCad completo, con su
+esquema, sus hojas y su PCB; `<principal>.placas.json`, junto a la principal, dice cuáles van juntas y no mueve
+ningún archivo. Es lo mismo que se prueba junto en la simulación real. Un bloque es lo que hay
 dentro de un marco con título, o una hoja jerárquica entera. Sacarlo escribe en la carpeta del otro proyecto un
 esquema suelto con ese bloque, sin pisar nombres ni referencias de allí, y le lleva las bibliotecas que solo
 tenía el proyecto de origen."""
@@ -26,6 +28,7 @@ from .modules.sexpr import QStr
 DEPTH = 8
 SKIP = ("~", ".git", ".history", ".svn", ".venv", ".vs", ".idea", ".cache", ".trash", "$")
 LOOSE = ".bloque.kicad_sch"         # así acaba el archivo de un bloque de paso: el editor lo coloca y se borra
+MARK = ".placas.json"
 WHOLE = "Todo el esquema"
 Box = tuple[float, float, float, float]
 _lock = threading.Lock()
@@ -49,7 +52,7 @@ def _read() -> dict:
         data = {}
     data = data if isinstance(data, dict) else {}
     return {"root": str(data.get("root") or ""), "known": list(data.get("known") or []),
-            "folders": list(data.get("folders") or []), "groups": list(data.get("groups") or [])}
+            "folders": list(data.get("folders") or [])}
 
 
 def _write(data: dict) -> None:
@@ -105,7 +108,7 @@ def _changed(pro: Path) -> float:
 
 
 def listing(root: str = "", recent: Iterable[str] = ()) -> dict:
-    """{groups: [nombre], projects: [{path, name, folder, group, changed, board}]}, lo último primero."""
+    """{projects: [{path, name, folder, changed, board, boards: [ruta de cada placa]}]}, lo último primero."""
     with _lock:
         data = _read()
         data["root"] = root or data["root"]
@@ -120,11 +123,18 @@ def listing(root: str = "", recent: Iterable[str] = ()) -> dict:
         data["known"] = sorted(str(p) for p in found.values())
         if data != _read():
             _write(data)
-    group = {key(p): g["name"] for g in data["groups"] for p in g["paths"]}
-    projects = [{"path": str(p), "name": p.stem, "folder": str(p.parent), "group": group.get(k, ""),
-                 "changed": _changed(p), "board": _has_board(p)} for k, p in found.items()]
+    crews = {k: crew for k, p in found.items() if (crew := _crew(p))}
+    inside = {key(b) for _name, boards in crews.values() for b in boards}
+    projects = []
+    for k, p in found.items():
+        if k in inside:
+            continue
+        name, others = crews.get(k, (p.stem, []))
+        every = [p, *others]
+        projects.append({"path": str(p), "name": name, "folder": str(p.parent), "changed": max(map(_changed, every)),
+                         "board": any(map(_has_board, every)), "boards": [str(b) for b in every]})
     projects.sort(key=lambda p: -p["changed"])
-    return {"groups": [g["name"] for g in data["groups"]], "folders": data["folders"], "projects": projects}
+    return {"folders": data["folders"], "projects": projects}
 
 
 def _has_board(pro: Path) -> bool:
@@ -134,30 +144,12 @@ def _has_board(pro: Path) -> bool:
         return False
 
 
-def organize(action: str, name: str = "", paths: Iterable[str] = (), new: str = "") -> None:
-    """group (mete esos proyectos en un grupo; vacío, los saca), rename_group, drop_group, add_folder, drop_folder."""
-    paths, name, new = list(paths), name.strip(), new.strip()
+def organize(action: str, paths: Iterable[str] = ()) -> None:
+    """add_folder y drop_folder: dónde más se buscan proyectos."""
+    paths = list(paths)
     with _lock:
         data = _read()
-        groups = data["groups"]
-        if action == "group":
-            mine = {key(p) for p in paths}
-            for g in groups:
-                g["paths"] = [p for p in g["paths"] if key(p) not in mine]
-            if name:
-                same = next((g for g in groups if g["name"].casefold() == name.casefold()), None)
-                if same is None:
-                    same = {"name": name, "paths": []}
-                    groups.append(same)
-                same["paths"] += paths
-        elif action == "rename_group":
-            if not new or any(g["name"].casefold() == new.casefold() != name.casefold() for g in groups):
-                raise ProjectError("Ya hay un grupo con ese nombre." if new else "El grupo necesita un nombre.")
-            for g in groups:
-                g["name"] = new if g["name"] == name else g["name"]
-        elif action == "drop_group":
-            data["groups"] = [g for g in groups if g["name"] != name]
-        elif action == "add_folder":
+        if action == "add_folder":
             data["folders"] = list(dict.fromkeys([*data["folders"], *paths]))
         elif action == "drop_folder":
             gone = {key(p) for p in paths}
@@ -167,13 +159,93 @@ def organize(action: str, name: str = "", paths: Iterable[str] = (), new: str = 
         _write(data)
 
 
+# ---- las placas de un proyecto ----
+
+def _mark(pro: Path) -> Path:
+    return pro.with_name(pro.stem + MARK)
+
+
+def _crew(pro: Path) -> tuple[str, list[Path]] | None:
+    """(nombre del proyecto, las otras placas) si esta es la principal de un proyecto con varias."""
+    try:
+        data = json.loads(_mark(pro).read_text(encoding="utf-8"))
+        files = [Path(os.path.abspath(pro.parent / str(b))) for b in data["boards"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    others = [f for f in files if f.is_file() and key(f) != key(pro)]
+    return (str(data.get("name") or pro.stem), others) if others else None
+
+
+def _save_crew(pro: Path, name: str, others: Iterable[Path]) -> None:
+    def shown(p: Path) -> str:
+        try:
+            return Path(os.path.relpath(p, pro.parent)).as_posix()
+        except ValueError:          # en otra unidad
+            return str(p)
+
+    every = {key(p): p for p in others if key(p) != key(pro)}
+    if not every:
+        _mark(pro).unlink(missing_ok=True)
+        return
+    data = {"name": name, "boards": [shown(p) for p in every.values()]}
+    _mark(pro).write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+
+
+def head(path: str | Path) -> Path:
+    """La placa principal del proyecto al que pertenece esta; ella misma si va sola."""
+    pro = Path(path)
+    near = [p for folder in (pro.parent, pro.parent.parent) for p in folder.glob("*.kicad_pro")]
+    for other in {key(p): p for p in [*near, *map(Path, _read()["known"])]}.values():
+        crew = _crew(other)
+        if crew and key(pro) in map(key, [other, *crew[1]]):
+            return other
+    return pro
+
+
+def boards(path: str | Path) -> list[Path]:
+    """Los proyectos de KiCad, uno por placa, de este proyecto. La principal va primero."""
+    first = head(path)
+    crew = _crew(first)
+    return [first, *(crew[1] if crew else [])]
+
+
+def title(path: str | Path) -> str:
+    first = head(path)
+    crew = _crew(first)
+    return crew[0] if crew else first.stem
+
+
+def join(path: str, paths: Iterable[str]) -> str:
+    """Mete esas placas (o proyectos enteros) en el proyecto de `path`. Devuelve la principal."""
+    first, name = head(_pro(path)), title(path)
+    every = boards(first)
+    for other in map(_pro, paths):
+        if key(other) in map(key, every):
+            continue
+        every += boards(other)
+        _mark(head(other)).unlink(missing_ok=True)
+    _save_crew(first, name, every[1:])
+    return str(first)
+
+
+def part(path: str) -> None:
+    """Saca una placa de su proyecto: queda como un proyecto aparte. Vale también si ya no existe."""
+    first = head(path)
+    crew = _crew(first)
+    if not crew:
+        return
+    rest = [p for p in crew[1] if key(p) != key(path)]
+    if key(first) == key(path):
+        _mark(first).unlink(missing_ok=True)
+        first, rest = rest[0], rest[1:]
+    _save_crew(first, crew[0], rest)
+
+
 def _replace_path(old: Path, new: Path | None) -> None:
     with _lock:
         data = _read()
         swap = lambda paths: [str(new) if key(p) == key(old) else p for p in paths if new or key(p) != key(old)]  # noqa: E731
         data["known"] = swap(data["known"])
-        for g in data["groups"]:
-            g["paths"] = swap(g["paths"])
         _write(data)
 
 
@@ -215,14 +287,48 @@ def _tree(first: Path, seen: dict[str, Path] | None = None) -> dict[str, Path]:
     return seen
 
 
-def _alone(pro: Path) -> bool:
-    """La carpeta es solo de este proyecto y se puede tratar entera."""
+def files(path: str) -> dict:
+    """{name, head, parts: [{name, path, sheets: [{name, file, depth, loose}], boards: [{name, file}]}]}: cada placa
+    del proyecto con lo suyo, en su orden."""
+    pro = _pro(path)
+    return {"name": title(pro), "head": str(head(pro)),
+            "parts": [{"name": p.stem, "path": str(p), **_files(p)} for p in boards(pro)]}
+
+
+def _files(pro: Path) -> dict:
+    root = pro.with_suffix(".kicad_sch")
+    sheets, seen = [], set()
+
+    def walk(file: Path, name: str, depth: int, own: bool = True) -> None:
+        if key(file) in seen or not file.is_file():
+            return
+        seen.add(key(file))
+        sheets.append({"name": name, "file": str(file), "depth": depth, "loose": not own})
+        for item in _split(_text(file))[1]:
+            if _head(item) == "sheet" and (child := _sheet_file(item)):
+                walk((file.parent / child).resolve(), _sheet_name(item) or Path(child).stem, depth + 1, own)
+
+    def loose(ext: str) -> list[Path]:
+        found = [p for p in pro.parent.glob(f"*{ext}") if not p.name.startswith(("_", "~", ".")) and not p.name.endswith(LOOSE)]
+        # Lo de otro proyecto de la misma carpeta sale en el suyo.
+        return sorted(p for p in found if p.stem == pro.stem or not p.with_suffix(".kicad_pro").exists())
+
+    walk(root.resolve(), pro.stem, 0)
+    for file in loose(".kicad_sch"):
+        walk(file.resolve(), file.stem, 0, False)
+    boards = sorted(loose(".kicad_pcb"), key=lambda p: (p.stem != pro.stem, p.stem.casefold()))
+    return {"sheets": sheets, "boards": [{"name": p.stem, "file": str(p)} for p in boards]}
+
+
+def _alone(pro: Path, mates: Iterable[Path] = ()) -> bool:
+    """La carpeta es solo de este proyecto (y de `mates`) y se puede tratar entera."""
+    ours = {key(pro), *map(key, mates)}
     home = pro.parent
     if home == Path.home() or home.parent == home or key(home) in map(key, _where(_read())):
         return False
     if (home / ".git").exists() or home.name.lower() in ("documents", "documentos", "desktop", "escritorio", "downloads", "descargas"):
         return False
-    return not any(key(p) != key(pro) for p in _find(home, 6))
+    return all(key(p) in ours for p in _find(home, 6))
 
 
 def _own(pro: Path) -> list[Path]:
@@ -251,24 +357,37 @@ def in_use(pro: Path) -> bool:
     return (pro.parent / f"~{pro.name}.lck").exists()
 
 
-def removal(paths: Iterable[str]) -> list[dict]:
-    """Lo que iría a la papelera por cada proyecto. No borra nada: eso lo hace la ventana cuando la persona dice que sí."""
+def removal(paths: Iterable[str], whole: bool = True) -> list[dict]:
+    """Lo que iría a la papelera por cada proyecto, con todas sus placas; con whole=False, solo esa placa. No borra
+    nada: eso lo hace la ventana cuando la persona dice que sí."""
     out = []
     for pro in map(_pro, paths):
-        whole = _alone(pro)
-        what = [pro.parent] if whole else _own(pro)
+        pro = head(pro) if whole else pro
+        every = boards(pro) if whole else [pro]
+        folder = _alone(pro, every)
+        what = [pro.parent] if folder else _own(pro) + [m for m in [_mark(pro)] if whole and m.is_file()]
+        entire = [folder]
+        for mate in every:
+            if key(mate) == key(pro) or folder and pro.parent in mate.parents:
+                continue
+            entire.append(_alone(mate))
+            what += [mate.parent] if entire[-1] else _own(mate)
+        homes = [p for p in what if p.is_dir()]
         files = [f for p in what for f in (p.rglob("*") if p.is_dir() else [p]) if f.is_file()]
         ours = {".kicad_pro", ".kicad_sch", ".kicad_pcb", ".kicad_prl", ".kicad_sym", ".kicad_mod", ".kicad_dru", ".kicad_wks", ".lck"}
-        other = [f for f in files if whole and f.suffix not in ours and f.name not in ("sym-lib-table", "fp-lib-table", "fp-info-cache")
-                 and not any(_hidden(part) for part in f.relative_to(pro.parent).parts)]
-        out.append({"path": str(pro), "name": pro.stem, "whole": whole, "items": [str(p) for p in what],
-                    "files": len(files), "other": len(other), "in_use": in_use(pro)})
+        other = [f for home in homes for f in home.rglob("*") if f.is_file() and f.suffix not in ours and not f.name.endswith(MARK)
+                 and f.name not in ("sym-lib-table", "fp-lib-table", "fp-info-cache")
+                 and not any(_hidden(p) for p in f.relative_to(home).parts)]
+        out.append({"path": str(pro), "paths": [str(p) for p in every], "name": title(pro) if whole else pro.stem,
+                    "whole": all(entire), "items": [str(p) for p in what], "files": len(files), "other": len(other),
+                    "in_use": any(map(in_use, every))})
     return out
 
 
 def forget(paths: Iterable[str]) -> None:
     for path in paths:
         if not os.path.exists(path):
+            part(path)
             _replace_path(Path(path), None)
 
 
@@ -295,9 +414,15 @@ def _retitle(folder: Path, old: str, new: str) -> None:
         path.rename(folder / f"{new}{path.suffix}")
 
 
-def rename(path: str, name: str) -> str:
-    """Cambia el nombre del proyecto, sus archivos y su carpeta. Devuelve la ruta nueva."""
+def rename(path: str, name: str, whole: bool = True) -> str:
+    """Cambia el nombre del proyecto, sus archivos y su carpeta. Devuelve la ruta nueva. Si tiene varias placas, el
+    nombre del proyecto va aparte de los suyos; con whole=False se cambia el de esa placa."""
     pro, name = _pro(path), _clean(name)
+    first, called = head(pro), title(pro)
+    crew = boards(pro)
+    if whole and len(crew) > 1:
+        _save_crew(first, name, crew[1:])
+        return str(pro)
     if name == pro.stem:
         return str(pro)
     if in_use(pro):
@@ -317,18 +442,17 @@ def rename(path: str, name: str) -> str:
     _retitle(target, pro.stem, name)
     fresh = target / f"{name}.kicad_pro"
     _replace_path(pro, fresh)
+    if len(crew) > 1:
+        crew = [fresh if key(p) == key(pro) else p for p in crew]
+        if key(first) == key(pro):
+            _mark(pro).unlink(missing_ok=True)
+        _save_crew(crew[0], called, crew[1:])
     return str(fresh)
 
 
-def duplicate(path: str, name: str) -> str:
-    """Copia el proyecto con otro nombre, al lado del original. Devuelve la ruta de la copia."""
-    pro, name = _pro(path), _clean(name)
-    alone = _alone(pro)
-    base = pro.parent.parent if alone else Path(_read()["root"] or pro.parent.parent)
-    target = base / name
-    if target.exists():
-        raise ProjectError(f"Ya existe la carpeta {target}.")
-    if alone:
+def _copy(pro: Path, target: Path, mates: Iterable[Path] = ()) -> Path:
+    """Los archivos de esa placa, con sus bibliotecas, en otra carpeta."""
+    if _alone(pro, mates):
         shutil.copytree(pro.parent, target, ignore=lambda _d, names: [n for n in names if _hidden(n) or n.endswith(".lck")])
     else:
         target.mkdir(parents=True)
@@ -343,14 +467,33 @@ def duplicate(path: str, name: str) -> str:
                 if lib and lib.exists() and pro.parent in lib.parents:
                     to = target / lib.relative_to(pro.parent)
                     shutil.copytree(lib, to, dirs_exist_ok=True) if lib.is_dir() else (to.parent.mkdir(parents=True, exist_ok=True), shutil.copy2(lib, to))
-    _retitle(target, pro.stem, name)
-    fresh = target / f"{name}.kicad_pro"
+    return target / pro.name
+
+
+def duplicate(path: str, name: str) -> str:
+    """Copia el proyecto con otro nombre, con todas sus placas, al lado del original. Devuelve la ruta de la copia."""
+    pro, name = head(_pro(path)), _clean(name)
+    crew = boards(pro)
+    alone = _alone(pro, crew)
+    base = pro.parent.parent if alone else Path(_read()["root"] or pro.parent.parent)
+    target = base / name
+    if target.exists():
+        raise ProjectError(f"Ya existe la carpeta {target}.")
+    _copy(pro, target, crew)
+    if len(crew) > 1:
+        fresh, others = target / pro.name, []
+        for mate in crew[1:]:
+            if alone and pro.parent in mate.parents:
+                others.append(target / mate.relative_to(pro.parent))
+            else:
+                others.append(_copy(mate, target / mate.stem))
+        _save_crew(fresh, name, others)
+    else:
+        _retitle(target, pro.stem, name)
+        fresh = target / f"{name}.kicad_pro"
     with _lock:
         data = _read()
         data["known"].append(str(fresh))
-        for g in data["groups"]:
-            if key(pro) in map(key, g["paths"]):
-                g["paths"].append(str(fresh))
         _write(data)
     return str(fresh)
 

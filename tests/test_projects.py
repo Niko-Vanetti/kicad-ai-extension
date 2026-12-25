@@ -29,7 +29,7 @@ class FakeWindow:
         self.orders.append(order)
         out = {"ok": True}
         if order["op"] == "project_create":
-            home = self.folder / order["name"]
+            home = Path(order.get("folder") or self.folder) / order["name"]
             if home.exists():
                 out = {"ok": False, "error": "Ya existe"}
             else:
@@ -37,8 +37,12 @@ class FakeWindow:
                 sch, pcb = home / "p.kicad_sch", home / "p.kicad_pcb"
                 sch.write_text("(kicad_sch)")
                 pcb.write_text("(kicad_pcb)")
+                (home / "p.kicad_pro").write_text("{}")
+                self.open = {"schematic": str(sch)}
                 out |= {"name": order["name"], "folder": str(home), "schematic": str(sch),
                         "board": str(pcb)}
+        elif order["op"] == "project_list":
+            out["open"] = self.open
         elif order["op"] == "project_editor":
             out["task"] = "started"
         threading.Thread(target=self.controller.editor.answer, args=(call, out)).start()
@@ -88,6 +92,12 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.chat._open_files["Placa"], out["board"])
         with self.assertRaisesRegex(EditorError, "Ya existe"):
             self.chat.execute_tool("project_create", {"name": "Sensor"})
+
+    def test_otra_placa_en_el_mismo_proyecto(self):
+        first = self.chat.execute_tool("project_create", {"name": "Carro"})
+        out = self.chat.execute_tool("project_add_board", {"name": "Control"})
+        self.assertEqual(Path(out["folder"]).parent, Path(first["folder"]))
+        self.assertEqual((out["project"], out["boards"]), ("p", ["p", "p"]))
 
     def test_pasa_el_encargo_entero(self):
         out = self.chat.execute_tool("project_editor", {"editor": "schematic", "task": "Un ESP32"})

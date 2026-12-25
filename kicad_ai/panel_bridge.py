@@ -647,26 +647,33 @@ class PanelBridge:
         action = str(request.get("action") or "list")
         path, name = str(request.get("path") or ""), str(request.get("name") or "")
         paths = [str(p) for p in request.get("paths") or []]
+        whole = bool(request.get("whole", True))        # el proyecto con todas sus placas, o solo esa
 
         def job() -> dict:
             out: dict = {}
             if action == "blocks":
                 return {"path": path, "blocks": own.blocks(path)}
+            if action == "files":
+                return {"path": path, **own.files(path)}
             if action == "search":
                 return {"blocks": own.search(name)}
             if action == "removal":
-                return {"plan": own.removal(paths)}
+                return {"plan": own.removal(paths, whole)}
             if action == "take_out":
                 own.sweep(os.path.dirname(str(request.get("into") or "")))
                 return own.take_out(path, str(request.get("block") or ""), str(request.get("into") or ""))
             if action == "rename":
-                out["path"] = own.rename(path, name)
+                out["path"] = own.rename(path, name, whole)
             elif action == "duplicate":
                 out["path"] = own.duplicate(path, name)
+            elif action == "join":
+                out["path"] = own.join(path, paths)
+            elif action == "part":
+                own.part(path)
             elif action == "removed":
                 own.forget(paths)
             elif action != "list":
-                own.organize(action, name, paths, str(request.get("new") or ""))
+                own.organize(action, paths)
             return out | own.listing(str(request.get("root") or ""), [str(p) for p in request.get("recent") or []])
 
         def run() -> None:

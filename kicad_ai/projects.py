@@ -6,6 +6,7 @@ encargo al chat del editor, que es quien dibuja."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable
 
 from .draw.link import EditorLink
@@ -28,6 +29,10 @@ este mismo chat con manos para dibujar.
   parecido. Solo sigues en el abierto si la persona habla de ese proyecto («añádele», «corrige», «en este»).
 - Si un proyecto suyo ya tiene hecho un bloque que hace falta (project_blocks), dilo en el encargo con su
   proyecto y su título, para que el editor lo reutilice en vez de diseñarlo otra vez.
+- Si lo que pide son varias placas que trabajan juntas (un carro y su control, una principal y una de sensores), es UN
+  proyecto con varias placas: project_create para la primera y project_add_board para cada una de las demás. Cada
+  placa tiene su PCB y sus esquemas aparte. Cuadra en los encargos lo que comparten: la radio y sus direcciones, los
+  conectores y su orden de pines, las tensiones.
 - Si pide abrir uno, usas project_open; con dudas, project_list. Nunca pisas un proyecto que ya
   existe: si el nombre está ocupado, pruebas con otro o preguntas si era abrir ese.
 - Para dudas, cálculos, datasheets o revisar los archivos del proyecto abierto contestas aquí."""
@@ -87,6 +92,20 @@ def register_project_tools(tool: Callable, link: EditorLink,
           ["name"])
     def _(args) -> Any:
         return do("project_create", name=args["name"], folder=args.get("folder") or "")
+
+    @tool("project_add_board",
+          "Añade otra placa al proyecto abierto y la abre: una PCB nueva con sus propios esquemas, aparte de los de las "
+          "demás. Por ejemplo, el control de un carro.",
+          {"name": {"type": "string", "description": "Nombre corto de la placa, p. ej. Control"}}, ["name"])
+    def _(args) -> Any:
+        from . import proyectos
+        now = (do("project_list").get("open") or {}).get("schematic")
+        if not now:
+            raise ValueError("No hay ningún proyecto abierto: crea uno con project_create.")
+        first = proyectos.head(Path(now).with_suffix(".kicad_pro"))
+        out = do("project_create", name=args["name"], folder=str(first.parent))
+        proyectos.join(str(first), [str(Path(out["schematic"]).with_suffix(".kicad_pro"))])
+        return out | {"project": proyectos.title(first), "boards": [p.stem for p in proyectos.boards(first)]}
 
     @tool("project_open",
           "Abre un proyecto que ya existe, por su nombre o por la ruta de su .kicad_pro.",
