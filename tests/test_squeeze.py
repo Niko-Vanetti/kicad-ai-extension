@@ -6,11 +6,12 @@ import random
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
 
 from fakesheet import FakeEditor  # noqa: E402
-from kicad_ai.draw import names, squeeze  # noqa: E402
+from kicad_ai.draw import compact, names, squeeze  # noqa: E402
 from kicad_ai.draw.sheet import LiveSheet, SheetError  # noqa: E402
 from kicad_ai.draw.tools import draw_steps, tidiness_report  # noqa: E402
 
@@ -219,6 +220,17 @@ class SqueezeTests(unittest.TestCase):
                 sheet.keeping_nets(touch_up, lambda: False)
             self.assertEqual(len(self.ed.past), steps)
             self.assertEqual(sheet.state, before)
+
+    def test_what_cannot_get_closer_is_not_asked_again(self):
+        """Tras ordenar, la IA no recibe otra vez el encargo que compact ya vio que no cabe."""
+        draw_steps(self.ed.link, [put("Test:Chip", "U1", 90, 90)], pause_s=0)
+        far = "C1 es el desacoplo de U1 y está lejos: júntalo con compact"
+        other = "una patilla de R1 tacha la etiqueta X"
+        with mock.patch("kicad_ai.draw.tools.tidiness_report", lambda state: [far, other]):
+            asked = lambda x: draw_steps(self.ed.link, [put("Device:R", f"R{x}", x, 40)], pause_s=0)["estetica"]["arreglar"]
+            self.assertEqual(asked(50), [far, other])
+            compact.tidy(LiveSheet(self.ed.link, 0))
+            self.assertEqual(asked(150), [other])
 
     def test_random_sheets_keep_every_net(self):
         for seed in range(12):

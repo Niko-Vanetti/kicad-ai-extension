@@ -49,6 +49,7 @@ class EditorLink:
         self.tidied: set[str] = set()               # cuadros ya ordenados al montarlos
         self._blocks: dict[str, dict[str, list[str]]] = {}
         self._old_mess: dict[str, set[str]] = {}
+        self._settled: dict[str, set[str]] = {}
         self.layout: Callable[[], str] = lambda: "hojas"    # el modo que eligió la persona
         self.name = "La persona"                    # cómo se la nombra en el chat; a la IA, siempre «la persona»
         self._turn_at: float | None = None          # respuesta recién empezada, sin ninguna orden aún
@@ -66,6 +67,11 @@ class EditorLink:
     def old_mess(self) -> set[str] | None:
         """Lo feo que ya estaba en la hoja abierta antes de que dibujara la IA."""
         return self._old_mess.get(self.sheet)
+
+    @property
+    def settled(self) -> set[str]:
+        """Lo que en la hoja abierta ya no cabe más cerca, comprobado al ordenarla: no se vuelve a pedir."""
+        return self._settled.setdefault(self.sheet, set())
 
     @old_mess.setter
     def old_mess(self, value: set[str]) -> None:

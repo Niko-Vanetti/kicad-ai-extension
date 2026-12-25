@@ -496,7 +496,7 @@ def unfinished(link: EditorLink, state: dict) -> dict[str, list[str]]:
     framed = {r.strip().lower() for refs in link.blocks.values() for r in refs}
     ours = [s for s in state["symbols"] if not s["power"] and link.ours.get(s["id"]) == tuple(s["at"])]
     out = {"sin_marco": sorted(s["ref"] for s in ours if s["ref"].lower() not in framed),
-           "arreglar": [m for m in tidiness_report(state) if m not in (link.old_mess or set())]}
+           "arreglar": [m for m in tidiness_report(state) if m not in (link.old_mess or set()) | link.settled]}
     return {k: v for k, v in out.items() if v}
 
 
@@ -609,7 +609,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                          "cruces": sum(v["cruces"] for v in messy.values()) // 2,
                          "esquinas_de_mas": sum(v["esquinas_de_mas"] for v in messy.values()),
                          "consejo": "Recoloca las piezas de esas redes y vuelve a unirlas."}
-    if ugly := tidiness_report(sheet.state):
+    if ugly := [m for m in tidiness_report(sheet.state) if m not in link.settled]:
         out["estetica"] = {"arreglar": ugly[:20],
                            "consejo": "Mueve esas piezas o etiquetas antes de dar el dibujo por "
                                       "terminado. Lo que ya estaba así antes, solo si te lo piden."}

@@ -158,7 +158,7 @@ def _tidy(sheet: LiveSheet, refs: list[str] | None) -> list[str]:
         sheet.link.do("delete", ids=gone)
         sheet.refresh()
     # Lo que ya no cabe más cerca no se vuelve a pedir.
-    sheet.link.old_mess = (sheet.link.old_mess or set()) | {m for m in tidiness_report(sheet.state) if m.endswith("con compact")}
+    sheet.link.settled.update(m for m in tidiness_report(sheet.state) if m.endswith("con compact"))
     return near
 
 
