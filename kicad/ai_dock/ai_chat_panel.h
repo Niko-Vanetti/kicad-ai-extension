@@ -91,7 +91,7 @@ class CHAT_VIEW : public wxScrolledCanvas
 public:
     explicit CHAT_VIEW( wxWindow* aParent );
 
-    /// Añade un mensaje y devuelve su posición en la conversación.
+    /// Añade un mensaje y devuelve su posición. La vista solo baja si ya se veía el final.
     size_t Add( const CHAT_MESSAGE& aMessage );
 
     /// Añade texto al final de un mensaje (las respuestas llegan a trozos).
@@ -103,6 +103,9 @@ public:
 
     /// Los que quedaran en marcha se dan por acabados, o por parados.
     void EndAllSteps( bool aStopped = false );
+
+    /// Baja al final, donde llega lo nuevo.
+    void ShowEnd();
 
     void ClearMessages();
 
@@ -162,6 +165,9 @@ private:
     void relayout();
     void scrollToEnd();
     bool atEnd() const;
+
+    /// Botón redondo para bajar al final, en la vista; vacío si ya se ve.
+    wxRect endButton() const;
     void paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize );
 
     wxString                  m_subtitle;
@@ -176,7 +182,7 @@ private:
     bool                      m_busy = false;
     bool                      m_dirty = false;      ///< hay texto nuevo sin colocar
     wxRect                    m_busyRect;      ///< sitio de la marca animada, sin desplazar
-    int                       m_lastHeight = 0; ///< para seguir en el final si la vista encoge
+    bool                      m_follow = true; ///< la vista baja con lo nuevo; no, si se subió a leer
     wxTimer                   m_busyTimer;
     wxLongLong                m_busySince;
     wxLongLong                m_quietSince;    ///< desde cuándo no llega nada: la IA piensa
@@ -185,6 +191,7 @@ private:
     TEXT_POS                  m_caret;         ///< y donde va
     bool                      m_selecting = false;
     int                       m_hoverCopy = -1;
+    bool                      m_hoverEnd = false;
     int                       m_copied = -1;   ///< mensaje recién copiado: su botón lo confirma
     wxTimer                   m_copiedTimer;
 };

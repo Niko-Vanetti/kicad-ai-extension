@@ -273,6 +273,9 @@ Lo que se escribe mientras trabaja queda **en cola**, encima de la caja, y sale 
 en marcha, en cuanto lo termina, para no dejar un dibujo a medias. Luego sigue con lo que hacía. Si la
 persona para la respuesta, o si falla, lo que esperaba vuelve a la caja.
 
+Lo nuevo solo baja la conversación si ya se veía el final. Quien sube a leer se queda donde está, y
+un **botón redondo con una flecha** lo lleva al final; también baja al enviar un mensaje.
+
 El texto se **copia** arrastrando y con Ctrl+C, con el icono de cada mensaje, o entero con el botón
 derecho. Lo que falló queda escrito en esta computadora, en `~/.kicad-ai/registro` (los últimos siete
 días), para poder buscar la causa; no se envía a ningún sitio.
