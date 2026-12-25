@@ -277,6 +277,30 @@ El texto se **copia** arrastrando y con Ctrl+C, con el icono de cada mensaje, o 
 derecho. Lo que falló queda escrito en esta computadora, en `~/.kicad-ai/registro` (los últimos siete
 días), para poder buscar la causa; no se envía a ningún sitio.
 
+### Cómo dibuja la IA en el esquema
+
+Al lado del modelo se elige **Hojas** (jerarquía) o **Bloques** (todo en una hoja, con marcos).
+
+- **Hoja principal:** el cuadro «Placa» y lo que toca el exterior. Las borneras y tiras de pines van tal
+  cual, unidas a «Placa» con cable recto. El USB lleva su cuadro, porque tiene circuito propio. Dentro de
+  «Placa», un cuadro por función.
+- **Cerca, pero legible:** cada desacoplo junto a su pin; los que no caben, en una fila encima del chip.
+  Letras de 30 mil, y ningún cable ni letra encima de otra.
+- **Sentido:** la masa abajo, sin letrero; la señal y la alimentación arriba.
+- **Cables:** salen rectos de la patilla y después giran. La alimentación baja en línea recta al pin, y
+  los condensadores se enganchan a esa línea.
+- **Las conexiones mandan:** ningún retoque de orden se acepta si cambia una sola unión.
+
+Estas reglas las aplican las herramientas (`kicad_ai/draw/`), no el modelo: `compact` ordena una hoja,
+y `sch_hierarchy` monta la principal y ordena las demás.
+
+### Trabajar a la vez
+
+La persona puede editar un bloque mientras la IA dibuja en otro. La vista no se mueve de donde está la
+persona, y la IA sigue en su hoja sin que se vea. El paso en marcha lo dice: «Ana está trabajando en
+«USB»». La IA no toca ese bloque: lo deja para el final, o avisa de que quedó sin ordenar. A los 20
+segundos sin tocar el dibujo, se da por libre.
+
 ### El chat de la ventana principal
 
 A la derecha de los lanzadores, en el espacio que quedaba vacío. La persona escribe qué quiere

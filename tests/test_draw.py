@@ -14,8 +14,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from fakesheet import LIBS, FakeEditor  # noqa: E402
-from kicad_ai.draw import wiring  # noqa: E402
+from kicad_ai.draw import compact, wiring  # noqa: E402
 from kicad_ai.draw.link import EditorError, EditorLink  # noqa: E402
+from kicad_ai.draw.sheet import LiveSheet  # noqa: E402
 from kicad_ai.draw.tools import (describe, draw_steps, layout_report,  # noqa: E402
                                   register_draw_tools, snapshot, tidiness_report)
 
@@ -687,6 +688,26 @@ class DrawTests(unittest.TestCase):
         self.assertTrue(any(s.startswith("Ana está trabajando en «USB» · Poniendo R3") for s in said))
         self.assertIn("«USB»", describe(ed.state())["persona"])
         self.assertNotIn("Ana", str(out))       # a la IA no le llega el nombre
+
+    def test_the_sheet_the_person_is_in_is_left_for_the_end(self):
+        for frees in (True, False):
+            ed, said = FakeEditor(), []
+            for title in ("USB", "Radio"):
+                draw_steps(ed.link, [{"do": "open", "title": "/"}], pause_s=0)
+                ed.link.do("sheet", name=title, x=50.8 if title == "USB" else 127.0, y=50.8, w=25.4, h=25.4, pins=[])
+                draw_steps(ed.link, [{"do": "open", "title": title},
+                                     {"do": "place", "lib": "Device:R", "x": 50.8, "y": 50.8}], pause_s=0)
+            usb = next(p for p in ed.state()["sheets"] if "USB" in p)
+            ed.person = {"sheet": usb, "wire": False}
+
+            def progress(text):
+                said.append(text)
+                if frees and "Radio" in text:
+                    ed.person = None
+            ed.link.on_progress, ed.link.name = progress, "Ana"
+            done, held = compact.tidy_all(LiveSheet(ed.link, 0), ["USB", "Radio"])
+            self.assertEqual((done, held), (["«Radio»", "«USB»"], []) if frees else (["«Radio»"], ["«USB»"]))
+            self.assertIn("Ana está trabajando en la hoja «USB» · Ordenando Radio", said)
 
     def test_first_order_of_a_turn_goes_to_the_sheet_in_view(self):
         ed = FakeEditor()

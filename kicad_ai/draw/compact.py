@@ -156,25 +156,34 @@ def tidy(sheet: LiveSheet, refs: list[str] | None = None) -> list[str]:
     return near
 
 
-def tidy_all(sheet: LiveSheet, titles: list) -> list[str]:
-    """Ordena las hojas que se acaban de montar con piezas dentro, y vuelve a la que se veía."""
+def tidy_all(sheet: LiveSheet, titles: list) -> tuple[list[str], list[str]]:
+    """Ordena las hojas que se acaban de montar con piezas dentro, y vuelve a la que se veía. Deja para
+    el final la que esté tocando la persona. Devuelve las ordenadas y las que siguen ocupadas."""
+    from .tools import theirs
     want = {str(t).strip().lower() for t in titles} - sheet.link.tidied
-    back, done = sheet.state["sheet"], []
-    for path in sheet.state.get("sheets", []):
+    back, done, held = sheet.state["sheet"], [], []
+    paths = list(sheet.state.get("sheets", []))
+    many = len(paths)
+    for i, path in enumerate(paths):        # la lista crece con las que se dejan para el final
         title = path.strip("/").split("/")[-1]
         if title.lower() not in want:
             continue
         sheet.open(title)
         if (sheet.state.get("person") or {}).get("here"):
-            continue            # la está tocando la persona
+            if i < many:
+                paths.append(path)
+            else:
+                held.append(f"«{title}»")
+            continue
         if any(not s["power"] for s in sheet.state["symbols"]):
-            sheet.link.progress(f"Ordenando {title}")
+            busy_at = theirs(sheet.state)
+            sheet.link.progress((f"{sheet.link.name} está trabajando {busy_at} · " if busy_at else "") + f"Ordenando {title}")
             tidy(sheet)
             sheet.link.tidied.add(title.lower())
             done.append(f"«{title}»")
     if sheet.state["sheet"] != back:
         sheet.open(back.strip("/").split("/")[-1] or "/")
-    return done
+    return done, held
 
 
 def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = False) -> list[str]:

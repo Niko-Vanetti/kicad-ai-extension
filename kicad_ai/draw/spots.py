@@ -125,9 +125,14 @@ class Occupied:
         self.page = state["page"]
 
     def free(self, box: Box) -> bool:
-        inside = on_page(box, self.page)
-        return inside and not any(touch(box, b) for b in self.boxes) \
-            and not any(touch(box, w) for w in self.wires)
+        if not on_page(box, self.page):
+            return False
+        x0, y0, x1, y1 = box        # lo mismo que `touch`, sin una llamada por cada cosa de la hoja
+        for group in (self.boxes, self.wires):
+            for a0, b0, a1, b1 in group:
+                if x0 < a1 and a0 < x1 and y0 < b1 and b0 < y1:
+                    return False
+        return True
 
     def blocks(self, box: Box, mine: set[Cell]) -> int:
         """Cuántas salidas de pines ajenos tapa."""
@@ -262,7 +267,7 @@ def power_place(state: dict, pin: Cell, out: Cell, name: str, down: int,
                 net: wiring.Cluster) -> tuple[int, Cell, list[Cell]] | None:
     """Dónde queda mejor el símbolo de alimentación de una red, y su cable."""
     best: tuple[int, Cell, list[Cell]] | None = under_wire(state, pin, name, down, net)
-    for cost, spot in power_spots(state, pin, out, name, down, net.cells)[:16]:
+    for cost, spot in power_spots(state, pin, out, name, down, net.cells, 16):
         if best and cost >= best[0]:
             break
         path = wiring.find_path(state, ends(state, net), {spot}, exits(state))
@@ -278,11 +283,11 @@ def power_place(state: dict, pin: Cell, out: Cell, name: str, down: int,
 
 
 def power_spots(state: dict, pin: Cell, out: Cell, name: str, down: int,
-                mine: set[Cell]) -> list[tuple[int, Cell]]:
-    """Sitios libres para el símbolo, del mejor al peor, con lo que cuesta cada uno."""
+                mine: set[Cell], top: int) -> list[tuple[int, Cell]]:
+    """Los `top` mejores sitios libres para el símbolo, del mejor al peor, con lo que cuesta cada uno."""
     walls, seen = Obstacles(state, set()), Occupied(state)
     side = (out[1], out[0])
-    found = []
+    spots_, found = [], []
     for along in range(-4, 13):
         for off in range(-12, 13):
             steps = abs(along) + abs(off)
@@ -292,8 +297,13 @@ def power_spots(state: dict, pin: Cell, out: Cell, name: str, down: int,
             at = (pin[0] + out[0] * along + side[0] * off, pin[1] + out[1] * along + side[1] * off)
             if at in walls.hard or at in walls.across or at in mine:
                 continue
-            boxes = power_boxes(mm(at), name, down)
-            if all(seen.free(b) for b in boxes):
-                jog = 4 if abs(off) == 1 and along else 0       # un saltito de una celda se ve torcido
-                found.append((steps + jog + BEND * bends + EXIT * max(seen.blocks(b, mine) for b in boxes), at))
-    return sorted(found)
+            jog = 4 if abs(off) == 1 and along else 0       # un saltito de una celda se ve torcido
+            spots_.append((steps + jog + BEND * bends, at))
+    for cost, at in sorted(spots_):
+        # Tapar salidas solo encarece: con bastantes más baratos que este, los demás no entran.
+        if len(found) >= top and sorted(found)[top - 1][0] < cost:
+            break
+        boxes = power_boxes(mm(at), name, down)
+        if all(seen.free(b) for b in boxes):
+            found.append((cost + EXIT * max(seen.blocks(b, mine) for b in boxes), at))
+    return sorted(found)[:top]

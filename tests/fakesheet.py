@@ -235,7 +235,7 @@ class FakeEditor:
         main = self.here == "/"
         boxes = [{**b, "empty": not any(self.saved.get(self.path(n), ({},))[0])} for n, b in self.boxes.items() if b["parent"] == self.here]
         ports = [] if main else [{k: p[k] for k in ("name", "type")} for p in self.boxes[self.here.strip("/").split("/")[-1]]["pins"]]
-        return {"person": self.person, "file": "C:/p/demo.kicad_sch", "sheet": self.here, "ports": ports, "extras": [],
+        return {"person": self.person and {**self.person, "here": self.person.get("sheet", self.here) == self.here}, "file": "C:/p/demo.kicad_sch", "sheet": self.here, "ports": ports, "extras": [],
                 "sheets": ["/", *map(self.path, self.boxes)], "page": list(self.page), "modified": True,
                 "symbols": symbols, "others": [*self.others, *boxes],
                 "wires": [{"id": k, "net": "", **w} for k, w in self.wires.items()],
