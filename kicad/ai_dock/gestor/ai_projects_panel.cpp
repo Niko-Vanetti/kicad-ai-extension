@@ -936,7 +936,6 @@ PROJECTS_PANEL::PROJECTS_PANEL( KICAD_MANAGER_FRAME* aFrame ) :
 
     go( VIEW::HOME );
     say( T( "Buscando tus proyectos…" ) );
-    CallAfter( [this]() { refresh(); } );
 }
 
 
@@ -949,6 +948,17 @@ void PROJECTS_PANEL::FocusList()
 void PROJECTS_PANEL::onIdle( wxIdleEvent& aEvent )
 {
     aEvent.Skip();
+
+    // El asistente del primer arranque corre antes de que se vea la ventana, y a KiCad aún le falta el
+    // servidor con el que habla el motor.
+    if( !m_frame->IsShown() )
+        return;
+
+    if( !m_asked )
+    {
+        m_asked = true;
+        refresh();
+    }
 
     // El proyecto pudo abrirlo un menú o la IA. El que KiCad reabre al arrancar no cuenta: ahí se
     // enseñan todos.

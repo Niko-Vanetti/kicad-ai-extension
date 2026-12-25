@@ -166,6 +166,7 @@ private:
     std::string                           m_lastOpen;
     int                                   m_waiting = 0;
     int                                   m_searchTurn = 0;
+    bool                                  m_asked  = false;
     bool                                  m_loaded = false;
     wxLongLong                            m_listedAt = 0;
 };
