@@ -140,6 +140,16 @@ class AttachTests(unittest.TestCase):
         self.assertIn("power:GND", {s["lib"] for s in self.ed.state()["symbols"]})
         self.assertEqual(tidiness_report(self.ed.state()), [])
 
+    def test_twin_blocks_come_out_alike_wherever_they_are(self):
+        seen = set()
+        for x in (101.6, 102.87, 127.0, 186.69):
+            self.setUp()
+            self.draw({"do": "place", "lib": "Test:Chip", "ref": "U1", "x": x, "y": 101.6},
+                      {"do": "attach", "pin": "U1.OUT", "to": "GND", "parts": [{"lib": "Device:R", "ref": "R1", "value": "1k"}]})
+            one, chip = self.part("R1"), self.part("U1")
+            seen.add((one["rot"], *(round(one["at"][k] - chip["at"][k], 2) for k in (0, 1))))
+        self.assertEqual(len(seen), 1, seen)
+
     def test_a_loose_divider_is_pulled_together_before_its_frame(self):
         def at(lib, ref, x, y):
             return {"do": "place", "lib": lib, "ref": ref, "value": "100k 1%", "x": x, "y": y}

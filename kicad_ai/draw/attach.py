@@ -258,7 +258,7 @@ def _find(state: dict, s: dict, p: dict, plans: Callable[[Point, tuple[int, int]
     numbers = [b for o in state["symbols"] for b in names._own(o)]
     best: _Plan | None = None
     for plan in plans(start, out):
-        if best and plan.cost >= best.cost:
+        if best and plan.cost > best.cost - 0.01:        # un empate no lo decide el ruido de los decimales
             continue
         words = [b for o, t in zip(plan.parts, plan.texts) for b in names.boxes(o, t, names.SMALL)]
         solid = [spots.grow(o["body"], 0.6) for o in plan.parts] + words
@@ -295,7 +295,7 @@ def _find(state: dict, s: dict, p: dict, plans: Callable[[Point, tuple[int, int]
             top = min(y for w in plan.wires for x, y in w if x == start[0])
             plan.cost += 3 * any(touch(a, b) for a in words for b in spots.power_boxes((start[0], top - STEP), "+3V3", -1))
         plan.cost += EXIT * sum(seen.blocks(b, mine) for b in [*solid, *thin, *rail])
-        if best is None or plan.cost < best.cost:
+        if best is None or plan.cost < best.cost - 0.01:
             best = plan
     return best
 

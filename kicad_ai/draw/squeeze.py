@@ -500,6 +500,37 @@ def _banks(state: dict) -> dict:
     return state
 
 
+def _tangled(state: dict) -> list[set[str]]:
+    """Las filas de desacoplos de una misma alimentación que no están a la misma altura."""
+    rows: dict[tuple, list[dict]] = {}
+    for s in filter(_standing_cap, state["symbols"]):
+        nets = [wiring.cluster_at(state, cell(p["at"])) for p in sorted(s["pins"], key=lambda p: p["at"][1])]
+        rails = [{spots.net_name(o) for o, _p in n.pins if o["power"]} for n in nets]
+        if all(len(r) == 1 for r in rails) and not any(n.labels for n in nets):
+            rows.setdefault(tuple(next(iter(r)) for r in rails), []).append(s)
+    return [{s["id"] for s in row} for row in rows.values() if len({s["at"][1] for s in row}) > 1]
+
+
+def _loosen(state: dict, row: set[str]) -> dict | None:
+    """Esos desacoplos, sueltos de lo demás de su alimentación: cada patilla con su propio símbolo, para
+    que `_banks` haga la fila y `_rewire` una lo que quede al lado."""
+    for start in [cell(p["at"]) for s in state["symbols"] if s["id"] in row for p in s["pins"]]:
+        net = wiring.cluster_at(state, start)
+        power = [s for s, _p in net.pins if s["power"]]
+        ends = sorted({cell(p["at"]) for s, p in net.pins if not s["power"]})
+        if len(ends) < 2 or any(s["rot"] or s["mirror"] for s in power):
+            continue
+        ids = {i["id"] for i in (*net.wires, *power)}
+        bare = _joints({**state, "wires": [w for w in state["wires"] if w["id"] not in ids],
+                        "symbols": [s for s in state["symbols"] if s["id"] not in ids]})
+        walls = wiring.Obstacles(bare, {*ends, *(cell(p["at"]) for _s, p in net.pins)})
+        new = _with_rails(bare, ends, power[0], power, spots.exits(bare), walls, (0,))[1]
+        if new is None:
+            return None
+        state = new
+    return state
+
+
 def _islands(state: dict) -> dict:
     """Lo que solo va unido por el nombre de su etiqueta (el divisor de realimentación), pegado a su chip."""
     u = _Union()
@@ -582,7 +613,7 @@ def _open(state: dict) -> dict:
     return state
 
 
-STAIR = 12       # lo que cuesta cada par de condensadores gemelos a distinta altura
+STAIR = 30       # lo que cuesta cada par de condensadores gemelos a distinta altura
 
 
 def _level(state: dict) -> dict:
@@ -630,7 +661,7 @@ def _level(state: dict) -> dict:
                 if not new:
                     break
             if new:
-                new = _letters(new, False)
+                new = _open(_letters(_stubs(new), False))     # con los cables rectos, como lo que hay ahora
                 value = mess(new)
                 if best is None or value < best[0]:
                     best = value, new
@@ -674,11 +705,12 @@ def _moved(s: dict, by: tuple[float, float]) -> dict:
             "pins": [{**p, "at": [round(p["at"][0] + by[0], 4), round(p["at"][1] + by[1], 4)]} for p in s["pins"]]}
 
 
-def _with_rails(bare: dict, ends: list[Cell], rail: dict, spare: list[dict], exits: dict, walls) -> tuple[float, dict | None]:
+def _with_rails(bare: dict, ends: list[Cell], rail: dict, spare: list[dict], exits: dict, walls,
+                nears: tuple[int, ...] = (0, 6, 12, 20)) -> tuple[float, dict | None]:
     """Una red de alimentación: lo que está al lado, junto; lo que queda lejos, con su propio símbolo."""
     name, best = spots.net_name(rail), (math.inf, None)
     down = 1 if spots.is_ground(name) else -1
-    for near in (0, 6, 12, 20):
+    for near in nears:
         new, left, drawn, count, total = bare, set(ends), [], 0, 0.0
         while left and new:
             first = min(left, key=lambda c: (-c[1] * down, c[0]))
@@ -778,6 +810,9 @@ def better(state: dict) -> tuple[dict, dict[str, tuple]] | None:
 
     # Rehacer las filas de condensadores no siempre compensa.
     new = min((improve(first, banks) for banks in ((_banks, _rewire), ())), key=mess)
+    for row in _tangled(new):
+        if (loose := _loosen(new, row)) and LiveSheet.pins_joined(loose) == nets:
+            new = min((new, improve(loose, (_banks, _rewire))), key=mess)
     return new, {s["id"]: s["put"] for s in new["symbols"] if "put" in s}
 
 

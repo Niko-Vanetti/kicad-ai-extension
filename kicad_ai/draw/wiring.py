@@ -12,6 +12,7 @@ from __future__ import annotations
 import heapq
 import math
 from dataclasses import dataclass, field
+from math import floor
 
 GRID = 1.27
 Cell = tuple[int, int]
@@ -23,12 +24,16 @@ BEND, CROSS, TEXT, NEAR, SIDEWAYS = 6, 6, 9, 1, 3
 MAX_VISITS = 120_000
 
 
+# `round` lleva las mitades al par: dos bloques iguales saldrían distintos según dónde estén.
+HALF = 0.5 + 1e-6
+
+
 def snap(mm: float) -> float:
-    return round(round(mm / GRID) * GRID, 4)
+    return round(floor(mm / GRID + HALF) * GRID, 4)
 
 
 def cell(p) -> Cell:
-    return round(p[0] / GRID), round(p[1] / GRID)
+    return floor(p[0] / GRID + HALF), floor(p[1] / GRID + HALF)
 
 
 def mm(c: Cell) -> Point:
