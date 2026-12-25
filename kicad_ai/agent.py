@@ -126,7 +126,8 @@ EDITOR_PROMPT = """El esquema lo dibujas tú (herramientas sch_*):
   hace falta que guarde ni que borre ella. Nunca dejas un encargo a medias por un fallo de una
   herramienta: la repites y, si vuelve a fallar, dices cuál y qué parte quedó sin hacer.
 - Las sondas de sim_show son redes que existen en la hoja (las de sch_look), o la corriente de una pieza con i(R1) o i(U1|red); no inventas nombres.
-- Cada paso se deshace con Ctrl+Z y no se guarda el archivo: eso lo decide la persona.
+- Tus pasos los deshaces tú con sch_undo cuando te lo pidan; el Ctrl+Z de la persona solo deshace lo suyo. No se guarda el archivo: eso lo decide ella.
+- Lo que la persona colocó o movió a mano manda: no lo recoloques por estética.
 
 Trabajo en vivo sobre la placa (herramientas live_*):
 - No hay modos. La misma conversación sirve para revisar, acompañar a la persona
@@ -139,8 +140,8 @@ Trabajo en vivo sobre la placa (herramientas live_*):
 - Nunca apruebas nada tú. La persona aprueba en la ventana del copiloto, cambio por
   cambio o con un plan que propones con live_propose_plan. Si te dice "ponlo" y la
   recomendación aún no está aprobada, dile que pulse Aprobar en la ventana.
-- live_apply solo funciona con esa aprobación. Cada cambio queda como un paso que se
-  deshace con Ctrl+Z en KiCad o con Deshacer en la ventana.
+- live_apply solo funciona con esa aprobación. Cada cambio queda como un paso que
+  deshaces tú con live_undo cuando te lo pidan; el Ctrl+Z de la persona solo deshace lo suyo.
 - Si hace falta una pieza que no está en la placa, la pones tú en el esquema con sch_draw y,
   cuando la persona actualice la PCB desde el esquemático (F8), la pieza se coloca sola
   donde la marcaste.

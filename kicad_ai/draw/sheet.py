@@ -1,7 +1,7 @@
 # KiCad AI - asistente de diseño electrónico para KiCad
 # Copyright (C) 2026 Niko Vanetti y colaboradores
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Cambios en la hoja abierta, uno a uno y a la vista. Cada uno se deshace con Ctrl+Z."""
+"""Cambios en la hoja abierta, uno a uno y a la vista. Los deshace sch_undo: el Ctrl+Z de la persona es solo para lo suyo."""
 
 from __future__ import annotations
 
@@ -63,6 +63,7 @@ class LiveSheet:
     def refresh(self) -> dict:
         self.state = self.link.do("state")
         self.link.sheet = self.state["sheet"]
+        self.state["hand"] = self.link.keep_hand(self.state["file"], self.state.get("hand") or [])
         return self.state
 
     def _pause(self, times: float = 1.0) -> None:
@@ -350,7 +351,8 @@ class LiveSheet:
         for key in list(parent):
             if key[0] != "celda":
                 out.setdefault(root(key), set()).add(key)
-        return {frozenset(g) for g in out.values() if any(k[0] == "pin" for k in g)}
+        hidden = {("red", text) for text in state.get("invented", ())}      # nombres puestos en lugar de un cable
+        return {frozenset(g - hidden) for g in out.values() if any(k[0] == "pin" for k in g)}
 
     def keeping_nets(self, change: Callable, good: Callable[[], bool] = lambda: True):
         """Hace un retoque de estética y, si cambia alguna conexión o no queda bien, lo deshace entero."""
@@ -363,7 +365,8 @@ class LiveSheet:
         except SheetError as err:
             out, error = None, err
         self.refresh()
-        same = self.joined_pins() == nets
+        names_ = {"invented": self.link.invented}
+        same = self.pins_joined({**self.state, **names_}) == self.pins_joined({**was, **names_})
         if same and error:
             raise error
         if same and good():
@@ -375,7 +378,9 @@ class LiveSheet:
         self.link.ours.update(ours)
         self.link.named.clear()
         self.link.named.update(named)
-        self.refresh()
+        if self.refresh()["hand"] - was["hand"] or self.state.get("hand_steps", 0) != was.get("hand_steps", 0):
+            # La persona cambió algo mientras tanto: reponer la hoja como estaba se lo desharía.
+            raise SheetError("La persona cambió esta hoja mientras la ordenaba: la dejé como la dejó.")
         self._put_back(was)
         if self.joined_pins() != nets:
             raise Broken("Un retoque cambió una conexión y no se pudo deshacer entero: revisa esta hoja con sch_check.")
@@ -422,7 +427,7 @@ class LiveSheet:
 
     def _is_ours(self, item: dict) -> bool:
         """Lo puso la IA y sigue donde lo dejó: si lo movió la persona, manda su sitio."""
-        return self.link.ours.get(item["id"]) == tuple(item["at"])
+        return item["id"] not in self.state.get("hand", ()) and self.link.ours.get(item["id"]) == tuple(item["at"])
 
     def _take_hung(self, s: dict, p: dict, only_ours: bool = True) -> list[tuple[str, str]]:
         """Quita la alimentación y los nombres que solo cuelgan de este pin, para volver a
@@ -745,7 +750,7 @@ class LiveSheet:
         notes: list[str] = []
         now = self.loose_items(self.refresh())
         labels = [(i, it) for i, (k, it, pins) in now.items()
-                  if k == "label" and not pins and i not in was_loose]
+                  if k == "label" and not pins and i not in was_loose and i not in self.state["hand"]]
         for item_id, la in labels:
             named = before.get(item_id, ("", None, set()))[2]
             self.link.do("delete", ids=[item_id])
@@ -767,7 +772,7 @@ class LiveSheet:
             notes.append(f"volví a poner la etiqueta {la['text']} en su red, junto a {best}")
         now = self.loose_items(self.refresh())
         gone = [i for i, (k, _it, pins) in now.items()
-                if k in ("wire", "power") and not pins and i not in was_loose]
+                if k in ("wire", "power") and not pins and i not in was_loose and i not in self.state["hand"]]
         if gone:
             self.link.do("delete", ids=gone)
             self.refresh()
@@ -783,8 +788,8 @@ class LiveSheet:
         for item in [*self.state["labels"], *(s for s in self.state["symbols"] if s["power"] and s["pins"])]:
             is_power = "pins" in item
             here = {i["id"] for key in ("symbols", "labels") for i in self.state[key]}
-            if item["id"] not in here or not self._is_ours(item):
-                continue
+            if item["id"] not in here or not self._is_ours(item) or (is_power and item["rot"] in (90, 270)):
+                continue        # el acostado junto a su patilla ya está en su sitio
             net = wiring.cluster_at(self.state, cell(item["pins"][0]["at"] if is_power else item["at"]))
             if is_power and any(o["power"] and o["id"] != item["id"] and net_name(o) == net_name(item)
                                 for o, _p in net.pins):
@@ -934,6 +939,19 @@ class LiveSheet:
         if notes and self._spread():
             return ["repartí los bloques por la hoja para que no se pisen"]
         return notes
+
+    def hold(self) -> None:
+        """Los marcos abarcan todo lo de sus piezas, etiquetas incluidas. Solo crecen: nada cambia de sitio."""
+        from . import tree
+        for title, refs in tree.titles_of(self.refresh()).items():
+            old = self._framed(title)
+            if not refs or old.keys() & self.state["hand"]:
+                continue
+            group, _leaves = self._group(refs)
+            box, inner = next(iter(old.values())), self._extent(group)
+            if box[0] <= inner[0] and box[1] <= inner[1] and inner[2] <= box[2] and inner[3] <= box[3]:
+                continue
+            self._frame(title, (min(box[0], inner[0] - 1.5), min(box[1], inner[1] - 5.5), max(box[2], inner[2] + 1.5), max(box[3], inner[3] + 1.5)))
 
     def _spread(self) -> bool:
         """Reparte todos los bloques a la vez cuando de uno en uno no cupieron."""

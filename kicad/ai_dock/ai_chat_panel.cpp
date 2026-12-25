@@ -108,6 +108,29 @@ CHAT_VIEW::CHAT_VIEW( wxWindow* aParent ) :
               aEvent.Skip();
           } );
 
+    // Solo la persona decide si se sigue el final: cada vez que desplaza la vista, se mira dónde
+    // quedó. Mirarlo al llegar algo nuevo falla si la vista cambió de tamaño entre medias.
+    auto scrolled = [this]( wxEvent& aEvent )
+    {
+        aEvent.Skip();
+        CallAfter(
+                [this]()
+                {
+                    m_follow = atEnd();
+                    Refresh();      // el botón de bajar sale o se va
+                } );
+    };
+
+    for( const auto& type : { wxEVT_SCROLLWIN_TOP, wxEVT_SCROLLWIN_BOTTOM, wxEVT_SCROLLWIN_LINEUP,
+                              wxEVT_SCROLLWIN_LINEDOWN, wxEVT_SCROLLWIN_PAGEUP,
+                              wxEVT_SCROLLWIN_PAGEDOWN, wxEVT_SCROLLWIN_THUMBTRACK,
+                              wxEVT_SCROLLWIN_THUMBRELEASE } )
+    {
+        Bind( type, scrolled );
+    }
+
+    Bind( wxEVT_MOUSEWHEEL, scrolled );
+
     m_copiedTimer.SetOwner( this );
     Bind( wxEVT_TIMER,
           [this]( wxTimerEvent& )
@@ -170,10 +193,10 @@ void CHAT_VIEW::SetBusy( bool aBusy )
         m_busyTimer.Stop();
     }
 
-    const bool follow = atEnd();
+    m_follow = m_follow || atEnd();
     relayout();
 
-    if( follow )
+    if( m_follow )
         scrollToEnd();
 
     Refresh();
@@ -219,10 +242,10 @@ void CHAT_VIEW::changed()
 {
     m_quietSince = wxGetUTCTimeMillis();
     m_dirty = false;
-    const bool follow = atEnd();
+    m_follow = m_follow || atEnd();
     relayout();
 
-    if( follow )
+    if( m_follow )
         scrollToEnd();
 
     Refresh();
@@ -274,11 +297,16 @@ void CHAT_VIEW::EndAllSteps( bool aStopped )
 size_t CHAT_VIEW::Add( const CHAT_MESSAGE& aMessage )
 {
     m_messages.push_back( aMessage );
-    m_quietSince = wxGetUTCTimeMillis();
-    relayout();
+    changed();
+    return m_messages.size() - 1;
+}
+
+
+void CHAT_VIEW::ShowEnd()
+{
+    m_follow = true;
     scrollToEnd();
     Refresh();
-    return m_messages.size() - 1;
 }
 
 
@@ -287,7 +315,6 @@ void CHAT_VIEW::AppendText( size_t aIndex, const wxString& aText )
     if( aIndex >= m_messages.size() || aText.IsEmpty() )
         return;
 
-    // Solo se sigue el final si la persona no subió a leer algo anterior.
     m_messages[aIndex].text += aText;
 
     // Las respuestas llegan letra a letra: se coloca todo una vez por fotograma, no por trozo.
@@ -302,7 +329,22 @@ bool CHAT_VIEW::atEnd() const
 {
     int viewX = 0, viewY = 0;
     CalcUnscrolledPosition( 0, 0, &viewX, &viewY );
-    return viewY + GetClientSize().y >= m_contentHeight - FromDIP( 24 );
+
+    // Se desplaza por escalones: en el último puede faltar menos de uno para el final.
+    int unit = 0;
+    GetScrollPixelsPerUnit( nullptr, &unit );
+    return viewY + GetClientSize().y > m_contentHeight - std::max( 1, unit );
+}
+
+
+wxRect CHAT_VIEW::endButton() const
+{
+    if( m_messages.empty() || m_follow || atEnd() )
+        return wxRect();
+
+    const wxSize size = GetClientSize();
+    const int    side = FromDIP( 32 );
+    return wxRect( ( size.x - side ) / 2, size.y - side - FromDIP( 10 ), side, side );
 }
 
 
@@ -319,6 +361,7 @@ void CHAT_VIEW::scrollToEnd()
 void CHAT_VIEW::ClearMessages()
 {
     m_messages.clear();
+    m_follow = true;
     clearSelection();
     m_copied = -1;
     relayout();
@@ -483,16 +526,11 @@ void CHAT_VIEW::relayout()
 
 void CHAT_VIEW::onSize( wxSizeEvent& aEvent )
 {
-    // Si se veía el final, se sigue viendo aunque la caja o la cola le quiten sitio.
-    int viewY = 0;
-    CalcUnscrolledPosition( 0, 0, nullptr, &viewY );
-    const bool follow = viewY + m_lastHeight >= m_contentHeight - FromDIP( 24 );
-    m_lastHeight = GetClientSize().y;
-
     clearSelection();   // las líneas se parten por otro sitio
     relayout();
 
-    if( follow )
+    // Si se veía el final, se sigue viendo aunque la caja o la cola le quiten sitio.
+    if( m_follow )
         scrollToEnd();
 
     Refresh();
@@ -763,6 +801,20 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
     }
 
     gc->PopState();
+
+    if( const wxRect end = endButton(); !end.IsEmpty() )
+    {
+        const double side = FromDIP( 16 );
+
+        FillRoundRect( gc.get(), wxRect2DDouble( end.x + 0.5, end.y + 0.5, end.width - 1, end.height - 1 ),
+                       ( end.width - 1 ) / 2.0, m_hoverEnd ? theme.Bg3() : theme.Bg2(),
+                       m_hoverEnd ? theme.Text() : theme.Muted() );
+        DrawIcon( gc.get(), ICON::ARROW_DOWN,
+                  wxRect2DDouble( end.x + ( end.width - side ) / 2, end.y + ( end.height - side ) / 2,
+                                  side, side ),
+                  theme.Text() );
+    }
+
     m_scroll.Paint( gc.get() );
 }
 
@@ -770,7 +822,12 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
 void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
 {
     if( m_scroll.OnMouse( aEvent ) )
+    {
+        if( aEvent.Dragging() || aEvent.LeftDown() )
+            m_follow = atEnd();
+
         return;
+    }
 
     if( !m_messages.empty() )
     {
@@ -795,7 +852,10 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
         {
             // Fuera de la vista se sigue seleccionando, y la conversación se desplaza.
             if( const int y = aEvent.GetPosition().y; y < 0 || y > GetClientSize().y )
+            {
                 Scroll( -1, GetViewStart().y + ( y < 0 ? -1 : 1 ) );
+                m_follow = atEnd();
+            }
 
             m_caret = textAt( CalcUnscrolledPosition( aEvent.GetPosition() ) );
 
@@ -814,6 +874,20 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
             Refresh();
             return;
         }
+
+        const bool overEnd = !aEvent.Leaving() && endButton().Contains( aEvent.GetPosition() );
+
+        if( overEnd && aEvent.LeftDown() )
+        {
+            m_hoverEnd = false;
+            SetToolTip( wxString() );
+            SetCursor( wxNullCursor );
+            ShowEnd();
+            return;
+        }
+
+        if( overEnd )
+            copy = -1;
 
         if( aEvent.LeftDown() )
         {
@@ -844,14 +918,17 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
             return;
         }
 
-        SetCursor( copy >= 0 || !link.empty() ? wxCursor( wxCURSOR_HAND )
+        SetCursor( overEnd || copy >= 0 || !link.empty() ? wxCursor( wxCURSOR_HAND )
                    : text    ? wxCursor( wxCURSOR_IBEAM )
                              : wxNullCursor );
 
-        if( copy != m_hoverCopy )
+        if( copy != m_hoverCopy || overEnd != m_hoverEnd )
         {
             m_hoverCopy = copy;
-            SetToolTip( copy >= 0 ? T( "Copiar este mensaje" ) : wxString() );
+            m_hoverEnd = overEnd;
+            SetToolTip( overEnd     ? T( "Bajar al final" )
+                        : copy >= 0 ? T( "Copiar este mensaje" )
+                                    : wxString() );
             Refresh();
         }
 
@@ -1348,6 +1425,10 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
     m_busy = aBusy;
     m_view->SetBusy( aBusy );
     m_modelButton->Enable( !aBusy );
+
+    if( !aBusy && m_drawer )
+        m_drawer( { { "op", "rest" } } );       // su marca deja el panel de jerarquía
+
     updateSend();
 }
 
@@ -2080,7 +2161,10 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
     m_view->Add( { CHAT_MESSAGE::ROLE::USER, aText } );
 
     if( aFromBox )
+    {
         m_input->Clear();
+        m_view->ShowEnd();  // acaba de escribirlo: querrá ver la respuesta
+    }
 
     setBusy( true );
     m_hasAnswer = false;

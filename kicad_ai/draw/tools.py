@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from . import spots, tree, wiring
 from .attach import attach, in_order
-from .compact import compact, far, tidy, tidy_all
+from .compact import by_hand, compact, far, tidy, tidy_all
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped
 from .sheet import PAGES, LiveSheet, SheetError
 from .spots import grow as _grow, room, touch as _touch
@@ -236,6 +236,8 @@ def tidiness_report(state: dict) -> list[str]:
     for f in (o["box"] for o in state["others"] if o["kind"] == "frame"):
         out += [f"el marco de un bloque corta a {ref}" for ref, _key, b in bodies if _touch(b, f)
                 and not (f[0] <= b[0] and f[1] <= b[1] and b[2] <= f[2] and b[3] <= f[3])]
+        out += [f"el marco de un bloque corta {who}" for who, key, b in names if key in labels and _touch(b, f)
+                and not (f[0] <= b[0] and f[1] <= b[1] and b[2] <= f[2] and b[3] <= f[3])]
     pairs = [s for s in parts if len(s["pins"]) == 2]
     hung = {s["id"]: _rail(state, s) for s in pairs}
     for k, a in enumerate(pairs):
@@ -419,6 +421,22 @@ def _facing(steps: list[dict], step: dict, state: dict) -> Callable[[dict], floa
     return rot
 
 
+def _placed_by_hand(sheet: LiveSheet, step: dict) -> None:
+    """Lo que colocó la persona no se mueve por estética: solo si ella lo pide."""
+    refs = {"move": [step.get("ref")], "attach": [p.get("ref") for p in step.get("parts") or []], "compact": step.get("refs") or []}.get(step.get("do"), [])
+    refs = [str(r) for r in refs if r]
+    if refs and not step.get("force") and by_hand(sheet, refs):
+        raise SheetError(f"La persona colocó a mano algo de {', '.join(refs)}: respeta su dibujo. Solo si te ha pedido moverlo, repite el paso con force.")
+
+
+def _fixable(state: dict) -> list[str]:
+    """Lo feo que la IA puede arreglar: de lo que colocó la persona no se le pide nada."""
+    hand = {s["ref"] for s in state["symbols"] if s["id"] in state.get("hand", ()) and not s["power"]} \
+        | {la["text"] for la in state["labels"] if la["id"] in state.get("hand", ())} \
+        | {s["value"] for s in state["symbols"] if s["power"]} - {s["value"] for s in state["symbols"] if s["power"] and s["id"] not in state.get("hand", ())}
+    return [m for m in tidiness_report(state) if not hand & set(re.findall(r"[^\s,;:.]+", m))]
+
+
 def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> dict:
     do = step.get("do")
     if do in ("place", "attach", "power", "label", "connect", "block") and tree.only_boxes(sheet.state):
@@ -463,7 +481,7 @@ def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> d
         near = compact(sheet, refs, only_ours=True)
         note = "; ".join(filter(None, (f"junté {', '.join(near)}" if near else "", sheet.block(title, refs))))
     elif do == "compact":
-        near = tidy(sheet, step.get("refs"))
+        near = tidy(sheet, step.get("refs"), bool(step.get("force")))
         note = f"junté {', '.join(near)}" if near else "apreté los bloques"
     elif do == "letters":
         note = sheet.letter_all()
@@ -496,7 +514,7 @@ def unfinished(link: EditorLink, state: dict) -> dict[str, list[str]]:
     framed = {r.strip().lower() for refs in link.blocks.values() for r in refs}
     ours = [s for s in state["symbols"] if not s["power"] and link.ours.get(s["id"]) == tuple(s["at"])]
     out = {"sin_marco": sorted(s["ref"] for s in ours if s["ref"].lower() not in framed),
-           "arreglar": [m for m in tidiness_report(state) if m not in (link.old_mess or set()) | link.settled]}
+           "arreglar": [m for m in _fixable(state) if m not in (link.old_mess or set()) | link.settled]}
     return {k: v for k, v in out.items() if v}
 
 
@@ -544,6 +562,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
             sheet.polish()
             sheet.letter()
             notes.extend(f"Bloques: {n}" for n in sheet.reframe())
+        sheet.hold()
 
     here = enter(0)
     todo = list(steps)
@@ -573,6 +592,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                     break
             try:
                 _hands_off(sheet, step)
+                _placed_by_hand(sheet, step)
                 out = run_step(sheet, step, here)
                 if "ref" in out and sheet.crowded() and (grown := sheet.grow_page()):
                     notes.append(grown)
@@ -609,7 +629,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                          "cruces": sum(v["cruces"] for v in messy.values()) // 2,
                          "esquinas_de_mas": sum(v["esquinas_de_mas"] for v in messy.values()),
                          "consejo": "Recoloca las piezas de esas redes y vuelve a unirlas."}
-    if ugly := [m for m in tidiness_report(sheet.state) if m not in link.settled]:
+    if ugly := [m for m in _fixable(sheet.state) if m not in link.settled]:
         out["estetica"] = {"arreglar": ugly[:20],
                            "consejo": "Mueve esas piezas o etiquetas antes de dar el dibujo por "
                                       "terminado. Lo que ya estaba así antes, solo si te lo piden."}
@@ -691,6 +711,7 @@ _STEP = {"type": "object", "properties": {
     "kind": {"type": "string", "enum": ["local", "global", "hier"]},
     "pins": {"type": "array", "items": {"type": "string"}, "description": "disconnect: pines a soltar"},
     "refs": {"type": "array", "items": {"type": "string"}, "description": "delete y block: piezas"},
+    "force": {"type": "boolean", "description": "move, attach y compact: también lo que la persona colocó a mano. Solo si ella lo pidió"},
     "size": {"type": "string", "enum": [p[0] for p in PAGES], "description": "page: tamaño de la hoja"},
     "title": {"type": "string", "description": "block: título del marco, p. ej. Fuente 3,3 V. open: title del cuadro, o / para la hoja principal"}},
     "required": ["do"]}
@@ -792,7 +813,7 @@ def register_draw_tools(tool: Callable, link: EditorLink,
           "las une con cables (el recorrido lo busca la herramienta), pone alimentación y "
           "etiquetas, cambia valores, mueve, suelta y borra; «open» entra en la hoja de un cuadro y lo que sigue se dibuja ahí; «page» cambia el tamaño de la hoja; «block» enmarca unas piezas con su título; «compact» junta lo que cuelga de cada pin (desacoplos, divisores, filtros, pull-ups) sin tocar conexiones y ajusta los marcos; «letters» limpia las letras de un dibujo que ya estaba (ninguna debajo de un cable, GND sin letrero) "
           "sin mover piezas: úsalo al arreglar un esquema que no acabas de dibujar tú; «clear» vacía la hoja entera, para "
-          "empezar de cero cuando la persona lo pide. Cada paso se deshace con Ctrl+Z. No "
+          "empezar de cero cuando la persona lo pide. Lo que la persona colocó a mano se respeta. Tus pasos los deshace sch_undo; Ctrl+Z solo deshace lo de la persona. No "
           "guarda el archivo. Colocación: entrada a la izquierda y salida a la derecha; "
           "alimentación arriba y masa abajo. Lo que va de un pin a masa o a la alimentación (desacoplos, "
           "TVS y condensadores de una entrada, colgados todos juntos del fusible o del conector, pull-ups, resistencias CC, de configuración) va siempre con «attach», no con place: lo pega a su pin, "
@@ -816,7 +837,9 @@ def register_draw_tools(tool: Callable, link: EditorLink,
           "resistencia o un condensador en rot 0 va en vertical "
           "(pin 1 arriba) y en rot 90 en horizontal. Gira cada pieza (rot 0, 90, 180, 270, o mirror) "
           "para que sus pines miren a lo que se unen y el cable salga recto: la masa abajo, la "
-          "alimentación arriba, lo que va en serie tumbado. Los pasivos van siempre con el símbolo "
+          "alimentación arriba, lo que va en serie tumbado. En las patillas laterales de un chip, la masa "
+          "y la resistencia que va a masa van acostadas en la línea de su patilla, cada una con la suya; una pieza en serie, en la "
+          "fila de lo que alimenta; y dos patillas lejanas del mismo chip se unen con una etiqueta, no con un cable que lo rodee. Los pasivos van siempre con el símbolo "
           "pequeño (Device:R_Small, C_Small, L_Small, LED_Small, Fuse_Small…). Antes de empezar, "
           "calcula el sitio: con un chip de más de 60 pines o más de cuatro bloques empieza con "
           "page A3 o A2. Haz un bloque entero (piezas, cables, etiquetas y marco) antes de pasar al "

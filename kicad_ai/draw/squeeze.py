@@ -13,7 +13,7 @@ from functools import partial
 from itertools import combinations
 from typing import Iterable, NamedTuple
 
-from . import names, spots, wiring
+from . import names, spots, straight, wiring
 from .sheet import LiveSheet
 from .spots import grow, line, touch
 from .wiring import BEND, CROSS, GRID, TEXT, Cell, cell, mm
@@ -22,6 +22,7 @@ from .wiring import BEND, CROSS, GRID, TEXT, Cell, cell, mm
 AIR = {"bb": 2.54, "bl": 2.54, "ll": 2.54, "bt": 0.8, "lt": 0.6, "tt": 0.9, "bw": 1.9, "lw": 1.27, "tw": 0.6,
        "ww": 2.54, "be": 1.27, "el": 1.27, "et": 0.6, "ew": 1.27, "ee": 1.27}
 SYMBOL = 30              # lo que cuesta otro símbolo de alimentación
+LYING = 6                # y el que va acostado, pegado a su patilla
 ROOT = 25               # lo que cuesta un cable que gira o se reparte pegado a la patilla
 LOOSE = 20              # lo que cuesta, en cada alimentación, un desacoplo suelto que podría ir en fila con sus gemelos
 THROUGH = 60            # lo que cuesta un cable por encima de una pieza
@@ -334,6 +335,44 @@ def _tags(state: dict) -> dict:
                 best = value, new
         if best[1] is not state:
             return _tags(best[1])
+    return state
+
+
+def _ends(state: dict) -> dict:
+    """La etiqueta de una red que une varias patillas, en la punta de su línea y mirando hacia fuera. El
+    cable se tiende como si ella no estuviera, para que no dé un rodeo por donde quedó."""
+    for la in state["labels"]:
+        net = wiring.cluster_at(state, cell(la["at"]))
+        pins = sorted({cell(p["at"]) for _s, p in net.pins})
+        if len(net.labels) != 1 or not 2 <= len(pins) <= 6 or any(s["power"] for s, _p in net.pins):
+            continue
+        ids, best = {w["id"] for w in net.wires}, (mess(state), state)
+        bare = _joints({**state, "labels": [o for o in state["labels"] if o is not la],
+                        "wires": [w for w in state["wires"] if w["id"] not in ids]})
+        for first in pins:
+            new, left, drawn = bare, set(pins) - {first}, []
+            while left:
+                tree = wiring.cluster_at(new, first)
+                left -= tree.cells
+                path = left and wiring.find_path(new, spots.ends(new, tree), left, spots.exits(new))
+                if not path:
+                    break
+                new = _with_path(new, path, drawn)
+            if left:
+                continue
+            tips = {(b, (b[0] > a[0]) - (b[0] < a[0])) for w in drawn for q in ((cell(w["a"]), cell(w["b"])),) for a, b in (q, q[::-1])
+                    if a[1] == b[1] and a != b and b not in pins}
+            for (x, y), way in sorted(tips):
+                side = "right" if way > 0 else "left"
+                for far in (1, 2, 3):
+                    at = list(mm((x + way * far, y)))
+                    tag = {**la, "at": at, "side": side, "box": list(spots.label_box(at, la["text"], la["kind"], side))}
+                    then = _joints({**new, "labels": [tag if o is la else o for o in state["labels"]],
+                                    "wires": [*new["wires"], {"id": f"e{la['id']}", "net": "", "a": list(mm((x, y))), "b": at}]})
+                    then = _letters(then, False)
+                    if LiveSheet.pins_joined(then) == LiveSheet.pins_joined(state) and (value := mess(then)) < best[0] - 0.5:
+                        best = value, then
+        state = best[1]
     return state
 
 
@@ -934,13 +973,19 @@ def _small_labels(state: dict) -> dict:
                                 for la in state["labels"]]}
 
 
+def _signs(state: dict) -> float:
+    """Lo que cuestan los símbolos de alimentación y los nombres puestos en lugar de un cable."""
+    return sum(LYING if s["rot"] in (90, 270) else SYMBOL for s in state["symbols"] if s["power"]) \
+        + straight.LABEL * sum(la["text"] in state.get("invented", ()) for la in state["labels"])
+
+
 def mess(state: dict) -> float:
     """Lo mal que se ve: ancho y alto, cables y cosas tapadas."""
     boxes = [b for s in state["symbols"] for b in (spots.room(s), *s["texts"])] + [la["box"] for la in state["labels"]]
     wide = sum(max(b[k + 2] for b in boxes) - min(b[k] for b in boxes) for k in (0, 1))
     walls = wiring.Obstacles({**state, "wires": [], "junctions": []}, {cell(p["at"]) for s in state["symbols"] for p in s["pins"]}
                              | {cell(la["at"]) for la in state["labels"]})
-    return wide + CROSSED * _crossed(state) + STRUCK * len(_struck(state)) + SYMBOL * sum(s["power"] for s in state["symbols"]) + STAIR * _stairs(state) + 2 * LOOSE * _loose(state) + _cost(state, state["wires"], walls) + 25 * sum(names.messy(state, s) for s in state["symbols"] if s["texts"])
+    return wide + CROSSED * _crossed(state) + STRUCK * len(_struck(state)) + _signs(state) + STAIR * _stairs(state) + 2 * LOOSE * _loose(state) + _cost(state, state["wires"], walls) + 25 * sum(names.messy(state, s) for s in state["symbols"] if s["texts"])
 
 
 def better(state: dict) -> tuple[dict, dict[str, tuple]] | None:
@@ -965,7 +1010,8 @@ def better(state: dict) -> tuple[dict, dict[str, tuple]] | None:
     def improve(new: dict, banks: tuple) -> dict:
         for _turn in range(3):
             old = new
-            for step in (_stubs, _rewire, *banks, _level, _stubs, _rewire, _unite, _rails, _islands, _align, _clear, _tags, *ends):
+            for step in (_stubs, _rewire, *banks, _level, _stubs, _rewire, _unite, _rails, straight.grounds, straight.lined, straight.series,
+                         straight.named, _islands, _align, _clear, _tags, _ends, *ends):
                 then = do(step, new)
                 if then is new or LiveSheet.pins_joined(then) != nets:      # un retoque que cambie una conexión no vale
                     continue
@@ -1009,7 +1055,9 @@ def squeeze_plan(sheet: LiveSheet, refs: Iterable[str] | None = None) -> Plan | 
         group, leaves = sheet._group(list(refs))
         if leaves:
             return None
-    old = {**state, "others": [], **{key: list(bag.values()) for key, bag in group.items()}}
+    taken = {la["text"] for la in state["labels"]} | {p["name"] for s in state["symbols"] for p in s["pins"]
+                                                      if sum(p["name"] in {q["name"] for q in o["pins"]} for o in state["symbols"]) > 1}
+    old = {**state, "others": [], "taken": taken, "invented": set(sheet.link.invented), **{key: list(bag.values()) for key, bag in group.items()}}
     found = better(old)
     return found and Plan(old, *found, mess(found[0]))
 
@@ -1026,7 +1074,7 @@ def squeeze(sheet: LiveSheet, refs: Iterable[str] | None = None, plan: Plan | No
     fresh = [s for s in now if s["id"] not in was]
     now = [s for s in now if s["id"] in was]
     gone = [i for i in was if not any(s["id"] == i for s in now)]
-    moved = [s for s in now if s["at"] != list(was[s["id"]]["at"])]
+    moved = [s for s in now if s["at"] != list(was[s["id"]]["at"]) or s["rot"] != was[s["id"]]["rot"]]
     lettered = [s for s in now if s["id"] in spot and (
         s in moved or len(s["texts"]) != len(was[s["id"]]["texts"]) or any(
             abs(a - b) > 0.6 for t, o in zip(s["texts"], was[s["id"]]["texts"]) for a, b in zip(t, o)))]
@@ -1038,20 +1086,23 @@ def squeeze(sheet: LiveSheet, refs: Iterable[str] | None = None, plan: Plan | No
         same = False            # etiquetas con otra letra: se vuelven a poner
     if not moved and not lettered and same:
         return False
-    if LiveSheet.pins_joined(new) != LiveSheet.pins_joined(old):
+    invented = new.get("invented", set())
+    if LiveSheet.pins_joined(new) != LiveSheet.pins_joined({**old, "invented": invented}):
         return False
+    sheet.link.invented |= invented
     if not same or moved:
         sheet.link.do("delete", ids=[*(w["id"] for w in old["wires"]), *(la["id"] for la in old["labels"]), *gone])
     for s in now:
         if s not in moved and s not in lettered:
             continue
         done = sheet.link.do("edit", id=s["id"], **({"x": s["at"][0], "y": s["at"][1]} if s in moved else {}),
+                             **({"rot": s["rot"]} if s["rot"] != was[s["id"]]["rot"] else {}),
                              **({"names": _names_at(s, spot[s["id"]])} if s["id"] in spot else {}))
         if s["id"] in sheet.link.ours:
             sheet.link.ours[s["id"]] = tuple(done["at"])
         sheet.link.named[s["id"]] = names.mark(done)
     for s in fresh:
-        done = sheet.link.do("symbol", lib=s["lib"], x=s["at"][0], y=s["at"][1])
+        done = sheet.link.do("symbol", lib=s["lib"], x=s["at"][0], y=s["at"][1], **({"rot": s["rot"]} if s["rot"] else {}))
         if s["id"] in spot:
             done = sheet.link.do("edit", id=done["id"], names=_names_at(s, spot[s["id"]]))
         sheet.link.ours[done["id"]] = tuple(done["at"])

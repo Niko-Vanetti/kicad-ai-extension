@@ -1056,13 +1056,88 @@ CARD::CARD( wxWindow* aParent, const wxString& aTitle, int aMinWidth, int aPaddi
               FillRoundRect( gc.get(), wxRect2DDouble( 0, 0, size.x, size.y ), FromDIP( 8 ),
                              GetBackgroundColour(), colours.Line() );
 
-              if( !m_titled )
+              if( !m_titled || !m_open )
                   return;
 
               const double y = m_head->GetPosition().y + m_head->GetSize().y + FromDIP( 6 ) + 0.5;
               gc->SetPen( wxPen( colours.Line(), 1 ) );
               gc->StrokeLine( 1, y, size.x - 1, y );
           } );
+}
+
+
+void CARD::fold( bool aOpen )
+{
+    m_open = aOpen;
+    GetSizer()->Show( m_body, aOpen, true );
+    GetSizer()->Layout();
+    InvalidateBestSize();
+    Refresh();
+}
+
+
+void CARD::MakeFoldable( bool aOpen, std::function<void( bool )> aOnToggle )
+{
+    wxWindow* arrow = new wxWindow( this, wxID_ANY, wxDefaultPosition, FromDIP( wxSize( 14, 14 ) ) );
+    arrow->SetMinSize( FromDIP( wxSize( 14, 14 ) ) );
+    arrow->SetBackgroundStyle( wxBG_STYLE_PAINT );
+    arrow->Bind( wxEVT_PAINT,
+                 [this, arrow]( wxPaintEvent& )
+                 {
+                     wxAutoBufferedPaintDC dc( arrow );
+                     dc.SetBackground( wxBrush( GetBackgroundColour() ) );
+                     dc.Clear();
+
+                     std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+                     const wxSize                       size = arrow->GetClientSize();
+
+                     if( !gc )
+                         return;
+
+                     // Abierta mira hacia abajo; cerrada, a la derecha.
+                     gc->Translate( size.x / 2.0, size.y / 2.0 );
+
+                     if( !m_open )
+                         gc->Rotate( -M_PI / 2 );
+
+                     DrawIcon( gc.get(), ICON::CHEVRON_DOWN, wxRect2DDouble( -size.x / 2.0, -size.y / 2.0, size.x, size.y ),
+                               THEME::Get().Muted() );
+                 } );
+
+    m_head->Add( arrow, 0, wxALIGN_CENTER_VERTICAL );
+
+    auto click = [this, arrow, aOnToggle]( wxMouseEvent& aEvent )
+    {
+        // Pulsar el contenido no pliega: solo la fila del título.
+        if( aEvent.GetEventObject() == this && m_open
+            && aEvent.GetY() > m_head->GetPosition().y + m_head->GetSize().y + FromDIP( 6 ) )
+        {
+            aEvent.Skip();
+            return;
+        }
+
+        fold( !m_open );
+        arrow->Refresh();
+
+        if( aOnToggle )
+            aOnToggle( m_open );
+    };
+
+    Bind( wxEVT_LEFT_UP, click );
+    arrow->Bind( wxEVT_LEFT_UP, click );
+    arrow->SetCursor( wxCursor( wxCURSOR_HAND ) );
+
+    for( wxSizerItem* item : m_head->GetChildren() )
+    {
+        if( wxWindow* title = item->GetWindow(); title && title != arrow )
+        {
+            title->Bind( wxEVT_LEFT_UP, click );
+            title->SetCursor( wxCursor( wxCURSOR_HAND ) );
+        }
+    }
+
+    if( !aOpen )
+        fold( false );
 }
 
 

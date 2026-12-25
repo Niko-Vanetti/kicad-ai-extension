@@ -185,7 +185,8 @@ class KipyBoard:
                 if isinstance(exc, (BoardBusy, ApplyError)):
                     raise
                 raise ApplyError(f"{type(exc).__name__}: {exc}") from exc
-        self._call(board.push_commit, commit, message)
+        # Así reconoce el editor sus pasos: Ctrl+Z solo deshace los de la persona.
+        self._call(board.push_commit, commit, f"Trace: {message}")
         return result
 
     def _footprint(self, board, ref: str):

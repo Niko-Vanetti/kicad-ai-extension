@@ -82,6 +82,15 @@ foreach ($nombre in "kicad-symbols", "kicad-footprints", "kicad-templates", "kic
 }
 $env:Path = $ruta
 
+# KiCad AI simula en su propio panel: lo que solo servía al simulador de KiCad no se incluye.
+foreach ($sobra in "symbols\Simulation_SPICE.kicad_sym", "symbols\Simulation_SPICE.sp", "demos\simulation") {
+    $ruta_sobra = Join-Path $share "kicad\$sobra"
+    if (Test-Path $ruta_sobra) { Remove-Item -Recurse -Force $ruta_sobra }
+}
+$tabla = Join-Path $share "kicad\template\sym-lib-table"
+$filas = [IO.File]::ReadAllLines($tabla) | Where-Object { $_ -notmatch '\(name "Simulation_SPICE"\)' }
+[IO.File]::WriteAllLines($tabla, $filas)        # sin BOM
+
 # Un archivo por biblioteca: leer 15 000 huellas sueltas por primera vez tarda entre 5 y 11 s.
 Invoke-Paso "Empaquetar huellas" { & $python (Join-Path $PSScriptRoot "empaquetar_huellas.py") (Join-Path $share "kicad\footprints") }
 

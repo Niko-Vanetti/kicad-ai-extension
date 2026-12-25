@@ -205,7 +205,7 @@ class ChangeEvent:
 @dataclass
 class Operation:
     """Un paso concreto sobre la placa. Las operaciones de un mismo cambio van
-    juntas en un solo commit de KiCad, que se deshace con un Ctrl+Z."""
+    juntas en un solo commit de KiCad, que se deshace de una vez."""
 
     op: str                         # move_footprint | add_track | add_via | set_track_width | delete
     args: dict[str, Any]

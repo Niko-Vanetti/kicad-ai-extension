@@ -89,7 +89,7 @@ def register_live_tools(tool: Callable, session_factory: Callable[[], LiveSessio
 
     @tool("live_apply",
           "Aplica en KiCad una recomendación que la persona ya aprobó en la ventana (o que cubre "
-          "un plan aprobado). Todo el cambio es un paso que se deshace con Ctrl+Z. Si falta la "
+          "un plan aprobado). Todo el cambio es un paso que se deshace con live_undo. Si falta la "
           "aprobación, no hace nada y lo dice.",
           {"id": {"type": "string"},
            "route_short": {"type": "boolean",

@@ -362,7 +362,7 @@ def register_sim_tools(tool: Callable, bridge, editor=None,
     @tool("board_mark_in_kicad",
           "Dibuja las recomendaciones en la PCB abierta como círculos y textos en una "
           "capa de comentarios (Cmts.User), en un grupo que se borra con "
-          "board_clear_marks o Ctrl+Z. No coloca ni mueve componentes.",
+          "board_clear_marks. No coloca ni mueve componentes.",
           {"ids": {"type": "array", "items": {"type": "string"},
                    "description": "Solo estas recomendaciones (todas si falta)"},
            "layer": _str("Capa de dibujo (Cmts.User por defecto)")})

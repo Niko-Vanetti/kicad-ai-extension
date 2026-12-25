@@ -3,7 +3,7 @@
 `kicad_ai/route/steps.py` convierte la copia ruteada en grupos pequeños de operaciones
 (quitar la ruta vieja de una red, poner unos tramos y vías). Aquí se van aplicando en la
 placa abierta por la API de KiCad, un grupo por commit: cada grupo es un paso de deshacer
-con su nombre ("IA: rutear /SDA (2/3)"), así que la persona puede deshacerlo con Ctrl+Z o
+con su nombre ("IA: rutear /SDA (2/3)"), así que se puede deshacer uno a uno: la IA con back y la persona
 con «Atrás».
 
 Reglas:

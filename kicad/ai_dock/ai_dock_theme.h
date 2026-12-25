@@ -111,6 +111,7 @@ enum class ICON
     SPARKLE,    ///< una sugerencia de la IA
     TRACE,      ///< marca de Trace PCB: el infinito trazado como una pista, con su vía
     SEND,       ///< enviar mensaje
+    ARROW_DOWN, ///< bajar al final de la conversación
     ATTACH,     ///< adjuntar archivo
     NEW_CHAT,   ///< conversación nueva
     PLAY,

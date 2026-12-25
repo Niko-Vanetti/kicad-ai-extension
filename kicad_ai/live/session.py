@@ -7,7 +7,7 @@ Qué hace:
   dibuja sobre la placa real.
 - Aplica un cambio solo si la persona lo aprobó en la ventana (uno por uno o
   con un plan aprobado). Cada cambio es un commit de KiCad: se deshace con
-  Ctrl+Z en KiCad o con "Deshacer" en la ventana.
+  live_undo o con "Deshacer" en la ventana; Ctrl+Z es solo para los de la persona.
 - Arma el resumen que la IA lee antes de contestar, para que sepa qué hiciste
   tú, qué hizo ella y qué queda pendiente.
 
