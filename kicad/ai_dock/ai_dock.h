@@ -21,6 +21,8 @@
 
 #include <wx/string.h>
 
+#include <string>
+
 class ACTION_MENU;
 class EDA_BASE_FRAME;
 class TOOL_MANAGER;
@@ -97,6 +99,13 @@ void Uninstall( EDA_BASE_FRAME* aFrame );
  * el encargo al editor. Va después de los demás AddPane() y antes de Update().
  */
 void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr );
+
+/// Abre la simulación de KiCad AI en su panel. Es lo que hace el botón «Simulador» del editor.
+void ShowSimulation( EDA_BASE_FRAME* aFrame );
+
+/// Si algo que se abre y se cierra quedó abierto la última vez, y para recordarlo.
+bool RememberedOpen( const std::string& aKey, bool aDefault );
+void RememberOpen( const std::string& aKey, bool aOpen );
 
 /// Añade las dos entradas a Ver > Paneles.
 void AddPanelsToMenu( ACTION_MENU* aShowHidePanels );

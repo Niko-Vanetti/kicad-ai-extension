@@ -1,5 +1,5 @@
 """Edición en vivo de la PCB: contexto compartido entre la persona y la IA,
-marcas sobre la placa real y cambios aprobados que se deshacen con Ctrl+Z."""
+marcas sobre la placa real y cambios aprobados que se deshacen sin tocar los de la persona."""
 
 from __future__ import annotations
 

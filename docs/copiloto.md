@@ -24,9 +24,10 @@ una placa entera, simular o medir. Lo único fijo es cómo se aprueba un cambio.
    - *Plan aprobado*: para encargos grandes la IA propone un plan con sus pasos,
      las operaciones que cubre y los componentes que toca. Lo que quede fuera
      del plan vuelve a preguntarte.
-4. **Un paso, un Ctrl+Z.** Cada cambio de la IA es un commit de KiCad con su
-   nombre («IA: Condensador de entrada junto a U1»). Se deshace con Ctrl+Z en
-   KiCad o con «Deshacer» en la ventana. Si tocaste después lo mismo que movió
+4. **Cada uno deshace lo suyo.** Cada cambio de la IA es un commit de KiCad con su
+   nombre («Trace: IA: Condensador de entrada junto a U1»). Se deshace
+   pidiéndoselo a la IA o con «Deshacer» en la ventana; Ctrl+Z en KiCad solo
+   deshace lo que hiciste tú. Si tocaste después lo mismo que movió
    la IA, «Deshacer» te avisa antes de pisar tu cambio.
 5. **Si la placa cambió.** Cada recomendación guarda cómo estaban las piezas
    que toca. Si las moviste, pasa a «La placa cambió» y no se aplica hasta que
@@ -41,7 +42,7 @@ Cuando la recomendación pide una pieza que aún no está en la placa:
    10 µF), en qué hoja y a qué redes.
 2. Lo añades, guardas y pulsas F8 (Actualizar PCB desde el esquemático).
 3. La sesión ve llegar la huella y la coloca en el punto marcado, en un solo
-   paso que se deshace con Ctrl+Z.
+   paso.
 
 Nunca se crean componentes ni bibliotecas nuevas.
 

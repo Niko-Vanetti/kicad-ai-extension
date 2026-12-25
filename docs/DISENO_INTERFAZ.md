@@ -254,7 +254,7 @@ código, el chip queda apagado y se dice. Ejemplo: `ejemplos/generador-esp32`.
 
 Cada trabajo de la IA es un paso con icono animado según lo que hace (buscar en internet, buscar
 componentes, leer un datasheet, calcular, simular, enrutar, dibujar), lo que está mirando, cuánto tardó
-y qué encontró. En el esquema dibuja pieza a pieza a la vista; cada paso se deshace con Ctrl+Z.
+y qué encontró. En el esquema dibuja pieza a pieza a la vista. Ctrl+Z deshace solo lo de la persona, aunque los pasos estén mezclados; los de Trace PCB se le piden a ella.
 
 Para que la hoja no se amontone, la herramienta usa los símbolos pequeños, gira cada pasivo (masa abajo,
 alimentación arriba), agranda la hoja si las piezas no respiran y no deja poner más mientras haya muchas sin
@@ -292,6 +292,10 @@ Al lado del modelo se elige **Hojas** (jerarquía) o **Bloques** (todo en una ho
 - **Sentido:** la masa abajo, sin letrero; la señal y la alimentación arriba.
 - **Cables:** salen rectos de la patilla y después giran. La alimentación baja en línea recta al pin, y
   los condensadores se enganchan a esa línea.
+- **Patillas laterales:** la masa, o la resistencia que va a masa, acostada en la línea de su patilla y una
+  por patilla. Una pieza en serie, en la fila de lo que alimenta. Dos patillas del mismo chip se unen con una
+  etiqueta local si el cable tendría que rodearlo.
+- **Lo hecho a mano manda:** un bloque donde la persona colocó algo no se reordena, salvo que ella lo pida.
 - **Las conexiones mandan:** ningún retoque de orden se acepta si cambia una sola unión.
 
 Estas reglas las aplican las herramientas (`kicad_ai/draw/`), no el modelo: `compact` ordena una hoja,
@@ -304,9 +308,14 @@ persona, y la IA sigue en su hoja sin que se vea. El paso en marcha lo dice: «A
 «USB»». La IA no toca ese bloque: lo deja para el final, o avisa de que quedó sin ordenar. A los 20
 segundos sin tocar el dibujo, se da por libre.
 
+En el panel de jerarquía, la hoja donde está la IA cambia su ícono por la marca animada de Trace PCB.
+
 ### El chat de la ventana principal
 
-A la derecha de los lanzadores, en el espacio que quedaba vacío. La persona escribe qué quiere
+Los lanzadores van en tarjetas por tipo de trabajo, que se pliegan al pulsar el título y se quedan como
+la persona las dejó.
+
+El chat va a la derecha de los lanzadores, en el espacio que quedaba vacío. La persona escribe qué quiere
 construir y no toca «Nuevo proyecto»: Trace PCB elige el nombre, crea el proyecto con su esquema y
 su placa, lo abre, abre el editor de esquemas y le pasa el encargo entero al chat de allí, que es
 quien tiene manos para dibujar.

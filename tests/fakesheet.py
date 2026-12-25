@@ -23,6 +23,11 @@ LIBS = {
     "Test:Esd": ((-2.54, -4.06, 2.54, 4.06), {
         "1": ("IO1", -5.08, -1.27), "3": ("IO2", -5.08, 1.27), "6": ("IO1", 5.08, -1.27), "4": ("IO2", 5.08, 1.27),
         "5": ("VBUS", 0, -6.35), "2": ("GND", 0, 6.35)}, "U"),
+    "Test:Driver": ((-12.7, -15.24, 12.7, 15.24), {
+        "1": ("DVDD", -5.08, -17.78), "13": ("VM", -2.54, -17.78),
+        "3": ("MODE", -15.24, -7.62), "4": ("SR", -15.24, -5.08), "5": ("~{ITRIP}", -15.24, -2.54), "6": ("~{OL}", -15.24, 0),
+        "7": ("EN", -15.24, 2.54), "8": ("PH", -15.24, 5.08), "9": ("DISABLE", -15.24, 7.62), "11": ("~{SLEEP}", -15.24, 10.16),
+        "2": ("OUT1", 15.24, -7.62), "14": ("OUT2", 15.24, -5.08), "24": ("GND", 0, 17.78)}, "U"),
     "Device:C": ((-2.03, -0.76, 2.03, 0.76), {"1": ("", 0, -3.81), "2": ("", 0, 3.81)}, "C"),
     "Device:D": ((-1.27, -1.27, 1.27, 1.27), {"1": ("K", -3.81, 0), "2": ("A", 3.81, 0)}, "D"),
     "Simulation_SPICE:VSIN": ((-2.54, -2.54, 2.54, 2.54),
@@ -47,6 +52,8 @@ class FakeEditor:
         self.log: list[dict] = []
         self.busy = 0
         self.person = None      # {"here", "box", "block"}: dónde trabaja la persona
+        self.hand: list[str] = []       # lo que colocó la persona, y cuántos pasos lleva
+        self.hand_steps = 0
         self.page = [297, 210]
         self.here, self.saved = "/", {}         # la hoja abierta y las demás
         self.boxes: dict[str, dict] = {}        # cuadros de la hoja principal
@@ -55,6 +62,13 @@ class FakeEditor:
         self.past: list[tuple] = []
         self.link = EditorLink()
         self.link.attach(self._order)
+
+    def person_moves(self, ref: str, dx: float, dy: float) -> None:
+        """La persona arrastra una pieza con el ratón: no pasa por las órdenes de la IA."""
+        item = next(i for i in self.items.values() if self._symbol(i)["ref"] == ref)
+        item["x"], item["y"] = item["x"] + dx, item["y"] + dy
+        self.hand.append(self._symbol(item)["id"])
+        self.hand_steps += 1
 
     def _order(self, call: int, order: dict) -> None:
         self.log.append(order)
@@ -190,7 +204,7 @@ class FakeEditor:
 
     def _bare(self, i: dict, cs: list, placed: list) -> dict:
         return {"id": i["id"], "ref": i["ref"], "value": i["value"], "lib": i["lib"], "unit": 1,
-                "units": 1, "power": i["lib"].startswith("power:"), "at": [i["x"], i["y"]],
+                "units": 1, "names_out": i["lib"] == "Test:Esd", "power": i["lib"].startswith("power:"), "at": [i["x"], i["y"]],
                 "rot": i["rot"], "mirror": "x" if i.get("flip") else "", "texts": [[i["x"] + t[0], i["y"] + t[1], i["x"] + t[2], i["y"] + t[3]]
                                                     for t in [self.texts] if t], "pins": placed,
                 "fields": dict(i["fields"]),
@@ -246,6 +260,7 @@ class FakeEditor:
         ports = [] if main else [{k: p[k] for k in ("name", "type")} for p in self.boxes[self.here.strip("/").split("/")[-1]]["pins"]]
         return {"person": self.person and {**self.person, "here": self.person.get("sheet", self.here) == self.here}, "file": "C:/p/demo.kicad_sch", "sheet": self.here, "ports": ports, "extras": [],
                 "sheets": ["/", *map(self.path, self.boxes)], "page": list(self.page), "modified": True, "undo": len(self.past),
+                "hand": list(self.hand), "hand_steps": self.hand_steps,
                 "symbols": symbols, "others": [*self.others, *boxes],
                 "wires": [{"id": k, "net": "", **w} for k, w in self.wires.items()],
                 "labels": [{"id": k, **la} for k, la in self.labels.items()],

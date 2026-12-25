@@ -7,9 +7,12 @@ panel contesta con «canvas_result». La API de KiCad 10 no edita esquemáticos.
 from __future__ import annotations
 
 import itertools
+import json
+import os
 import threading
 import time
 import weakref
+from pathlib import Path
 from typing import Callable
 
 BUSY_S = 45.0       # lo que se espera a que la persona suelte el editor
@@ -44,6 +47,8 @@ class EditorLink:
         self.on_progress: Callable[[str], None] | None = None
         # Piezas que puso la IA y dónde las dejó: si ya no están ahí, las movió la persona.
         self.ours: dict[str, tuple[float, float]] = {}
+        self._hand: dict[str, set[str]] | None = None       # archivo de la hoja -> lo que colocó la persona
+        self.invented: set[str] = set()     # nombres puestos en lugar de un cable que rodeaba un chip
         self.named: dict[str, tuple] = {}           # piezas con sus nombres ya colocados, y cómo estaban
         self.sheet = "/"                            # la hoja abierta la última vez que se miró
         self.tidied: set[str] = set()               # cuadros ya ordenados al montarlos
@@ -54,6 +59,24 @@ class EditorLink:
         self.name = "La persona"                    # cómo se la nombra en el chat; a la IA, siempre «la persona»
         self._turn_at: float | None = None          # respuesta recién empezada, sin ninguna orden aún
         self.refused = 0                            # veces seguidas que se le pidió ordenar antes de seguir
+
+    def keep_hand(self, file: str, now: list[str]) -> set[str]:
+        """Lo que la persona colocó en esa hoja: lo del historial de KiCad y lo de otros días, que se guarda aparte."""
+        path = Path(os.environ.get("KICAD_AI_HOME") or Path.home() / ".kicad-ai") / "a-mano.json"
+        if self._hand is None:
+            try:
+                self._hand = {k: set(v) for k, v in json.loads(path.read_text("utf-8")).items()}
+            except (OSError, ValueError, AttributeError, TypeError):
+                self._hand = {}
+        had = self._hand.setdefault(file, set())
+        if not set(now) <= had:
+            had |= set(now)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({k: sorted(v) for k, v in self._hand.items() if v}), "utf-8")
+            except OSError:
+                pass        # sin poder guardarlo, vale para esta sesión
+        return set(had)
 
     def blocks_of(self, sheet: str) -> dict[str, list[str]]:
         return self._blocks.setdefault(sheet, {})

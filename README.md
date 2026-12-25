@@ -31,7 +31,7 @@ Esta es la base (fase 1 del plan):
 
 - Copiloto en vivo: la IA marca en la placa real dónde falta un condensador,
   una bobina o un TVS y por qué; tú apruebas y ella lo coloca en un paso que se
-  deshace con Ctrl+Z (ver `docs/copiloto.md`).
+  deshace pidiéndoselo; Ctrl+Z deshace solo lo tuyo (ver `docs/copiloto.md`).
 
 Todavía no escribe el esquemático: la API de KiCad 10 no lo permite.
 

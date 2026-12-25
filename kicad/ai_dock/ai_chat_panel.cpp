@@ -1425,6 +1425,10 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
     m_busy = aBusy;
     m_view->SetBusy( aBusy );
     m_modelButton->Enable( !aBusy );
+
+    if( !aBusy && m_drawer )
+        m_drawer( { { "op", "rest" } } );       // su marca deja el panel de jerarquía
+
     updateSend();
 }
 

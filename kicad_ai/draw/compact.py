@@ -141,18 +141,18 @@ def stand_up(sheet: LiveSheet, can: set[str]) -> list[str]:
     return done
 
 
-def tidy(sheet: LiveSheet, refs: list[str] | None = None) -> list[str]:
+def tidy(sheet: LiveSheet, refs: list[str] | None = None, force: bool = False) -> list[str]:
     """Junta las piezas y ajusta los marcos; los que se quedaron vacíos se van. Si al final cambió
     alguna conexión, la hoja vuelve a como estaba."""
-    return sheet.keeping_nets(lambda: _tidy(sheet, refs))
+    return sheet.keeping_nets(lambda: _tidy(sheet, refs, force))
 
 
-def _tidy(sheet: LiveSheet, refs: list[str] | None) -> list[str]:
+def _tidy(sheet: LiveSheet, refs: list[str] | None, force: bool) -> list[str]:
     from .tools import tidiness_report
     frames = tree.titles_of(sheet.refresh())
-    near = compact(sheet, refs)
+    near = compact(sheet, refs, force=force)
     for title, inside in frames.items():
-        if inside:
+        if inside and (force or not by_hand(sheet, inside)):
             sheet.block(title, inside)
     if not refs and any(frames.values()) and (gone := tree.empty_frames(sheet.state)):
         sheet.link.do("delete", ids=gone)
@@ -200,14 +200,30 @@ def _owner(group: Group) -> str:
     return group[0].rpartition(".")[0].lower()
 
 
-def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = False) -> list[str]:
-    """Junta esas piezas, o las de toda la hoja. Devuelve las que cambió de sitio."""
+def by_hand(sheet: LiveSheet, refs: list[str]) -> bool:
+    """Si la persona colocó algo de ese bloque: su dibujo manda y no se reordena."""
+    hand = sheet.state.get("hand")
+    here = [r for r in refs if any(s["ref"].lower() == r.strip().lower() for s in sheet.state["symbols"])]
+    return bool(hand and here) and any(i in hand for bag in sheet._group(here)[0].values() for i in bag)
+
+
+def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = False, force: bool = False) -> list[str]:
+    """Junta esas piezas, o las de toda la hoja, menos los bloques que tocó la persona (salvo `force`).
+    Devuelve las que cambió de sitio."""
     names = {r.strip().lower() for r in refs} if refs else None
     state = sheet.refresh()
     if tree.only_boxes(state):
         return []               # la hoja principal ya la mide sch_hierarchy
     can = {s["id"] for s in state["symbols"] if (names is None or s["ref"].lower() in names)
            and (not only_ours or sheet._is_ours(s))}
+    if refs:
+        blocks = [refs]
+    else:
+        blocks = [some for some in tree.titles_of(state).values() if some] or [[s["ref"] for s in state["symbols"] if not s["power"]]]
+    if not force:
+        left = {r.lower() for some in blocks if by_hand(sheet, some) for r in some}
+        can -= {s["id"] for s in state["symbols"] if s["ref"].lower() in left} | state.get("hand", set())
+        blocks = [some for some in blocks if not left & {r.lower() for r in some}]
     moved = [] if state["sheet"] == "/" and any(o["kind"] == "sheet" for o in state["others"]) else stand_up(sheet, can)
     state = sheet.state
     # Primero los desacoplos: son los que tienen que quedar más cerca.
@@ -220,9 +236,7 @@ def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = F
         whole = {o["id"] for r in refs for s in sheet.symbols(r) for p in s["pins"]
                  for net in [wiring.cluster_at(state, cell(p["at"]))] for o in (*(o for o, _p in net.pins), *net.labels)}
         items = [i for key in ("symbols", "labels") for i in state[key] if i["id"] in whole]
-        blocks = [refs] if not only_ours or all(map(sheet._is_ours, items)) else []
-    else:
-        blocks = [some for some in tree.titles_of(state).values() if some] or [[s["ref"] for s in state["symbols"] if not s["power"]]]
+        blocks = blocks if not only_ours or all(map(sheet._is_ours, items)) else []
 
     def closer(some: list[Group], tight: list[Group]) -> list[str]:
         out = []

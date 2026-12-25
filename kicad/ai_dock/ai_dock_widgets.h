@@ -244,14 +244,20 @@ public:
     /// La fila del título; lo que se añada queda a la derecha.
     wxBoxSizer* Head() const { return m_head; }
 
+    /// Se pliega y se despliega al pulsar el título; aOnToggle recibe cómo queda.
+    void MakeFoldable( bool aOpen, std::function<void( bool )> aOnToggle );
+
     /// Espacio entre el borde y el contenido, a cada lado.
     int Padding() const { return FromDIP( m_padding ); }
 
 private:
     wxBoxSizer* m_head;
     wxBoxSizer* m_body;
+    void fold( bool aOpen );
+
     int         m_padding;
     bool        m_titled;
+    bool        m_open = true;
 };
 
 

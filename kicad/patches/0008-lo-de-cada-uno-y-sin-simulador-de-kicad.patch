@@ -1,0 +1,1869 @@
+diff --git a/common/eda_base_frame.cpp b/common/eda_base_frame.cpp
+index e338f68b..a14fda49 100644
+--- a/common/eda_base_frame.cpp
++++ b/common/eda_base_frame.cpp
+@@ -1663,7 +1663,6 @@ void EDA_BASE_FRAME::ShowPreferences( wxString aStartPage, wxString aStartParent
+                 book->AddLazySubPage( LAZY_CTOR( PANEL_SCH_TOOLBARS ), _( "Toolbars" ) );
+                 book->AddLazySubPage( LAZY_CTOR( PANEL_SCH_FIELD_NAME_TEMPLATES ), _( "Field Name Templates" ) );
+                 book->AddLazySubPage( LAZY_CTOR( PANEL_SCH_DATA_SOURCES ), _( "Data Sources" ) );
+-                book->AddLazySubPage( LAZY_CTOR( PANEL_SCH_SIMULATOR ), _( "Simulator" ) );
+             }
+         }
+         catch( ... )
+diff --git a/common/libraries/library_table.cpp b/common/libraries/library_table.cpp
+index 8f87dc25..a8f8daeb 100644
+--- a/common/libraries/library_table.cpp
++++ b/common/libraries/library_table.cpp
+@@ -161,6 +161,10 @@ bool LIBRARY_TABLE::initFromIR( const LIBRARY_TABLE_IR& aIR )
+ 
+ bool LIBRARY_TABLE::addRowFromIR( const LIBRARY_TABLE_ROW_IR& aIR )
+ {
++    // KiCad AI: los símbolos del simulador de KiCad ya no vienen; su fila sigue en las tablas del KiCad oficial.
++    if( aIR.nickname == "Simulation_SPICE" && aIR.uri.find( "SYMBOL_DIR}" ) != std::string::npos )
++        return true;
++
+     LIBRARY_TABLE_ROW row;
+ 
+     row.m_nickname = wxString::FromUTF8( aIR.nickname );
+diff --git a/eeschema/CMakeLists.txt b/eeschema/CMakeLists.txt
+index 50fa1e2d..6d8b9df2 100644
+--- a/eeschema/CMakeLists.txt
++++ b/eeschema/CMakeLists.txt
+@@ -199,8 +199,6 @@ set( EESCHEMA_DLGS
+     dialogs/panel_setup_formatting_base.cpp
+     dialogs/panel_setup_pinmap.cpp
+     dialogs/panel_setup_pinmap_base.cpp
+-    dialogs/panel_simulator_preferences.cpp
+-    dialogs/panel_simulator_preferences_base.cpp
+     dialogs/panel_sch_data_sources.cpp
+     dialogs/panel_sym_color_settings.cpp
+     dialogs/panel_sym_color_settings_base.cpp
+@@ -214,17 +212,10 @@ set( EESCHEMA_DLGS
+     dialogs/panel_template_fieldnames_base.cpp
+     )
+ 
+-# The simulator source files
++# KiCad AI: la ventana del simulador no se compila; queda lo que usan los modelos y el netlist.
+ set( EESCHEMA_SIM_SRCS
+-    dialogs/dialog_sim_command.cpp
+-    dialogs/dialog_sim_command_base.cpp
+-    dialogs/dialog_sim_format_value.cpp
+-    dialogs/dialog_sim_format_value_base.cpp
+     dialogs/dialog_sim_model.cpp
+     dialogs/dialog_sim_model_base.cpp
+-    dialogs/dialog_user_defined_signals.cpp
+-    dialogs/dialog_user_defined_signals_base.cpp
+-    tools/simulator_control.cpp
+ 
+     sim/sim_library.cpp
+     sim/sim_library_spice.cpp
+@@ -276,21 +267,11 @@ set( EESCHEMA_SIM_SRCS
+ 
+     sim/spice_circuit_model.cpp
+     sim/ngspice.cpp
+-    sim/simulator_frame.cpp
+-    sim/simulator_frame_ui.cpp
+-    sim/simulator_frame_ui_base.cpp
+-    sim/sim_plot_colors.cpp
+-    sim/sim_plot_tab.cpp
+     sim/sim_property.cpp
+-    sim/sim_tab.cpp
+     sim/spice_simulator.cpp
+     sim/spice_value.cpp
+-    sim/toolbars_simulator_frame.cpp
+ 
+-    sim/legacy_workbook.cpp
+ 
+-    widgets/tuner_slider.cpp
+-    widgets/tuner_slider_base.cpp
+     )
+ 
+ set( EESCHEMA_WIDGETS
+diff --git a/eeschema/eeschema.cpp b/eeschema/eeschema.cpp
+index 0e1faf67..b08b36ec 100644
+--- a/eeschema/eeschema.cpp
++++ b/eeschema/eeschema.cpp
+@@ -40,7 +40,6 @@
+ #include <symbol_viewer_frame.h>
+ #include <symbol_chooser_frame.h>
+ #include <dialogs/panel_grid_settings.h>
+-#include <dialogs/panel_simulator_preferences.h>
+ #include <dialogs/panel_design_block_lib_table.h>
+ #include <dialogs/panel_sym_lib_table.h>
+ #include <kiway.h>
+@@ -72,7 +71,6 @@
+ #include <dialogs/panel_base_display_options.h>
+ #include <panel_eeschema_display_options.h>
+ #include <panel_sym_display_options.h>
+-#include <sim/simulator_frame.h>
+ 
+ #include <dialogs/panel_toolbar_customization.h>
+ #include <toolbars_sch_editor.h>
+@@ -143,21 +141,6 @@ static struct IFACE : public KIFACE_BASE, public UNITS_PROVIDER
+         case FRAME_SCH_SYMBOL_EDITOR:
+             return new SYMBOL_EDIT_FRAME( aKiway, aParent );
+ 
+-        case FRAME_SIMULATOR:
+-        {
+-            try
+-            {
+-                SIMULATOR_FRAME* frame = new SIMULATOR_FRAME( aKiway, aParent );
+-                return frame;
+-            }
+-            catch( const SIMULATOR_INIT_ERR& )
+-            {
+-                // catch the init err exception as we don't want it to bubble up
+-                // its going to be some ngspice install issue but we don't want to log that
+-                return nullptr;
+-            }
+-        }
+-
+         case FRAME_SCH_VIEWER:
+             return new SYMBOL_VIEWER_FRAME( aKiway, aParent );
+ 
+@@ -313,9 +296,6 @@ static struct IFACE : public KIFACE_BASE, public UNITS_PROVIDER
+             return new class PANEL_SCH_DATA_SOURCES( aParent, frame );
+         }
+ 
+-        case PANEL_SCH_SIMULATOR:
+-            return new PANEL_SIMULATOR_PREFERENCES( aParent );
+-
+         default:
+             return nullptr;
+         }
+diff --git a/eeschema/eeschema_config.cpp b/eeschema/eeschema_config.cpp
+index 8f5bfed8..b4b1ce4d 100644
+--- a/eeschema/eeschema_config.cpp
++++ b/eeschema/eeschema_config.cpp
+@@ -171,9 +171,6 @@ void SCH_EDIT_FRAME::saveProjectSettings()
+ 
+     Schematic().RecordERCExclusions();
+ 
+-    if( Kiway().Player( FRAME_SIMULATOR, false ) )
+-        Prj().GetProjectFile().m_SchematicSettings->m_NgspiceSettings->SaveToFile();
+-
+     // Save the page layout file if doesn't exist yet (e.g. if we opened a non-kicad schematic)
+ 
+     // TODO: We need to remove dependence on BASE_SCREEN
+diff --git a/eeschema/files-io.cpp b/eeschema/files-io.cpp
+index 6db67a78..25800530 100644
+--- a/eeschema/files-io.cpp
++++ b/eeschema/files-io.cpp
+@@ -64,7 +64,6 @@
+ #include <sch_sheet_path.h>
+ #include <schematic.h>
+ #include <settings/settings_manager.h>
+-#include <sim/simulator_frame.h>
+ #include <tool/actions.h>
+ #include <tool/tool_manager.h>
+ #include <tools/sch_editor_control.h>
+@@ -1716,13 +1715,6 @@ bool SCH_EDIT_FRAME::AskToSaveChanges()
+     // Save any currently open and modified project files.
+     for( SCH_SCREEN* screen = screenList.GetFirst(); screen; screen = screenList.GetNext() )
+     {
+-        SIMULATOR_FRAME* simFrame = (SIMULATOR_FRAME*) Kiway().Player( FRAME_SIMULATOR, false );
+-
+-        // Simulator must be closed before loading another schematic, otherwise it may crash.
+-        // If there are any changes in the simulator the user will be prompted to save them.
+-        if( simFrame && !simFrame->Close() )
+-            return false;
+-
+         if( screen->IsContentModified() )
+         {
+             if( !HandleUnsavedChanges( this, _( "The current schematic has been modified.  "
+diff --git a/eeschema/sch_edit_frame.cpp b/eeschema/sch_edit_frame.cpp
+index c0816c2d..467a8840 100644
+--- a/eeschema/sch_edit_frame.cpp
++++ b/eeschema/sch_edit_frame.cpp
+@@ -69,7 +69,6 @@
+ #include <sch_rule_area.h>
+ #include <settings/settings_manager.h>
+ #include <advanced_config.h>
+-#include <sim/simulator_frame.h>
+ #include <tool/action_manager.h>
+ #include <tool/action_toolbar.h>
+ #include <tool/common_control.h>
+@@ -132,6 +131,8 @@
+ 
+ #include <dialog_change_symbols.h>
+ #include <ai_dock.h>                // KiCad AI
++#include <sim/sim_lib_mgr.h>
++#include <sim/spice_generator.h>
+ 
+ 
+ #define DIFF_SYMBOLS_DIALOG_NAME wxT( "DiffSymbolsDialog" )
+@@ -783,7 +784,7 @@ void SCH_EDIT_FRAME::setupUIConditions()
+                 if( SCH_LINE_WIRE_BUS_TOOL::IsDrawingLineWireOrBus( aSel ) )
+                     return true;
+ 
+-                return GetUndoCommandCount() > 0;
++                return HistorySteps( false, false ) > 0;     // KiCad AI
+             };
+ 
+     auto groupWithDesignBlockLink =
+@@ -805,7 +806,7 @@ void SCH_EDIT_FRAME::setupUIConditions()
+ 
+     mgr->SetConditions( ACTIONS::save,                ENABLE( SELECTION_CONDITIONS::ShowAlways ) );
+     mgr->SetConditions( ACTIONS::undo,                ENABLE( undoCond ) );
+-    mgr->SetConditions( ACTIONS::redo,                ENABLE( cond.RedoAvailable() ) );
++    mgr->SetConditions( ACTIONS::redo,                ENABLE( [this]( const SELECTION& ) { return HistorySteps( true, false ) > 0; } ) );    // KiCad AI
+ 
+     mgr->SetConditions( SCH_ACTIONS::showSearch,           CHECK( searchPaneCond ) );
+     mgr->SetConditions( SCH_ACTIONS::showHierarchy,        CHECK( hierarchyNavigatorCond ) );
+@@ -1184,9 +1185,6 @@ bool SCH_EDIT_FRAME::canCloseWindow( wxCloseEvent& aEvent )
+         }
+     }
+ 
+-    if( !Kiway().PlayerClose( FRAME_SIMULATOR, false ) )   // Can close the simulator?
+-        return false;
+-
+     if( m_symbolFieldsTableDialog
+         && !m_symbolFieldsTableDialog->Close( false ) ) // Can close the symbol fields table?
+     {
+diff --git a/eeschema/sch_edit_frame.h b/eeschema/sch_edit_frame.h
+index afd1d8a2..1dc1f361 100644
+--- a/eeschema/sch_edit_frame.h
++++ b/eeschema/sch_edit_frame.h
+@@ -698,6 +698,24 @@ public:
+      */
+     void PutDataInPreviousState( PICKED_ITEMS_LIST* aList );
+ 
++    // KiCad AI: cada uno deshace y rehace solo lo suyo (ver undo_owner.h).
++
++    /// Deshace o rehace el último paso de la persona, o de Trace PCB. False si no hubo ninguno, o
++    /// si el otro cambió después lo mismo; entonces, a la persona se le avisa.
++    bool StepHistory( bool aRedo, bool aAssistant );
++
++    /// Cuántos pasos tiene cada uno.
++    int HistorySteps( bool aRedo, bool aAssistant ) const;
++
++    /// En qué hoja trabaja Trace PCB, para enseñarlo en el panel de jerarquía; vacía, en ninguna.
++    void SetAssistantSheet( const KIID_PATH& aSheet );
++
++    /// Lo que la persona puso o movió en una hoja, según el historial.
++    std::set<KIID> PlacedByPerson( const SCH_SCREEN* aScreen ) const;
++
++    wxString GetUndoActionDescription() const override;
++    wxString GetRedoActionDescription() const override;
++
+     /**
+      * Free the undo or redo list from \a aList element.
+      *
+diff --git a/eeschema/schematic_undo_redo.cpp b/eeschema/schematic_undo_redo.cpp
+index bdbda710..cb35a590 100644
+--- a/eeschema/schematic_undo_redo.cpp
++++ b/eeschema/schematic_undo_redo.cpp
+@@ -22,6 +22,9 @@
+  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
+  */
+ 
++#include <sch_sheet_path.h>
++#include <widgets/hierarchy_pane.h>
++#include <undo_owner.h>      // KiCad AI
+ #include <sch_actions.h>
+ #include <sch_edit_frame.h>
+ #include <tool/tool_manager.h>
+@@ -81,6 +84,34 @@
+  *  handled by its destructor.
+  */
+ 
++/// KiCad AI: quitar o reponer una hoja choca con todo lo que se haya hecho dentro de ella.
++static bool sheetClash( const PICKED_ITEMS_LIST& aSheets, const PICKED_ITEMS_LIST& aInside )
++{
++    for( unsigned ii = 0; ii < aSheets.GetCount(); ++ii )
++    {
++        SCH_SHEET* sheet = dynamic_cast<SCH_SHEET*>( aSheets.GetPickedItem( ii ) );
++
++        if( !sheet )
++            continue;
++
++        SCH_SHEET* was = dynamic_cast<SCH_SHEET*>( aSheets.GetPickedItemLink( ii ) );
++
++        if( was && was->GetScreen() == sheet->GetScreen() )
++            continue;
++
++        for( unsigned jj = 0; jj < aInside.GetCount(); ++jj )
++        {
++            const BASE_SCREEN* screen = aInside.GetScreenForItem( jj );
++
++            if( screen && ( screen == sheet->GetScreen() || ( was && screen == was->GetScreen() ) ) )
++                return true;
++        }
++    }
++
++    return false;
++}
++
++
+ void SCH_EDIT_FRAME::SaveCopyInUndoList( SCH_SCREEN* aScreen, SCH_ITEM* aItem, UNDO_REDO aCommandType,
+                                          bool aAppend )
+ {
+@@ -130,7 +161,8 @@ void SCH_EDIT_FRAME::SaveCopyInUndoList( SCH_SCREEN* aScreen, SCH_ITEM* aItem, U
+         PushCommandToUndoList( commandToUndo );
+ 
+         /* Clear redo list, because after new save there is no redo to do */
+-        ClearUndoORRedoList( REDO_LIST );
++        if( !UNDO_OWNER::KeepsRedo( *commandToUndo, m_redoList.m_CommandsList, sheetClash ) )    // KiCad AI
++            ClearUndoORRedoList( REDO_LIST );
+     }
+     else
+     {
+@@ -234,7 +266,8 @@ void SCH_EDIT_FRAME::SaveCopyInUndoList( const PICKED_ITEMS_LIST& aItemsList, UN
+         PushCommandToUndoList( commandToUndo );
+ 
+         /* Clear redo list, because after new save there is no redo to do */
+-        ClearUndoORRedoList( REDO_LIST );
++        if( !UNDO_OWNER::KeepsRedo( *commandToUndo, m_redoList.m_CommandsList, sheetClash ) )    // KiCad AI
++            ClearUndoORRedoList( REDO_LIST );
+     }
+     else    // Should not occur
+     {
+@@ -625,3 +658,104 @@ void SCH_EDIT_FRAME::ClearUndoORRedoList( UNDO_REDO_LIST whichList, int aItemCou
+ }
+ 
+ 
++bool SCH_EDIT_FRAME::StepHistory( bool aRedo, bool aAssistant )
++{
++    if( HistorySteps( aRedo, aAssistant ) == 0 )
++        return false;
++
++    // Inform tools that undo command was issued
++    m_toolManager->ProcessEvent( { TC_MESSAGE, TA_UNDO_REDO_PRE, AS_GLOBAL } );
++
++    bool               clash = false;
++    PICKED_ITEMS_LIST* list = UNDO_OWNER::Take( ( aRedo ? m_redoList : m_undoList ).m_CommandsList, aAssistant,
++                                                sheetClash, clash );
++
++    if( list )
++    {
++        PutDataInPreviousState( list );
++        list->ReversePickersListOrder();
++
++        if( aRedo )
++            PushCommandToUndoList( list );
++        else
++            PushCommandToRedoList( list );
++
++        OnModify();
++    }
++    else if( clash && !aAssistant )
++    {
++        ShowInfoBarWarning( wxString::FromUTF8( "Trace PCB cambió después eso mismo: pídele a Trace PCB que lo deshaga primero." ),
++                            true );
++    }
++
++    m_toolManager->GetTool<SCH_SELECTION_TOOL>()->RebuildSelection();
++    GetCanvas()->Refresh();
++    return list != nullptr;
++}
++
++
++int SCH_EDIT_FRAME::HistorySteps( bool aRedo, bool aAssistant ) const
++{
++    return UNDO_OWNER::Count( ( aRedo ? m_redoList : m_undoList ).m_CommandsList, aAssistant );
++}
++
++
++void SCH_EDIT_FRAME::SetAssistantSheet( const KIID_PATH& aSheet )
++{
++    if( m_hierarchy )
++        m_hierarchy->SetAssistantSheet( aSheet );
++}
++
++
++std::set<KIID> SCH_EDIT_FRAME::PlacedByPerson( const SCH_SCREEN* aScreen ) const
++{
++    std::set<KIID> out;
++
++    for( const PICKED_ITEMS_LIST* list : m_undoList.m_CommandsList )
++    {
++        if( UNDO_OWNER::IsAssistant( list ) )
++            continue;
++
++        for( unsigned ii = 0; ii < list->GetCount(); ++ii )
++        {
++            const UNDO_REDO status = list->GetPickedItemStatus( ii );
++            EDA_ITEM*       item = list->GetPickedItem( ii );
++
++            if( list->GetScreenForItem( ii ) != aScreen || !item )
++                continue;
++
++            if( status == UNDO_REDO::NEWITEM )
++            {
++                out.insert( item->m_Uuid );
++            }
++            else if( status == UNDO_REDO::CHANGED )
++            {
++                const SCH_SYMBOL* symbol = dynamic_cast<SCH_SYMBOL*>( item );
++                const SCH_SYMBOL* was = dynamic_cast<SCH_SYMBOL*>( list->GetPickedItemLink( ii ) );
++
++                // Cambiarle el valor a una pieza no es colocarla.
++                if( !symbol || !was || symbol->GetPosition() != was->GetPosition()
++                    || symbol->GetOrientation() != was->GetOrientation() )
++                {
++                    out.insert( item->m_Uuid );
++                }
++            }
++        }
++    }
++
++    return out;
++}
++
++
++wxString SCH_EDIT_FRAME::GetUndoActionDescription() const
++{
++    const int at = UNDO_OWNER::Last( m_undoList.m_CommandsList, false );
++    return at < 0 ? wxString() : m_undoList.m_CommandsList[at]->GetDescription();
++}
++
++
++wxString SCH_EDIT_FRAME::GetRedoActionDescription() const
++{
++    const int at = UNDO_OWNER::Last( m_redoList.m_CommandsList, false );
++    return at < 0 ? wxString() : m_redoList.m_CommandsList[at]->GetDescription();
++}
+diff --git a/eeschema/toolbars_sch_editor.cpp b/eeschema/toolbars_sch_editor.cpp
+index 672b4b2b..8c9f5ef3 100644
+--- a/eeschema/toolbars_sch_editor.cpp
++++ b/eeschema/toolbars_sch_editor.cpp
+@@ -153,33 +153,17 @@ std::optional<TOOLBAR_CONFIGURATION> SCH_EDIT_TOOLBAR_SETTINGS::DefaultToolbarCo
+             config.AppendAction( ACTIONS::open );
+         }
+ 
++        // KiCad AI: solo lo de cada momento. Lo demás está en los menús, y los editores de
++        // símbolos y huellas, en la ventana del proyecto. Preferencias > Barras lo devuelve.
+         config.AppendAction( ACTIONS::save );
+ 
+-        config.AppendSeparator()
+-              .AppendAction( SCH_ACTIONS::schematicSetup );
+-
+-        config.AppendSeparator()
+-              .AppendAction( ACTIONS::pageSettings )
+-              .AppendAction( ACTIONS::print )
+-              .AppendAction( ACTIONS::plot );
+-
+-        config.AppendSeparator()
+-              .AppendAction( ACTIONS::paste );
+-
+         config.AppendSeparator()
+               .AppendAction( ACTIONS::undo )
+               .AppendAction( ACTIONS::redo );
+ 
+         config.AppendSeparator()
+               .AppendAction( ACTIONS::find )
+-              .AppendAction( ACTIONS::findAndReplace );
+-
+-        config.AppendSeparator()
+-              .AppendAction( ACTIONS::zoomRedraw )
+-              .AppendAction( ACTIONS::zoomInCenter )
+-              .AppendAction( ACTIONS::zoomOutCenter )
+               .AppendAction( ACTIONS::zoomFitScreen )
+-              .AppendAction( ACTIONS::zoomFitObjects )
+               .AppendAction( ACTIONS::zoomTool );
+ 
+         config.AppendSeparator()
+@@ -191,21 +175,11 @@ std::optional<TOOLBAR_CONFIGURATION> SCH_EDIT_TOOLBAR_SETTINGS::DefaultToolbarCo
+               .AppendAction( SCH_ACTIONS::rotateCCW )
+               .AppendAction( SCH_ACTIONS::rotateCW )
+               .AppendAction( SCH_ACTIONS::mirrorV )
+-              .AppendAction( SCH_ACTIONS::mirrorH )
+-              .AppendAction( ACTIONS::group )
+-              .AppendAction( ACTIONS::ungroup );
+-
+-        config.AppendSeparator()
+-              .AppendAction( ACTIONS::showSymbolEditor )
+-              .AppendAction( ACTIONS::showSymbolBrowser )
+-              .AppendAction( ACTIONS::showFootprintEditor );
++              .AppendAction( SCH_ACTIONS::mirrorH );
+ 
+         config.AppendSeparator()
+-              .AppendAction( SCH_ACTIONS::annotate )
+               .AppendAction( SCH_ACTIONS::runERC )
+               .AppendAction( SCH_ACTIONS::showSimulator )
+-              .AppendAction( SCH_ACTIONS::assignFootprints )
+-              .AppendAction( SCH_ACTIONS::editSymbolFields )
+               .AppendAction( SCH_ACTIONS::generateBOM );
+ 
+         config.AppendSeparator()
+@@ -233,6 +207,10 @@ void SCH_EDIT_FRAME::configureToolbars()
+     auto variantSelectionCtrlFactory =
+             [this]( ACTION_TOOLBAR* aToolbar )
+             {
++                // KiCad AI: el que no llegó a la barra no se borra con ella.
++                if( m_currentVariantCtrl )
++                    m_currentVariantCtrl->Destroy();
++
+                 std::optional<wxString> currentVariantName = Schematic().GetCurrentVariant();
+                 wxString tmp = currentVariantName ? *currentVariantName : GetDefaultVariantName();
+ 
+@@ -241,7 +219,13 @@ void SCH_EDIT_FRAME::configureToolbars()
+                                                      wxDefaultValidator, tmp );
+ 
+                 m_currentVariantCtrl->SetToolTip( _( "Select the current variant to display and edit." ) );
+-                aToolbar->Add( m_currentVariantCtrl );
++
++                // KiCad AI: sin variantes no hay nada que elegir. Se añaden en Herramientas > Variantes.
++                if( Schematic().GetVariantNamesForUI().size() > 1 )
++                    aToolbar->Add( m_currentVariantCtrl );
++                else
++                    m_currentVariantCtrl->Hide();
++
+                 UpdateVariantSelectionCtrl( Schematic().GetVariantNamesForUI() );
+             };
+ 
+@@ -312,6 +296,19 @@ void SCH_EDIT_FRAME::UpdateVariantSelectionCtrl( const wxArrayString& aVariantNa
+         selectionIndex = 0;
+ 
+     m_currentVariantCtrl->SetSelection( selectionIndex );
++
++    // KiCad AI: el selector aparece con la primera variante y se va con la última.
++    const bool shown = m_tbTopMain && m_tbTopMain->FindTool( ID_TOOLBAR_SCH_SELECT_VARAIANT );
++
++    if( shown != ( aVariantNames.size() > 1 ) )
++    {
++        CallAfter(
++                [this]()
++                {
++                    RecreateToolbars();
++                    m_auimgr.Update();
++                } );
++    }
+ }
+ 
+ 
+diff --git a/eeschema/tools/sch_actions.cpp b/eeschema/tools/sch_actions.cpp
+index de0f1a18..efb400d7 100644
+--- a/eeschema/tools/sch_actions.cpp
++++ b/eeschema/tools/sch_actions.cpp
+@@ -75,7 +75,7 @@ TOOL_ACTION SCH_ACTIONS::showSimulator( TOOL_ACTION_ARGS()
+         .Name( "eeschema.EditorControl.showSimulator" )
+         .Scope( AS_GLOBAL )
+         .FriendlyName( _( "Simulator" ) )
+-        .Tooltip( _( "Show simulation window for running SPICE or IBIS simulations." ) )
++        .Tooltip( "Simular el circuito en vivo en el panel de KiCad AI" )
+         .Icon( BITMAPS::simulator ) );
+ 
+ 
+@@ -1636,145 +1636,6 @@ TOOL_ACTION SCH_ACTIONS::ddAddImage( TOOL_ACTION_ARGS()
+ TOOL_ACTION SCH_ACTIONS::ddImportGraphics( TOOL_ACTION_ARGS()
+         .Name( "eeschema.EditorControl.ddImportGraphics" )
+         .Scope( AS_GLOBAL ) );
+-
+-// SIMULATOR
+-TOOL_ACTION SCH_ACTIONS::newAnalysisTab( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulation.newAnalysisTab" )
+-        .Scope( AS_GLOBAL )
+-        .DefaultHotkey( MD_CTRL + 'N' )
+-        .LegacyHotkeyName( "New" )
+-        .FriendlyName( _( "New Analysis Tab..." ) )
+-        .Tooltip( _( "Create a new tab containing a simulation analysis" ) )
+-        .Icon( BITMAPS::sim_add_plot ) );
+-
+-TOOL_ACTION SCH_ACTIONS::openWorkbook( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulation.openWorkbook" )
+-        .Scope( AS_GLOBAL )
+-        .DefaultHotkey( MD_CTRL + 'O' )
+-        .LegacyHotkeyName( "Open" )
+-        .FriendlyName( _( "Open Workbook..." ) )
+-        .Tooltip( _( "Open a saved set of analysis tabs and settings" ) )
+-        .Icon( BITMAPS::directory_open ) );
+-
+-TOOL_ACTION SCH_ACTIONS::saveWorkbook( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulation.saveWorkbook" )
+-        .Scope( AS_GLOBAL )
+-        .DefaultHotkey( MD_CTRL + 'S' )
+-        .LegacyHotkeyName( "Save" )
+-        .FriendlyName( _( "Save Workbook" ) )
+-        .Tooltip( _( "Save the current set of analysis tabs and settings" ) )
+-        .Icon( BITMAPS::save ) );
+-
+-TOOL_ACTION SCH_ACTIONS::saveWorkbookAs( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulation.saveWorkbookAs" )
+-        .Scope( AS_GLOBAL )
+-        .DefaultHotkey( MD_CTRL + MD_SHIFT + 'S' )
+-        .LegacyHotkeyName( "Save As" )
+-        .FriendlyName( _( "Save Workbook As..." ) )
+-        .Tooltip( _( "Save the current set of analysis tabs and settings to another location" ) )
+-        .Icon( BITMAPS::sim_add_signal ) );
+-
+-TOOL_ACTION SCH_ACTIONS::exportPlotAsPNG( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulator.exportPNG" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Export Current Plot as PNG..." ) )
+-        .Icon( BITMAPS::export_png ) );
+-
+-TOOL_ACTION SCH_ACTIONS::exportPlotAsCSV( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulator.exportCSV" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Export Current Plot as CSV..." ) )
+-        .Icon( BITMAPS::export_file ) );
+-
+-TOOL_ACTION SCH_ACTIONS::exportPlotToClipboard( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulator.exportToClipboard" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Export Current Plot to Clipboard" ) )
+-        .Icon( BITMAPS::export_png ) );
+-
+-TOOL_ACTION SCH_ACTIONS::exportPlotToSchematic( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulator.exportPlotToSchematic" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Export Current Plot to Schematic" ) )
+-        .Icon( BITMAPS::export_png ) );
+-
+-TOOL_ACTION SCH_ACTIONS::toggleSimSidePanel( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulator.toggleSimSidePanel" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Show Simulation Side Panel" ) ) );
+-
+-TOOL_ACTION SCH_ACTIONS::toggleSimConsole( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulator.toggleSimConsole" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Show Simulation Console Panel" ) ) );
+-
+-TOOL_ACTION SCH_ACTIONS::toggleLegend( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulator.toggleLegend" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Show Legend" ) )
+-        .Icon( BITMAPS::text ) );
+-
+-TOOL_ACTION SCH_ACTIONS::toggleDottedSecondary( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulator.toggleDottedSecondary" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Dotted Current/Phase" ) )
+-        .Tooltip( _( "Draw secondary signal trace (current or phase) with a dotted line" ) ) );
+-
+-TOOL_ACTION SCH_ACTIONS::toggleDarkModePlots( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulator.toggleDarkModePlots" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Dark Mode Plots" ) )
+-        .Tooltip( _( "Draw plots with a black background" ) ) );
+-
+-TOOL_ACTION SCH_ACTIONS::simAnalysisProperties( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulation.simAnalysisProperties" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Edit Analysis Tab..." ) )
+-        .Tooltip( _( "Edit the current analysis tab's SPICE command and plot setup" ) )
+-        .Icon( BITMAPS::sim_command ) );
+-
+-TOOL_ACTION SCH_ACTIONS::runSimulation( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulation.runSimulation" )
+-        .Scope( AS_GLOBAL )
+-        .DefaultHotkey( 'R' )
+-        .FriendlyName( _( "Run Simulation" ) )
+-        .Icon( BITMAPS::sim_run ) );
+-
+-TOOL_ACTION SCH_ACTIONS::stopSimulation( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulation.stopSimulation" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Stop Simulation" ) )
+-        .Icon( BITMAPS::sim_stop ) );
+-
+-TOOL_ACTION SCH_ACTIONS::simProbe( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulation.probe" )
+-        .Scope( AS_GLOBAL )
+-        .DefaultHotkey( MD_SHIFT + 'P' )
+-        .FriendlyName( _( "Probe Schematic..." ) )
+-        .Tooltip( _( "Add a simulator probe" ) )
+-        .Icon( BITMAPS::sim_probe ) );
+-
+-TOOL_ACTION SCH_ACTIONS::simTune( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulation.tune" )
+-        .Scope( AS_GLOBAL )
+-        .DefaultHotkey( MD_SHIFT + 'T' )
+-        .FriendlyName( _( "Add Tuned Value..." ) )
+-        .Tooltip( _( "Select a value to be tuned" ) )
+-        .Icon( BITMAPS::sim_tune ) );
+-
+-TOOL_ACTION SCH_ACTIONS::editUserDefinedSignals( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulation.editUserDefinedSignals" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "User-defined Signals..." ) )
+-        .Tooltip( _( "Add, edit or delete user-defined simulation signals" ) )
+-        .Icon( BITMAPS::sim_add_signal ) );
+-
+-TOOL_ACTION SCH_ACTIONS::showNetlist( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.Simulation.showNetlist" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Show SPICE Netlist" ) )
+-        .Icon( BITMAPS::netlist ) );
+-
+ TOOL_ACTION SCH_ACTIONS::addVariant( TOOL_ACTION_ARGS()
+         .Name( "eeschema.EditorControl.addVariant" )
+         .Scope( AS_GLOBAL )
+diff --git a/eeschema/tools/sch_actions.h b/eeschema/tools/sch_actions.h
+index e7ce3718..6d9aa9fd 100644
+--- a/eeschema/tools/sch_actions.h
++++ b/eeschema/tools/sch_actions.h
+@@ -292,28 +292,8 @@ public:
+     // Annotation
+     static TOOL_ACTION toggleAnnotateAuto;
+ 
+-    // SPICE
+-    static TOOL_ACTION newAnalysisTab;
+-    static TOOL_ACTION openWorkbook;
+-    static TOOL_ACTION saveWorkbook;
+-    static TOOL_ACTION saveWorkbookAs;
+-    static TOOL_ACTION exportPlotAsPNG;
+-    static TOOL_ACTION exportPlotAsCSV;
+-    static TOOL_ACTION exportPlotToClipboard;
+-    static TOOL_ACTION exportPlotToSchematic;
++    // Simulación de KiCad AI
+     static TOOL_ACTION showSimulator;
+-    static TOOL_ACTION simProbe;
+-    static TOOL_ACTION simTune;
+-    static TOOL_ACTION toggleSimConsole;
+-    static TOOL_ACTION toggleSimSidePanel;
+-    static TOOL_ACTION toggleLegend;
+-    static TOOL_ACTION toggleDottedSecondary;
+-    static TOOL_ACTION toggleDarkModePlots;
+-    static TOOL_ACTION simAnalysisProperties;
+-    static TOOL_ACTION runSimulation;
+-    static TOOL_ACTION stopSimulation;
+-    static TOOL_ACTION editUserDefinedSignals;
+-    static TOOL_ACTION showNetlist;
+ 
+     // Net highlighting
+     static TOOL_ACTION highlightNet;
+diff --git a/eeschema/tools/sch_editor_control.cpp b/eeschema/tools/sch_editor_control.cpp
+index 57445a54..c3d17d36 100644
+--- a/eeschema/tools/sch_editor_control.cpp
++++ b/eeschema/tools/sch_editor_control.cpp
+@@ -69,7 +69,6 @@
+ #include <sch_table.h>
+ #include <sch_tablecell.h>
+ #include <sch_commit.h>
+-#include <sim/simulator_frame.h>
+ #include <symbol_library_manager.h>
+ #include <symbol_viewer_frame.h>
+ #include <tool/picker_tool.h>
+@@ -765,288 +764,6 @@ int SCH_EDITOR_CONTROL::ExportSymbolsToLibrary( const TOOL_EVENT& aEvent )
+ 
+ #define HITTEST_THRESHOLD_PIXELS 5
+ 
+-int SCH_EDITOR_CONTROL::SimProbe( const TOOL_EVENT& aEvent )
+-{
+-    PICKER_TOOL*     picker = m_toolMgr->GetTool<PICKER_TOOL>();
+-    KIWAY_PLAYER*    sim_player = m_frame->Kiway().Player( FRAME_SIMULATOR, false );
+-    SIMULATOR_FRAME* sim_Frame = static_cast<SIMULATOR_FRAME*>( sim_player );
+-
+-    if( !sim_Frame )     // Defensive coding; shouldn't happen.
+-        return 0;
+-
+-    if( wxWindow* blocking_win = sim_Frame->Kiway().GetBlockingDialog() )
+-        blocking_win->Close( true );
+-
+-    // Deactivate other tools; particularly important if another PICKER is currently running
+-    Activate();
+-
+-    picker->SetCursor( KICURSOR::VOLTAGE_PROBE );
+-    picker->SetSnapping( false );
+-    picker->ClearHandlers();
+-
+-    picker->SetClickHandler(
+-            [this]( const VECTOR2D& aPosition )
+-            {
+-                KIWAY_PLAYER*       player = m_frame->Kiway().Player( FRAME_SIMULATOR, false );
+-                SIMULATOR_FRAME*    simFrame = static_cast<SIMULATOR_FRAME*>( player );
+-                SCH_SELECTION_TOOL* selTool = m_toolMgr->GetTool<SCH_SELECTION_TOOL>();
+-
+-                // We do not really want to keep an item selected in schematic,
+-                // so clear the current selection
+-                selTool->ClearSelection();
+-
+-                EDA_ITEM*       item = selTool->GetNode( aPosition );
+-                SCH_SHEET_PATH& sheet = m_frame->GetCurrentSheet();
+-                wxString        variant = m_frame->Schematic().GetCurrentVariant();
+-
+-                if( !item )
+-                    return false;
+-
+-                if( item->Type() == SCH_PIN_T )
+-                {
+-                    SCH_PIN*    schPin = static_cast<SCH_PIN*>( item );
+-                    SCH_SYMBOL* symbol = dynamic_cast<SCH_SYMBOL*>( schPin->GetParentSymbol() );
+-                    SCH_PIN*    libPin = schPin->GetLibPin();
+-
+-                    if( !symbol || !libPin )
+-                        return false;
+-
+-                    try
+-                    {
+-                        WX_STRING_REPORTER reporter;
+-                        SIM_LIB_MGR        mgr( &m_frame->Prj() );
+-
+-                        std::vector<EMBEDDED_FILES*> embeddedFilesStack;
+-                        embeddedFilesStack.push_back( m_frame->Schematic().GetEmbeddedFiles() );
+-
+-                        if( EMBEDDED_FILES* symbolEmbeddedFile = symbol->GetEmbeddedFiles() )
+-                            embeddedFilesStack.push_back( symbolEmbeddedFile );
+-
+-                        mgr.SetFilesStack( std::move( embeddedFilesStack ) );
+-
+-                        SIM_MODEL& model = mgr.CreateModel( &sheet, *symbol, true, 0, variant, reporter ).model;
+-
+-                        if( reporter.HasMessage() )
+-                            THROW_IO_ERROR( reporter.GetMessages() );
+-
+-                        SPICE_ITEM spiceItem;
+-                        spiceItem.refName = symbol->GetRef( &sheet ).ToStdString();
+-                        std::vector<std::string> currentNames = model.SpiceGenerator().CurrentNames( spiceItem );
+-
+-                        if( currentNames.size() == 0 )
+-                        {
+-                            return true;
+-                        }
+-                        else if( currentNames.size() == 1 )
+-                        {
+-                            if( simFrame )
+-                                simFrame->AddCurrentTrace( currentNames.at( 0 ) );
+-
+-                            return true;
+-                        }
+-
+-                        int modelPinIndex = model.FindModelPinIndex( libPin->GetNumber().ToStdString() );
+-
+-                        if( modelPinIndex != SIM_MODEL_PIN::NOT_CONNECTED )
+-                        {
+-                            wxString name = currentNames.at( modelPinIndex );
+-
+-                            if( simFrame )
+-                                simFrame->AddCurrentTrace( name );
+-                        }
+-                    }
+-                    catch( const IO_ERROR& e )
+-                    {
+-                        DisplayErrorMessage( m_frame, e.What() );
+-                    }
+-                }
+-                else if( item->IsType( { SCH_ITEM_LOCATE_WIRE_T } ) || item->IsType( { SCH_JUNCTION_T } ) )
+-                {
+-                    if( SCH_CONNECTION* conn = static_cast<SCH_ITEM*>( item )->Connection() )
+-                    {
+-                        wxString spiceNet = UnescapeString( conn->Name() );
+-                        NETLIST_EXPORTER_SPICE::ConvertToSpiceMarkup( &spiceNet );
+-
+-                        if( simFrame )
+-                            simFrame->AddVoltageTrace( wxString::Format( "V(%s)", spiceNet ) );
+-                    }
+-                }
+-
+-                return true;
+-            } );
+-
+-    picker->SetMotionHandler(
+-            [this]( const VECTOR2D& aPos )
+-            {
+-                SCH_COLLECTOR collector;
+-                collector.m_Threshold = KiROUND( getView()->ToWorld( HITTEST_THRESHOLD_PIXELS ) );
+-                collector.Collect( m_frame->GetScreen(), { SCH_ITEM_LOCATE_WIRE_T,
+-                                                           SCH_PIN_T,
+-                                                           SCH_SHEET_PIN_T }, aPos );
+-
+-                SCH_SELECTION_TOOL* selectionTool = m_toolMgr->GetTool<SCH_SELECTION_TOOL>();
+-                selectionTool->GuessSelectionCandidates( collector, aPos );
+-
+-                EDA_ITEM* item = collector.GetCount() == 1 ? collector[0] : nullptr;
+-                SCH_LINE* wire = dynamic_cast<SCH_LINE*>( item );
+-
+-                const SCH_CONNECTION* conn = nullptr;
+-
+-                if( wire )
+-                {
+-                    item = nullptr;
+-                    conn = wire->Connection();
+-                }
+-
+-                if( item && item->Type() == SCH_PIN_T )
+-                    m_toolMgr->GetTool<PICKER_TOOL>()->SetCursor( KICURSOR::CURRENT_PROBE );
+-                else
+-                    m_toolMgr->GetTool<PICKER_TOOL>()->SetCursor( KICURSOR::VOLTAGE_PROBE );
+-
+-                if( m_pickerItem != item )
+-                {
+-                    if( m_pickerItem )
+-                        selectionTool->UnbrightenItem( m_pickerItem );
+-
+-                    m_pickerItem = item;
+-
+-                    if( m_pickerItem )
+-                        selectionTool->BrightenItem( m_pickerItem );
+-                }
+-
+-                wxString connectionName = ( conn ) ? conn->Name() : wxString( wxS( "" ) );
+-
+-                if( m_frame->GetHighlightedConnection() != connectionName )
+-                {
+-                    m_frame->SetHighlightedConnection( connectionName );
+-
+-                    TOOL_EVENT dummyEvent;
+-                    UpdateNetHighlighting( dummyEvent );
+-                }
+-            } );
+-
+-    picker->SetFinalizeHandler(
+-            [this]( const int& aFinalState )
+-            {
+-                if( m_pickerItem )
+-                    m_toolMgr->GetTool<SCH_SELECTION_TOOL>()->UnbrightenItem( m_pickerItem );
+-
+-                if( !m_frame->GetHighlightedConnection().IsEmpty() )
+-                {
+-                    m_frame->SetHighlightedConnection( wxEmptyString );
+-
+-                    TOOL_EVENT dummyEvent;
+-                    UpdateNetHighlighting( dummyEvent );
+-                }
+-
+-                // Wake the selection tool after exiting to ensure the cursor gets updated
+-                // and deselect previous selection from simulator to avoid any issue
+-                // ( avoid crash in some cases when the SimProbe tool is deselected )
+-                SCH_SELECTION_TOOL* selectionTool = m_toolMgr->GetTool<SCH_SELECTION_TOOL>();
+-                selectionTool->ClearSelection();
+-                m_toolMgr->PostAction( ACTIONS::selectionActivate );
+-            } );
+-
+-    m_toolMgr->RunAction( ACTIONS::pickerTool, &aEvent );
+-
+-    return 0;
+-}
+-
+-
+-int SCH_EDITOR_CONTROL::SimTune( const TOOL_EVENT& aEvent )
+-{
+-    PICKER_TOOL* picker = m_toolMgr->GetTool<PICKER_TOOL>();
+-
+-    // Deactivate other tools; particularly important if another PICKER is currently running
+-    Activate();
+-
+-    picker->SetCursor( KICURSOR::TUNE );
+-    picker->SetSnapping( false );
+-    picker->ClearHandlers();
+-
+-    picker->SetClickHandler(
+-            [this]( const VECTOR2D& aPosition )
+-            {
+-                SCH_SELECTION_TOOL* selTool = m_toolMgr->GetTool<SCH_SELECTION_TOOL>();
+-                EDA_ITEM*           item = nullptr;
+-                selTool->SelectPoint( aPosition, { SCH_SYMBOL_T, SCH_FIELD_T }, &item );
+-
+-                if( !item )
+-                    return false;
+-
+-                if( item->Type() != SCH_SYMBOL_T )
+-                {
+-                    item = item->GetParent();
+-
+-                    if( item->Type() != SCH_SYMBOL_T )
+-                        return false;
+-                }
+-
+-                SCH_SYMBOL*    symbol = static_cast<SCH_SYMBOL*>( item );
+-                SCH_SHEET_PATH sheetPath = symbol->Schematic()->CurrentSheet();
+-                KIWAY_PLAYER*  simFrame = m_frame->Kiway().Player( FRAME_SIMULATOR, false );
+-
+-                if( simFrame )
+-                {
+-                    if( wxWindow* blocking_win = simFrame->Kiway().GetBlockingDialog() )
+-                        blocking_win->Close( true );
+-
+-                    static_cast<SIMULATOR_FRAME*>( simFrame )->AddTuner( sheetPath, symbol );
+-                }
+-
+-                // We do not really want to keep a symbol selected in schematic,
+-                // so clear the current selection
+-                selTool->ClearSelection();
+-                return true;
+-            } );
+-
+-    picker->SetMotionHandler(
+-            [this]( const VECTOR2D& aPos )
+-            {
+-                SCH_COLLECTOR collector;
+-                collector.m_Threshold = KiROUND( getView()->ToWorld( HITTEST_THRESHOLD_PIXELS ) );
+-                collector.Collect( m_frame->GetScreen(), { SCH_SYMBOL_T, SCH_FIELD_T }, aPos );
+-
+-                SCH_SELECTION_TOOL* selectionTool = m_toolMgr->GetTool<SCH_SELECTION_TOOL>();
+-                selectionTool->GuessSelectionCandidates( collector, aPos );
+-
+-                EDA_ITEM* item = collector.GetCount() == 1 ? collector[0] : nullptr;
+-
+-                if( item && item->Type() == SCH_FIELD_T )
+-                    item = static_cast<SCH_FIELD*>( item )->GetParentSymbol();
+-
+-                if( m_pickerItem != item )
+-                {
+-                    if( m_pickerItem )
+-                        selectionTool->UnbrightenItem( m_pickerItem );
+-
+-                    m_pickerItem = item;
+-
+-                    if( m_pickerItem )
+-                        selectionTool->BrightenItem( m_pickerItem );
+-                }
+-            } );
+-
+-    picker->SetFinalizeHandler(
+-            [this]( const int& aFinalState )
+-            {
+-                if( m_pickerItem )
+-                    m_toolMgr->GetTool<SCH_SELECTION_TOOL>()->UnbrightenItem( m_pickerItem );
+-
+-                // Wake the selection tool after exiting to ensure the cursor gets updated
+-                // and deselect previous selection from simulator to avoid any issue
+-                // ( avoid crash in some cases when the SimTune tool is deselected )
+-                SCH_SELECTION_TOOL* selectionTool = m_toolMgr->GetTool<SCH_SELECTION_TOOL>();
+-                selectionTool->ClearSelection();
+-                m_toolMgr->PostAction( ACTIONS::selectionActivate );
+-            } );
+-
+-    m_toolMgr->RunAction( ACTIONS::pickerTool, &aEvent );
+-
+-    return 0;
+-}
+-
+-
+ // A singleton reference for clearing the highlight
+ static VECTOR2D CLEAR;
+ 
+@@ -1590,29 +1307,7 @@ int SCH_EDITOR_CONTROL::HighlightNetCursor( const TOOL_EVENT& aEvent )
+ int SCH_EDITOR_CONTROL::Undo( const TOOL_EVENT& aEvent )
+ {
+     wxCHECK( m_frame, 0 );
+-
+-    if( m_frame->GetUndoCommandCount() <= 0 )
+-        return 0;
+-
+-    // Inform tools that undo command was issued
+-    m_toolMgr->ProcessEvent( { TC_MESSAGE, TA_UNDO_REDO_PRE, AS_GLOBAL } );
+-
+-    // Get the old list
+-    PICKED_ITEMS_LIST* undo_list = m_frame->PopCommandFromUndoList();
+-
+-    wxCHECK( undo_list, 0 );
+-
+-    m_frame->PutDataInPreviousState( undo_list );
+-
+-    // Now push the old command to the RedoList
+-    undo_list->ReversePickersListOrder();
+-    m_frame->PushCommandToRedoList( undo_list );
+-
+-    m_toolMgr->GetTool<SCH_SELECTION_TOOL>()->RebuildSelection();
+-
+-    m_frame->GetCanvas()->Refresh();
+-    m_frame->OnModify();
+-
++    m_frame->StepHistory( false, false );       // KiCad AI: solo lo de la persona
+     return 0;
+ }
+ 
+@@ -1620,30 +1315,7 @@ int SCH_EDITOR_CONTROL::Undo( const TOOL_EVENT& aEvent )
+ int SCH_EDITOR_CONTROL::Redo( const TOOL_EVENT& aEvent )
+ {
+     wxCHECK( m_frame, 0 );
+-
+-    if( m_frame->GetRedoCommandCount() == 0 )
+-        return 0;
+-
+-    // Inform tools that undo command was issued
+-    m_toolMgr->ProcessEvent( { TC_MESSAGE, TA_UNDO_REDO_PRE, AS_GLOBAL } );
+-
+-    /* Get the old list */
+-    PICKED_ITEMS_LIST* list = m_frame->PopCommandFromRedoList();
+-
+-    wxCHECK( list, 0 );
+-
+-    /* Redo the command: */
+-    m_frame->PutDataInPreviousState( list );
+-
+-    /* Put the old list in UndoList */
+-    list->ReversePickersListOrder();
+-    m_frame->PushCommandToUndoList( list );
+-
+-    m_toolMgr->GetTool<SCH_SELECTION_TOOL>()->RebuildSelection();
+-
+-    m_frame->GetCanvas()->Refresh();
+-    m_frame->OnModify();
+-
++    m_frame->StepHistory( true, false );        // KiCad AI: solo lo de la persona
+     return 0;
+ }
+ 
+@@ -3540,8 +3212,6 @@ void SCH_EDITOR_CONTROL::setTransitions()
+     Go( &SCH_EDITOR_CONTROL::CrossProbeToPcb,         EVENTS::ClearedEvent );
+     Go( &SCH_EDITOR_CONTROL::ExplicitCrossProbeToPcb, SCH_ACTIONS::selectOnPCB.MakeEvent() );
+ 
+-    Go( &SCH_EDITOR_CONTROL::SimProbe,                SCH_ACTIONS::simProbe.MakeEvent() );
+-    Go( &SCH_EDITOR_CONTROL::SimTune,                 SCH_ACTIONS::simTune.MakeEvent() );
+ 
+     Go( &SCH_EDITOR_CONTROL::HighlightNet,            SCH_ACTIONS::highlightNet.MakeEvent() );
+     Go( &SCH_EDITOR_CONTROL::ClearHighlight,          SCH_ACTIONS::clearHighlight.MakeEvent() );
+diff --git a/eeschema/tools/sch_editor_control.h b/eeschema/tools/sch_editor_control.h
+index 9e072f10..63d94117 100644
+--- a/eeschema/tools/sch_editor_control.h
++++ b/eeschema/tools/sch_editor_control.h
+@@ -87,8 +87,6 @@ public:
+ 
+     int ExportSymbolsToLibrary( const TOOL_EVENT& aEvent );
+ 
+-    int SimProbe( const TOOL_EVENT& aEvent );
+-    int SimTune( const TOOL_EVENT& aEvent );
+ 
+     ///< Highlight net under the cursor.
+     int HighlightNet( const TOOL_EVENT& aEvent );
+diff --git a/eeschema/tools/sch_inspection_tool.cpp b/eeschema/tools/sch_inspection_tool.cpp
+index 4ea8dddc..f71b3e80 100644
+--- a/eeschema/tools/sch_inspection_tool.cpp
++++ b/eeschema/tools/sch_inspection_tool.cpp
+@@ -37,7 +37,7 @@
+ #include <tools/sch_actions.h>
+ #include <tools/sch_selection_tool.h>
+ #include <tools/sch_selection.h>
+-#include <sim/simulator_frame.h>
++#include <ai_dock.h>      // KiCad AI
+ #include <sch_edit_frame.h>
+ #include <symbol_edit_frame.h>
+ #include <symbol_viewer_frame.h>
+@@ -445,22 +445,7 @@ SYMBOL_DIFF_WIDGET* SCH_INSPECTION_TOOL::constructDiffPanel( wxPanel* aParentPan
+ 
+ int SCH_INSPECTION_TOOL::RunSimulation( const TOOL_EVENT& aEvent )
+ {
+-    SIMULATOR_FRAME* simFrame = (SIMULATOR_FRAME*) m_frame->Kiway().Player( FRAME_SIMULATOR, true );
+-
+-    if( !simFrame )
+-        return -1;
+-
+-    if( wxWindow* blocking_win = simFrame->Kiway().GetBlockingDialog() )
+-        blocking_win->Close( true );
+-
+-    simFrame->Show( true );
+-
+-    // On Windows, Raise() does not bring the window on screen, when iconized
+-    if( simFrame->IsIconized() )
+-        simFrame->Iconize( false );
+-
+-    simFrame->Raise();
+-
++    AI_DOCK::ShowSimulation( m_frame );     // KiCad AI: la única simulación
+     return 0;
+ }
+ 
+diff --git a/eeschema/widgets/hierarchy_pane.cpp b/eeschema/widgets/hierarchy_pane.cpp
+index 188129eb..3e0ff0fb 100644
+--- a/eeschema/widgets/hierarchy_pane.cpp
++++ b/eeschema/widgets/hierarchy_pane.cpp
+@@ -23,6 +23,9 @@
+  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
+  */
+ 
++#include <ai_dock_logic.h>      // KiCad AI
++#include <ai_dock_theme.h>
++#include <wx/graphics.h>
+ #include <bitmaps.h>
+ #include <sch_edit_frame.h>
+ #include <sch_commit.h>
+@@ -67,6 +70,99 @@ int HIERARCHY_TREE::OnCompareItems( const wxTreeItemId& item1, const wxTreeItemI
+ }
+ 
+ 
++/// KiCad AI: una vuelta entera de la animación de Trace PCB.
++static constexpr int TRACE_FRAMES = 36;
++
++
++static std::vector<wxBitmapBundle> traceFrames( const wxSize& aSize, const wxColour& aColour )
++{
++    std::vector<wxBitmapBundle> out;
++
++    for( int ii = 0; ii < TRACE_FRAMES; ++ii )
++    {
++        wxVector<wxBitmap> sizes;
++
++        for( double scale : { 1.0, 1.25, 1.5, 2.0 } )
++        {
++            wxImage image( KiROUND( aSize.x * scale ), KiROUND( aSize.y * scale ) );
++            image.InitAlpha();
++            std::fill_n( image.GetAlpha(), image.GetWidth() * image.GetHeight(), 0 );
++
++            {
++                std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( image ) );
++
++                if( gc )
++                {
++                    // Debajo, la marca entera muy tenue: entre vuelta y vuelta el sitio no queda vacío.
++                    AI_DOCK::TRACE_FRAME still;
++                    still.via = 0;
++                    AI_DOCK::DrawTraceMark( gc.get(), wxRect2DDouble( 0, 0, image.GetWidth(), image.GetHeight() ),
++                                            wxColour( aColour.Red(), aColour.Green(), aColour.Blue(), 70 ), still );
++                    AI_DOCK::DrawTraceMark( gc.get(), wxRect2DDouble( 0, 0, image.GetWidth(), image.GetHeight() ), aColour,
++                                            AI_DOCK::TraceLoaderFrame( AI_DOCK::TRACE_LOOP_SECONDS * ii / TRACE_FRAMES ) );
++                }
++            }
++
++            sizes.push_back( wxBitmap( image ) );
++        }
++
++        out.push_back( wxBitmapBundle::FromBitmaps( sizes ) );
++    }
++
++    return out;
++}
++
++
++void HIERARCHY_PANE::SetAssistantSheet( const KIID_PATH& aSheet )
++{
++    if( aSheet == m_assistantSheet )
++        return;
++
++    m_assistantSheet = aSheet;
++    assistantFrame();
++
++    if( aSheet.empty() )
++        m_assistantTimer.Stop();
++    else if( !m_assistantTimer.IsRunning() )
++        m_assistantTimer.Start( KiROUND( 1000 * AI_DOCK::TRACE_LOOP_SECONDS / TRACE_FRAMES ) );
++}
++
++
++void HIERARCHY_PANE::assistantFrame()
++{
++    m_assistantFrame = ( m_assistantFrame + 1 ) % TRACE_FRAMES;
++
++    std::function<void( const wxTreeItemId& )> visit =
++            [&]( const wxTreeItemId& aId )
++            {
++                if( TREE_ITEM_DATA* data = static_cast<TREE_ITEM_DATA*>( m_tree->GetItemData( aId ) ) )
++                {
++                    const KIID_PATH path = data->m_SheetPath.Path();
++                    const bool      here = !m_assistantSheet.empty() && path == m_assistantSheet;
++
++                    if( here || path == m_assistantShown )
++                    {
++                        m_tree->SetItemImage( aId, here ? 2 + m_assistantFrame : 0, wxTreeItemIcon_Normal );
++                        m_tree->SetItemImage( aId, here ? 2 + m_assistantFrame : 1, wxTreeItemIcon_Selected );
++                    }
++                }
++
++                wxTreeItemIdValue cookie;
++
++                for( wxTreeItemId child = m_tree->GetFirstChild( aId, cookie ); child.IsOk();
++                     child = m_tree->GetNextChild( aId, cookie ) )
++                {
++                    visit( child );
++                }
++            };
++
++    if( m_tree->GetRootItem().IsOk() )
++        visit( m_tree->GetRootItem() );
++
++    m_assistantShown = m_assistantSheet;
++}
++
++
+ HIERARCHY_PANE::HIERARCHY_PANE( SCH_EDIT_FRAME* aParent ) :
+         WX_PANEL( aParent )
+ {
+@@ -81,7 +177,13 @@ HIERARCHY_PANE::HIERARCHY_PANE( SCH_EDIT_FRAME* aParent ) :
+     wxVector<wxBitmapBundle> images;
+     images.push_back( KiBitmapBundle( BITMAPS::tree_nosel ) );
+     images.push_back( KiBitmapBundle( BITMAPS::tree_sel ) );
++
++    // KiCad AI: detrás de los dos íconos de KiCad, los fotogramas de la marca de Trace PCB.
++    for( const wxBitmapBundle& frame : traceFrames( images[0].GetDefaultSize(), m_tree->GetForegroundColour() ) )
++        images.push_back( frame );
++
+     m_tree->SetImages( images );
++    m_assistantTimer.Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { assistantFrame(); } );
+ 
+     sizer->Add( m_tree, 1, wxEXPAND, wxBORDER_NONE );
+ 
+diff --git a/eeschema/widgets/hierarchy_pane.h b/eeschema/widgets/hierarchy_pane.h
+index 3926377b..61af16a5 100644
+--- a/eeschema/widgets/hierarchy_pane.h
++++ b/eeschema/widgets/hierarchy_pane.h
+@@ -30,7 +30,9 @@
+ 
+ #include <wx/imaglist.h>
+ #include <wx/object.h> // wxRTTI macros
++#include <wx/timer.h>
+ #include <wx/treectrl.h>
++#include <kiid.h>
+ #include <set>
+ #include <vector>
+ #include "widgets/wx_panel.h"
+@@ -104,6 +106,9 @@ public:
+ 
+     void UpdateNetHighlight( const wxString& aNetName );
+ 
++    /// KiCad AI: la hoja donde trabaja Trace PCB lleva su marca animada; vacía, ninguna.
++    void SetAssistantSheet( const KIID_PATH& aSheet );
++
+     /**
+      * Returns a list of sheet paths for nodes that are currently collapsed.
+      */
+@@ -171,6 +176,14 @@ private:
+     bool            m_events_bound;
+     std::set<wxString> m_collapsedPaths;
+     wxString           m_highlightedNet;
++
++    // KiCad AI
++    void assistantFrame();
++
++    KIID_PATH m_assistantSheet;
++    KIID_PATH m_assistantShown;         ///< la hoja cuyo ícono está cambiado
++    int       m_assistantFrame = 0;
++    wxTimer   m_assistantTimer;
+ };
+ 
+ #endif // HIERARCHY_PANE_H
+diff --git a/include/undo_owner.h b/include/undo_owner.h
+new file mode 100644
+index 00000000..f3c123b9
+--- /dev/null
++++ b/include/undo_owner.h
+@@ -0,0 +1,169 @@
++/*
++ * KiCad AI - paneles nativos de IA para KiCad
++ * Copyright (C) 2026 Niko Vanetti y colaboradores
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++/**
++ * @file undo_owner.h
++ * De quién es cada paso del historial. La persona deshace solo lo suyo y Trace PCB solo lo suyo,
++ * aunque los pasos estén mezclados. Un paso se puede sacar de en medio si los que vinieron después
++ * no tocan lo mismo: deshacerlo antes o después da igual.
++ */
++
++#ifndef UNDO_OWNER_H
++#define UNDO_OWNER_H
++
++#include <functional>
++#include <set>
++#include <vector>
++
++#include <eda_item.h>
++#include <undo_redo_container.h>
++
++namespace UNDO_OWNER
++{
++
++/// Así empieza la descripción de todo lo que confirma Trace PCB.
++inline const wxString PREFIX = wxS( "Trace: " );
++
++using COMMANDS = std::vector<PICKED_ITEMS_LIST*>;
++
++
++inline bool IsAssistant( const PICKED_ITEMS_LIST* aList )
++{
++    return aList->GetDescription().StartsWith( PREFIX );
++}
++
++
++inline int Count( const COMMANDS& aCommands, bool aAssistant )
++{
++    int count = 0;
++
++    for( const PICKED_ITEMS_LIST* list : aCommands )
++        count += IsAssistant( list ) == aAssistant;
++
++    return count;
++}
++
++
++/// El último paso de uno de los dos, o -1.
++inline int Last( const COMMANDS& aCommands, bool aAssistant )
++{
++    for( int ii = static_cast<int>( aCommands.size() ) - 1; ii >= 0; --ii )
++    {
++        if( IsAssistant( aCommands[ii] ) == aAssistant )
++            return ii;
++    }
++
++    return -1;
++}
++
++
++/// Lo que toca un paso: cada elemento y, si es parte de otro (un campo, una patilla), también ese.
++inline std::set<const void*> Touched( const PICKED_ITEMS_LIST& aList )
++{
++    std::set<const void*> out;
++
++    for( unsigned ii = 0; ii < aList.GetCount(); ++ii )
++    {
++        const UNDO_REDO status = aList.GetPickedItemStatus( ii );
++        EDA_ITEM*       item = aList.GetPickedItem( ii );
++
++        if( !item || status == UNDO_REDO::REPEAT_ITEM )
++            continue;
++
++        if( status == UNDO_REDO::PAGESETTINGS )
++        {
++            out.insert( aList.GetScreenForItem( ii ) );
++            continue;
++        }
++
++        out.insert( item );
++
++        if( EDA_ITEM* parent = item->GetParent() )
++        {
++            switch( parent->Type() )
++            {
++            case SCH_SYMBOL_T:
++            case SCH_SHEET_T:
++            case SCH_TABLE_T:
++            case SCH_LABEL_T:
++            case SCH_GLOBAL_LABEL_T:
++            case SCH_HIER_LABEL_T:
++            case SCH_DIRECTIVE_LABEL_T:
++            case PCB_FOOTPRINT_T:
++            case PCB_TABLE_T: out.insert( parent ); break;
++            default: break;
++            }
++        }
++    }
++
++    return out;
++}
++
++
++/// `aAlso`: otras razones por las que dos pasos no se pueden cambiar de orden.
++using CLASH = std::function<bool( const PICKED_ITEMS_LIST&, const PICKED_ITEMS_LIST& )>;
++
++
++inline bool Clash( const PICKED_ITEMS_LIST& aOne, const PICKED_ITEMS_LIST& aTwo, const CLASH& aAlso )
++{
++    const std::set<const void*> one = Touched( aOne );
++
++    for( const void* item : Touched( aTwo ) )
++    {
++        if( one.count( item ) )
++            return true;
++    }
++
++    return aAlso && ( aAlso( aOne, aTwo ) || aAlso( aTwo, aOne ) );
++}
++
++
++/**
++ * Saca del historial el último paso de uno de los dos.
++ *
++ * @return nullptr si no tiene ninguno, o si el otro cambió después lo mismo (entonces aClash es true).
++ */
++inline PICKED_ITEMS_LIST* Take( COMMANDS& aCommands, bool aAssistant, const CLASH& aAlso, bool& aClash )
++{
++    aClash = false;
++    const int at = Last( aCommands, aAssistant );
++
++    if( at < 0 )
++        return nullptr;
++
++    for( size_t ii = at + 1; ii < aCommands.size(); ++ii )
++    {
++        if( Clash( *aCommands[at], *aCommands[ii], aAlso ) )
++        {
++            aClash = true;
++            return nullptr;
++        }
++    }
++
++    PICKED_ITEMS_LIST* list = aCommands[at];
++    aCommands.erase( aCommands.begin() + at );
++    return list;
++}
++
++
++/// Si un paso nuevo de Trace PCB no toca nada de lo que la persona puede rehacer, no se lo borra.
++inline bool KeepsRedo( const PICKED_ITEMS_LIST& aNew, const COMMANDS& aRedo, const CLASH& aAlso )
++{
++    if( !IsAssistant( &aNew ) )
++        return false;
++
++    for( const PICKED_ITEMS_LIST* list : aRedo )
++    {
++        if( Clash( aNew, *list, aAlso ) )
++            return false;
++    }
++
++    return true;
++}
++
++} // namespace UNDO_OWNER
++
++#endif // UNDO_OWNER_H
+diff --git a/kicad/dialogs/panel_kicad_launcher.cpp b/kicad/dialogs/panel_kicad_launcher.cpp
+index 164b99be..f4a686b1 100644
+--- a/kicad/dialogs/panel_kicad_launcher.cpp
++++ b/kicad/dialogs/panel_kicad_launcher.cpp
+@@ -17,6 +17,8 @@
+  * with this program.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#include <ai_dock.h>                // KiCad AI
++#include <ai_dock_widgets.h>
+ #include <bitmaps.h>
+ #include <bitmap_store.h>
+ #include <kicad_manager_frame.h>
+@@ -45,12 +47,6 @@ PANEL_KICAD_LAUNCHER::~PANEL_KICAD_LAUNCHER()
+ {
+     m_frame->SetPcmButton( nullptr );
+ 
+-    for( wxWindow* window : m_scrolledWindow->GetChildren() )
+-    {
+-        if( dynamic_cast<BITMAP_BUTTON*>( window ) != nullptr )
+-            window->Unbind( wxEVT_BUTTON, &PANEL_KICAD_LAUNCHER::onLauncherButtonClick, this );
+-    }
+-
+     Unbind( wxEVT_SYS_COLOUR_CHANGED, wxSysColourChangedEventHandler( PANEL_KICAD_LAUNCHER::onThemeChanged ), this );
+ }
+ 
+@@ -92,6 +88,48 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+         m_toolsSizer->SetRows( 0 );
+     }
+ 
++    // KiCad AI: las herramientas van en tarjetas, según para qué sirven.
++    AI_DOCK::THEME::Refresh();
++    const AI_DOCK::THEME& theme = AI_DOCK::THEME::Get();
++    AI_DOCK::CARD*        card = nullptr;
++    wxFlexGridSizer*      rows = nullptr;
++
++    m_toolsSizer->SetCols( 1 );
++    m_toolsSizer->SetVGap( FromDIP( AI_DOCK::CARD_GAP ) );
++
++    if( !m_toolsSizer->IsColGrowable( 0 ) )
++        m_toolsSizer->AddGrowableCol( 0 );
++
++    std::string key;
++
++    // Con todo dentro, se pliega si así quedó la última vez.
++    auto foldLast =
++            [&]()
++            {
++                if( !card )
++                    return;
++
++                card->MakeFoldable( AI_DOCK::RememberedOpen( key, true ),
++                                    [this, key]( bool aOpen )
++                                    {
++                                        AI_DOCK::RememberOpen( key, aOpen );
++                                        m_scrolledWindow->Layout();
++                                        m_scrolledWindow->FitInside();
++                                    } );
++            };
++
++    auto addGroup =
++            [&]( const char* aTitle, const std::string& aKey )
++            {
++                foldLast();
++                key = "gestor.tarjeta." + aKey;
++                card = new AI_DOCK::CARD( m_scrolledWindow, AI_DOCK::T( aTitle ), FromDIP( 200 ) );
++                rows = new wxFlexGridSizer( 0, 2, FromDIP( 2 ), FromDIP( 8 ) );
++                rows->AddGrowableCol( 1 );
++                card->Body()->Add( rows, 0, wxEXPAND );
++                m_toolsSizer->Add( card, 0, wxEXPAND );
++            };
++
+     wxFont titleFont = wxSystemSettings::GetFont( wxSYS_DEFAULT_GUI_FONT );
+ #ifndef __WXGTK__
+     titleFont.SetPointSize( titleFont.GetPointSize() + 2 );
+@@ -104,18 +142,24 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+     auto addLauncher =
+             [&]( const TOOL_ACTION& aAction, BITMAPS aBitmaps, const wxString& aHelpText, bool enabled = true )
+             {
+-                BITMAP_BUTTON* btn = new BITMAP_BUTTON( m_scrolledWindow, wxID_ANY );
++                BITMAP_BUTTON* btn = new BITMAP_BUTTON( card, wxID_ANY );
+                 btn->SetBitmap( KiBitmapBundle( aBitmaps ) );
+                 btn->SetDisabledBitmap( KiDisabledBitmapBundle( aBitmaps ) );
+                 btn->SetPadding( 4 );
+                 btn->SetToolTip( aAction.GetTooltip() );
+ 
+-                m_scrolledWindow->SetFont( titleFont ); // Use font inheritance to avoid extra SetFont call.
+-                wxStaticText* label = new wxStaticText( m_scrolledWindow, wxID_ANY, aAction.GetFriendlyName() );
++                wxStaticText* label =
++                        AI_DOCK::MakeLabel( card, aAction.GetFriendlyName(), theme.Text(), titleFont );
+                 label->SetToolTip( aAction.GetTooltip() );
+ 
+-                m_scrolledWindow->SetFont( helpFont ); // Use font inheritance to avoid extra SetFont call.
+-                wxStaticText* help = new wxStaticText( m_scrolledWindow, wxID_ANY, aHelpText );
++                // Si no cabe, acaba en puntos suspensivos; entero, al pasar el ratón.
++                wxStaticText* help = new wxStaticText( card, wxID_ANY, aHelpText, wxDefaultPosition,
++                                                       wxDefaultSize, wxST_ELLIPSIZE_END );
++                help->SetFont( helpFont );
++                help->SetForegroundColour( theme.Muted() );
++                help->SetBackgroundColour( card->GetBackgroundColour() );
++                help->SetMinSize( wxSize( FromDIP( 80 ), help->GetBestSize().y ) );
++                help->SetToolTip( aHelpText );
+ 
+                 btn->Bind( wxEVT_BUTTON, &PANEL_KICAD_LAUNCHER::onLauncherButtonClick, this );
+                 btn->SetClientData( (void*) &aAction );
+@@ -124,14 +168,14 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+                 // feedback that's a bit odd.  Disabling for now.
+                 // label->Bind( wxEVT_LEFT_UP, handler );
+ 
+-                m_toolsSizer->Add( btn, 1, wxALIGN_CENTER_VERTICAL );
++                rows->Add( btn, 0, wxALIGN_CENTER_VERTICAL );
+ 
+                 wxBoxSizer* textSizer = new wxBoxSizer( wxVERTICAL );
+ 
+                 textSizer->Add( label );
+-                textSizer->Add( help );
++                textSizer->Add( help, 0, wxEXPAND );
+ 
+-                m_toolsSizer->Add( textSizer, 1, wxEXPAND | wxALIGN_CENTER_VERTICAL );
++                rows->Add( textSizer, 1, wxEXPAND | wxALIGN_CENTER_VERTICAL );
+ 
+                 btn->Enable( enabled );
+ 
+@@ -144,27 +188,35 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+                 return btn;
+             };
+ 
++    addGroup( "Diseño", "diseno" );
++
+     addLauncher( KICAD_MANAGER_ACTIONS::editSchematic, BITMAPS::icon_eeschema,
+                  _( "Edit the project schematic" ) );
+ 
+-    addLauncher( KICAD_MANAGER_ACTIONS::editSymbols, BITMAPS::icon_libedit,
+-                 _( "Edit global and/or project schematic symbol libraries" ) );
+-
+     addLauncher( KICAD_MANAGER_ACTIONS::editPCB, BITMAPS::icon_pcbnew,
+                  _( "Edit the project PCB design" ) );
+ 
++    addGroup( "Creación de piezas", "piezas" );
++
++    addLauncher( KICAD_MANAGER_ACTIONS::editSymbols, BITMAPS::icon_libedit,
++                 _( "Edit global and/or project schematic symbol libraries" ) );
++
+     addLauncher( KICAD_MANAGER_ACTIONS::editFootprints, BITMAPS::icon_modedit,
+                  _( "Edit global and/or project PCB footprint libraries" ) );
+ 
+-    addLauncher( KICAD_MANAGER_ACTIONS::viewGerbers, BITMAPS::icon_gerbview,
+-                 _( "Preview Gerber files" ) );
+-
+     addLauncher( KICAD_MANAGER_ACTIONS::convertImage, BITMAPS::icon_bitmap2component,
+                  _( "Convert bitmap images to schematic symbols or PCB footprints" ) );
+ 
++    addGroup( "Fabricación y cálculo", "fabricacion" );
++
++    addLauncher( KICAD_MANAGER_ACTIONS::viewGerbers, BITMAPS::icon_gerbview,
++                 _( "Preview Gerber files" ) );
++
+     addLauncher( KICAD_MANAGER_ACTIONS::showCalculator, BITMAPS::icon_pcbcalculator,
+                  _( "Show tools for calculating resistance, current capacity, etc." ) );
+ 
++    addGroup( "Plantillas y complementos", "complementos" );
++
+     addLauncher( KICAD_MANAGER_ACTIONS::editDrawingSheet, BITMAPS::icon_pagelayout_editor,
+                  _( "Edit drawing sheet borders and title blocks for use in schematics and PCB designs" ) );
+ 
+@@ -174,6 +226,7 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+                                             != KIPLATFORM::POLICY::PBOOL::DISABLED );
+ 
+     m_frame->SetPcmButton( bb );
++    foldLast();
+ 
+     Layout();
+ }
+diff --git a/pcbnew/pcb_edit_frame.cpp b/pcbnew/pcb_edit_frame.cpp
+index 7ac008b6..cefd3d88 100644
+--- a/pcbnew/pcb_edit_frame.cpp
++++ b/pcbnew/pcb_edit_frame.cpp
+@@ -154,6 +154,7 @@
+ 
+ #include "../scripting/python_scripting.h"
+ #include <ai_dock.h>                // KiCad AI
++#include <undo_owner.h>
+ 
+ using namespace std::placeholders;
+ 
+@@ -1020,7 +1021,14 @@ void PCB_EDIT_FRAME::setupUIConditions()
+                 if( routerTool && routerTool->RoutingInProgress() )
+                     return true;
+ 
+-                return GetUndoCommandCount() > 0;
++                return UNDO_OWNER::Count( m_undoList.m_CommandsList, false ) > 0;       // KiCad AI
++            };
++
++    // KiCad AI: lo que deshizo Trace PCB no lo rehace la persona
++    auto redoCond =
++            [this]( const SELECTION& )
++            {
++                return UNDO_OWNER::Count( m_redoList.m_CommandsList, false ) > 0;
+             };
+ 
+     auto groupWithDesignBlockLink =
+@@ -1045,7 +1053,7 @@ void PCB_EDIT_FRAME::setupUIConditions()
+ 
+     mgr->SetConditions( ACTIONS::save,         ENABLE( SELECTION_CONDITIONS::ShowAlways ) );
+     mgr->SetConditions( ACTIONS::undo,         ENABLE( undoCond ) );
+-    mgr->SetConditions( ACTIONS::redo,         ENABLE( cond.RedoAvailable() ) );
++    mgr->SetConditions( ACTIONS::redo,         ENABLE( redoCond ) );
+ 
+     mgr->SetConditions( ACTIONS::toggleGrid,          CHECK( cond.GridVisible() ) );
+     mgr->SetConditions( ACTIONS::toggleGridOverrides, CHECK( cond.GridOverrides() ) );
+diff --git a/pcbnew/toolbars_pcb_editor.cpp b/pcbnew/toolbars_pcb_editor.cpp
+index beee2eb4..200047b8 100644
+--- a/pcbnew/toolbars_pcb_editor.cpp
++++ b/pcbnew/toolbars_pcb_editor.cpp
+@@ -306,29 +306,17 @@ std::optional<TOOLBAR_CONFIGURATION> PCB_EDIT_TOOLBAR_SETTINGS::DefaultToolbarCo
+             config.AppendAction( ACTIONS::open );
+         }
+ 
++        // KiCad AI: solo lo de cada momento. Lo demás está en los menús, y el editor de huellas,
++        // en la ventana del proyecto. Preferencias > Barras lo devuelve.
+         config.AppendAction( ACTIONS::save );
+ 
+-        config.AppendSeparator()
+-              .AppendAction( PCB_ACTIONS::boardSetup );
+-
+-        config.AppendSeparator()
+-              .AppendAction( ACTIONS::pageSettings )
+-              .AppendAction( ACTIONS::print )
+-              .AppendAction( ACTIONS::plot );
+-
+         config.AppendSeparator()
+               .AppendAction( ACTIONS::undo )
+               .AppendAction( ACTIONS::redo );
+ 
+         config.AppendSeparator()
+-              .AppendAction( ACTIONS::find );
+-
+-        config.AppendSeparator()
+-              .AppendAction( ACTIONS::zoomRedraw )
+-              .AppendAction( ACTIONS::zoomInCenter )
+-              .AppendAction( ACTIONS::zoomOutCenter )
++              .AppendAction( ACTIONS::find )
+               .AppendAction( ACTIONS::zoomFitScreen )
+-              .AppendAction( ACTIONS::zoomFitObjects )
+               .AppendAction( ACTIONS::zoomTool );
+ 
+         config.AppendSeparator()
+@@ -336,14 +324,10 @@ std::optional<TOOLBAR_CONFIGURATION> PCB_EDIT_TOOLBAR_SETTINGS::DefaultToolbarCo
+               .AppendAction( PCB_ACTIONS::rotateCw )
+               .AppendAction( PCB_ACTIONS::mirrorV )
+               .AppendAction( PCB_ACTIONS::mirrorH )
+-              .AppendAction( ACTIONS::group )
+-              .AppendAction( ACTIONS::ungroup )
+               .AppendAction( PCB_ACTIONS::lock )
+               .AppendAction( PCB_ACTIONS::unlock );
+ 
+         config.AppendSeparator()
+-              .AppendAction( ACTIONS::showFootprintEditor )
+-              .AppendAction( ACTIONS::showFootprintBrowser )
+               .AppendAction( ACTIONS::show3DViewer );
+ 
+         config.AppendSeparator();
+@@ -445,9 +429,13 @@ void PCB_EDIT_FRAME::configureToolbars()
+ 
+                 m_CurrentVariantCtrl->SetToolTip( _( "Select the current variant to display and edit." ) );
+ 
+-                UpdateVariantSelectionCtrl();
++                // KiCad AI: sin variantes no hay nada que elegir.
++                if( GetBoard() && GetBoard()->GetVariantNamesForUI().size() > 1 )
++                    aToolbar->Add( m_CurrentVariantCtrl );
++                else
++                    m_CurrentVariantCtrl->Hide();
+ 
+-                aToolbar->Add( m_CurrentVariantCtrl );
++                UpdateVariantSelectionCtrl();
+             };
+ 
+     RegisterCustomToolbarControlFactory( PCB_ACTION_TOOLBAR_CONTROLS::currentVariant, variantSelectionCtrlFactory );
+@@ -525,6 +513,19 @@ void PCB_EDIT_FRAME::UpdateVariantSelectionCtrl()
+ 
+     if( m_CurrentVariantCtrl->GetCount() > 0 )
+         m_CurrentVariantCtrl->SetSelection( selectionIndex );
++
++    // KiCad AI: el selector aparece con la primera variante y se va con la última.
++    const bool shown = m_tbTopMain && m_tbTopMain->FindTool( ID_AUX_TOOLBAR_PCB_VARIANT_SELECT );
++
++    if( shown != ( variantNames.size() > 1 ) )
++    {
++        CallAfter(
++                [this]()
++                {
++                    RecreateToolbars();
++                    m_auimgr.Update();
++                } );
++    }
+ }
+ 
+ 
+diff --git a/pcbnew/undo_redo.cpp b/pcbnew/undo_redo.cpp
+index 561c6ba3..b50787ac 100644
+--- a/pcbnew/undo_redo.cpp
++++ b/pcbnew/undo_redo.cpp
+@@ -25,6 +25,7 @@
+  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
+  */
+ 
++#include <undo_owner.h>             // KiCad AI
+ #include <functional>
+ using namespace std::placeholders;
+ #include <component_classes/component_class_manager.h>
+@@ -151,7 +152,8 @@ void PCB_BASE_EDIT_FRAME::saveCopyInUndoList( PICKED_ITEMS_LIST* commandToUndo,
+         PushCommandToUndoList( commandToUndo );
+ 
+         /* Clear redo list, because after a new command one cannot redo a command */
+-        ClearUndoORRedoList( REDO_LIST );
++        if( !UNDO_OWNER::KeepsRedo( *commandToUndo, m_redoList.m_CommandsList, nullptr ) )    // KiCad AI
++            ClearUndoORRedoList( REDO_LIST );
+     }
+     else
+     {
+@@ -223,6 +225,22 @@ static bool undoListContainsShapesOrFootprints( const PICKED_ITEMS_LIST* aList )
+ }
+ 
+ 
++/// KiCad AI: el último paso de la persona, o nullptr si Trace PCB cambió después lo mismo.
++static PICKED_ITEMS_LIST* takePersonStep( EDA_BASE_FRAME* aFrame, UNDO_OWNER::COMMANDS& aCommands )
++{
++    bool               clash = false;
++    PICKED_ITEMS_LIST* list = UNDO_OWNER::Take( aCommands, false, nullptr, clash );
++
++    if( clash )
++    {
++        aFrame->ShowInfoBarWarning( wxString::FromUTF8( "Trace PCB cambió después eso mismo: pídele a Trace PCB que lo "
++                                                        "deshaga primero." ), true );
++    }
++
++    return list;
++}
++
++
+ void PCB_BASE_EDIT_FRAME::RestoreCopyFromUndoList( wxCommandEvent& aEvent )
+ {
+     if( UndoRedoBlocked() )
+@@ -234,8 +252,14 @@ void PCB_BASE_EDIT_FRAME::RestoreCopyFromUndoList( wxCommandEvent& aEvent )
+     // Inform tools that undo command was issued
+     m_toolManager->ProcessEvent( { TC_MESSAGE, TA_UNDO_REDO_PRE, AS_GLOBAL } );
+ 
+-    // Get the old list
+-    PICKED_ITEMS_LIST* list = PopCommandFromUndoList();
++    // KiCad AI: solo lo de la persona, aunque Trace PCB haya hecho algo después
++    PICKED_ITEMS_LIST* list = takePersonStep( this, m_undoList.m_CommandsList );
++
++    if( !list )
++    {
++        m_toolManager->ProcessEvent( EVENTS::UndoRedoPostEvent );
++        return;
++    }
+ 
+     bool shapesChanged = undoListContainsShapesOrFootprints( list );
+ 
+@@ -272,8 +296,14 @@ void PCB_BASE_EDIT_FRAME::RestoreCopyFromRedoList( wxCommandEvent& aEvent )
+     // Inform tools that redo command was issued
+     m_toolManager->ProcessEvent( EVENTS::UndoRedoPreEvent );
+ 
+-    // Get the old list
+-    PICKED_ITEMS_LIST* list = PopCommandFromRedoList();
++    // KiCad AI: solo lo de la persona, aunque Trace PCB haya hecho algo después
++    PICKED_ITEMS_LIST* list = takePersonStep( this, m_redoList.m_CommandsList );
++
++    if( !list )
++    {
++        m_toolManager->ProcessEvent( EVENTS::UndoRedoPostEvent );
++        return;
++    }
+ 
+     bool shapesChanged = undoListContainsShapesOrFootprints( list );
+ 

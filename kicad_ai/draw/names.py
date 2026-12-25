@@ -68,8 +68,8 @@ def _options(s: dict, size: float) -> Iterator[Names]:
         yield {"Reference": (x, top - line - far, "center"), "Value": (x, top - far, "center")}
         yield {"Reference": (x, low + far, "center"), "Value": (x, low + line + far, "center")}
         if not two_pins(s):
-            # Con un cable que sale por el centro: a un lado de él.
-            for dx, way in ((1.27, "left"), (-1.27, "right")):
+            # Con un cable que sale por el centro: a un lado de él, o también del número de su patilla.
+            for dx, way in ((1.27, "left"), (-1.27, "right"), (2.2, "left"), (-2.2, "right")):
                 yield {"Reference": (x + dx, top - line - far, way), "Value": (x + dx, top - far, way)}
                 yield {"Reference": (x + dx, low + far, way), "Value": (x + dx, low + line + far, way)}
             yield beside(s, "right", size, far + 3)
@@ -87,11 +87,14 @@ def boxes(s: dict, names: Names, size: float) -> list[Box]:
 
 
 def _own(s: dict) -> list[Box]:
-    """Las patas de un chip, con su número, que va encima de la pata o a su izquierda si es vertical."""
+    """Las patas de un chip, con su número, que va encima de la pata o a su izquierda si es vertical.
+    Con los nombres fuera del dibujo van en ese lado, y los números en el otro."""
     if len(s["pins"]) <= 2:
         return []
     legs = [spots._leg(s, p) for p in s["pins"]]
-    return [(b[0] - 1.6, b[1], b[2], b[3]) if b[3] - b[1] > b[2] - b[0] else (b[0], b[1] - 1.4, b[2], b[3]) for b in legs]
+    other = s.get("names_out", False)
+    return [(b[0] - 1.6, b[1], b[2] + 1.6 * other, b[3]) if b[3] - b[1] > b[2] - b[0]
+            else (b[0], b[1] - 1.4, b[2], b[3] + 1.4 * other) for b in legs]
 
 
 def clutter(state: dict, but: str) -> tuple[list[Box], list[Box]]:

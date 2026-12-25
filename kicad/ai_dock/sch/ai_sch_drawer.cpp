@@ -10,7 +10,7 @@
  * y los borra. Se compila dentro del editor de esquemas y se registra al cargarse.
  *
  * Cada orden es un SCH_COMMIT, igual que en las herramientas de KiCad: se ve al
- * momento, recalcula las redes y se deshace con Ctrl+Z. No guarda el archivo.
+ * momento, recalcula las redes y es un paso propio del historial (ver undo_owner.h). No guarda el archivo.
  */
 
 #include <ai_canvas_ops.h>
@@ -204,6 +204,16 @@ public:
 
         if( op == "snapshot" )
             return snapshot( S( aOrder, "dir" ) );
+
+        if( op == "rest" )
+        {
+            m_frame->SetAssistantSheet( KIID_PATH() );
+            return json::object();
+        }
+
+        // En el panel de jerarquía se ve en qué hoja está.
+        if( op != "finish" )
+            m_frame->SetAssistantSheet( m_sheet );
 
         checkFree( op );
         follow();
@@ -553,6 +563,8 @@ private:
                  { "body", Box( aSymbol->GetBodyBoundingBox() ) },
                  { "texts", texts },
                  { "fields", fields },
+                 // Con el nombre fuera del dibujo, el número va al otro lado de la patilla.
+                 { "names_out", aSymbol->GetPinNameOffset() == 0 && aSymbol->GetShowPinNames() },
                  { "pins", pins } };
     }
 
@@ -662,7 +674,10 @@ private:
 
         const PAGE_INFO& page = screen()->GetPageSettings();
 
-        json person = nullptr;
+        json person = nullptr, hand = json::array();
+
+        for( const KIID& id : m_frame->PlacedByPerson( screen() ) )
+            hand.push_back( U( id.AsString() ) );
 
         if( active() )
         {
@@ -694,7 +709,9 @@ private:
                  { "extras", extras },
                  { "refs", refs },
                  { "sheets", sheets },
-                 { "undo", m_frame->GetUndoCommandCount() },
+                 { "undo", m_frame->HistorySteps( false, true ) },
+                 { "hand", hand },
+                 { "hand_steps", m_frame->HistorySteps( false, false ) },
                  { "ports", ports } };
     }
 
@@ -1325,6 +1342,7 @@ private:
 
         m_path = *found;
         m_sheet = m_path.Path();
+        m_frame->SetAssistantSheet( m_sheet );
         m_follow = false;
 
         if( !visible() )
@@ -1718,14 +1736,9 @@ private:
         unlight();
         int done = 0;
 
-        for( ; done < aSteps && m_frame->GetUndoCommandCount() > 0; ++done )
-        {
-            // Solo lo que hizo la IA: un paso de la persona no se toca.
-            if( !m_frame->GetUndoActionDescription().StartsWith( wxS( "Trace: " ) ) )
-                break;
-
-            m_frame->GetToolManager()->RunAction( ACTIONS::undo );
-        }
+        // Solo lo que hizo la IA: un paso de la persona no se toca.
+        while( done < aSteps && m_frame->StepHistory( false, true ) )
+            ++done;
 
         return { { "undone", done } };
     }

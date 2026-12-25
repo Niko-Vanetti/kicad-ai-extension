@@ -258,6 +258,73 @@ class SqueezeTests(unittest.TestCase):
         self.assertGreater(label["at"][0], top[0])
         self.assertIn([top[0], up[1]], [j["at"] for j in state["junctions"]])
 
+    def pin(self, ref, num):
+        return next(p["at"] for s in self.ed.state()["symbols"] if s["ref"] == ref for p in s["pins"] if p["num"] == num)
+
+    def test_side_pins_read_in_their_own_line(self):
+        """Lo que va a masa por un lado del chip: cada patilla con su símbolo acostado, la resistencia en su
+        línea y, en vez de un cable que rodea el chip, el mismo nombre en las dos patillas."""
+        self.draw(put("Test:Driver", "U8", 120, 90), put("Device:R", "R19", 88.9, 88.9), put("Device:C_Small", "C12", 105, 60, rot=90),
+                  {"do": "connect", "from": "C12.2", "to": "U8.1"}, {"do": "power", "name": "GND", "pin": "C12.1"},
+                  {"do": "power", "name": "GND", "pin": "U8.24"}, {"do": "power", "name": "GND", "pin": "U8.5"},
+                  {"do": "connect", "from": "U8.3", "to": "U8.5"}, {"do": "connect", "from": "U8.4", "to": "R19.1"},
+                  {"do": "power", "name": "GND", "pin": "R19.2"}, {"do": "power", "name": "GND", "pin": "U8.9"},
+                  {"do": "connect", "from": "U8.6", "to": "U8.1"},
+                  *({"do": "label", "text": t, "pin": f"U8.{n}", "kind": "hier"} for t, n in (("M2_EN", 7), ("M2_PH", 8), ("SLEEP", 11))))
+        nets = self.ed.nets()
+        self.draw({"do": "compact"})
+        state = self.ed.state()
+        now = self.ed.nets()
+        parts = lambda ns, k: {q for q in ns[k] if not q.startswith("#")}
+        for key in (k for k in nets if not k.startswith("#")):
+            self.assertEqual(parts(now, key), parts(nets, key), key)
+        lying = {s["at"][1] for s in state["symbols"] if s["power"] and s["rot"] in (90, 270)}
+        for num in ("3", "5", "9", "4"):
+            self.assertIn(self.pin("U8", num)[1], lying, num)
+        self.assertEqual(self.pin("R19", "1")[1], self.pin("U8", "4")[1])
+        self.assertEqual(self.pin("R19", "2")[1], self.pin("U8", "4")[1])
+        self.assertEqual([la["text"] for la in state["labels"]].count("DVDD"), 2)
+        self.assertEqual(squeeze._crossed(state), 0)
+        self.assertEqual(tidiness_report(state), [])
+
+    def test_a_series_part_goes_in_the_row_it_feeds(self):
+        """El segundo fusible, en la línea que alimenta: su cable no cruza la del primero."""
+        self.draw(put("Device:D", "F1", 80.01, 101.6), put("Device:D", "F2", 80.01, 106.68), put("Test:Chip", "U9", 130, 110),
+                  put("Test:Chip", "U10", 180, 90), {"do": "connect", "from": "F1.1", "to": "F2.1"},
+                  {"do": "label", "text": "VBAT", "pin": "F1.1", "kind": "hier"},
+                  {"do": "power", "name": "GND", "pin": "U9.3"}, {"do": "power", "name": "GND", "pin": "U10.3"})
+        a, b = self.pin("F1", "2"), self.pin("U9", "5")
+        self.ed.link.do("wire", points=[a, [b[0], a[1]], b] if a[1] < b[1] else [a, [a[0] + 30.48, a[1]], [a[0] + 30.48, b[1] - 5.08], [b[0], b[1] - 5.08], b])
+        a, b, x = self.pin("F2", "2"), self.pin("U10", "5"), self.pin("F2", "2")[0] + 7.62
+        self.ed.link.do("wire", points=[a, [x, a[1]], [x, b[1] - 5.08], [b[0], b[1] - 5.08], b])
+        nets = self.ed.nets()
+        self.assertEqual(squeeze._crossed(self.ed.state()), 1)
+        self.draw({"do": "compact"})
+        self.assertEqual(self.ed.nets(), nets)
+        state = self.ed.state()
+        self.assertEqual(squeeze._crossed(state), 0)
+        self.assertLess(self.pin("F2", "2")[1], self.pin("F1", "2")[1])
+
+    def test_the_letters_leave_the_pin_number_alone(self):
+        """Con los nombres de patilla fuera, el número va al otro lado: ahí tampoco se escribe."""
+        self.ed.texts = [1.27, -6, 6, -5]
+        self.draw(put("Test:Esd", "U4", 100, 100), {"do": "power", "name": "+5V", "pin": "U4.5"}, {"do": "power", "name": "GND", "pin": "U4.2"})
+        chip = next(s for s in self.ed.state()["symbols"] if s["ref"] == "U4")
+        top = self.pin("U4", "5")
+        self.assertTrue(chip["texts"])
+        for t in chip["texts"]:
+            self.assertFalse(names.touch(t, (top[0] - 1.6, top[1], top[0] + 1.6, chip["body"][1])), t)
+
+    def test_the_frame_holds_labels_that_moved(self):
+        self.draw(put("Test:Esd", "U4", 100, 100), {"do": "block", "title": "ESD", "refs": ["U4"]})
+        self.ed.person = {"here": True, "box": [250, 150, 260, 160], "block": ""}      # en la hoja, lejos: no se repasa nada más
+        self.draw({"do": "label", "text": "ENC1_A_MCU_LARGA", "pin": "U4.1", "kind": "hier"})
+        state = self.ed.state()
+        frame = next(o["box"] for o in state["others"] if o["kind"] == "frame")
+        box = state["labels"][0]["box"]
+        self.assertLess(frame[0], box[0])
+        self.assertEqual([m for m in tidiness_report(state) if "marco" in m], [])
+
     def test_random_sheets_keep_every_net(self):
         for seed in range(12):
             with self.subTest(seed=seed):

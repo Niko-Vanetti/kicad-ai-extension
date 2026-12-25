@@ -237,7 +237,7 @@ class KiCadBridge:
         group._proto.name = self.MARK_GROUP
         group.items = created
         board.create_items(group)
-        board.push_commit(commit, "Marcas del simulador")
+        board.push_commit(commit, "Trace: marcas del simulador")
         return {"marked": len(items) // 2, "layer": layer_name, "group": self.MARK_GROUP}
 
     def clear_marks(self) -> dict[str, Any]:
@@ -254,7 +254,7 @@ class KiCadBridge:
                 board.remove_items(inner)
                 removed += len(inner)
             board.remove_items(group)
-        board.push_commit(commit, "Quitar marcas del simulador")
+        board.push_commit(commit, "Trace: quitar marcas del simulador")
         return {"removed": removed}
 
 

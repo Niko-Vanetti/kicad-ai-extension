@@ -88,6 +88,9 @@ struct FRAME_INFO
     int chatFitted = 0;
     int chatWanted = 0;
 
+    /// Abre el panel de herramientas en Simulación.
+    std::function<void()> showSimulation;
+
     /// La pestaña activa de la columna es Propiedades (y no la IA).
     bool propertiesTab = false;
 };
@@ -887,7 +890,7 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
     chat->OnNeedVisible = [aFrame]() { ShowAssistant( aFrame ); };
 
     // Cuando la IA termina un circuito puede encender la simulación viva.
-    chat->OnShowSimulation = [aFrame, tools, &aAuiMgr]( const std::vector<std::string>& aProbes )
+    auto showSimulation = [aFrame, tools, &aAuiMgr]( const std::vector<std::string>& aProbes )
     {
         if( wxAuiPaneInfo& pane = aAuiMgr.GetPane( TOOLS_PANE_NAME ); !pane.IsShown() )
         {
@@ -898,6 +901,9 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
 
         tools->ShowLive( aProbes );
     };
+
+    chat->OnShowSimulation = showSimulation;
+    Frames()[aFrame].showSimulation = [showSimulation]() { showSimulation( {} ); };
 
     aFrame->Bind( wxEVT_SIZE,
                   [aFrame]( wxSizeEvent& aEvent )
@@ -1067,6 +1073,30 @@ void AddPanelsToMenu( ACTION_MENU* aShowHidePanels )
     aShowHidePanels->Add( AI_ACTIONS::showAssistant, ACTION_MENU::CHECK );
     aShowHidePanels->Add( AI_ACTIONS::showTools, ACTION_MENU::CHECK );
     aShowHidePanels->AppendSeparator();
+}
+
+void ShowSimulation( EDA_BASE_FRAME* aFrame )
+{
+    if( auto it = Frames().find( aFrame ); it != Frames().end() && it->second.showSimulation )
+        it->second.showSimulation();
+}
+
+
+bool RememberedOpen( const std::string& aKey, bool aDefault )
+{
+    PANE_STATE state;
+    LoadState( state );
+    const auto it = state.find( aKey );
+    return it == state.end() ? aDefault : it->second;
+}
+
+
+void RememberOpen( const std::string& aKey, bool aOpen )
+{
+    PANE_STATE state;
+    LoadState( state );
+    state[aKey] = aOpen;
+    SaveState( state );
 }
 
 } // namespace AI_DOCK
