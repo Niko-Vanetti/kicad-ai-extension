@@ -100,9 +100,6 @@ void Uninstall( EDA_BASE_FRAME* aFrame );
  */
 void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr );
 
-/// Abre la simulación de KiCad AI en su panel. Es lo que hace el botón «Simulador» del editor.
-void ShowSimulation( EDA_BASE_FRAME* aFrame );
-
 /// Si algo que se abre y se cierra quedó abierto la última vez, y para recordarlo.
 bool RememberedOpen( const std::string& aKey, bool aDefault );
 void RememberOpen( const std::string& aKey, bool aOpen );

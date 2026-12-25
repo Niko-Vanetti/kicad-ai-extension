@@ -1348,7 +1348,7 @@ void PROBE_SOURCE::onPaint( wxPaintEvent& )
 
     const wxSize   size = GetClientSize();
     const wxColour colour = TraceColour( m_channel );
-    gc->SetPen( wxPen( m_down || m_hover ? theme.Accent() : theme.Line(), FromDIP( 1 ) ) );
+    gc->SetPen( wxPen( m_down || m_hover ? theme.Dim() : theme.Line(), FromDIP( 1 ) ) );
     gc->SetBrush( wxBrush( theme.Bg2() ) );
     gc->DrawRoundedRectangle( 1, 1, size.x - 2, size.y - 2, FromDIP( 6 ) );
 

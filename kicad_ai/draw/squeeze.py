@@ -1010,7 +1010,7 @@ def better(state: dict) -> tuple[dict, dict[str, tuple]] | None:
     def improve(new: dict, banks: tuple) -> dict:
         for _turn in range(3):
             old = new
-            for step in (_stubs, _rewire, *banks, _level, _stubs, _rewire, _unite, _rails, straight.grounds, straight.lined, straight.series,
+            for step in (_stubs, _rewire, *banks, _level, _stubs, _rewire, _unite, _rails, straight.grounds, straight.twins, straight.lined, straight.series,
                          straight.named, _islands, _align, _clear, _tags, _ends, *ends):
                 then = do(step, new)
                 if then is new or LiveSheet.pins_joined(then) != nets:      # un retoque que cambie una conexión no vale
@@ -1027,7 +1027,7 @@ def better(state: dict) -> tuple[dict, dict[str, tuple]] | None:
     for row in _tangled(new):
         if (loose := _loosen(new, row)) and LiveSheet.pins_joined(loose) == nets:
             new = min((new, improve(loose, (_banks, _rewire))), key=mess)
-    new = min((_letters(new, True), new), key=mess)
+    new = straight.centered(min((_letters(new, True), new), key=mess))
     return new, {s["id"]: s["put"] for s in new["symbols"] if "put" in s}
 
 

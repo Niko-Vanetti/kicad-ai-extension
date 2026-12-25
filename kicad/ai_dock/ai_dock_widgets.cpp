@@ -207,7 +207,7 @@ void FLAT_BUTTON::onPaint( wxPaintEvent& )
     // Anillo de foco para el teclado.
     if( HasFocus() )
     {
-        gc->SetPen( wxPen( theme.Accent(), FromDIP( 2 ) ) );
+        gc->SetPen( wxPen( theme.Muted(), FromDIP( 1 ) ) );
         gc->SetBrush( *wxTRANSPARENT_BRUSH );
         gc->DrawRoundedRectangle( 1, 1, size.x - 2, size.y - 2, radius );
     }
@@ -498,7 +498,7 @@ void TAB_STRIP::onPaint( wxPaintEvent& )
 
         if( selected && HasFocus() )
         {
-            gc->SetPen( wxPen( theme.Accent(), 1, wxPENSTYLE_DOT ) );
+            gc->SetPen( wxPen( theme.Line(), 1, wxPENSTYLE_DOT ) );
             gc->SetBrush( *wxTRANSPARENT_BRUSH );
             gc->DrawRectangle( rc.x + 2, 2, rc.width - 4, size.y - 4 );
         }
@@ -816,7 +816,7 @@ void TEXT_BOX::onPaint( wxPaintEvent& )
 
     wxSize size = GetClientSize();
     FillRoundRect( gc.get(), wxRect2DDouble( 0, 0, size.x, size.y ), FromDIP( 8 ), theme.Bg3(),
-                   m_focused ? theme.Accent() : theme.Line() );
+                   m_focused ? theme.Dim() : theme.Line() );
 }
 
 

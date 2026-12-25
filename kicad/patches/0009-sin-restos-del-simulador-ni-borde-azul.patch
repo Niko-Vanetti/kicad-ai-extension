@@ -1,0 +1,819 @@
+diff --git a/common/widgets/bitmap_button.cpp b/common/widgets/bitmap_button.cpp
+index 8c0235c5..5ccea33d 100644
+--- a/common/widgets/bitmap_button.cpp
++++ b/common/widgets/bitmap_button.cpp
+@@ -26,6 +26,7 @@
+ #include <pgm_base.h>
+ #include <settings/common_settings.h>
+ #include <widgets/bitmap_button.h>
++#include <widgets/soft_highlight.h>      // KiCad AI
+ #include <wx/button.h>
+ #include <wx/dcclient.h>
+ #include <wx/renderer.h>
+@@ -269,9 +270,6 @@ void BITMAP_BUTTON::OnDPIChanged( wxDPIChangedEvent& aEvent )
+ 
+ void BITMAP_BUTTON::OnPaint( wxPaintEvent& aEvent )
+ {
+-    bool    darkMode       = KIPLATFORM::UI::IsDarkTheme();
+-    wxColor highlightColor = wxSystemSettings::GetColour( wxSYS_COLOUR_HIGHLIGHT );
+-
+     // The drawing rectangle
+     wxRect    rect( wxPoint( 0, 0 ), GetSize() );
+     wxPaintDC dc( this );
+@@ -283,32 +281,17 @@ void BITMAP_BUTTON::OnPaint( wxPaintEvent& aEvent )
+         return;
+     }
+ 
+-    // This drawing is done so the button looks the same as an AUI toolbar button
++    // KiCad AI: igual que en las barras de herramientas, un fondo suave y sin borde
+     if( !hasFlag( wxCONTROL_DISABLED ) )
+     {
++        const bool checked = hasFlag( wxCONTROL_CHECKED );
++
+         if( hasFlag( wxCONTROL_PRESSED ) )
+-        {
+-            dc.SetPen( wxPen( highlightColor ) );
+-            dc.SetBrush( wxBrush( highlightColor.ChangeLightness( darkMode ? 20 : 150 ) ) );
+-            dc.DrawRectangle( rect );
+-        }
++            SOFT_HIGHLIGHT::Draw( dc, this, rect, SOFT_HIGHLIGHT::PRESSED );
+         else if( hasFlag( wxCONTROL_CURRENT | wxCONTROL_FOCUSED ) )
+-        {
+-            dc.SetPen( wxPen( highlightColor ) );
+-            dc.SetBrush( wxBrush( highlightColor.ChangeLightness( darkMode ? 40 : 170 ) ) );
+-
+-            // Checked items need a lighter hover rectangle
+-            if( hasFlag( wxCONTROL_CHECKED ) )
+-                dc.SetBrush( wxBrush( highlightColor.ChangeLightness( darkMode ? 50 : 180 ) ) );
+-
+-            dc.DrawRectangle( rect );
+-        }
+-        else if( hasFlag( wxCONTROL_CHECKED ) )
+-        {
+-            dc.SetPen( wxPen( highlightColor ) );
+-            dc.SetBrush( wxBrush( highlightColor.ChangeLightness( darkMode  ? 40 : 170 ) ) );
+-            dc.DrawRectangle( rect );
+-        }
++            SOFT_HIGHLIGHT::Draw( dc, this, rect, checked ? SOFT_HIGHLIGHT::CHECKED_HOVER : SOFT_HIGHLIGHT::HOVER );
++        else if( checked )
++            SOFT_HIGHLIGHT::Draw( dc, this, rect, SOFT_HIGHLIGHT::CHECKED );
+     }
+ 
+     const wxBitmapBundle& bmp = hasFlag( wxCONTROL_DISABLED ) ? m_disabledBitmap : m_normalBitmap;
+diff --git a/common/widgets/wx_aui_art_providers.cpp b/common/widgets/wx_aui_art_providers.cpp
+index c23c3b13..8196db03 100644
+--- a/common/widgets/wx_aui_art_providers.cpp
++++ b/common/widgets/wx_aui_art_providers.cpp
+@@ -28,6 +28,7 @@
+ #include <pgm_base.h>
+ #include <settings/common_settings.h>
+ #include <widgets/panel_notebook_base.h>
++#include <widgets/soft_highlight.h>      // KiCad AI
+ #include <widgets/wx_aui_art_providers.h>
+ #include <gal/color4d.h>
+ 
+@@ -130,37 +131,17 @@ void WX_AUI_TOOLBAR_ART::DrawButton( wxDC& aDc, wxWindow* aWindow, const wxAuiTo
+         bmpY = aRect.y + ( aRect.height / 2 ) - ( bmpSize.y / 2 );
+     }
+ 
+-    bool isThemeDark = KIPLATFORM::UI::IsDarkTheme();
+-
++    // KiCad AI: fondo suave y sin borde
+     if( !( aItem.GetState() & wxAUI_BUTTON_STATE_DISABLED ) )
+     {
++        const bool checked = aItem.GetState() & wxAUI_BUTTON_STATE_CHECKED;
++
+         if( aItem.GetState() & wxAUI_BUTTON_STATE_PRESSED )
+-        {
+-            aDc.SetPen( wxPen( m_highlightColour ) );
+-            aDc.SetBrush( wxBrush( m_highlightColour.ChangeLightness( isThemeDark ? 20 : 150 ) ) );
+-            aDc.DrawRectangle( aRect );
+-        }
++            SOFT_HIGHLIGHT::Draw( aDc, aWindow, aRect, SOFT_HIGHLIGHT::PRESSED );
+         else if( ( aItem.GetState() & wxAUI_BUTTON_STATE_HOVER ) || aItem.IsSticky() )
+-        {
+-            aDc.SetPen( wxPen( m_highlightColour ) );
+-            aDc.SetBrush( wxBrush( m_highlightColour.ChangeLightness( isThemeDark ? 40 : 170 ) ) );
+-
+-            // draw an even lighter background for checked item hovers (since
+-            // the hover background is the same color as the check background)
+-            if( aItem.GetState() & wxAUI_BUTTON_STATE_CHECKED )
+-                aDc.SetBrush(
+-                        wxBrush( m_highlightColour.ChangeLightness( isThemeDark ? 50 : 180 ) ) );
+-
+-            aDc.DrawRectangle( aRect );
+-        }
+-        else if( aItem.GetState() & wxAUI_BUTTON_STATE_CHECKED )
+-        {
+-            // it's important to put this code in an else statement after the
+-            // hover, otherwise hovers won't draw properly for checked items
+-            aDc.SetPen( wxPen( m_highlightColour ) );
+-            aDc.SetBrush( wxBrush( m_highlightColour.ChangeLightness( isThemeDark ? 40 : 170 ) ) );
+-            aDc.DrawRectangle( aRect );
+-        }
++            SOFT_HIGHLIGHT::Draw( aDc, aWindow, aRect, checked ? SOFT_HIGHLIGHT::CHECKED_HOVER : SOFT_HIGHLIGHT::HOVER );
++        else if( checked )
++            SOFT_HIGHLIGHT::Draw( aDc, aWindow, aRect, SOFT_HIGHLIGHT::CHECKED );
+     }
+ 
+     if( bmp.IsOk() )
+diff --git a/eeschema/dialogs/dialog_lib_fields_table.cpp b/eeschema/dialogs/dialog_lib_fields_table.cpp
+index f2e869be..772161cf 100644
+--- a/eeschema/dialogs/dialog_lib_fields_table.cpp
++++ b/eeschema/dialogs/dialog_lib_fields_table.cpp
+@@ -1076,7 +1076,6 @@ void DIALOG_LIB_FIELDS_TABLE::UpdateFieldList()
+ 
+     // Add attribute fields as checkboxes                                     show  groupBy  user   checkbox
+     AddField( wxS( "${EXCLUDE_FROM_BOM}" ),   _( "Exclude From BOM" ),        true,  false,  false,  true );
+-    AddField( wxS( "${EXCLUDE_FROM_SIM}" ),   _( "Exclude From Simulation" ), true,  false,  false,  true );
+     AddField( wxS( "${EXCLUDE_FROM_BOARD}" ), _( "Exclude From Board" ),      true,  false,  false,  true );
+ 
+     AddField( wxS( "Power" ),      _( "Power Symbol" ),       true, false, false, true );
+diff --git a/eeschema/dialogs/dialog_lib_symbol_properties.cpp b/eeschema/dialogs/dialog_lib_symbol_properties.cpp
+index 95191c7d..2dfea9f9 100644
+--- a/eeschema/dialogs/dialog_lib_symbol_properties.cpp
++++ b/eeschema/dialogs/dialog_lib_symbol_properties.cpp
+@@ -334,7 +334,6 @@ bool DIALOG_LIB_SYMBOL_PROPERTIES::TransferDataToWindow()
+ 
+     if( m_libEntry->IsPower() )
+     {
+-        m_spiceFieldsButton->Hide();
+         m_OptionLocalPower->Enable();
+     }
+     else
+@@ -343,6 +342,9 @@ bool DIALOG_LIB_SYMBOL_PROPERTIES::TransferDataToWindow()
+     }
+ 
+     m_excludeFromSimCheckBox->SetValue( m_libEntry->GetExcludedFromSim() );
++    // KiCad AI: sin restos del simulador de KiCad.
++    m_excludeFromSimCheckBox->Hide();
++    m_spiceFieldsButton->Hide();
+     m_excludeFromBomCheckBox->SetValue( m_libEntry->GetExcludedFromBOM() );
+     m_excludeFromBoardCheckBox->SetValue( m_libEntry->GetExcludedFromBoard() );
+     m_excludeFromPosFilesCheckBox->SetValue( m_libEntry->GetExcludedFromPosFiles() );
+@@ -1278,7 +1280,6 @@ void DIALOG_LIB_SYMBOL_PROPERTIES::onPowerCheckBox( wxCommandEvent& aEvent )
+         m_excludeFromBoardCheckBox->Enable( false );
+         m_excludeFromSimCheckBox->Enable( false );
+         m_excludeFromPosFilesCheckBox->Enable( false );
+-        m_spiceFieldsButton->Show( false );
+         m_OptionLocalPower->Enable( true );
+     }
+     else
+@@ -1287,7 +1288,6 @@ void DIALOG_LIB_SYMBOL_PROPERTIES::onPowerCheckBox( wxCommandEvent& aEvent )
+         m_excludeFromBoardCheckBox->Enable( true );
+         m_excludeFromSimCheckBox->Enable( true );
+         m_excludeFromPosFilesCheckBox->Enable( true );
+-        m_spiceFieldsButton->Show( true );
+         m_OptionLocalPower->Enable( false );
+     }
+ 
+diff --git a/eeschema/dialogs/dialog_shape_properties.cpp b/eeschema/dialogs/dialog_shape_properties.cpp
+index 495c8249..56727393 100644
+--- a/eeschema/dialogs/dialog_shape_properties.cpp
++++ b/eeschema/dialogs/dialog_shape_properties.cpp
+@@ -119,6 +119,7 @@ bool DIALOG_SHAPE_PROPERTIES::TransferDataToWindow()
+     if( SCH_RULE_AREA* ruleArea = dynamic_cast<SCH_RULE_AREA*>( m_shape ) )
+     {
+         m_cbExcludeFromSim->SetValue( ruleArea->GetExcludedFromSim() );
++        m_cbExcludeFromSim->Hide();     // KiCad AI: sin restos del simulador de KiCad
+         m_cbExcludeFromBom->SetValue( ruleArea->GetExcludedFromBOM() );
+         m_cbExcludeFromBoard->SetValue( ruleArea->GetExcludedFromBoard() );
+         m_cbDNP->SetValue( ruleArea->GetDNP() );
+diff --git a/eeschema/dialogs/dialog_sheet_properties.cpp b/eeschema/dialogs/dialog_sheet_properties.cpp
+index 827c1d76..114197ca 100644
+--- a/eeschema/dialogs/dialog_sheet_properties.cpp
++++ b/eeschema/dialogs/dialog_sheet_properties.cpp
+@@ -178,6 +178,7 @@ bool DIALOG_SHEET_PROPERTIES::TransferDataToWindow()
+     m_backgroundSwatch->SetSwatchBackground( canvas );
+ 
+     m_cbExcludeFromSim->SetValue( m_sheet->GetExcludedFromSim( &instance, variantName ) );
++    m_cbExcludeFromSim->Hide();     // KiCad AI: sin restos del simulador de KiCad
+     m_cbExcludeFromBom->SetValue( m_sheet->GetExcludedFromBOM( &instance, variantName ) );
+     m_cbExcludeFromBoard->SetValue( m_sheet->GetExcludedFromBoard( &instance, variantName ) );
+     m_cbDNP->SetValue( m_sheet->GetDNP( &instance, variantName ) );
+diff --git a/eeschema/dialogs/dialog_symbol_properties.cpp b/eeschema/dialogs/dialog_symbol_properties.cpp
+index 83f46fbb..04941319 100644
+--- a/eeschema/dialogs/dialog_symbol_properties.cpp
++++ b/eeschema/dialogs/dialog_symbol_properties.cpp
+@@ -372,8 +372,9 @@ DIALOG_SYMBOL_PROPERTIES::DIALOG_SYMBOL_PROPERTIES( SCH_EDIT_FRAME* aParent, SCH
+         m_pinGrid->SetTable( m_dataModel );
+     }
+ 
+-    if( m_part && m_part->IsPower() )
+-        m_spiceFieldsButton->Hide();
++    // KiCad AI: sin restos del simulador de KiCad.
++    m_spiceFieldsButton->Hide();
++    m_cbExcludeFromSim->Hide();
+ 
+     m_pinGrid->PushEventHandler( new GRID_TRICKS( m_pinGrid ) );
+     m_pinGrid->SetSelectionMode( wxGrid::wxGridSelectRows );
+diff --git a/eeschema/dialogs/dialog_text_properties.cpp b/eeschema/dialogs/dialog_text_properties.cpp
+index 757aace5..3f0013da 100644
+--- a/eeschema/dialogs/dialog_text_properties.cpp
++++ b/eeschema/dialogs/dialog_text_properties.cpp
+@@ -195,12 +195,14 @@ DIALOG_TEXT_PROPERTIES::DIALOG_TEXT_PROPERTIES( SCH_BASE_FRAME* aParent, SCH_ITE
+     }
+     else
+     {
+-        m_excludeFromSim->Hide();
+         m_syntaxHelp->Hide();
+         m_hyperlinkCb->Hide();
+         m_hyperlinkCombo->Hide();
+     }
+ 
++    // KiCad AI: sin restos del simulador de KiCad.
++    m_excludeFromSim->Hide();
++
+     SetupStandardButtons();
+     Layout();
+ 
+diff --git a/eeschema/dialogs/panel_eeschema_display_options.cpp b/eeschema/dialogs/panel_eeschema_display_options.cpp
+index 0eb80376..e049ed39 100644
+--- a/eeschema/dialogs/panel_eeschema_display_options.cpp
++++ b/eeschema/dialogs/panel_eeschema_display_options.cpp
+@@ -60,6 +60,10 @@ void PANEL_EESCHEMA_DISPLAY_OPTIONS::loadEEschemaSettings( EESCHEMA_SETTINGS* cf
+     m_cbMarkSimExclusions->SetValue( cfg->m_Appearance.mark_sim_exclusions );
+     m_checkShowOPVoltages->SetValue( cfg->m_Appearance.show_op_voltages );
+     m_checkShowOPCurrents->SetValue( cfg->m_Appearance.show_op_currents );
++    // KiCad AI: sin restos del simulador de KiCad.
++    m_cbMarkSimExclusions->Hide();
++    m_checkShowOPVoltages->Hide();
++    m_checkShowOPCurrents->Hide();
+     m_checkShowPinAltModeIcons->SetValue( cfg->m_Appearance.show_pin_alt_icons );
+     m_checkPageLimits->SetValue( cfg->m_Appearance.show_page_limits );
+ 
+diff --git a/eeschema/menubar.cpp b/eeschema/menubar.cpp
+index 140ec414..15cb79af 100644
+--- a/eeschema/menubar.cpp
++++ b/eeschema/menubar.cpp
+@@ -162,7 +162,6 @@ void SCH_EDIT_FRAME::doReCreateMenuBar()
+     ACTION_MENU* submenuAttributes = new ACTION_MENU( false, selTool );
+     submenuAttributes->SetTitle( _( "Attributes" ) );
+ 
+-    submenuAttributes->Add( SCH_ACTIONS::setExcludeFromSim,    ACTION_MENU::CHECK );
+     submenuAttributes->Add( SCH_ACTIONS::setExcludeFromBOM,    ACTION_MENU::CHECK );
+     submenuAttributes->Add( SCH_ACTIONS::setExcludeFromBoard,  ACTION_MENU::CHECK );
+     submenuAttributes->Add( SCH_ACTIONS::setExcludeFromPosFiles, ACTION_MENU::CHECK );
+@@ -225,9 +224,6 @@ void SCH_EDIT_FRAME::doReCreateMenuBar()
+     viewMenu->Add( SCH_ACTIONS::toggleERCErrors,       ACTION_MENU::CHECK );
+     viewMenu->Add( SCH_ACTIONS::toggleERCWarnings,     ACTION_MENU::CHECK );
+     viewMenu->Add( SCH_ACTIONS::toggleERCExclusions,   ACTION_MENU::CHECK );
+-    viewMenu->Add( SCH_ACTIONS::markSimExclusions,     ACTION_MENU::CHECK );
+-    viewMenu->Add( SCH_ACTIONS::toggleOPVoltages,      ACTION_MENU::CHECK );
+-    viewMenu->Add( SCH_ACTIONS::toggleOPCurrents,      ACTION_MENU::CHECK );
+     viewMenu->Add( SCH_ACTIONS::togglePinAltIcons,     ACTION_MENU::CHECK );
+ 
+ #ifdef __APPLE__
+@@ -284,9 +280,6 @@ void SCH_EDIT_FRAME::doReCreateMenuBar()
+     inspectMenu->AppendSeparator();
+     inspectMenu->Add( SCH_ACTIONS::diffSymbol );
+ 
+-    inspectMenu->AppendSeparator();
+-    inspectMenu->Add( SCH_ACTIONS::showSimulator );
+-
+ 
+     //-- Tools menu -----------------------------------------------
+     //
+diff --git a/eeschema/sch_edit_frame.cpp b/eeschema/sch_edit_frame.cpp
+index 467a8840..0aae99ad 100644
+--- a/eeschema/sch_edit_frame.cpp
++++ b/eeschema/sch_edit_frame.cpp
+@@ -889,27 +889,6 @@ void SCH_EDIT_FRAME::setupUIConditions()
+                 return cfg && cfg->m_Appearance.show_erc_exclusions;
+             };
+ 
+-    auto markSimExclusionsCond =
+-            [this]( const SELECTION& )
+-            {
+-                EESCHEMA_SETTINGS* cfg = eeconfig();
+-                return cfg && cfg->m_Appearance.mark_sim_exclusions;
+-            };
+-
+-    auto showOPVoltagesCond =
+-            [this]( const SELECTION& )
+-            {
+-                EESCHEMA_SETTINGS* cfg = eeconfig();
+-                return cfg && cfg->m_Appearance.show_op_voltages;
+-            };
+-
+-    auto showOPCurrentsCond =
+-            [this]( const SELECTION& )
+-            {
+-                EESCHEMA_SETTINGS* cfg = eeconfig();
+-                return cfg && cfg->m_Appearance.show_op_currents;
+-            };
+-
+     auto showPinAltModeIconsCond =
+             [this]( const SELECTION& )
+             {
+@@ -956,9 +935,6 @@ void SCH_EDIT_FRAME::setupUIConditions()
+     mgr->SetConditions( SCH_ACTIONS::toggleERCErrors,       CHECK( showERCErrorsCond ) );
+     mgr->SetConditions( SCH_ACTIONS::toggleERCWarnings,     CHECK( showERCWarningsCond ) );
+     mgr->SetConditions( SCH_ACTIONS::toggleERCExclusions,   CHECK( showERCExclusionsCond ) );
+-    mgr->SetConditions( SCH_ACTIONS::markSimExclusions,     CHECK( markSimExclusionsCond ) );
+-    mgr->SetConditions( SCH_ACTIONS::toggleOPVoltages,      CHECK( showOPVoltagesCond ) );
+-    mgr->SetConditions( SCH_ACTIONS::toggleOPCurrents,      CHECK( showOPCurrentsCond ) );
+     mgr->SetConditions( SCH_ACTIONS::togglePinAltIcons,     CHECK( showPinAltModeIconsCond ) );
+     mgr->SetConditions( SCH_ACTIONS::toggleAnnotateAuto,    CHECK( showAnnotateAutomaticallyCond ) );
+     mgr->SetConditions( ACTIONS::toggleBoundingBoxes,       CHECK( cond.BoundingBoxes() ) );
+diff --git a/eeschema/sch_painter.cpp b/eeschema/sch_painter.cpp
+index 6415eb93..bce4d959 100644
+--- a/eeschema/sch_painter.cpp
++++ b/eeschema/sch_painter.cpp
+@@ -2697,7 +2697,7 @@ void SCH_PAINTER::draw( const SCH_SYMBOL* aSymbol, int aLayer )
+ 
+     SCH_SHEET_PATH* sheetPath = optSheetPath ? &optSheetPath.value() : nullptr;
+     bool DNP = aSymbol->GetDNP( sheetPath, variantName );
+-    bool markExclusion = eeconfig()->m_Appearance.mark_sim_exclusions && aSymbol->GetExcludedFromSim( sheetPath,
++    bool markExclusion = false /* KiCad AI */ && aSymbol->GetExcludedFromSim( sheetPath,
+                                                                                                       variantName );
+ 
+     if( m_schSettings.IsPrinting() && drawingShadows )
+@@ -3351,7 +3351,7 @@ void SCH_PAINTER::draw( const SCH_SHEET* aSheet, int aLayer )
+     }
+ 
+     bool drawingShadows = aLayer == LAYER_SELECTION_SHADOWS;
+-    bool markExclusion = eeconfig()->m_Appearance.mark_sim_exclusions
++    bool markExclusion = false /* KiCad AI */
+                             && aSheet->GetExcludedFromSim( sheetPath, variant );
+ 
+     if( m_schSettings.IsPrinting() && drawingShadows )
+diff --git a/eeschema/sch_rule_area.cpp b/eeschema/sch_rule_area.cpp
+index b4945bcb..293e077d 100644
+--- a/eeschema/sch_rule_area.cpp
++++ b/eeschema/sch_rule_area.cpp
+@@ -479,7 +479,8 @@ static struct SCH_RULE_AREA_DESC
+         propMgr.AddProperty( new PROPERTY<SCH_RULE_AREA, bool>( _HKI( "Exclude From Simulation" ),
+                                                                 &SCH_RULE_AREA::SetExcludedFromSimProp,
+                                                                 &SCH_RULE_AREA::GetExcludedFromSimProp ),
+-                             groupAttributes );
++                             groupAttributes )
++                .SetIsHiddenFromPropertiesManager();    // KiCad AI
+ 
+         propMgr.AddProperty( new PROPERTY<SCH_RULE_AREA, bool>( _HKI( "Exclude From Bill of Materials" ),
+                                                                 &SCH_RULE_AREA::SetExcludedFromBOMProp,
+diff --git a/eeschema/sch_sheet.cpp b/eeschema/sch_sheet.cpp
+index dc81697a..73032d9a 100644
+--- a/eeschema/sch_sheet.cpp
++++ b/eeschema/sch_sheet.cpp
+@@ -2158,7 +2158,8 @@ static struct SCH_SHEET_DESC
+                     groupAttributes );
+         propMgr.AddProperty( new PROPERTY<SCH_SHEET, bool>( _HKI( "Exclude From Simulation" ),
+                     &SCH_SHEET::SetExcludedFromSimProp, &SCH_SHEET::GetExcludedFromSimProp ),
+-                    groupAttributes );
++                    groupAttributes )
++                .SetIsHiddenFromPropertiesManager();    // KiCad AI
+         propMgr.AddProperty(
+                 new PROPERTY<SCH_SHEET, bool>( _HKI( "Exclude From Bill of Materials" ),
+                                                &SCH_SHEET::SetExcludedFromBOMProp,
+diff --git a/eeschema/sch_symbol.cpp b/eeschema/sch_symbol.cpp
+index bc180009..cb0ecdc9 100644
+--- a/eeschema/sch_symbol.cpp
++++ b/eeschema/sch_symbol.cpp
+@@ -4038,7 +4038,8 @@ static struct SCH_SYMBOL_DESC
+         propMgr.AddProperty( new PROPERTY<SCH_SYMBOL, bool>( _HKI( "Exclude From Simulation" ),
+                                                              &SCH_SYMBOL::SetExcludedFromSimProp,
+                                                              &SCH_SYMBOL::GetExcludedFromSimProp ),
+-                             groupAttributes );
++                             groupAttributes )
++                .SetIsHiddenFromPropertiesManager();    // KiCad AI
+         propMgr.AddProperty( new PROPERTY<SCH_SYMBOL, bool>( _HKI( "Exclude From Bill of Materials" ),
+                                                              &SCH_SYMBOL::SetExcludedFromBOMProp,
+                                                              &SCH_SYMBOL::GetExcludedFromBOMProp ),
+diff --git a/eeschema/toolbars_sch_editor.cpp b/eeschema/toolbars_sch_editor.cpp
+index 8c9f5ef3..479c01c1 100644
+--- a/eeschema/toolbars_sch_editor.cpp
++++ b/eeschema/toolbars_sch_editor.cpp
+@@ -179,7 +179,6 @@ std::optional<TOOLBAR_CONFIGURATION> SCH_EDIT_TOOLBAR_SETTINGS::DefaultToolbarCo
+ 
+         config.AppendSeparator()
+               .AppendAction( SCH_ACTIONS::runERC )
+-              .AppendAction( SCH_ACTIONS::showSimulator )
+               .AppendAction( SCH_ACTIONS::generateBOM );
+ 
+         config.AppendSeparator()
+diff --git a/eeschema/tools/sch_actions.cpp b/eeschema/tools/sch_actions.cpp
+index efb400d7..627d4822 100644
+--- a/eeschema/tools/sch_actions.cpp
++++ b/eeschema/tools/sch_actions.cpp
+@@ -71,12 +71,6 @@ TOOL_ACTION SCH_ACTIONS::showBusSyntaxHelp( TOOL_ACTION_ARGS()
+         .FriendlyName( _( "Show Bus Syntax Help" ) )
+         .Icon( BITMAPS::bus_definition_tool ) );
+ 
+-TOOL_ACTION SCH_ACTIONS::showSimulator( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.EditorControl.showSimulator" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Simulator" ) )
+-        .Tooltip( "Simular el circuito en vivo en el panel de KiCad AI" )
+-        .Icon( BITMAPS::simulator ) );
+ 
+ 
+ // SCH_POINT_EDITOR
+@@ -1079,12 +1073,6 @@ TOOL_ACTION SCH_ACTIONS::setExcludeFromBOM( TOOL_ACTION_ARGS()
+         .FriendlyName( _( "Exclude from Bill of Materials" ) )
+         .Tooltip( _( "Set the exclude from bill of materials attribute" ) ) );
+ 
+-TOOL_ACTION SCH_ACTIONS::setExcludeFromSim( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.EditorControl.setExcludeFromSimulation" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Exclude from Simulation" ) )
+-        .Tooltip( _( "Set the exclude from simulation attribute" ) ) );
+-
+ TOOL_ACTION SCH_ACTIONS::setExcludeFromBoard( TOOL_ACTION_ARGS()
+         .Name( "eeschema.EditorControl.setExcludeFromBoard" )
+         .Scope( AS_GLOBAL )
+@@ -1310,27 +1298,6 @@ TOOL_ACTION SCH_ACTIONS::toggleERCExclusions( TOOL_ACTION_ARGS()
+         .Tooltip( _( "Show markers for excluded electrical rules checker violations" ) )
+         .ToolbarState( TOOLBAR_STATE::TOGGLE ) );
+ 
+-TOOL_ACTION SCH_ACTIONS::markSimExclusions( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.EditorControl.markSimExclusions" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Mark items excluded from simulation" ) )
+-        .Tooltip( _( "Draw 'X's over items which have been excluded from simulation" ) )
+-        .ToolbarState( TOOLBAR_STATE::TOGGLE ) );
+-
+-TOOL_ACTION SCH_ACTIONS::toggleOPVoltages( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.EditorControl.showOperatingPointVoltages" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Show OP Voltages" ) )
+-        .Tooltip( _( "Show operating point voltage data from simulation" ) )
+-        .ToolbarState( TOOLBAR_STATE::TOGGLE ));
+-
+-TOOL_ACTION SCH_ACTIONS::toggleOPCurrents( TOOL_ACTION_ARGS()
+-        .Name( "eeschema.EditorControl.showOperatingPointCurrents" )
+-        .Scope( AS_GLOBAL )
+-        .FriendlyName( _( "Show OP Currents" ) )
+-        .Tooltip( _( "Show operating point current data from simulation" ) )
+-        .ToolbarState( TOOLBAR_STATE::TOGGLE ) );
+-
+ TOOL_ACTION SCH_ACTIONS::togglePinAltIcons( TOOL_ACTION_ARGS()
+         .Name( "eeschema.EditorControl.togglePinAltIcons" )
+         .Scope( AS_GLOBAL )
+diff --git a/eeschema/tools/sch_actions.h b/eeschema/tools/sch_actions.h
+index 6d9aa9fd..fcd01049 100644
+--- a/eeschema/tools/sch_actions.h
++++ b/eeschema/tools/sch_actions.h
+@@ -199,7 +199,6 @@ public:
+ 
+     // Attribute Toggles
+     static TOOL_ACTION setExcludeFromBOM;
+-    static TOOL_ACTION setExcludeFromSim;
+     static TOOL_ACTION setExcludeFromBoard;
+     static TOOL_ACTION setExcludeFromPosFiles;
+     static TOOL_ACTION setDNP;
+@@ -257,9 +256,6 @@ public:
+     static TOOL_ACTION toggleERCWarnings;
+     static TOOL_ACTION toggleERCErrors;
+     static TOOL_ACTION toggleERCExclusions;
+-    static TOOL_ACTION markSimExclusions;
+-    static TOOL_ACTION toggleOPVoltages;
+-    static TOOL_ACTION toggleOPCurrents;
+     static TOOL_ACTION togglePinAltIcons;
+     static TOOL_ACTION toggleSyncedPinsMode;
+     static TOOL_ACTION restartMove;
+@@ -293,7 +289,6 @@ public:
+     static TOOL_ACTION toggleAnnotateAuto;
+ 
+     // Simulación de KiCad AI
+-    static TOOL_ACTION showSimulator;
+ 
+     // Net highlighting
+     static TOOL_ACTION highlightNet;
+diff --git a/eeschema/tools/sch_drawing_tools.cpp b/eeschema/tools/sch_drawing_tools.cpp
+index 99707505..ad3d38dd 100644
+--- a/eeschema/tools/sch_drawing_tools.cpp
++++ b/eeschema/tools/sch_drawing_tools.cpp
+@@ -643,7 +643,6 @@ int SCH_DRAWING_TOOLS::PlaceSymbol( const TOOL_EVENT& aEvent )
+                       || evt->IsAction( &SCH_ACTIONS::autoplaceFields ) || evt->IsAction( &SCH_ACTIONS::cycleBodyStyle )
+                       || evt->IsAction( &SCH_ACTIONS::setExcludeFromBOM )
+                       || evt->IsAction( &SCH_ACTIONS::setExcludeFromBoard )
+-                      || evt->IsAction( &SCH_ACTIONS::setExcludeFromSim )
+                       || evt->IsAction( &SCH_ACTIONS::setExcludeFromPosFiles ) || evt->IsAction( &SCH_ACTIONS::setDNP )
+                       || evt->IsAction( &SCH_ACTIONS::rotateCW ) || evt->IsAction( &SCH_ACTIONS::rotateCCW )
+                       || evt->IsAction( &SCH_ACTIONS::mirrorV ) || evt->IsAction( &SCH_ACTIONS::mirrorH ) ) )
+diff --git a/eeschema/tools/sch_edit_tool.cpp b/eeschema/tools/sch_edit_tool.cpp
+index 5e5562db..94e47819 100644
+--- a/eeschema/tools/sch_edit_tool.cpp
++++ b/eeschema/tools/sch_edit_tool.cpp
+@@ -347,50 +347,6 @@ bool SCH_EDIT_TOOL::Init()
+                 return checked > 0 && unchecked == 0;
+             };
+ 
+-    auto attribExcludeFromSimCond =
+-            [this]( const SELECTION& aSel )
+-            {
+-                SCH_SHEET_PATH* sheet = &m_frame->GetCurrentSheet();
+-                wxString        variant = m_frame->Schematic().GetCurrentVariant();
+-                int             checked = 0;
+-                int             unchecked = 0;
+-
+-                for( EDA_ITEM* item : aSel )
+-                {
+-                    switch( item->Type() )
+-                    {
+-                    case SCH_SYMBOL_T:
+-                        if( static_cast<const SCH_SYMBOL*>( item )->GetExcludedFromSim( sheet, variant ) )
+-                            checked++;
+-                        else
+-                            unchecked++;
+-
+-                        break;
+-
+-                    case SCH_SHEET_T:
+-                        if( static_cast<const SCH_SHEET*>( item )->GetExcludedFromSim( sheet, variant ) )
+-                            checked++;
+-                        else
+-                            unchecked++;
+-
+-                        break;
+-
+-                    case SCH_RULE_AREA_T:
+-                        if( static_cast<const SCH_RULE_AREA*>( item )->GetExcludedFromSim() )
+-                            checked++;
+-                        else
+-                            unchecked++;
+-
+-                        break;
+-
+-                    default:
+-                        break;
+-                    }
+-                }
+-
+-                return checked > 0 && unchecked == 0;
+-            };
+-
+     auto attribExcludeFromBOMCond =
+             [this]( const SELECTION& aSel )
+             {
+@@ -762,7 +718,6 @@ bool SCH_EDIT_TOOL::Init()
+                 CONDITIONAL_MENU* menu = new CONDITIONAL_MENU( moveTool );
+                 menu->SetUntranslatedTitle( _HKI( "Attributes" ) );
+ 
+-                menu->AddCheckItem( SCH_ACTIONS::setExcludeFromSim, S_C::ShowAlways );
+                 menu->AddCheckItem( SCH_ACTIONS::setExcludeFromBOM, S_C::ShowAlways );
+                 menu->AddCheckItem( SCH_ACTIONS::setExcludeFromBoard, S_C::ShowAlways );
+                 menu->AddCheckItem( SCH_ACTIONS::setExcludeFromPosFiles, S_C::HasType( SCH_SYMBOL_T ) );
+@@ -907,7 +862,6 @@ bool SCH_EDIT_TOOL::Init()
+     ACTION_MANAGER* mgr = m_toolMgr->GetActionManager();
+ 
+     mgr->SetConditions( SCH_ACTIONS::setDNP, ACTION_CONDITIONS().Check( attribDNPCond ) );
+-    mgr->SetConditions( SCH_ACTIONS::setExcludeFromSim, ACTION_CONDITIONS().Check( attribExcludeFromSimCond ) );
+     mgr->SetConditions( SCH_ACTIONS::setExcludeFromBOM, ACTION_CONDITIONS().Check( attribExcludeFromBOMCond ) );
+     mgr->SetConditions( SCH_ACTIONS::setExcludeFromBoard, ACTION_CONDITIONS().Check( attribExcludeFromBoardCond ) );
+     mgr->SetConditions( SCH_ACTIONS::setExcludeFromPosFiles,
+@@ -3599,7 +3553,6 @@ int SCH_EDIT_TOOL::SetAttribute( const TOOL_EVENT& aEvent )
+     for( const auto& [item, _] : collectedItems )
+     {
+         if( ( aEvent.IsAction( &SCH_ACTIONS::setDNP ) && !item->GetDNP( sheet, variant ) )
+-            || ( aEvent.IsAction( &SCH_ACTIONS::setExcludeFromSim ) && !item->GetExcludedFromSim( sheet, variant ) )
+             || ( aEvent.IsAction( &SCH_ACTIONS::setExcludeFromBOM ) && !item->GetExcludedFromBOM( sheet, variant ) )
+             || ( aEvent.IsAction( &SCH_ACTIONS::setExcludeFromBoard ) && !item->GetExcludedFromBoard( sheet, variant ) )
+             || ( aEvent.IsAction( &SCH_ACTIONS::setExcludeFromPosFiles )
+@@ -3617,9 +3570,6 @@ int SCH_EDIT_TOOL::SetAttribute( const TOOL_EVENT& aEvent )
+         if( aEvent.IsAction( &SCH_ACTIONS::setDNP ) )
+             item->SetDNP( new_state, sheet, variant );
+ 
+-        if( aEvent.IsAction( &SCH_ACTIONS::setExcludeFromSim ) )
+-            item->SetExcludedFromSim( new_state, sheet, variant );
+-
+         if( aEvent.IsAction( &SCH_ACTIONS::setExcludeFromBOM ) )
+             item->SetExcludedFromBOM( new_state, sheet, variant );
+ 
+@@ -3755,7 +3705,6 @@ void SCH_EDIT_TOOL::setTransitions()
+     Go( &SCH_EDIT_TOOL::SetAttribute,       SCH_ACTIONS::setExcludeFromBOM.MakeEvent() );
+     Go( &SCH_EDIT_TOOL::SetAttribute,       SCH_ACTIONS::setExcludeFromBoard.MakeEvent() );
+     Go( &SCH_EDIT_TOOL::SetAttribute,       SCH_ACTIONS::setExcludeFromPosFiles.MakeEvent() );
+-    Go( &SCH_EDIT_TOOL::SetAttribute,       SCH_ACTIONS::setExcludeFromSim.MakeEvent() );
+ 
+     Go( &SCH_EDIT_TOOL::CleanupSheetPins,   SCH_ACTIONS::cleanupSheetPins.MakeEvent() );
+     Go( &SCH_EDIT_TOOL::GlobalEdit,         SCH_ACTIONS::editTextAndGraphics.MakeEvent() );
+diff --git a/eeschema/tools/sch_editor_control.cpp b/eeschema/tools/sch_editor_control.cpp
+index c3d17d36..f8004e65 100644
+--- a/eeschema/tools/sch_editor_control.cpp
++++ b/eeschema/tools/sch_editor_control.cpp
+@@ -2905,81 +2905,6 @@ int SCH_EDITOR_CONTROL::ToggleERCExclusions( const TOOL_EVENT& aEvent )
+ }
+ 
+ 
+-int SCH_EDITOR_CONTROL::MarkSimExclusions( const TOOL_EVENT& aEvent )
+-{
+-    SCH_SHEET_PATH*    sheetPath = &m_frame->GetCurrentSheet();
+-    wxString           variant = m_frame->Schematic().GetCurrentVariant();
+-    EESCHEMA_SETTINGS* cfg = m_frame->eeconfig();
+-    cfg->m_Appearance.mark_sim_exclusions = !cfg->m_Appearance.mark_sim_exclusions;
+-
+-    m_frame->GetCanvas()->GetView()->UpdateAllItemsConditionally(
+-            [&]( KIGFX::VIEW_ITEM* aItem ) -> int
+-            {
+-                int flags = 0;
+-
+-                auto invalidateTextVars =
+-                        [&flags]( EDA_TEXT* text )
+-                        {
+-                            if( text->HasTextVars() )
+-                            {
+-                                text->ClearRenderCache();
+-                                text->ClearBoundingBoxCache();
+-                                flags |= KIGFX::GEOMETRY | KIGFX::REPAINT;
+-                            }
+-                        };
+-
+-                if( SCH_ITEM* item = dynamic_cast<SCH_ITEM*>( aItem ) )
+-                {
+-                    item->RunOnChildren(
+-                            [&invalidateTextVars]( SCH_ITEM* aChild )
+-                            {
+-                                if( EDA_TEXT* text = dynamic_cast<EDA_TEXT*>( aChild ) )
+-                                    invalidateTextVars( text );
+-                            },
+-                            RECURSE_MODE::NO_RECURSE );
+-
+-                    if( item->GetExcludedFromSim( sheetPath, variant ) )
+-                        flags |= KIGFX::GEOMETRY | KIGFX::REPAINT;
+-                }
+-
+-                if( EDA_TEXT* text = dynamic_cast<EDA_TEXT*>( aItem ) )
+-                    invalidateTextVars( text );
+-
+-                return flags;
+-            } );
+-
+-    m_frame->GetCanvas()->Refresh();
+-
+-    return 0;
+-}
+-
+-
+-int SCH_EDITOR_CONTROL::ToggleOPVoltages( const TOOL_EVENT& aEvent )
+-{
+-    EESCHEMA_SETTINGS* cfg = m_frame->eeconfig();
+-    cfg->m_Appearance.show_op_voltages = !cfg->m_Appearance.show_op_voltages;
+-
+-    getView()->SetLayerVisible( LAYER_OP_VOLTAGES, cfg->m_Appearance.show_op_voltages );
+-    m_frame->RefreshOperatingPointDisplay();
+-    m_frame->GetCanvas()->Refresh();
+-
+-    return 0;
+-}
+-
+-
+-int SCH_EDITOR_CONTROL::ToggleOPCurrents( const TOOL_EVENT& aEvent )
+-{
+-    EESCHEMA_SETTINGS* cfg = m_frame->eeconfig();
+-    cfg->m_Appearance.show_op_currents = !cfg->m_Appearance.show_op_currents;
+-
+-    getView()->SetLayerVisible( LAYER_OP_CURRENTS, cfg->m_Appearance.show_op_currents );
+-    m_frame->RefreshOperatingPointDisplay();
+-    m_frame->GetCanvas()->Refresh();
+-
+-    return 0;
+-}
+-
+-
+ int SCH_EDITOR_CONTROL::TogglePinAltIcons( const TOOL_EVENT& aEvent )
+ {
+     EESCHEMA_SETTINGS* cfg = m_frame->eeconfig();
+@@ -3264,9 +3189,6 @@ void SCH_EDITOR_CONTROL::setTransitions()
+     Go( &SCH_EDITOR_CONTROL::ToggleERCWarnings,       SCH_ACTIONS::toggleERCWarnings.MakeEvent() );
+     Go( &SCH_EDITOR_CONTROL::ToggleERCErrors,         SCH_ACTIONS::toggleERCErrors.MakeEvent() );
+     Go( &SCH_EDITOR_CONTROL::ToggleERCExclusions,     SCH_ACTIONS::toggleERCExclusions.MakeEvent() );
+-    Go( &SCH_EDITOR_CONTROL::MarkSimExclusions,       SCH_ACTIONS::markSimExclusions.MakeEvent() );
+-    Go( &SCH_EDITOR_CONTROL::ToggleOPVoltages,        SCH_ACTIONS::toggleOPVoltages.MakeEvent() );
+-    Go( &SCH_EDITOR_CONTROL::ToggleOPCurrents,        SCH_ACTIONS::toggleOPCurrents.MakeEvent() );
+     Go( &SCH_EDITOR_CONTROL::TogglePinAltIcons,       SCH_ACTIONS::togglePinAltIcons.MakeEvent() );
+     Go( &SCH_EDITOR_CONTROL::ChangeLineMode,          SCH_ACTIONS::lineModeFree.MakeEvent() );
+     Go( &SCH_EDITOR_CONTROL::ChangeLineMode,          SCH_ACTIONS::lineMode90.MakeEvent() );
+diff --git a/eeschema/tools/sch_editor_control.h b/eeschema/tools/sch_editor_control.h
+index 63d94117..24b042ee 100644
+--- a/eeschema/tools/sch_editor_control.h
++++ b/eeschema/tools/sch_editor_control.h
+@@ -159,9 +159,6 @@ public:
+     int ToggleERCWarnings( const TOOL_EVENT& aEvent );
+     int ToggleERCErrors( const TOOL_EVENT& aEvent );
+     int ToggleERCExclusions( const TOOL_EVENT& aEvent );
+-    int MarkSimExclusions( const TOOL_EVENT& aEvent );
+-    int ToggleOPVoltages( const TOOL_EVENT& aEvent );
+-    int ToggleOPCurrents( const TOOL_EVENT& aEvent );
+     int TogglePinAltIcons( const TOOL_EVENT& aEvent );
+     int ChangeLineMode( const TOOL_EVENT& aEvent );
+     int NextLineMode( const TOOL_EVENT& aEvent );
+diff --git a/eeschema/tools/sch_inspection_tool.cpp b/eeschema/tools/sch_inspection_tool.cpp
+index f71b3e80..347ea3df 100644
+--- a/eeschema/tools/sch_inspection_tool.cpp
++++ b/eeschema/tools/sch_inspection_tool.cpp
+@@ -37,7 +37,6 @@
+ #include <tools/sch_actions.h>
+ #include <tools/sch_selection_tool.h>
+ #include <tools/sch_selection.h>
+-#include <ai_dock.h>      // KiCad AI
+ #include <sch_edit_frame.h>
+ #include <symbol_edit_frame.h>
+ #include <symbol_viewer_frame.h>
+@@ -443,13 +442,6 @@ SYMBOL_DIFF_WIDGET* SCH_INSPECTION_TOOL::constructDiffPanel( wxPanel* aParentPan
+ }
+ 
+ 
+-int SCH_INSPECTION_TOOL::RunSimulation( const TOOL_EVENT& aEvent )
+-{
+-    AI_DOCK::ShowSimulation( m_frame );     // KiCad AI: la única simulación
+-    return 0;
+-}
+-
+-
+ int SCH_INSPECTION_TOOL::ShowDatasheet( const TOOL_EVENT& aEvent )
+ {
+     wxString datasheet;
+@@ -558,7 +550,6 @@ void SCH_INSPECTION_TOOL::setTransitions()
+ 
+     Go( &SCH_INSPECTION_TOOL::CheckSymbol,           SCH_ACTIONS::checkSymbol.MakeEvent() );
+     Go( &SCH_INSPECTION_TOOL::DiffSymbol,            SCH_ACTIONS::diffSymbol.MakeEvent() );
+-    Go( &SCH_INSPECTION_TOOL::RunSimulation,         SCH_ACTIONS::showSimulator.MakeEvent() );
+     Go( &SCH_INSPECTION_TOOL::ShowBusSyntaxHelp,     SCH_ACTIONS::showBusSyntaxHelp.MakeEvent() );
+ 
+     Go( &SCH_INSPECTION_TOOL::ShowDatasheet,         ACTIONS::showDatasheet.MakeEvent() );
+diff --git a/eeschema/tools/sch_inspection_tool.h b/eeschema/tools/sch_inspection_tool.h
+index 62b02456..117b8151 100644
+--- a/eeschema/tools/sch_inspection_tool.h
++++ b/eeschema/tools/sch_inspection_tool.h
+@@ -69,7 +69,6 @@ public:
+     int DiffSymbol( const TOOL_EVENT& aEvent );
+     void DiffSymbol( SCH_SYMBOL* aSymbol );
+ 
+-    int RunSimulation( const TOOL_EVENT& aEvent );
+ 
+     int ShowDatasheet( const TOOL_EVENT& aEvent );
+ 
+diff --git a/include/widgets/soft_highlight.h b/include/widgets/soft_highlight.h
+new file mode 100644
+index 00000000..2ca2d2d1
+--- /dev/null
++++ b/include/widgets/soft_highlight.h
+@@ -0,0 +1,66 @@
++/*
++ * KiCad AI - paneles nativos de IA para KiCad
++ * Copyright (C) 2026 Niko Vanetti y colaboradores
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++/**
++ * @file soft_highlight.h
++ * El resaltado de los botones con ícono: un fondo gris suave de esquinas redondas, sin borde.
++ * Lo comparten los botones sueltos y las barras de herramientas, para que se vean iguales.
++ */
++
++#ifndef SOFT_HIGHLIGHT_H
++#define SOFT_HIGHLIGHT_H
++
++#include <memory>
++
++#include <wx/dc.h>
++#include <wx/graphics.h>
++#include <wx/window.h>
++
++namespace SOFT_HIGHLIGHT
++{
++
++/// Cuánto se separa del fondo, en %.
++enum STRENGTH
++{
++    HOVER = 10,
++    CHECKED = 17,           ///< más marcado que HOVER: se tiene que ver qué está activo
++    CHECKED_HOVER = 23,
++    PRESSED = 28
++};
++
++
++inline void Draw( wxDC& aDc, wxWindow* aWindow, const wxRect& aRect, STRENGTH aStrength )
++{
++    const wxColour base = aWindow->GetBackgroundColour();
++    const int      toward = base.GetLuminance() < 0.5 ? 255 : 0;
++
++    auto mix = [&]( int aChannel )
++    {
++        return static_cast<unsigned char>( aChannel + ( toward - aChannel ) * aStrength / 100 );
++    };
++
++    const wxColour fill( mix( base.Red() ), mix( base.Green() ), mix( base.Blue() ) );
++    const int      gap = aWindow->FromDIP( 1 );
++    const int      radius = aWindow->FromDIP( 5 );
++
++    std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::CreateFromUnknownDC( aDc ) );
++
++    if( gc )
++    {
++        gc->SetPen( *wxTRANSPARENT_PEN );
++        gc->SetBrush( wxBrush( fill ) );
++        gc->DrawRoundedRectangle( aRect.x + gap, aRect.y + gap, aRect.width - 2 * gap, aRect.height - 2 * gap, radius );
++        return;
++    }
++
++    aDc.SetPen( *wxTRANSPARENT_PEN );
++    aDc.SetBrush( wxBrush( fill ) );
++    aDc.DrawRoundedRectangle( aRect, radius );
++}
++
++} // namespace SOFT_HIGHLIGHT
++
++#endif // SOFT_HIGHLIGHT_H

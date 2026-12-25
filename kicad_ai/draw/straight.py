@@ -5,6 +5,7 @@
 
 - una patilla lateral a masa lleva su propio símbolo, acostado y pegado a ella;
 - la resistencia de una patilla lateral va acostada en su misma línea;
+- las de dos patillas seguidas a la misma masa van gemelas, una sobre otra, con una sola masa en medio;
 - una pieza en serie va en la fila de lo que alimenta, sin cables que se crucen;
 - dos patillas del mismo chip que se unirían rodeándolo llevan el mismo nombre."""
 
@@ -165,6 +166,103 @@ def lined(state: dict) -> dict:
             if best[1]:
                 state = best[1]
                 break
+    return state
+
+
+def twins(state: dict) -> dict:
+    """Las piezas de patillas laterales seguidas que van a la misma masa: tumbadas en la misma columna, unidas
+    por fuera y con una sola masa acostada en medio, como las dos resistencias CC de un USB-C."""
+    def hung(chip: dict, p: dict) -> tuple | None:
+        """La pieza que cuelga sola de esa patilla y va a masa: (pieza, su pin de aquí, cables, red de masa)."""
+        near = wiring.cluster_at(state, cell(p["at"]))
+        mates = [(s, i) for s, q in near.pins if s["id"] != chip["id"] for i, own in enumerate(s["pins"]) if own["num"] == q["num"]]
+        if len(near.pins) != 2 or len(mates) != 1 or near.labels or not names.two_pins(mates[0][0]) or mates[0][0]["mirror"]:
+            return None
+        part, mine = mates[0]
+        land = wiring.cluster_at(state, cell(part["pins"][1 - mine]["at"]))
+        return (part, mine, near, land) if _is_ground(land) else None
+
+    for chip in [s for s in state["symbols"] if len(s["pins"]) > 3]:
+        side = sorted((wiring.outward(p["at"], chip["body"])[0], *cell(p["at"]), i) for i, p in enumerate(chip["pins"]))
+        runs: list[list] = []
+        for out, x, y, i in side:
+            got = hung(chip, chip["pins"][i]) if out else None
+            if not got:
+                continue
+            last = runs[-1][-1] if runs else None
+            alike = last and last[:2] == (out, x) and last[2] == y - 2 and last[3][0]["lib"] == got[0]["lib"] \
+                and spots.net_name(next(o for o, _q in last[3][3].pins if o["power"])) == spots.net_name(next(o for o, _q in got[3].pins if o["power"]))
+            runs[-1].append((out, x, y, got)) if alike else runs.append([(out, x, y, got)])
+        for run in runs:
+            if len(run) < 2 or len({r[3][0]["id"] for r in run}) < len(run):
+                continue
+            out, mine_ids = (run[0][0], 0), {r[3][0]["id"] for r in run}
+            rail = next(o for o, _q in run[0][3][3].pins if o["power"])
+            rest: dict | None = state
+            for land in {frozenset(w["id"] for w in r[3][3].wires): r[3][3] for r in run}.values():
+                keep = sorted({cell(q["at"]) for o, q in land.pins if not o["power"] and o["id"] not in mine_ids})
+                rest = rest and _without(rest, land, keep)
+            if rest is None:
+                continue
+            gone = mine_ids | {w["id"] for r in run for w in r[3][2].wires}
+            rest = sq._joints({**rest, "symbols": [o for o in rest["symbols"] if o["id"] not in gone],
+                               "wires": [w for w in rest["wires"] if w["id"] not in gone]})
+            seen, best = spots.Occupied(rest), (sq.mess(state), None)
+            for n in range(2, 17):
+                parts, wires = [], []
+                for _o, x, y, (part, mine, _near, _land) in run:
+                    lie = next(t for rot in (90, 270, 0, 180) for t in [turned(part, rot)]
+                               if (t["pins"][mine]["at"][0] - t["at"][0]) * out[0] < 0)
+                    parts.append(_put(lie, mine, _step((x, y), out, n)))
+                    wires.append(_wire("g", (x, y), _step((x, y), out, n)))
+                ends_ = [cell(p["pins"][1 - r[3][1]]["at"]) for p, r in zip(parts, run)]
+                bar = [_step(c, out, 1) for c in ends_]
+                knot = bar[0][0], (bar[0][1] + bar[-1][1]) // 2
+                sign = _lying(rail, out, _step(knot, out, 1), f"{run[0][3][0]['id']}g")
+                if not all(seen.free(names.grow(p["body"], 0.4)) for p in parts) or not seen.free(names.grow(sign["body"], 0.1)):
+                    continue
+                stops = sorted({*bar, knot})
+                wires += [_wire("g", a, b) for a, b in (*zip(ends_, bar), *zip(stops, stops[1:]), (knot, _step(knot, out, 1)))]
+                new = sq._joints({**rest, "symbols": [*rest["symbols"], *parts, sign], "wires": [*rest["wires"], *wires]})
+                for part in parts:       # la de arriba lleva las letras encima; la de abajo, debajo
+                    found = names.best(new, part)
+                    if not found:
+                        break
+                    part["texts"] = [list(b) for b in names.boxes(part, found[0], found[1])]
+                    part["put"] = found[0], found[1], tuple(part["at"])
+                else:
+                    new = sq._letters(new, False)
+                    if _same(new, state) and (value := sq.mess(new)) < best[0] - 0.5:
+                        best = value, new
+            if best[1]:
+                state = best[1]
+    return state
+
+
+def centered(state: dict) -> dict:
+    """La masa acostada que recoge varias filas, a media altura de ellas."""
+    for rail in [s for s in state["symbols"] if s["power"] and s["rot"] in (90, 270)]:
+        pin, net = cell(rail["pins"][0]["at"]), wiring.cluster_at(state, cell(rail["pins"][0]["at"]))
+        stub = [w for w in net.wires if pin in (cell(w["a"]), cell(w["b"]))]
+        if not _is_ground(net) or len(stub) != 1 or cell(stub[0]["a"])[1] != cell(stub[0]["b"])[1]:
+            continue
+        x = next(c[0] for c in (cell(stub[0]["a"]), cell(stub[0]["b"])) if c != pin)
+        bar = [w for w in net.wires if cell(w["a"])[0] == cell(w["b"])[0]]
+        rows = [c[1] for w in net.wires if w not in bar and w is not stub[0] for c in (cell(w["a"]), cell(w["b"])) if c[0] == x]
+        if len(set(rows)) < 2 or any(cell(w["a"])[0] != x for w in bar) or (min(rows) + max(rows)) % 2 \
+                or any(cell(p["at"])[0] == x for _s, p in net.pins):
+            continue
+        row = (min(rows) + max(rows)) // 2
+        rest = {**state, "symbols": [s for s in state["symbols"] if s is not rail], "wires": [w for w in state["wires"] if w not in net.wires]}
+        sign = _put(rail, 0, (pin[0], row))
+        if row == pin[1] or not spots.Occupied(rest).free(names.grow(sign["body"], 0.1)):
+            continue
+        wires = [*(w for w in net.wires if w not in bar and w is not stub[0]), _wire("k", (x, min(rows)), (x, max(rows))),
+                 _wire("k", (x, row), (pin[0], row))]
+        new = {**rest, "symbols": [*rest["symbols"], sign]}
+        new = sq._letters(sq._joints({**new, "wires": [*rest["wires"], *sq._runs(new, wires, f"k{rail['id']}")]}), False)
+        if _same(new, state) and sq._crossed(new) <= sq._crossed(state) and len(sq._struck(new)) <= len(sq._struck(state)):
+            state = new
     return state
 
 

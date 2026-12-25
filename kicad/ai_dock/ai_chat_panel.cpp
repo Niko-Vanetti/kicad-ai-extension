@@ -588,7 +588,7 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
 
         bool hover = static_cast<int>( i ) == m_hoverExample;
         FillRoundRect( aGc, wxRect2DDouble( rc.x, rc.y, rc.width, rc.height ), FromDIP( 7 ),
-                       hover ? theme.Bg3() : theme.Bg2(), hover ? theme.Accent() : theme.Line() );
+                       hover ? theme.Bg3() : theme.Bg2(), hover ? theme.Dim() : theme.Line() );
 
         int side = FromDIP( 13 );
         DrawIcon( aGc, ICON::SPARKLE,
