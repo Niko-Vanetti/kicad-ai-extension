@@ -210,7 +210,7 @@ def tidiness_report(state: dict) -> list[str]:
         + [(f"el texto de {s['ref'] if not s['power'] else s['value']}", s["id"], t)
            for s in symbols for t in s["texts"]]
     # Las cajas de KiCad llevan un margen alrededor de la letra.
-    names = [(who, key, _grow(box, -0.4 if box[3] - box[1] > 1.6 else -0.2)) for who, key, box in names]
+    names = [(who, key, _grow(box, -0.4 if box[3] - box[1] > 1.6 else -0.15)) for who, key, box in names]
     for k, (who, key, box) in enumerate(names):
         out += [f"{who} está encima de {ref}" for ref, other, body in bodies
                 if other != key and _touch(box, body)]
@@ -222,7 +222,10 @@ def tidiness_report(state: dict) -> list[str]:
         out += [f"un cable atraviesa {ref}" for ref, key, body in bodies
                 if _touch(line, _grow(body, -0.3)) and not _leaves(by_id[key], w)]
         # Un nombre se apoya en su propio cable; cortado por otro no se lee.
-        out += [f"un cable tacha {who}" for who, _key, b in names if _touch(line, _grow(b, -0.3))]
+        out += [f"un cable tacha {who}" for who, _key, b in names if _touch(line, _grow(b, -min(0.3, (b[3] - b[1]) / 4)))]
+    labels = {la["id"] for la in state["labels"]}
+    out += [f"una patilla de {s['ref'] or s['value']} tacha {who}" for who, key, b in names if key in labels
+            for s in symbols for p in s["pins"] if _touch(spots._leg(s, p), _grow(b, -min(0.3, (b[3] - b[1]) / 4)))]
     for box in spots.title_block(state["page"]):
         out += [f"{ref} está dentro del cajetín" for ref, _key, body in bodies if _touch(body, box)]
         out += [f"{who} está dentro del cajetín" for who, _key, b in names if _touch(b, box)]

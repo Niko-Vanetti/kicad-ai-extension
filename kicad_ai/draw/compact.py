@@ -13,7 +13,7 @@ import re
 from . import spots, tree, wiring
 from .attach import attach
 from .sheet import LiveSheet, SheetError
-from .squeeze import squeeze
+from .squeeze import squeeze, squeeze_plan
 from .wiring import cell
 
 _SMALL = re.compile(r"^(R|C|D|LED)\d")
@@ -186,6 +186,10 @@ def tidy_all(sheet: LiveSheet, titles: list) -> tuple[list[str], list[str]]:
     return done, held
 
 
+def _owner(group: Group) -> str:
+    return group[0].rpartition(".")[0].lower()
+
+
 def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = False) -> list[str]:
     """Junta esas piezas, o las de toda la hoja. Devuelve las que cambió de sitio."""
     names = {r.strip().lower() for r in refs} if refs else None
@@ -201,27 +205,44 @@ def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = F
         s, p = sheet.pin(g[0])
         return not any(o["power"] for o, _p in wiring.cluster_at(state, cell(p["at"])).pins)
 
-    for pin, to, parts, _away_now in sorted(groups(state, can), key=last):
-        if names is not None and pin.rpartition(".")[0].lower() not in names:
-            continue
-        try:
-            moved += sheet.keeping_nets(lambda: attach(sheet, pin, parts, to, closer=True))["refs"]
-        except SheetError:
-            continue        # no cabe mejor: se queda como estaba
-    # Y ahora el bloque entero: huecos, cables con escalones y letras.
-    state = sheet.refresh()
+    hung = [g for g in sorted(groups(state, can), key=last) if names is None or _owner(g) in names]
     if refs:
         whole = {o["id"] for r in refs for s in sheet.symbols(r) for p in s["pins"]
                  for net in [wiring.cluster_at(state, cell(p["at"]))] for o in (*(o for o, _p in net.pins), *net.labels)}
         items = [i for key in ("symbols", "labels") for i in state[key] if i["id"] in whole]
-        groups_ = [refs] if not only_ours or all(map(sheet._is_ours, items)) else []
+        blocks = [refs] if not only_ours or all(map(sheet._is_ours, items)) else []
     else:
-        groups_ = list(tree.titles_of(state).values()) or [None]
-    for some in groups_:
-        if some == [] or (some is None and not state["symbols"]):
-            continue
+        blocks = [some for some in tree.titles_of(state).values() if some] or [[s["ref"] for s in state["symbols"] if not s["power"]]]
+
+    def closer(some: list[Group]) -> list[str]:
+        out = []
+        for pin, to, parts, _away_now in some:
+            try:
+                out += sheet.keeping_nets(lambda pin=pin, parts=parts, to=to: attach(sheet, pin, parts, to, closer=True))["refs"]
+            except SheetError:
+                continue        # no cabe mejor: se queda como estaba
+        return out
+
+    framed = {r.lower() for some in blocks for r in some}
+    moved += closer([g for g in hung if _owner(g) not in framed])
+    # Y ahora cada bloque entero: huecos, cables con escalones y letras. Acercar las piezas antes no
+    # siempre compensa: se prueba de las dos maneras y queda la que se ve mejor.
+    for some in filter(None, blocks):
+        mine, plan = [g for g in hung if _owner(g) in {r.lower() for r in some}], squeeze_plan(sheet, some)
+
+        def good(some=some, plan=plan) -> bool:
+            nonlocal found
+            found = squeeze_plan(sheet, some)
+            return found is None or plan is None or found.mess < plan.mess - 0.5
+
+        found = plan
+        if mine:
+            try:
+                moved += sheet.keeping_nets(lambda mine=mine: closer(mine), good)
+            except SheetError:
+                found = plan
         try:
-            sheet.keeping_nets(lambda: squeeze(sheet, some))
+            sheet.keeping_nets(lambda some=some, found=found: squeeze(sheet, some, found))
         except SheetError:
             continue
     return moved

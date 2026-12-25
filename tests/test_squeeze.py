@@ -119,6 +119,67 @@ class SqueezeTests(unittest.TestCase):
         self.draw({"do": "compact"})
         self.assertEqual({s["ref"]: s["at"] for s in self.ed.state()["symbols"] if not s["power"]}, there)
 
+    def test_twin_groups_hang_at_the_same_height(self):
+        self.draw(put("Device:R", "R1", 60, 60), put("Device:C_Small", "C1", 60, 80), put("Device:R", "R2", 85, 67), put("Device:C_Small", "C2", 85, 87),
+                  *({"do": "connect", "from": f"R{i}.2", "to": f"C{i}.1"} for i in (1, 2)),
+                  *({"do": "power", "name": "+5V", "pin": f"R{i}.1"} for i in (1, 2)),
+                  *({"do": "power", "name": "GND", "pin": f"C{i}.2"} for i in (1, 2)))
+        state = {**self.ed.state(), "others": []}
+        self.assertEqual(squeeze._stairs(state), 1)
+        new = squeeze.better(state)[0]
+        y = {s["ref"]: s["at"][1] for s in new["symbols"]}
+        self.assertEqual(y["R1"], y["R2"])
+        self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(state))
+
+    def test_letters_go_back_when_the_way_is_clear(self):
+        self.draw(put("Device:C_Small", "C1", 100, 80, rot=90), put("Device:C_Small", "C2", 100, 84, rot=90))
+        state = {**self.ed.state(), "others": []}
+        for s in state["symbols"]:          # como si las dos hubieran acabado arriba
+            up = 6 if s["ref"] == "C1" else 7
+            s["texts"] = [[s["at"][0] - 2, s["at"][1] - up - k, s["at"][0] + 2, s["at"][1] - up - k + 0.9] for k in (1.2, 0)]
+        one, two = sorted(squeeze._letters(state, True)["symbols"], key=lambda s: s["ref"])
+        self.assertTrue(all(b[3] < one["at"][1] for b in one["texts"]))
+        self.assertTrue(all(b[1] > two["at"][1] for b in two["texts"]))
+        self.assertLess(one["at"][1] - max(b[3] for b in one["texts"]), 3)
+
+    def test_neighbours_on_the_same_rail_share_one_symbol(self):
+        self.draw(put("Device:R", "R1", 60, 80, rot=90), put("Device:C", "C1", 72, 90), put("Device:C", "C2", 82, 90),
+                  {"do": "power", "name": "+5V", "pin": "R1.2"}, {"do": "connect", "from": "C1.1", "to": "C2.1"},
+                  {"do": "power", "name": "+5V", "pin": "C2.1"},
+                  {"do": "power", "name": "GND", "pin": "C1.2"}, {"do": "power", "name": "GND", "pin": "C2.2"})
+        nets = LiveSheet.pins_joined(self.ed.state())
+        self.draw({"do": "compact"})
+        state = self.ed.state()
+        self.assertEqual(LiveSheet.pins_joined(state), nets)
+        self.assertEqual(sum(squeeze.spots.net_name(s) == "+5V" for s in state["symbols"]), 1)
+
+    def test_nothing_strikes_a_label(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:R", "R1", 100, 60), {"do": "label", "pin": "U1.OUT", "text": "SALIDA"})
+        state = {**self.ed.state(), "others": []}
+        [la], x = state["labels"], 0
+        box, r = la["box"], next(s for s in state["symbols"] if s["ref"] == "R1")
+        x = squeeze.mm(squeeze.cell(((box[0] + box[2]) / 2, 0)))[0]
+        state["symbols"] = [squeeze._moved(s, (x - r["at"][0], box[3] + 2 - r["pins"][0]["at"][1])) if s is r else s for s in state["symbols"]]
+        top = min(next(s for s in state["symbols"] if s["ref"] == "R1")["pins"], key=lambda p: p["at"][1])["at"]
+        state["wires"] = [*state["wires"], {"id": "w", "net": "", "a": list(top), "b": [top[0], top[1] - 12.7]}]
+        self.assertTrue(squeeze._struck(state))
+        self.assertTrue(any("tacha la etiqueta SALIDA" in m for m in tidiness_report(state)))
+        new = squeeze._clear(state)
+        self.assertFalse(squeeze._struck(new))
+        self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(state))
+
+    def test_a_label_goes_back_in_front_of_its_pin(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), {"do": "label", "pin": "U1.OUT", "text": "SALIDA"})
+        state = {**self.ed.state(), "others": []}
+        pin = next(p for s in state["symbols"] for p in s["pins"] if p["name"] == "OUT")["at"]
+        far, low = pin[0] + 5.08, pin[1] + 10.16
+        [la] = state["labels"]
+        state["labels"] = [{**la, "at": [far, low], "box": [far, low - 1.4, far + 6, low]}]
+        state["wires"] = [{"id": "a", "net": "", "a": pin, "b": [far, pin[1]]}, {"id": "b", "net": "", "a": [far, pin[1]], "b": [far, low]}]
+        new = squeeze._tags(state)
+        self.assertEqual(new["labels"][0]["at"][1], pin[1])
+        self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(state))
+
     def test_random_sheets_keep_every_net(self):
         for seed in range(12):
             with self.subTest(seed=seed):

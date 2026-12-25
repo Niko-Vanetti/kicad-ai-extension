@@ -350,8 +350,8 @@ class LiveSheet:
             | {(w["id"], *w["a"], *w["b"]) for w in self.state["wires"]} \
             | {(la["id"], *la["at"], la["text"]) for la in self.state["labels"]}
 
-    def keeping_nets(self, change: Callable):
-        """Hace un retoque de estética y, si cambia alguna conexión, lo deshace entero."""
+    def keeping_nets(self, change: Callable, good: Callable[[], bool] = lambda: True):
+        """Hace un retoque de estética y, si cambia alguna conexión o no queda bien, lo deshace entero."""
         self.refresh()
         nets, was = self.joined_pins(), self._print()
         ours, named = dict(self.link.ours), dict(self.link.named)
@@ -361,16 +361,15 @@ class LiveSheet:
         except SheetError as err:
             out, error = None, err
         self.refresh()
-        if self.joined_pins() == nets:
-            if error:
-                raise error
+        same = self.joined_pins() == nets
+        if same and error:
+            raise error
+        if same and good():
             return out
         for _ in range(900):
-            if not self.link.do("undo", steps=1).get("undone"):
+            if self._print() == was or not self.link.do("undo", steps=1).get("undone"):
                 break
             self.refresh()
-            if self._print() == was:
-                break
         self.link.ours.clear()
         self.link.ours.update(ours)
         self.link.named.clear()
@@ -378,7 +377,7 @@ class LiveSheet:
         self.refresh()
         if self.joined_pins() != nets:
             raise SheetError("Un retoque cambió una conexión y no se pudo deshacer entero: revisa esta hoja con sch_check.")
-        raise SheetError("Ese retoque cambiaba una conexión: lo deshice.")
+        raise SheetError("Ese retoque no mejoraba el dibujo: lo deshice." if same else "Ese retoque cambiaba una conexión: lo deshice.")
 
     def _is_ours(self, item: dict) -> bool:
         """Lo puso la IA y sigue donde lo dejó: si lo movió la persona, manda su sitio."""
@@ -758,7 +757,7 @@ class LiveSheet:
             busy = spots.Occupied(self.state, {item["id"], *(w["id"] for w in net.wires)})
             boxes = [_grow(b, -0.4) for b in (item["texts"] if is_power else [item["box"]])]
             ends = [cell(w[k]) for w in net.wires for k in "ab"]
-            straight = any(len({e[k] for e in ends}) == 1 for k in (0, 1))
+            straight = not ends or any(len({e[k] for e in ends}) == 1 for k in (0, 1))     # sin cable, pegado al pin
             twin = not is_power and any(
                 la["text"] == item["text"] and la["kind"] == item["kind"] and cell(la["at"]) not in net.cells
                 and spots.short_path(self.state, net, wiring.cluster_at(self.state, cell(la["at"])))
