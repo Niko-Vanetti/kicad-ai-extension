@@ -23,22 +23,30 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .circuit import Circuit, spice_node
+from .circuit import GROUND_NAMES, Circuit, save_currents, spice_node
 from .controls import Level
 from .engine import SimResult, SimulationError
 from .live import SEND_S, LiveSim
 from .motor import NAMES, Motor, MotorError
 from .panel import PanelSimError, Ready, _label, no_model_message, parts_without_model
+from .radios import addresses
 from .session import SimSession
 
 FILE = ".real.json"
 WINDOW_S = 4.0              # con una pantalla de 4 s, un segundo de reloj es un segundo de circuito
-STEP_S = 100e-6
-PWM_HZ = 250.0              # un PWM más rápido se ve a esta frecuencia, con el mismo ciclo
+STEP_S = 1e-3               # lo más largo; `_limit_step` lo acorta donde pasa algo
+WAKE_S = 100e-6             # el programa se atiende como mucho cada tanto
+EDGE_S = 1e-6               # un punto justo antes y otro justo después de cada flanco
+# Precisión de mesa, no de laboratorio: con la de fábrica, un MOSFET con PWM va doce veces más lento.
+PRECISION = ".options method=gear reltol=0.01 abstol=1e-7 vntol=1e-4 chgtol=1e-12 trtol=20"
+PWM_HZ = 125.0              # un PWM más rápido se ve a esta frecuencia, con el mismo ciclo
 CABLE_OHM = 0.02            # un cable corto con sus dos contactos
 AIR_LOG = 40
 KEEP = 4000                 # puntos que se guardan para enseñar una sonda recién puesta
 SENT = 60                   # puntos por envío, como mucho: la pantalla no distingue más
+
+
+_TOKEN = re.compile(r"[^\s=(),]+")
 
 
 class RealError(PanelSimError):
@@ -134,21 +142,26 @@ class Board:
     def lines(self) -> tuple[list[str], list[str]]:
         """(el subcircuito y su sitio, las opciones que valen para todo)."""
         deck, _compat, _folder = self.sim._deck()
-        inside, outside = [], []
+        inside, outside, depth = [], [], 0
         for line in deck.splitlines()[1:]:
             low = line.strip().lower()
+            depth += low.startswith(".subckt") - low.startswith(".ends")
+            if not depth and low and low[0] not in ".*":
+                # ngspice solo sabe que GND es la tierra en el circuito de arriba: aquí dentro sería un nodo suelto.
+                line = _TOKEN.sub(lambda m: "0" if m[0].lower() in GROUND_NAMES else m[0], line)
             if low.startswith((".tran", ".end")) and not low.startswith(".ends"):
                 continue
             if low.startswith(".option"):
-                outside.append(line)
-            else:
+                if low != ".options method=gear":
+                    outside.append(line)
+            elif not low.startswith(".save"):
                 inside.append(line)
         head = " ".join([f".subckt placa_{self.tag}", *self.ports])
         place = " ".join([f"X{self.tag}", *(f"x{self.tag}.{p}".lower() for p in self.ports), f"placa_{self.tag}"])
         # ngspice no admite un subcircuito sin pines.
         if not self.ports:
             head, place = f".subckt placa_{self.tag} nada_{self.tag}", f"X{self.tag} nada_{self.tag} placa_{self.tag}"
-        return [head, *inside, ".ends", place], outside
+        return [head, *inside, ".ends", place], outside + save_currents(inside, f"x{self.tag}.")
 
 
 _KEY = re.compile(r"(?:(v|i)\()?(.*?)\)?$")
@@ -183,7 +196,7 @@ class RealSim(LiveSim):
         self.outer = Circuit(title or "mesa")
         self.warnings: list[str] = []
         self._routes: dict[str, tuple[str, str]] = {}
-        self._sources: dict[str, tuple[str, str]] = {}
+        self._sources: dict[str, Callable[[float], float]] = {}
         self.air: deque[dict] = deque(maxlen=AIR_LOG)
         self._flying: list[tuple[float, str, object]] = []
         self._levels: dict[str, float] = {}
@@ -223,6 +236,7 @@ class RealSim(LiveSim):
 
     def _place_motors(self) -> None:
         for motor in self.motors:
+            motor.slow_pwm = bool(self._chips())
             nets = [f"{motor.ref}_cable{k + 1}".lower() for k in range(motor.terminals)]
             for net in nets:                    # un cable suelto no deja el cálculo colgado
                 self.outer.add(f"R{net}", [net, "0"], "100Meg")
@@ -262,7 +276,7 @@ class RealSim(LiveSim):
                                      f"{' y '.join(loose)}.")
 
     def _deck(self) -> tuple[str, str, str | None]:
-        out, options = [f"* {self.outer.title}"], [".options savecurrents", ".options method=gear"]
+        out, options = [f"* {self.outer.title}"], [".save all", PRECISION]
         for board in self.boards.values():
             inside, outside = board.lines()
             out += inside
@@ -280,15 +294,32 @@ class RealSim(LiveSim):
         return PanelSimError("ngspice no pudo con la mesa. " + (lines[-1] if lines else ""))
 
     # ---- cada punto ----
+    def _chips(self) -> list:
+        return [b.sim.mcu[1] for b in self.boards.values() if b.sim.mcu and hasattr(b.sim.mcu[1], "next_edge")]
+
+    def route(self, name: str) -> Callable[[float], float]:
+        if name.endswith("_seguida"):
+            chips = self._chips()
+            return lambda t: 0.0 if any(c.pwm_slowed for c in chips) else 1.0
+        return super().route(name)
+
+    def _limit_step(self, t: float) -> float:
+        """Pasos largos mientras no pasa nada y cortos en cada flanco, para ir a la velocidad del reloj."""
+        most = min([self.step] + [max(at - t, WAKE_S) for at, _tag, _packet in self._flying])
+        for chip in self._chips():
+            wake = chip.next_wake() - t
+            if wake > 0:
+                most = min(most, max(wake, WAKE_S))
+            edge = chip.next_edge(t - EDGE_S / 2) - t
+            most = min(most, edge - EDGE_S if edge > 1.5 * EDGE_S else edge + EDGE_S if edge > EDGE_S / 2 else 2 * EDGE_S)
+        return most
+
     def _external(self, name: str, t: float) -> float:
         route = self._sources.get(name)
         if route is None:
-            route = self._sources[name] = split_source(name)
-        tag, local = route
-        if tag:
-            return self.boards[tag].sim._external(local, t)
-        control = self.controls.get(local)
-        return control.at(t) if control else 0.0
+            tag, local = split_source(name)
+            route = self._sources[name] = (self.boards[tag].sim if tag else self).route(local)
+        return route(t)
 
     def _share(self, values: dict[str, float]) -> dict[str, dict[str, float]]:
         out: dict[str, dict[str, float]] = {tag: {} for tag in ["", *self.boards]}
@@ -448,6 +479,9 @@ class RealSim(LiveSim):
             return super().command(action, request)
         wanted, board = str(request.get("control") or "").lower(), str(request.get("board") or "")
         change = dict(request.get("change") or {})
+        head, colon, tail = wanted.partition(":")
+        if colon and not board:
+            board, wanted = next((b.name for b in self.boards.values() if b.name.lower() == head), head), tail
         with self._wake:
             if board:
                 pool = self._board(board).sim.controls.values()
@@ -507,7 +541,7 @@ def build(project: str, emit: Callable[[dict], None], scene: dict | None = None,
           say: Callable[[str], None] = lambda text: None) -> tuple[RealSim, list[Path]]:
     """La mesa del proyecto lista para `run()`, y las carpetas de trabajo que hay que borrar al terminar."""
     from .. import proyectos
-    from .live_firmware import start_program
+    from .live_firmware import code_folder, start_program
     from .panel import prepare
     scene = scene or load_scene(project)
     wires = [(End.of(w["from"]), End.of(w["to"])) for w in scene["wires"]]
@@ -528,12 +562,13 @@ def build(project: str, emit: Callable[[dict], None], scene: dict | None = None,
     if not readies:
         raise RealError("No hay ninguna placa en la mesa.")
     powered = _feed_once(readies, wires)
+    paths = {b["name"]: Path(b["path"]).with_suffix(".kicad_sch") for b in scene["boards"] if b["name"] in readies}
+    macs = addresses({name: code_folder(path) for name, path in paths.items()},
+                     {b["name"]: b.get("mac") or "" for b in scene["boards"]})
     boards, folders, programs = [], [], []
     try:
         for i, (name, ready) in enumerate(readies.items()):
-            path = next(b["path"] for b in scene["boards"] if b["name"] == name)
-            schematic = str(Path(path).with_suffix(".kicad_sch"))
-            program, about = start_program(schematic, None, ready.session.circuit, kicad_cli, say)
+            program, about = start_program(str(paths[name]), None, ready.session.circuit, kicad_cli, say, macs[name])
             if program:
                 folders.append(program.folder)
                 programs.append(program.mcu)

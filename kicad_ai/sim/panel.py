@@ -434,6 +434,10 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
         raise PanelSimError(wrong_values(wrong))
     if without_ground(circuit):
         raise PanelSimError(NO_GROUND)
+    from .radios import add_radios
+    radios = add_radios(circuit, components, {m.group(1) for m in NO_MODEL_RE.finditer(netlist)})
+    if radios:
+        netlist = NO_MODEL_RE.sub(lambda m: "" if m.group(1) in radios else m.group(0), netlist)
     switches, relays, motion = add_switches(circuit, netlist, schematic, kicad_cli, components)
 
     bench_path = path.with_suffix(".sim.json")

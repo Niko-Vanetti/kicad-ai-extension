@@ -27,6 +27,7 @@ from .controls import Level
 
 ELECTRIC_S = 0.5e-3
 MECHANIC_S = 80e-3
+SMOOTH_S = 10e-3            # constante eléctrica con la que un PWM ralentizado deja la corriente seguida, como el rápido
 DRY = 0.3                   # parte de la carga que no depende de la velocidad (roce seco)
 STILL = 0.02                # por debajo de esto, por unidad, el roce seco va aflojando
 KINDS = ("dc", "bldc")
@@ -53,6 +54,7 @@ class Motor:
     load: float = 1.0
     name: str = ""
     nets: list[str] = field(default_factory=list)
+    slow_pwm: bool = False          # la mesa enseña el PWM más lento de lo que es: ver `_brushed`
 
     def __post_init__(self) -> None:
         self.kind = str(self.kind).lower()
@@ -130,7 +132,17 @@ class Motor:
         ref, w = self.ref, self.node("w")
         a, b, c = (self.node(x) for x in "abc")
         circuit.add(f"R{ref}_a", [nets[0], a], f"{self.ohms:.6g}", owner=ref)
-        circuit.add(f"L{ref}_a", [a, b], f"{self.henries:.6g}", owner=ref)
+        if self.slow_pwm:
+            # A 20 kHz la inductancia mantiene la corriente entre pulso y pulso. Con el mismo PWM enseñado a 125 Hz se
+            # cortaría y el motor giraría de más, así que esa parte de la bobina crece mientras haga falta.
+            more, on = self.node("d"), self.node("seguida")
+            circuit.add(f"L{ref}_a", [a, more], f"{self.henries:.6g}", owner=ref)
+            circuit.add(f"L{ref}_m", [more, b], f"{self.ohms * SMOOTH_S:.6g}", owner=ref)
+            circuit.add(f"V{on}", [on, "0"], "dc 0 external", owner=ref)
+            circuit.directives.append(f".model {self.node('sw')} SW(VT=0.5 VH=0.1 RON=1m ROFF={300 * self.ohms:.6g})")
+            circuit.add(f"S{ref}_m", [more, b, on, "0"], self.node("sw"), owner=ref)
+        else:
+            circuit.add(f"L{ref}_a", [a, b], f"{self.henries:.6g}", owner=ref)
         circuit.add(f"V{ref}_i", [b, c], "dc 0", owner=ref)
         circuit.add(f"E{ref}_e", [c, nets[1], w, "0"], f"{self.emf:.6g}", owner=ref)
         return f"I(V{ref}_i)/{self.amps:.6g}"

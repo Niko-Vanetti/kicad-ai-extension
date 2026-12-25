@@ -134,6 +134,7 @@ class LiveSim:
         self._sent = 0.0
         self._anchor = (0.0, 0.0)
         self._until = math.inf              # con «un paso», hasta dónde seguir
+        self._sources: dict[str, Callable[[float], float]] = {}
 
     # ---- ritmo ------------------------------------------------------------
     @property
@@ -148,16 +149,23 @@ class LiveSim:
     def _hold_clock(self) -> None:
         self._anchor = (self.now, time.monotonic())
 
+    _limit_step: Callable[[float], float] | None = None
+
     def _external(self, name: str, t: float) -> float:
-        control = self.controls.get(name)
+        route = self._sources.get(name)
+        if route is None:
+            route = self._sources[name] = self.route(name)
+        return route(t)
+
+    def route(self, name: str) -> Callable[[float], float]:
+        """La función del tiempo de una fuente externa: un mando, un fusible o un pin del programa."""
+        control = self.controls.get(name) or self.damage.fuses.get(name)
         if control is not None:
-            return control.at(t)
-        fuse = self.damage.source(name, t)
-        if fuse is not None:
-            return fuse
-        if self._mcu_burned():
-            return 0.0
-        return self.mcu[0].source(name, t, self.mcu[1]) if self.mcu else 0.0
+            return control.at
+        if not self.mcu:
+            return lambda t: 0.0
+        pin = self.mcu[0].route(name, self.mcu[1])
+        return lambda t: 0.0 if self._mcu_burned() else pin(t)
 
     def _mcu_burned(self) -> bool:
         return bool(self.mcu) and self.damage.burned(self.mcu[0].ref)
@@ -348,7 +356,7 @@ class LiveSim:
         try:
             deck, compat, folder = self._deck()
             engine.NgspiceShared.get(library).run_live(
-                deck, self._external, self._on_step, self._halt, compat, folder)
+                deck, self._external, self._on_step, self._halt, compat, folder, self._limit_step)
         except SimulationError as err:
             if not self._started:
                 raise self._explain(err) from err

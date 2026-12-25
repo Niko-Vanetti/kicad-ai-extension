@@ -11,6 +11,8 @@
 #include <math.h>
 #include "sdkconfig.h"
 #include "esp_attr.h"
+#include "pgmspace.h"
+#include "WString.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -34,6 +36,16 @@
 #define digitalPinToInterrupt(p) (p)
 #ifdef KSIM_LED_BUILTIN
 #define LED_BUILTIN KSIM_LED_BUILTIN
+#endif
+#define LSBFIRST 0
+#define MSBFIRST 1
+#define bit(b) (1UL << (b))
+#define bitRead(v, b) (((v) >> (b)) & 0x01)
+#define bitSet(v, b) ((v) |= (1UL << (b)))
+#define bitClear(v, b) ((v) &= ~(1UL << (b)))
+#define bitWrite(v, b, x) ((x) ? bitSet(v, b) : bitClear(v, b))
+#ifndef _BV
+#define _BV(b) (1UL << (b))
 #endif
 #define DEC 10
 #define HEX 16
@@ -135,7 +147,11 @@ public:
     void flush() { fflush(stdout); }
     size_t write(uint8_t c) { putchar(c); return 1; }
     size_t write(const char *s) { return print(s); }
+    size_t write(const uint8_t *b, size_t n) { return fwrite(b, 1, n, stdout); }
+    String readString() { String s; int c; while ((c = timedRead()) >= 0) s += (char)c; return s; }
+    String readStringUntil(char end) { String s; int c; while ((c = timedRead()) >= 0 && c != end) s += (char)c; return s; }
     size_t print(const char *s) { return (size_t)printf("%s", s); }
+    size_t print(const String &s) { return print(s.c_str()); }
     size_t print(char c) { putchar(c); return 1; }
     size_t print(int v, int base = DEC) { return print((long)v, base); }
     size_t print(unsigned int v, int base = DEC) { return print((unsigned long)v, base); }

@@ -74,8 +74,8 @@ def test_a_motor_on_a_terminal_block_turns(start):
     sim.probes = ["Carro:/VM", "Control:/VM"]
     errors = start(sim)
     speed = lambda: next((e["motors"][0] for e in reversed(events) if e["type"] == "real_state"), {}).get("rpm", 0)  # noqa: E731
-    assert wait_for(lambda: speed() > 190), (errors, events[-1:])
-    assert 0.18 < sim.picture()["motors"][0]["amps"] < 0.24 and sim.picture()["motors"][0]["state"] == "running"
+    assert wait_for(lambda: speed() > 190 and sim.picture()["motors"][0]["amps"] < 0.24), (errors, events[-1:])
+    assert 0.18 < sim.picture()["motors"][0]["amps"] and sim.picture()["motors"][0]["state"] == "running"
     data = [e for e in events if e["type"] == "sim_data"][-1]
     assert data["v"][0][-1] == pytest.approx(6) and data["v"][1][-1] == pytest.approx(3)
     sim.command("set", {"control": "M1", "change": {"lock": 1}})
@@ -165,3 +165,66 @@ def test_a_wire_to_nowhere_says_why(wire, why):
     a = board("Carro", "b1", BATTERY, {"J1": ["/M+", "GND"]})
     with pytest.raises(real.RealError, match=why):
         real.RealSim([a], [Motor("M1")], [(END("M1.1"), END(wire))], lambda e: None)
+
+
+MOSFET = """t
+.subckt FABRICANTE d g s
+M1 d g s s nmodelo
+R1 d s 10Meg
+.model nmodelo VDMOS(Rg=3 Vto=2 Kp=60 Rd=10m Rs=5m Cgdmax=1n Cgdmin=.1n Cgs=2n Cjo=.5n Is=1p)
+.ends
+V1 /VM GND 6
+V2 /EN GND 3.3
+R1 /EN /GATE 100
+R2 /GATE GND 10k
+XQ1 /M- /GATE GND FABRICANTE
+.end"""
+
+
+@needs_library
+def test_a_board_with_a_maker_model_and_its_own_ground(start):
+    """Con el modelo de un fabricante dentro, guardar todas las corrientes cerraba ngspice; y «GND» en la netlist es la
+    tierra de todas, no un nodo suelto de cada placa."""
+    events = []
+    carro = board("Carro", "b1", MOSFET, {"J1": ["/VM", "/M-"], "J2": ["/VM", "GND"]})
+    luces = board("Luces", "b2", "t\nR1 /IN GND 100\n.end", {"J1": ["/IN", "GND"]})
+    sim = real.RealSim([carro, luces], [Motor("M1", volts=6, rpm=200, amps=0.2, stall=1.5)],
+                       [(END("M1.1"), END("Carro:J1.1")), (END("M1.2"), END("Carro:J1.2")),
+                        (END("Carro:J2.1"), END("Luces:J1.1")), (END("Carro:J2.2"), END("Luces:J1.2"))], events.append)
+    sim.probes = ["Carro:/GATE", "Luces:R1"]
+    errors = start(sim)
+    assert wait_for(lambda: sim._started and sim.picture()["motors"][0]["rpm"] > 180), (errors, sim.picture())
+    assert "v(gnd)" not in sim._seen[-1][1]["b1"] and not sim.warnings
+    data = [e for e in events if e["type"] == "sim_data"][-1]
+    assert data["v"][0][-1] == pytest.approx(3.3 * 100 / 101, abs=0.01) and abs(data["v"][1][-1]) == pytest.approx(0.06, abs=0.002)
+
+
+@needs_library
+def test_long_steps_that_stop_at_every_edge(start):
+    """Con un PWM, un punto antes y otro después de cada flanco; el resto, pasos largos."""
+    class Pwm(Chip):
+        pwm_slowed = True
+
+        def output_voltage(self, pin, t):
+            return 3.3 if t * 125 % 1 < 0.75 else 0.0
+
+        def next_wake(self):
+            return float("inf")
+
+        def next_edge(self, t):
+            k = t * 125 % 1
+            return t + ((0.75 if k < 0.75 else 1.0) - k) / 125
+
+    wires = LiveWires("U1", {"GPIO2": "/GATE"})
+    netlist = MOSFET.replace("V2 /EN GND 3.3\nR1 /EN /GATE 100\n", "") .replace("XQ1", "D1 /M- /VM rapido\n.model rapido D is=1u rs=20m\nXQ1")
+    carro = board("Carro", "b1", netlist, {"J1": ["/VM", "/M-"]}, (wires, Pwm(False)))
+    sim = real.RealSim([carro], [Motor("M1", volts=6, rpm=200, amps=0.2, stall=1.5)],
+                       [(END("M1.1"), END("Carro:J1.1")), (END("M1.2"), END("Carro:J1.2"))], lambda e: None)
+    errors = start(sim)
+    # A tres cuartos de ciclo, tres cuartos de velocidad: la corriente no se corta entre pulsos.
+    assert wait_for(lambda: sim.now > 0.8, 40), (errors, sim.now)
+    assert 125 < sim.picture()["motors"][0]["rpm"] < 160
+    times = [t for t, _ in sim._seen]
+    assert len(times) / (times[-1] - times[0]) < 5000
+    gate = [v["b1"]["v(/gate)"] for _, v in sim._seen]
+    assert sum(1 for v in gate if v > 3 or v < 0.3) > 0.8 * len(gate)

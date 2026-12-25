@@ -102,6 +102,20 @@ class _Pin:
             del self.changes[:i]
 
 
+@dataclass
+class Packet:
+    """Lo que una placa pone en el aire. `head` (canal, direcciones) solo lo entienden los modelos de esa radio."""
+
+    t: float
+    how: str                          # "ESP-NOW" o "nRF24"
+    air_s: float                      # cuánto tarda en estar entero en el aire desde `t`
+    wants_ack: bool
+    head: str
+    data: bytes
+    id: int = 0
+    reply: bytes = b""                # datos que el que lo oyó mandó con su confirmación
+
+
 def _gpio(pin: str) -> int:
     digits = "".join(ch for ch in str(pin) if ch.isdigit())
     if not digits:
@@ -131,12 +145,13 @@ class LiveMcu:
         self.pulls: dict[str, str] = {}
         self.note = ("Simulador propio en vivo: tu código fuente corre en la PC con modelos de la "
                      f"API de {target.name}, en tiempo virtual y a la par del circuito. No es el "
-                     "código máquina del chip; no cubre Wi-Fi, BLE, I2C, SPI ni la UART de entrada.")
+                     "código máquina del chip. La radio cubre ESP-NOW y el nRF24L01+; no hay redes "
+                     "Wi-Fi, BLE ni I2C.")
         self.error: str | None = None
         if timeout_s is not None:
             self.timeout_s = timeout_s
         self._proc = process
-        self._events: queue.Queue[str | None] = queue.Queue()
+        self._events: queue.Queue[list[str] | None] = queue.Queue()
         self._serial_lock = threading.Lock()
         self._serial: list[str] = []
         self._warnings: list[str] = []
@@ -146,6 +161,10 @@ class LiveMcu:
         self._latest_t = 0.0
         self._stopped = False
         self.trips = 0                    # viajes de ida y vuelta al programa (medición)
+        self.pwm_slowed = False           # True si hizo falta
+        self.pwm_limit = 0.0              # Hz; un PWM más rápido se ve a esta frecuencia con el mismo ciclo
+        self._sent: list[Packet] = []
+        self._heard: tuple[bool, bytes] | None = None
         self._qemu = False
         self._lock = threading.RLock()
         self._flushed = threading.Event()
@@ -157,8 +176,10 @@ class LiveMcu:
     @classmethod
     def start(cls, project: Path, target: str | Target, workdir: Path,
               tools: ToolStatus | None = None, timeout_s: float | None = None,
-              compile_timeout_s: float = 120.0) -> "LiveMcu":
-        """Compila el proyecto (ESP-IDF o Arduino) y lo deja corriendo hasta t = 0."""
+              compile_timeout_s: float = 120.0, extra_env: dict[str, str] | None = None) -> "LiveMcu":
+        """Compila el proyecto (ESP-IDF o Arduino) y lo deja corriendo hasta t = 0.
+
+        En `extra_env` van la MAC de la placa (KSIM_MAC) y los chips SPI del esquema (KSIM_SPI)."""
         tgt = get_target(target) if isinstance(target, str) else target
         workdir = Path(workdir)
         workdir.mkdir(parents=True, exist_ok=True)
@@ -173,7 +194,7 @@ class LiveMcu:
             if isinstance(exc, LiveMcuError):
                 raise
             raise LiveMcuError(str(exc)) from exc
-        env = {"PATH": os.environ.get("PATH", ""), "KSIM_LIVE": "1"}
+        env = {"PATH": os.environ.get("PATH", ""), "KSIM_LIVE": "1", **(extra_env or {})}
         for key in ("SYSTEMROOT", "SystemRoot", "TEMP", "TMP"):   # Windows los necesita
             if key in os.environ:
                 env[key] = os.environ[key]
@@ -313,6 +334,80 @@ class LiveMcu:
             # Puede haber una tarea esperando la entrada: el próximo advance va al programa.
             self._next_ns = min(self._next_ns, self._done_ns)
 
+    def next_wake(self) -> float:
+        """Cuándo (s) vuelve a tener algo que hacer el programa; infinito si espera algo de fuera."""
+        return math.inf if self._stopped or self.error or self._next_ns >= _FOREVER else self._next_ns / 1e9
+
+    def next_edge(self, t: float) -> float:
+        """El próximo cambio ya decidido en las salidas: lo programado y los flancos del PWM."""
+        soon = math.inf
+        with self._lock:
+            for st in self._pins.values():
+                if not st.times or f"GPIO{st.gpio}" not in self.outputs:
+                    continue
+                i = bisect.bisect_right(st.times, t)
+                if i < len(st.times):
+                    soon = min(soon, st.times[i])
+                _t0, kind, value = st.changes[max(i - 1, 0)]
+                if kind == "pwm":
+                    freq, duty, origin, hpoint = value      # type: ignore[misc]
+                    if freq > 0 and 0 < duty < 1:
+                        phase = ((t - origin) * freq - hpoint) % 1.0
+                        soon = min(soon, t + ((duty if phase < duty else 1.0) - phase) / freq)
+        return soon
+
+    # ---- radio -----------------------------------------------------------
+
+    def sent(self) -> list[Packet]:
+        """Los paquetes que el programa puso en el aire desde la última vez."""
+        with self._lock:
+            out, self._sent = self._sent, []
+            return out
+
+    def hear(self, t: float, packet: Packet) -> bool:
+        """Le llega un paquete de otra placa. True si su radio lo recibió y lo confirmó."""
+        with self._lock:
+            self._heard = None
+            if not self._air(f"X {self._air_ns(t)} {packet.how} {packet.head} {packet.data.hex() or '-'}\n"):
+                return False
+            while self._heard is None:
+                try:
+                    lines = self._events.get(timeout=self.timeout_s)
+                except queue.Empty:
+                    self._fail("El programa no contestó al llegarle un paquete de radio.")
+                    self._kill()
+                    return False
+                if lines is None:
+                    self._fail_exited()
+                    return False
+                for line in lines:
+                    self._handle(line)
+            ok, reply = self._heard
+            if reply:
+                packet.reply = reply
+            return ok
+
+    def heard(self, t: float, packet: Packet, ok: bool) -> None:
+        """La respuesta a un paquete propio: si alguien lo confirmó y qué devolvió."""
+        with self._lock:
+            self._air(f"K {self._air_ns(t)} {packet.id} {int(ok)} {packet.reply.hex() or '-'}\n")
+
+    def _air_ns(self, t: float) -> int:
+        return max(int(round(t * 1e9)), self._done_ns)
+
+    def _air(self, line: str) -> bool:
+        if self._stopped or self.error or self._qemu:
+            return False
+        try:
+            assert self._proc.stdin is not None
+            self._proc.stdin.write(line)
+            self._proc.stdin.flush()
+        except (OSError, ValueError):
+            self._fail_exited()
+            return False
+        self._next_ns = min(self._next_ns, self._done_ns)     # puede haber despertado a una tarea
+        return True
+
     def flush_serial(self, timeout_s: float = 2.0) -> bool:
         """Espera a tener todo lo que el programa escribió en la consola hasta ahora.
         `serial()` no espera: la consola llega por su propio tubo y puede ir un poco
@@ -398,7 +493,7 @@ class LiveMcu:
         """Lee eventos hasta el siguiente "idle". False si el programa se colgó o se cayó."""
         while True:
             try:
-                line = self._events.get(timeout=timeout_s)
+                lines = self._events.get(timeout=timeout_s)
             except queue.Empty:
                 if self._qemu:
                     self._fail(f"QEMU no devolvió el control en {timeout_s:g} s reales. Se detuvo "
@@ -410,10 +505,10 @@ class LiveMcu:
                            "también dejaría todo bloqueado. Se detuvo la simulación del programa.")
                 self._kill()
                 return False
-            if line is None:
+            if lines is None:
                 self._fail_exited()
                 return False
-            if self._handle(line):
+            if any([self._handle(line) for line in lines]):
                 return True
 
     def _handle(self, line: str) -> bool:
@@ -432,6 +527,13 @@ class LiveMcu:
                 self._warnings.append(text)
             return False
         if kind == "end":
+            return False
+        if kind == "air" and len(args) == 6:
+            data = b"" if args[5] == "-" else bytes.fromhex(args[5])
+            self._sent.append(Packet(t_s, args[1], int(args[2]) / 1e9, args[3] == "1", args[4], data, int(args[0])))
+            return False
+        if kind == "heard" and len(args) == 2:
+            self._heard = (args[0] == "1", b"" if args[1] == "-" else bytes.fromhex(args[1]))
             return False
         if len(args) < 2:
             return False
@@ -453,6 +555,9 @@ class LiveMcu:
             freq, duty = float(args[1]), float(args[2])
             hpoint = float(args[3]) if len(args) > 3 else 0.0
             phase = float(args[4]) if len(args) > 4 else 0.0
+            if self.pwm_limit and freq > self.pwm_limit:
+                freq = self.pwm_limit
+                self.pwm_slowed = True
             if freq <= 0:
                 st.add(t_s, "v", 0.0)
             else:
@@ -510,14 +615,21 @@ class LiveMcu:
         self._flushed.set()
 
     def _read_events(self) -> None:
+        """Los eventos se entregan juntos, al llegar la línea que cierra la orden: despertar al simulador por cada
+        pin que se mueve costaba más que simularlo."""
         assert self._proc.stderr is not None
+        batch: list[str] = []
         for raw in self._proc.stderr:
             line = raw.rstrip("\r\n")
             if line.startswith("@KSIM "):
-                self._events.put(line)
+                batch.append(line)
+                if line.startswith(("@KSIM idle", "@KSIM heard", "@KSIM end")):
+                    self._events.put(batch)
+                    batch = []
             else:                                   # stderr propio del programa
                 with self._serial_lock:
                     self._serial.append(line)
+        self._events.put(batch)
         self._events.put(None)
 
     def _fail(self, message: str) -> None:

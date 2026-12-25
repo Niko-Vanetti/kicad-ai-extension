@@ -2,6 +2,7 @@
  * que llegan del estímulo (o, más adelante, del simulador del circuito). */
 #include <stdio.h>
 #include "ksim.h"
+#include "ksim_spi.h"
 #include "ksim_target.h"
 #include "driver/gpio.h"
 
@@ -79,6 +80,7 @@ static void report(int gpio) {
     if (lvl >= 0 && lvl != p->last_reported) {
         p->last_reported = lvl;
         ksim_event("pin %d %d", gpio, lvl);
+        if (driven) ksim_spi_pin(gpio, lvl);
     }
 }
 
@@ -120,9 +122,9 @@ static void fire_isr(int gpio, int old, int new_) {
     }
 }
 
-void ksim_gpio_apply_input(int gpio, int level) {
-    init();
-    if (gpio < 0 || gpio >= NPINS) return;
+static uint64_t owned;          /* entradas que maneja un modelo (la IRQ de un nRF24), no el circuito */
+
+static void apply_input(int gpio, int level) {
     pin_t *p = &pins[gpio];
     int old = pad_level(p, gpio);
     p->ext_level = level;
@@ -131,6 +133,20 @@ void ksim_gpio_apply_input(int gpio, int level) {
                   p->out_level, level);
     report(gpio);
     fire_isr(gpio, old, pad_level(p, gpio));
+}
+
+void ksim_gpio_apply_input(int gpio, int level) {
+    init();
+    if (gpio < 0 || gpio >= NPINS || (owned >> gpio & 1)) return;
+    apply_input(gpio, level);
+}
+
+void ksim_gpio_own_input(int gpio, int level) {
+    init();
+    if (gpio < 0 || gpio >= NPINS) return;
+    owned |= 1ULL << gpio;
+    if (pins[gpio].ext_level < 0) pins[gpio].ext_level = level;
+    apply_input(gpio, level);
 }
 
 void ksim_gpio_set_analog(int gpio, int value) {
