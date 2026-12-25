@@ -46,9 +46,12 @@ class EditorLink:
         self.ours: dict[str, tuple[float, float]] = {}
         self.named: dict[str, tuple] = {}           # piezas con sus nombres ya colocados, y cómo estaban
         self.sheet = "/"                            # la hoja abierta la última vez que se miró
+        self.tidied: set[str] = set()               # cuadros ya ordenados al montarlos
         self._blocks: dict[str, dict[str, list[str]]] = {}
         self._old_mess: dict[str, set[str]] = {}
         self.layout: Callable[[], str] = lambda: "hojas"    # el modo que eligió la persona
+        self.name = "La persona"                    # cómo se la nombra en el chat; a la IA, siempre «la persona»
+        self._turn_at: float | None = None          # respuesta recién empezada, sin ninguna orden aún
         self.refused = 0                            # veces seguidas que se le pidió ordenar antes de seguir
 
     def blocks_of(self, sheet: str) -> dict[str, list[str]]:
@@ -71,6 +74,10 @@ class EditorLink:
     def attach(self, send: Callable[[int, dict], None] | None) -> None:
         """`send(llamada, orden)` lleva la orden al panel. None: no hay editor."""
         self._send = send
+
+    def new_turn(self) -> None:
+        """Empieza una respuesta: su primera orden trabaja en la hoja que se esté viendo."""
+        self._turn_at = time.monotonic()
 
     @property
     def ready(self) -> bool:
@@ -119,6 +126,9 @@ class EditorLink:
     def do(self, op: str, timeout: float = 20.0, **args) -> dict:
         """Hace una orden. Si la persona está usando el editor, espera a que termine."""
         order = {"op": op, **args}
+        if self._turn_at is not None:
+            order["fresh"] = round(time.monotonic() - self._turn_at, 1)
+            self._turn_at = None
         end = time.monotonic() + BUSY_S
         told = False
         while True:
@@ -136,6 +146,7 @@ class EditorLink:
             if time.monotonic() > end:
                 raise EditorBusy(f"{out.get('error')} Espera a que termine y vuelve a pedirlo.")
             if not told:
-                self.progress("Esperando a que sueltes el editor")
+                self.progress("Esperando a que acabes ahí" if "trabajando" in str(out.get("error"))
+                              else "Esperando a que sueltes el editor")
                 told = True
             time.sleep(0.4)

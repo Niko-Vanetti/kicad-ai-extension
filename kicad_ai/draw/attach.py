@@ -251,18 +251,23 @@ def _find(state: dict, s: dict, p: dict, plans: Callable[[Point, tuple[int, int]
     down = 1 if spots.is_ground(to) else -1
     pins = {cell(q["at"]) for o in state["symbols"] for q in o["pins"]}
     mine = net.cells | {cell(start)}
+    # Una punta de la pieza encima del cable o del nombre de otra red sería un corto.
+    other = ({c for w in state["wires"] for c in wiring.between(cell(w["a"]), cell(w["b"]))}
+             | {cell(la["at"]) for la in state["labels"]}) - mine
     own = [line(w["a"], w["b"]) for w in net.wires]
+    numbers = [b for o in state["symbols"] for b in names._own(o)]
     best: _Plan | None = None
     for plan in plans(start, out):
         if best and plan.cost >= best.cost:
             continue
         words = [b for o, t in zip(plan.parts, plan.texts) for b in names.boxes(o, t, names.SMALL)]
         solid = [spots.grow(o["body"], 0.6) for o in plan.parts] + words
-        if not all(map(seen.free, solid)) or any(touch(b, w) for b in solid for w in own):
+        if not all(map(seen.free, solid)) or any(touch(b, w) for b in solid for w in own) \
+                or any(touch(b, n) for b in words for n in numbers):
             continue
         segs = [(a, b) for w in plan.wires for a, b in zip(w, w[1:]) if a != b]
         ends = {cell(q["at"]) for o in plan.parts for q in o["pins"]}
-        if pins & (ends | {c for a, b in segs for c in wiring.between(cell(a), cell(b))} - {cell(start)}):
+        if ends & other or pins & (ends | {c for a, b in segs for c in wiring.between(cell(a), cell(b))} - {cell(start)}):
             continue
         # La otra patilla, y lo que sale de ella, no puede tocar la red del pin: sería un corto.
         near = {cell(col[0]["pins"][0 if down > 0 else 1]["at"]) for col in plan.cols}
@@ -375,7 +380,9 @@ def attach(sheet: LiveSheet, pin: str, parts: list[dict], to: str, closer: bool 
             plan, gone, back = look()
         if plan is None:
             raise SheetError(f"No hay sitio junto a {pin}: aparta lo que tiene al lado y repite.")
-        if closer and _reach(p["at"], plan.parts) > 0.85 * _reach(p["at"], got):
+        # Las dos celdas son el tramo recto que `squeeze` deja a la salida de cada patilla.
+        now = _reach(p["at"], got)
+        if closer and _reach(p["at"], plan.parts) > 0.85 * now - (2.54 if now < 12 else 0):
             return {"refs": [], "note": ""}
     except Exception:
         if made:

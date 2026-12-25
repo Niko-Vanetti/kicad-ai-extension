@@ -78,6 +78,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 import threading
 from typing import Any, Callable, Iterable, TextIO
@@ -267,6 +268,8 @@ class PanelBridge:
                     log.add(event)
 
         if editor is not None:
+            editor.new_turn()
+            editor.name = _first_name()
             editor.attach((lambda call, order: self._reply(
                 rid, {"type": "canvas", "call": call, "order": order}))
                 if request.get("canvas") else None)
@@ -659,6 +662,12 @@ def _message(exc: BaseException) -> str:
     if isinstance(exc, (ProviderError, ValueError, RuntimeError, FileNotFoundError)):
         return str(exc)
     return f"{type(exc).__name__}: {exc}"
+
+
+def _first_name() -> str:
+    """El nombre de la persona en su PC, solo para enseñarlo en el chat."""
+    name = re.split(r"[\s._-]", (os.environ.get("USERNAME") or os.environ.get("USER") or "").strip())[0]
+    return name.capitalize() if name.isalpha() else "La persona"
 
 
 def _error(exc: BaseException) -> dict:

@@ -140,10 +140,49 @@ def stand_up(sheet: LiveSheet, can: set[str]) -> list[str]:
     return done
 
 
+def tidy(sheet: LiveSheet, refs: list[str] | None = None) -> list[str]:
+    """Junta las piezas y ajusta los marcos; los que se quedaron vacíos se van."""
+    from .tools import tidiness_report
+    frames = tree.titles_of(sheet.refresh())
+    near = compact(sheet, refs)
+    for title, inside in frames.items():
+        if inside:
+            sheet.block(title, inside)
+    if not refs and any(frames.values()) and (gone := tree.empty_frames(sheet.state)):
+        sheet.link.do("delete", ids=gone)
+        sheet.refresh()
+    # Lo que ya no cabe más cerca no se vuelve a pedir.
+    sheet.link.old_mess = (sheet.link.old_mess or set()) | {m for m in tidiness_report(sheet.state) if m.endswith("con compact")}
+    return near
+
+
+def tidy_all(sheet: LiveSheet, titles: list) -> list[str]:
+    """Ordena las hojas que se acaban de montar con piezas dentro, y vuelve a la que se veía."""
+    want = {str(t).strip().lower() for t in titles} - sheet.link.tidied
+    back, done = sheet.state["sheet"], []
+    for path in sheet.state.get("sheets", []):
+        title = path.strip("/").split("/")[-1]
+        if title.lower() not in want:
+            continue
+        sheet.open(title)
+        if (sheet.state.get("person") or {}).get("here"):
+            continue            # la está tocando la persona
+        if any(not s["power"] for s in sheet.state["symbols"]):
+            sheet.link.progress(f"Ordenando {title}")
+            tidy(sheet)
+            sheet.link.tidied.add(title.lower())
+            done.append(f"«{title}»")
+    if sheet.state["sheet"] != back:
+        sheet.open(back.strip("/").split("/")[-1] or "/")
+    return done
+
+
 def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = False) -> list[str]:
     """Junta esas piezas, o las de toda la hoja. Devuelve las que cambió de sitio."""
     names = {r.strip().lower() for r in refs} if refs else None
     state = sheet.refresh()
+    if tree.only_boxes(state):
+        return []               # la hoja principal ya la mide sch_hierarchy
     can = {s["id"] for s in state["symbols"] if (names is None or s["ref"].lower() in names)
            and (not only_ours or sheet._is_ours(s))}
     moved = [] if state["sheet"] == "/" and any(o["kind"] == "sheet" for o in state["others"]) else stand_up(sheet, can)

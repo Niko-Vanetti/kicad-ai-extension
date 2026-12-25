@@ -12,6 +12,7 @@ from fakesheet import FakeEditor  # noqa: E402
 from kicad_ai.draw import spots, tree  # noqa: E402
 from kicad_ai.draw.sheet import LiveSheet, SheetError  # noqa: E402
 from kicad_ai.draw.tools import describe, draw_steps  # noqa: E402
+from kicad_ai.draw.wiring import cell, cluster_at  # noqa: E402
 
 
 def sig(way, *names):
@@ -150,6 +151,60 @@ class Build(unittest.TestCase):
             self.assertEqual([(la["text"], la["kind"]) for la in self.ed.labels.values()], [("VBAT", "hier")])
             self.assertTrue(any(i["lib"] == "power:GND" for i in self.ed.items.values()))
             self.assertNotIn("faltan_etiquetas_hier", describe(self.ed.state()))
+
+    TERMINAL = "Connector:Screw_Terminal_01x02"
+
+    def check_plugs(self):
+        """Batería a la izquierda y motor a la derecha, unidos a la placa y con la masa abajo."""
+        state = self.ed.state()
+        self.assertEqual({o["text"] for o in state["others"]}, {"Placa"})
+        board = state["others"][0]
+        gates = {p["name"]: tuple(p["at"]) for p in board["pins"]}
+        parts = {s["ref"]: s for s in state["symbols"] if not s["power"]}
+        self.assertEqual(set(parts), {"J1", "J3"})
+        for ref, num, name in (("J1", "1", "BAT_IN"), ("J3", "1", "M1_A"), ("J3", "2", "M1_B")):
+            at = next(p["at"] for p in parts[ref]["pins"] if p["num"] == num)
+            self.assertEqual(at[1], gates[name][1])         # cable recto
+            self.assertIn(cell(gates[name]), cluster_at(state, cell(at)).cells)
+        [gnd] = [s for s in state["symbols"] if s["power"]]
+        low = next(p["at"] for p in parts["J1"]["pins"] if p["num"] == "2")
+        self.assertIn(gnd["id"], {s["id"] for s, _p in cluster_at(state, cell(low)).pins})
+        self.assertGreater(gnd["at"][1], low[1])
+        self.assertLess(parts["J1"]["at"][0], board["box"][0])
+        self.assertGreater(parts["J3"]["at"][0], board["box"][2])
+
+    OUT = [{"title": "Batería", "refs": ["J1"], "signals": [{"name": "BAT_IN", "way": "entra", "pin": "J1.1"}]},
+           {"title": "Motor 1", "refs": ["J3"], "signals": [{"name": "M1_A", "way": "sale", "pin": "J3.1"},
+                                                            {"name": "M1_B", "way": "sale", "pin": "J3.2"}]}]
+
+    def test_terminals_go_bare_in_the_main_sheet(self):
+        steps = [{"do": "place", "lib": self.TERMINAL, "ref": r, "x": x, "y": 50.8} for r, x in (("J1", 50.8), ("J3", 101.6))]
+        steps += [{"do": "place", "lib": "Device:R", "ref": f"R{i}", "x": 50.8 * i, "y": 101.6} for i in (1, 2, 3)]
+        self.draw(*steps, {"do": "connect", "from": "J1.1", "to": "R1.1"}, {"do": "power", "name": "GND", "pin": "J1.2"},
+                  {"do": "connect", "from": "J3.1", "to": "R2.1"}, {"do": "connect", "from": "J3.2", "to": "R3.1"})
+        out = self.build(self.OUT)
+        self.assertEqual(out["sheets"], {"Placa": ["BAT_IN", "M1_A", "M1_B"]})
+        self.check_plugs()
+        self.build(self.OUT)                    # pedirlo otra vez no lo cambia
+        self.check_plugs()
+        self.draw({"do": "open", "title": "Placa"})
+        self.assertNotIn("faltan_etiquetas_hier", describe(self.ed.state()))
+        self.assertEqual({s["ref"] for s in self.ed.state()["symbols"] if not s["power"]}, {"R1", "R2", "R3"})
+
+    def test_new_terminals_and_the_ones_shut_in_a_box(self):
+        new = [{**b, "refs": [], "part": {"lib": self.TERMINAL, "ref": b["refs"][0], "value": b["title"]}} for b in self.OUT]
+        new[0]["signals"] = [*new[0]["signals"], {"name": "GND", "pin": "2"}]
+        self.build(new)
+        self.check_plugs()
+        self.ed = FakeEditor()                  # como quedaba antes: un cuadro con solo la bornera
+        self.build([{**b, "refs": []} for b in self.OUT])
+        for b in self.OUT:
+            ref = b["refs"][0]
+            self.draw({"do": "open", "title": b["title"]}, {"do": "place", "lib": self.TERMINAL, "ref": ref, "x": 50.8, "y": 50.8},
+                      *({"do": "label", "pin": s["pin"], "text": s["name"], "kind": "hier"} for s in b["signals"]),
+                      *([{"do": "power", "name": "GND", "pin": "J1.2"}] if ref == "J1" else []))
+        self.build(self.OUT)
+        self.check_plugs()
 
     def test_boxes_inside_the_board(self):
         self.flat()

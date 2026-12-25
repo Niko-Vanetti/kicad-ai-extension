@@ -20,6 +20,7 @@ LIBS = {
     "Device:D": ((-1.27, -1.27, 1.27, 1.27), {"1": ("K", -3.81, 0), "2": ("A", 3.81, 0)}, "D"),
     "Simulation_SPICE:VSIN": ((-2.54, -2.54, 2.54, 2.54),
                               {"1": ("", 0, -5.08), "2": ("", 0, 5.08)}, "V"),
+    "Connector:Screw_Terminal_01x02": ((-1.27, -3.81, 1.27, 1.27), {"1": ("Pin_1", -5.08, 0), "2": ("Pin_2", -5.08, 2.54)}, "J"),
     "power:GND": ((-1.27, 0, 1.27, 2.54), {"1": ("", 0, 0)}, "#PWR"),
     "power:+5V": ((-1.27, -2.54, 1.27, 0), {"1": ("", 0, 0)}, "#PWR"),
 }
@@ -38,6 +39,7 @@ class FakeEditor:
         self.others: list[dict] = []
         self.log: list[dict] = []
         self.busy = 0
+        self.person = None      # {"here", "box", "block"}: dónde trabaja la persona
         self.page = [297, 210]
         self.here, self.saved = "/", {}         # la hoja abierta y las demás
         self.boxes: dict[str, dict] = {}        # cuadros de la hoja principal
@@ -122,6 +124,8 @@ class FakeEditor:
                 item.pop("names", None)
             if "names" in o:
                 item["names"] = o["names"]
+            if "rot" in o:
+                item["flip"] = False        # como SetOrientation: el giro quita el espejo
             if o.get("mirror"):
                 item["flip"] = not item.get("flip")
             for k in ("x", "y", "rot", "value"):
@@ -145,6 +149,9 @@ class FakeEditor:
                 self.others.append({"id": self._id(), "kind": kind, "box": box,
                                     "text": o["text"] if kind == "text" else ""})
         elif op == "delete":
+            for name in [n for n, b in self.boxes.items() if b["id"] in o.get("ids", [])]:
+                self.saved.pop(self.path(name), None)
+                del self.boxes[name]
             self.others = [x for x in self.others if x["id"] not in o.get("ids", [])]
             for key in o.get("ids", []):
                 for bag in (self.items, self.wires, self.labels):
@@ -228,7 +235,7 @@ class FakeEditor:
         main = self.here == "/"
         boxes = [{**b, "empty": not any(self.saved.get(self.path(n), ({},))[0])} for n, b in self.boxes.items() if b["parent"] == self.here]
         ports = [] if main else [{k: p[k] for k in ("name", "type")} for p in self.boxes[self.here.strip("/").split("/")[-1]]["pins"]]
-        return {"file": "C:/p/demo.kicad_sch", "sheet": self.here, "ports": ports, "extras": [],
+        return {"person": self.person, "file": "C:/p/demo.kicad_sch", "sheet": self.here, "ports": ports, "extras": [],
                 "sheets": ["/", *map(self.path, self.boxes)], "page": list(self.page), "modified": True,
                 "symbols": symbols, "others": [*self.others, *boxes],
                 "wires": [{"id": k, "net": "", **w} for k, w in self.wires.items()],

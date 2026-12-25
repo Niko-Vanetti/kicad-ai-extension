@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +24,7 @@ from providers import ProviderError  # noqa: E402
 
 
 os.environ["KICAD_AI_REGISTRO"] = tempfile.mkdtemp(prefix="kicad_ai_reg_")
+atexit.register(shutil.rmtree, os.environ["KICAD_AI_REGISTRO"], ignore_errors=True)
 
 
 class FakeController:
@@ -101,7 +104,8 @@ class PanelBridgeTests(unittest.TestCase):
         bridge.wait(5)
         self.assertEqual(got, [{"ok": True, "undone": 1}])
         self.assertEqual([e["type"] for e in events], ["canvas", "text", "done"])
-        self.assertEqual(events[0]["order"], {"op": "undo", "steps": 1})
+        self.assertEqual({k: v for k, v in events[0]["order"].items() if k != "fresh"}, {"op": "undo", "steps": 1})
+        self.assertGreaterEqual(events[0]["order"]["fresh"], 0)     # la primera orden de la respuesta lo dice
 
     def _stopped_chat(self, session, wait):
         """Un chat real parado cuando `wait` dice que ya está a medias. Devuelve lo que salió."""

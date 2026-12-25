@@ -43,6 +43,42 @@ class SqueezeTests(unittest.TestCase):
         self.assertLess(size(self.ed.state())[0], before[0] / 2)
         self.assertEqual(tidiness_report(self.ed.state()), [])
 
+    def test_a_t_in_the_middle_of_a_wire_stays_joined(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:R", "R1", 150, 60), put("Device:R", "R2", 150, 110))
+        state = self.ed.state()
+        a, b = (next(p["at"] for s in state["symbols"] if s["ref"] == r for p in s["pins"] if p["num"] == n)
+                for r, n in (("R1", "2"), ("R2", "1")))
+        middle = [a[0], squeeze.mm(squeeze.cell([a[0], (a[1] + b[1]) / 2]))[1]]
+        out = next(p["at"] for s in state["symbols"] if s["ref"] == "U1" for p in s["pins"] if p["name"] == "OUT")
+        for points in ([a, b], [middle, [out[0] + 25.4, middle[1]], [out[0] + 25.4, out[1]], out]):
+            self.ed.link.do("wire", points=points)
+        nets = LiveSheet.pins_joined(self.ed.state())
+        self.assertTrue(any(len(g) == 3 for g in nets))
+        state = self.ed.state()
+        for axis in (0, 1):
+            state = squeeze._tight(state, axis)
+            self.assertEqual(LiveSheet.pins_joined(state), nets)
+
+    def test_a_staircase_of_capacitors_becomes_level(self):
+        steps = [put("Test:Chip", "U1", 100, 120), {"do": "power", "name": "+5V", "pin": "U1.VM"}]
+        for i, y in enumerate((60, 65, 70), start=1):
+            steps += [put("Device:C", f"C{i}", 150 + 15 * i, y), {"do": "power", "name": "+5V", "pin": f"C{i}.1"},
+                      {"do": "power", "name": "GND", "pin": f"C{i}.2"}]
+        self.draw(*steps)
+        nets = LiveSheet.pins_joined(self.ed.state())
+        self.draw({"do": "compact"})
+        state = self.ed.state()
+        self.assertEqual(LiveSheet.pins_joined(state), nets)
+        self.assertEqual(len({s["at"][1] for s in state["symbols"] if s["ref"].startswith("C")}), 1)
+
+    def test_empty_frames_go_away(self):
+        self.draw(put("Device:R", "R1", 100, 100), {"do": "power", "name": "GND", "pin": "R1.2"},
+                  {"do": "power", "name": "+5V", "pin": "R1.1"}, {"do": "block", "title": "Lleno", "refs": ["R1"]})
+        self.ed.link.do("block", x0=20, y0=150, x1=60, y1=180, text="Vacío")
+        self.assertIn("Vacío", [o.get("text") for o in self.ed.state()["others"]])
+        self.draw({"do": "compact"})
+        self.assertEqual([o["text"] for o in self.ed.state()["others"] if o["kind"] == "text"], ["Lleno"])
+
     def test_letters_are_30_mils(self):
         self.draw(put("Device:R", "R1", 100, 100), {"do": "power", "name": "GND", "pin": "R1.2"},
                   {"do": "power", "name": "+5V", "pin": "R1.1"})
@@ -62,6 +98,26 @@ class SqueezeTests(unittest.TestCase):
         caps = [s for s in sheet.state["symbols"] if s["ref"].startswith("C")]
         self.assertEqual(len({c["at"][1] for c in caps}), 1)
         self.assertEqual(tidiness_report(sheet.state), [])
+
+    def test_wires_leave_the_pin_straight_before_turning(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:C_Small", "C1", 90, 95), put("Device:C_Small", "C2", 97, 95),
+                  {"do": "connect", "from": "C1.1", "to": "C2.1"}, {"do": "connect", "from": "C1.2", "to": "C2.2"},
+                  {"do": "connect", "from": "U1.OUT", "to": "C1.1"}, {"do": "power", "name": "GND", "pin": "C2.2"},
+                  {"do": "power", "name": "GND", "pin": "U1.GND"})
+        nets = LiveSheet.pins_joined(self.ed.state())
+        self.draw({"do": "compact"})
+        state = self.ed.state()
+        self.assertEqual(LiveSheet.pins_joined(state), nets)
+        self.assertEqual(squeeze._roots(state, state["wires"]), 0)
+
+    def test_compacting_twice_changes_nothing(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:C_Small", "C1", 100, 95), put("Device:C_Small", "C2", 120, 95),
+                  {"do": "connect", "from": "U1.VDD", "to": "C1.1"}, {"do": "connect", "from": "C1.1", "to": "C2.1"},
+                  {"do": "power", "name": "+5V", "pin": "U1.VDD"}, {"do": "power", "name": "GND", "pin": "C1.2"},
+                  {"do": "power", "name": "GND", "pin": "C2.2"}, {"do": "compact"})
+        there = {s["ref"]: s["at"] for s in self.ed.state()["symbols"] if not s["power"]}
+        self.draw({"do": "compact"})
+        self.assertEqual({s["ref"]: s["at"] for s in self.ed.state()["symbols"] if not s["power"]}, there)
 
     def test_random_sheets_keep_every_net(self):
         for seed in range(12):

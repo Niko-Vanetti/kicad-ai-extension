@@ -150,11 +150,54 @@ LABEL_FLAG_SHAPE TypeOf( const wxString& aName )
 class SCH_HANDS
 {
 public:
-    explicit SCH_HANDS( SCH_EDIT_FRAME* aFrame ) : m_frame( aFrame ) {}
+    explicit SCH_HANDS( SCH_EDIT_FRAME* aFrame ) :
+            m_frame( aFrame ),
+            m_person( std::make_shared<PERSON>() )
+    {
+        // Dónde trabaja la persona: su último clic o tecla en el dibujo. El manejador guarda su
+        // propia copia, porque puede vivir más que esta clase.
+        auto note = [frame = m_frame, person = m_person]( wxEvent& aEvent )
+        {
+            aEvent.Skip();
+
+            if( wxMouseEvent* mouse = dynamic_cast<wxMouseEvent*>( &aEvent ) )
+            {
+                person->at = KiROUND( frame->GetCanvas()->GetView()->ToWorld(
+                        VECTOR2D( mouse->GetX(), mouse->GetY() ) ) );
+            }
+
+            person->sheet = frame->GetCurrentSheet().Path();
+            person->when = wxGetUTCTimeMillis();
+        };
+
+        wxWindow* canvas = m_frame->GetCanvas();
+
+        for( const wxEventTypeTag<wxMouseEvent>& type :
+             { wxEVT_LEFT_DOWN, wxEVT_LEFT_UP, wxEVT_LEFT_DCLICK, wxEVT_RIGHT_DOWN } )
+        {
+            canvas->Bind( type, [note]( wxMouseEvent& e ) { note( e ); } );
+        }
+
+        canvas->Bind( wxEVT_KEY_DOWN, [note]( wxKeyEvent& e ) { note( e ); } );
+        canvas->Bind( wxEVT_CHAR_HOOK, [note]( wxKeyEvent& e ) { note( e ); } );
+    }
 
     json Do( const json& aOrder )
     {
         const std::string op = aOrder.value( "op", "" );
+
+        if( Has( aOrder, "fresh" ) )
+        {
+            // Primera orden de una respuesta: la mano vuelve a la hoja que se ve, y lo que la
+            // persona tocó antes de escribir en el chat ya no cuenta.
+            m_sheet = KIID_PATH();
+            m_follow = false;
+
+            if( m_person->when < wxGetUTCTimeMillis() - static_cast<long>( N( aOrder, "fresh" ) * 1000 ) )
+                m_person->when = 0;
+        }
+
+        reach();
 
         if( op == "state" )
             return state();
@@ -162,7 +205,9 @@ public:
         if( op == "snapshot" )
             return snapshot( S( aOrder, "dir" ) );
 
-        checkFree();
+        checkFree( op );
+        follow();
+        keepOff( aOrder );
         fixBodyStyles();
 
         if( op == "view" )
@@ -215,7 +260,204 @@ public:
     }
 
 private:
-    SCH_SCREEN* screen() const { return m_frame->GetScreen(); }
+    /// Lo que se sabe de la persona que mira y edita este mismo dibujo.
+    struct PERSON
+    {
+        KIID_PATH  sheet;
+        VECTOR2I   at;
+        wxLongLong when = 0;
+    };
+
+    static constexpr int ACTIVE_MS = 20000; ///< sin tocar el dibujo este rato, ya no trabaja en él
+
+    /// La hoja donde dibuja la IA, que puede no ser la que se está viendo.
+    const SCH_SHEET_PATH& sheet() const { return m_path; }
+
+    SCH_SCREEN* screen() const { return m_path.LastScreen(); }
+
+    bool visible() const { return m_path == m_frame->GetCurrentSheet(); }
+
+    /// Busca la hoja de la IA en el proyecto de ahora. Si ya no existe, es la que se ve.
+    void reach()
+    {
+        if( !m_sheet.empty() )
+        {
+            for( const SCH_SHEET_PATH& path : m_frame->Schematic().Hierarchy() )
+            {
+                if( path.Path() == m_sheet )
+                {
+                    m_path = path;
+                    return;
+                }
+            }
+        }
+
+        m_path = m_frame->GetCurrentSheet();
+        m_sheet = m_path.Path();
+        m_follow = false;
+    }
+
+    bool drawingWire() const
+    {
+        return SCH_LINE_WIRE_BUS_TOOL::IsDrawingLineWireOrBus( m_frame->GetCurrentSelection() );
+    }
+
+    /// Si la persona está trabajando en el dibujo ahora mismo.
+    bool active() const
+    {
+        return drawingWire()
+               || ( m_person->when != 0 && wxGetUTCTimeMillis() - m_person->when < ACTIVE_MS );
+    }
+
+    /// El bloque donde trabaja la persona en la hoja de la IA: su marco, o lo que tiene cerca.
+    std::optional<std::pair<BOX2I, wxString>> theirBlock() const
+    {
+        if( !active() || m_person->sheet != m_path.Path() )
+            return std::nullopt;
+
+        const SCH_SHAPE* frame = nullptr;
+        double           area = 0.0;
+
+        for( SCH_ITEM* item : screen()->Items().OfType( SCH_SHAPE_T ) )
+        {
+            const SCH_SHAPE* shape = static_cast<SCH_SHAPE*>( item );
+            const BOX2I      box = shape->GetBoundingBox();
+            const double     size = static_cast<double>( box.GetWidth() ) * box.GetHeight();
+
+            if( shape->GetShape() == SHAPE_T::RECTANGLE && box.Contains( m_person->at )
+                && ( !frame || size < area ) )
+            {
+                frame = shape;
+                area = size;
+            }
+        }
+
+        if( !frame )
+        {
+            BOX2I around( m_person->at );
+            around.Inflate( schIUScale.mmToIU( 12 ) );
+            return std::pair{ around, wxString() };
+        }
+
+        const BOX2I box = frame->GetBoundingBox();
+        wxString    title;
+
+        for( SCH_ITEM* item : screen()->Items().OfType( SCH_TEXT_T ) )
+        {
+            const VECTOR2I off = item->GetPosition() - box.GetOrigin();
+
+            if( std::abs( off.x ) < schIUScale.mmToIU( 4 ) && std::abs( off.y ) < schIUScale.mmToIU( 4 ) )
+                title = static_cast<SCH_TEXT*>( item )->GetText();
+        }
+
+        return std::pair{ box, title };
+    }
+
+    /// Lo que está tocando la persona es suyo hasta que lo deje.
+    void keepOff( const json& aOrder ) const
+    {
+        const std::string op = aOrder.value( "op", "" );
+
+        if( op == "view" || op == "ghost" || op == "open" || op == "finish" || op == "library"
+            || op == "page" || op == "undo" )
+        {
+            return;
+        }
+
+        const auto theirs = theirBlock();
+
+        if( !theirs )
+            return;
+
+        const BOX2I& box = theirs->first;
+        bool         touches = false;
+
+        if( Has( aOrder, "x" ) && Has( aOrder, "y" ) && op != "sheet" )
+            touches |= box.Contains( Iu( N( aOrder, "x" ), N( aOrder, "y" ) ) );
+
+        for( const VECTOR2I& p : pointsOf( aOrder ) )
+            touches |= box.Contains( p );
+
+        if( op == "block" )
+        {
+            BOX2I frame( Iu( N( aOrder, "x0" ), N( aOrder, "y0" ) ) );
+            frame.Merge( Iu( N( aOrder, "x1" ), N( aOrder, "y1" ) ) );
+            touches |= box.Intersects( frame );
+        }
+
+        auto check = [&]( const SCH_ITEM* aItem )
+        {
+            // Un marco que rodea a otro no es del bloque de dentro.
+            if( aItem && ( aItem->Type() != SCH_SHAPE_T || box.Contains( aItem->GetBoundingBox() ) ) )
+                touches |= box.Intersects( aItem->GetBoundingBox() );
+        };
+
+        if( Has( aOrder, "id" ) )
+            check( find( KIID( S( aOrder, "id" ) ) ) );
+
+        for( const char* key : { "ids", "take" } )
+        {
+            if( auto it = aOrder.find( key ); it != aOrder.end() && it->is_array() )
+            {
+                for( const json& one : *it )
+                {
+                    if( one.is_string() )
+                        check( find( KIID( wxString::FromUTF8( one.get<std::string>() ) ) ) );
+                }
+            }
+        }
+
+        if( auto it = aOrder.find( "refs" ); it != aOrder.end() && it->is_array() )
+        {
+            for( const json& one : *it )
+            {
+                if( one.is_string() )
+                {
+                    for( const SCH_SYMBOL* symbol : symbolsCalled( wxString::FromUTF8( one.get<std::string>() ) ) )
+                        check( symbol );
+                }
+            }
+        }
+
+        if( touches )
+        {
+            throw ORDER_ERROR{ theirs->second.IsEmpty()
+                                       ? wxString( wxS( "La persona está trabajando justo ahí." ) )
+                                       : wxString::Format( wxS( "La persona está trabajando en «%s»." ),
+                                                           theirs->second ),
+                               true };
+        }
+    }
+
+    /// Si la vista se quedó atrás porque la persona estaba trabajando, la alcanza cuando lo deja.
+    /// Si entretanto se fue a otra hoja, no se la quita.
+    void follow()
+    {
+        if( !m_follow || active() )
+            return;
+
+        m_follow = false;
+
+        if( m_frame->GetCurrentSheet().Path() == m_from && !visible() )
+            m_frame->GetToolManager()->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, &m_path );
+    }
+
+    /// Lo elegido por la persona se le deja si está trabajando: al borrar, KiCad ya quita de la
+    /// selección lo que desaparece.
+    void clearSelection()
+    {
+        if( !active() )
+            m_frame->GetToolManager()->RunAction( ACTIONS::selectionClear );
+    }
+
+    /// Refresca un elemento cambiado, esté o no a la vista.
+    void update( SCH_ITEM* aItem )
+    {
+        if( visible() )
+            m_frame->UpdateItem( aItem, false, true );
+        else
+            screen()->Update( aItem );
+    }
 
     KIGFX::VIEW* canvasView() const { return m_frame->GetCanvas()->GetView(); }
 
@@ -236,8 +478,9 @@ private:
         return false;
     }
 
-    /// No se toca nada mientras la persona mueve, dibuja o tiene un diálogo abierto.
-    void checkFree() const
+    /// Cada uno con lo suyo: la persona puede trazar un cable o editar un bloque mientras la IA
+    /// dibuja otro. Solo se espera si tiene algo cogido o un diálogo abierto.
+    void checkFree( const std::string& aOp ) const
     {
         for( wxWindow* window : wxTopLevelWindows )
         {
@@ -246,6 +489,14 @@ private:
             if( dialog && dialog->IsModal() )
                 throw ORDER_ERROR{ wxS( "Hay un diálogo de KiCad abierto." ), true };
         }
+
+        // Un cable a medio trazar vive fuera de la hoja hasta que se acaba: no estorba. Deshacer o
+        // crear hojas sí tocaría lo que tiene entre manos.
+        if( drawingWire() && aOp != "undo" && aOp != "sheet" )
+            return;
+
+        if( active() && !halfDone() && aOp != "undo" )
+            return;
 
         // Una herramienta elegida pero sin nada a medias (la persona pasó al chat y la dejó
         // puesta) se suelta sola, como con Esc.
@@ -260,7 +511,7 @@ private:
 
     json describe( SCH_SYMBOL* aSymbol ) const
     {
-        const SCH_SHEET_PATH& sheet = m_frame->GetCurrentSheet();
+        const SCH_SHEET_PATH& sheet = m_path;
         json                  pins = json::array();
         json                  fields = json::object();
         json                  texts = json::array();
@@ -307,7 +558,7 @@ private:
 
     json state() const
     {
-        const SCH_SHEET_PATH& sheet = m_frame->GetCurrentSheet();
+        const SCH_SHEET_PATH& sheet = m_path;
         json symbols = json::array(), wires = json::array(), labels = json::array();
         json junctions = json::array(), refs = json::array(), others = json::array();
         json extras = json::array(); // lo que la IA no dibuja, pero va con lo que tiene al lado
@@ -411,7 +662,27 @@ private:
 
         const PAGE_INFO& page = screen()->GetPageSettings();
 
-        return { { "file", U( screen()->GetFileName() ) },
+        json person = nullptr;
+
+        if( active() )
+        {
+            person = { { "here", m_person->sheet == m_path.Path() }, { "wire", drawingWire() } };
+
+            for( SCH_SHEET_PATH& path : m_frame->Schematic().Hierarchy() )
+            {
+                if( path.Path() == m_person->sheet )
+                    person["sheet"] = U( path.PathHumanReadable() );
+            }
+
+            if( const auto theirs = theirBlock() )
+            {
+                person["box"] = Box( theirs->first );
+                person["block"] = U( theirs->second );
+            }
+        }
+
+        return { { "person", person },
+                 { "file", U( screen()->GetFileName() ) },
                  { "sheet", U( sheet.PathHumanReadable() ) },
                  { "page", json::array( { page.GetWidthMM(), page.GetHeightMM() } ) },
                  { "modified", m_frame->IsContentModified() },
@@ -497,6 +768,10 @@ private:
 
     json view( const json& aOrder )
     {
+        // Mientras trabaja la persona, la vista es suya.
+        if( !visible() || active() )
+            return { { "moved", false } };
+
         BOX2D want( VECTOR2D( Iu( N( aOrder, "x0" ), N( aOrder, "y0" ) ) ), VECTOR2D( 0, 0 ) );
         want.Merge( VECTOR2D( Iu( N( aOrder, "x1" ), N( aOrder, "y1" ) ) ) );
 
@@ -518,6 +793,9 @@ private:
     /// Cable a medio trazar: se ve crecer antes de quedar puesto.
     json ghost( const json& aOrder )
     {
+        if( !visible() || drawingWire() )
+            return json::object();
+
         KIGFX::VIEW* view = canvasView();
         view->ClearPreview();
 
@@ -581,7 +859,7 @@ private:
         {
             SCH_SYMBOL* symbol = static_cast<SCH_SYMBOL*>( item );
 
-            if( symbol->GetRef( &m_frame->GetCurrentSheet() ).CmpNoCase( aRef ) == 0 )
+            if( symbol->GetRef( &m_path ).CmpNoCase( aRef ) == 0 )
                 found.push_back( symbol );
         }
 
@@ -674,6 +952,10 @@ private:
 
     void push( SCH_COMMIT& aCommit, const wxString& aWhat )
     {
+        // Al recalcular, KiCad solo limpia los cables de la hoja que se ve.
+        if( !visible() )
+            m_frame->Schematic().CleanUp( &aCommit, screen() );
+
         aCommit.Push( wxS( "Trace: " ) + aWhat );
         m_frame->GetCanvas()->Refresh();
     }
@@ -701,7 +983,7 @@ private:
 
     void setField( SCH_SYMBOL* aSymbol, const wxString& aName, const wxString& aText )
     {
-        const SCH_SHEET_PATH& sheet = m_frame->GetCurrentSheet();
+        const SCH_SHEET_PATH& sheet = m_path;
 
         if( aName.CmpNoCase( wxS( "Value" ) ) == 0 )
         {
@@ -785,7 +1067,7 @@ private:
     void hideGround( SCH_SYMBOL* aSymbol )
     {
         if( aSymbol->IsPower()
-            && aSymbol->GetValue( false, &m_frame->GetCurrentSheet(), false ) == wxS( "GND" ) )
+            && aSymbol->GetValue( false, &m_path, false ) == wxS( "GND" ) )
             aSymbol->GetField( FIELD_T::VALUE )->SetVisible( false );
     }
 
@@ -804,7 +1086,7 @@ private:
                                                  S( aOrder, "lib" ) ) };
 
         const int unit = std::max( 1, static_cast<int>( N( aOrder, "unit", 1 ) ) );
-        SCH_SHEET_PATH current = m_frame->GetCurrentSheet();
+        SCH_SHEET_PATH current = m_path;
 
         std::unique_ptr<SCH_SYMBOL> symbol = std::make_unique<SCH_SYMBOL>(
                 *lib, libId, &current, unit, 0, Iu( N( aOrder, "x" ), N( aOrder, "y" ) ),
@@ -864,7 +1146,8 @@ private:
         if( points.size() < 2 )
             throw ORDER_ERROR{ wxS( "Un cable necesita dos puntos distintos." ) };
 
-        canvasView()->ClearPreview();
+        if( visible() && !drawingWire() )
+            canvasView()->ClearPreview();
 
         SCH_COMMIT            commit( m_frame->GetToolManager() );
         std::vector<VECTOR2I> ends = points;
@@ -924,7 +1207,7 @@ private:
             label = new SCH_HIERLABEL( pos, text );
 
             // Con la misma flecha que su pin en el cuadro de la hoja de arriba.
-            if( SCH_SHEET* own = m_frame->GetCurrentSheet().Last() )
+            if( SCH_SHEET* own = m_path.Last() )
             {
                 for( const SCH_SHEET_PIN* pin : own->GetPins() )
                 {
@@ -995,6 +1278,14 @@ private:
         if( !info.SetType( S( aOrder, "size" ), false ) )
             throw ORDER_ERROR{ wxS( "Ese tamaño de hoja no existe." ) };
 
+        if( !visible() )
+        {
+            screen()->SetPageSettings( info );
+            screen()->SetContentModified();
+            m_frame->OnModify();
+            return { { "page", json::array( { info.GetWidthMM(), info.GetHeightMM() } ) } };
+        }
+
         PICKED_ITEMS_LIST undoCmd;
         undoCmd.PushItem( ITEM_PICKER( screen(), new DS_PROXY_UNDO_ITEM( m_frame ),
                                        UNDO_REDO::PAGESETTINGS ) );
@@ -1028,13 +1319,27 @@ private:
         if( !found )
             throw ORDER_ERROR{ wxString::Format( wxS( "No hay ninguna hoja «%s»." ), aName ) };
 
-        if( !( *found == m_frame->GetCurrentSheet() ) )
-        {
+        if( !( *found == m_path ) )
             unlight();
-            m_frame->GetToolManager()->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, found );
+
+        m_path = *found;
+        m_sheet = m_path.Path();
+        m_follow = false;
+
+        if( !visible() )
+        {
+            if( active() )
+            {
+                m_follow = true;
+                m_from = m_frame->GetCurrentSheet().Path();
+            }
+            else
+            {
+                m_frame->GetToolManager()->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, found );
+            }
         }
 
-        return { { "sheet", U( m_frame->GetCurrentSheet().PathHumanReadable() ) } };
+        return { { "sheet", U( m_path.PathHumanReadable() ) } };
     }
 
     /// Un nombre de archivo sencillo y libre para la hoja, junto a la que está abierta.
@@ -1105,7 +1410,7 @@ private:
         {
             const wxFileName file = newSheetFile( name );
 
-            sheet = new SCH_SHEET( m_frame->GetCurrentSheet().Last(), pos, size );
+            sheet = new SCH_SHEET( m_path.Last(), pos, size );
             sheet->SetParent( screen() );
             sheet->SetName( name );
             sheet->SetFileName( file.GetFullName() );
@@ -1173,7 +1478,7 @@ private:
         }
         else
         {
-            m_frame->UpdateItem( sheet, false, true );
+            update( sheet );
         }
 
         push( commit, wxS( "hoja " ) + name );
@@ -1197,11 +1502,11 @@ private:
             return;
 
         SCH_SCREEN*    inside = aSheet->GetScreen();
-        SCH_SHEET_PATH current = m_frame->GetCurrentSheet();
+        SCH_SHEET_PATH current = m_path;
         SCH_SHEET_PATH path = current;
         path.push_back( aSheet );
 
-        m_frame->GetToolManager()->RunAction( ACTIONS::selectionClear );
+        clearSelection();
         inside->SetPageSettings( screen()->GetPageSettings() );
 
         for( const json& one : *it )
@@ -1289,8 +1594,8 @@ private:
         }
 
         putNames( symbol, aOrder );
-        m_frame->UpdateItem( symbol, false, true );
-        push( commit, wxS( "cambiar " ) + symbol->GetRef( &m_frame->GetCurrentSheet() ) );
+        update( symbol );
+        push( commit, wxS( "cambiar " ) + symbol->GetRef( &m_path ) );
         light( symbol );
         return describe( symbol );
     }
@@ -1340,7 +1645,7 @@ private:
             return { { "removed", 0 } };
 
         unlight();
-        m_frame->GetToolManager()->RunAction( ACTIONS::selectionClear );
+        clearSelection();
 
         SCH_COMMIT            commit( m_frame->GetToolManager() );
         std::vector<VECTOR2I> points;
@@ -1410,7 +1715,12 @@ private:
         return { { "undone", done } };
     }
 
-    SCH_EDIT_FRAME*   m_frame;
+    SCH_EDIT_FRAME*         m_frame;
+    std::shared_ptr<PERSON> m_person;
+    KIID_PATH               m_sheet;          ///< la hoja de la IA; vacía, la que se ve
+    SCH_SHEET_PATH          m_path;           ///< esa hoja, buscada en cada orden
+    KIID_PATH               m_from;           ///< la que se veía al irse la IA a otra
+    bool                    m_follow = false; ///< la vista tiene que alcanzar a la IA
     std::vector<KIID> m_lit; ///< lo último que tocó la IA, iluminado
 };
 

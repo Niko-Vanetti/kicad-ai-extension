@@ -164,10 +164,10 @@ Las piezas, por su referencia (C2, U1), no con rutas de archivos."""
 # Lo que se le dice a la IA de cada modo del selector «Organización».
 LAYOUTS = {
     "hojas": """[Modo del esquema: hojas jerárquicas] Lo primero es sch_hierarchy: en la hoja principal un
-cuadro «Placa» con todo el circuito dentro, y fuera solo un cuadro por cada conexión física con la persona
-(alimentación, USB, borneras, motores), llamado por su función. El de alimentación, y los de motores o
-sensores, llevan solo su bornera; el fusible, las protecciones, los condensadores y los reguladores van dentro
-de «Placa». El de USB lleva también lo propio del puerto. Si «Placa» tiene más de tres o cuatro bloques, dentro
+cuadro «Placa» con todo el circuito dentro, y fuera solo lo que toca la persona. Las borneras y tiras de
+pines (batería, motores, sensores) van tal cual, unidas a «Placa», sin cuadro; solo lleva cuadro una conexión
+con circuito propio, como el USB. El fusible, las protecciones, los condensadores y los reguladores van dentro
+de «Placa». Si «Placa» tiene más de tres o cuatro bloques, dentro
 lleva a su vez un cuadro por función (inside). Entras en cada cuadro con open y lo dibujas entero, con una
 etiqueta hier por pin, hasta que ninguno quede vacío. Solo un circuito de prueba de unas pocas piezas, sin
 conectores, va directo en la hoja.""",

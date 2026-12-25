@@ -669,6 +669,33 @@ class DrawTests(unittest.TestCase):
         with mock.patch("kicad_ai.components.panel.search", return_value={"hits": []}):
             self.assertEqual(tools["sch_find_symbol"]({"query": "ESP32-S3"}), {"symbols": []})
 
+    def test_works_elsewhere_while_the_person_edits_a_block(self):
+        ed = FakeEditor()
+        said = []
+        ed.link.on_progress, ed.link.name = said.append, "Ana"
+        draw_steps(ed.link, [{"do": "place", "lib": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1"}], pause_s=0)
+        ed.person = {"here": True, "wire": True, "sheet": "/", "box": [30, 30, 70, 70], "block": "USB"}
+        out = draw_steps(ed.link, [
+            {"do": "move", "ref": "R1", "x": 101.6, "y": 50.8},
+            {"do": "place", "lib": "Device:R", "x": 55.88, "y": 60.96, "ref": "R2"},
+            {"do": "place", "lib": "Device:R", "x": 152.4, "y": 101.6, "ref": "R3"},
+            {"do": "letters"}], pause_s=0)
+        self.assertEqual([f["step"] for f in out["failed"]], [1, 2, 4])
+        self.assertIn("«USB»", out["failed"][0]["error"])
+        self.assertEqual(out["done"], 1)
+        self.assertEqual({s["ref"]: s["at"] for s in ed.state()["symbols"]}["R1"], [50.8, 50.8])
+        self.assertTrue(any(s.startswith("Ana está trabajando en «USB» · Poniendo R3") for s in said))
+        self.assertIn("«USB»", describe(ed.state())["persona"])
+        self.assertNotIn("Ana", str(out))       # a la IA no le llega el nombre
+
+    def test_first_order_of_a_turn_goes_to_the_sheet_in_view(self):
+        ed = FakeEditor()
+        ed.link.new_turn()
+        ed.link.do("state")
+        ed.link.do("state")
+        self.assertIn("fresh", ed.log[0])
+        self.assertNotIn("fresh", ed.log[1])
+
     def test_waits_while_the_person_is_busy(self):
         ed = FakeEditor()
         ed.busy = 1

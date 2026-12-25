@@ -1,9 +1,9 @@
 # KiCad AI - asistente de diseño electrónico para KiCad
 # Copyright (C) 2026 Niko Vanetti y colaboradores
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""La hoja principal: un cuadro «Placa» con todo el circuito dentro y, a los lados, un cuadro por
-cada cosa que toca la persona (alimentación, USB, borneras). Cada cuadro es una hoja jerárquica, y
-dentro de «Placa» puede haber otros, uno por función.
+"""La hoja principal: un cuadro «Placa» con todo el circuito dentro y, a los lados, lo que toca la
+persona: las borneras y tiras de pines, tal cual, y un cuadro por cada conexión con circuito propio
+(el USB). Cada cuadro es una hoja jerárquica, y dentro de «Placa» puede haber otros, uno por función.
 
 El sitio lo calcula el código: los pines que se unen quedan a la misma altura, así que todos los
 cables salen rectos, y los cuadros miden lo justo para sus nombres."""
@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 from typing import Any
 
-from . import spots, wiring
+from . import names as lettering, spots, wiring
 from .sheet import PAGES, LiveSheet, SheetError
 from .spots import CHAR, EDGE, touch
 from .wiring import Box, cell, mm
@@ -36,6 +37,8 @@ def _wide(names: list[str]) -> float:
 
 
 def _tall(box: dict) -> float:
+    if box.get("rows"):
+        return (box["rows"] + 1 + bool(box["rails"])) * P       # y sitio para la masa, debajo
     return (max(len(box["signals"]), 1) + 1) * P
 
 
@@ -73,10 +76,11 @@ def arrange(boxes: list[dict], main: str = MAIN) -> dict[str, Any]:
     tall = max(_column(left), _column(right), 4 * P)
     names = [[s["name"] for b in col for s in b["signals"]] for col in (left, right)]
     width = _up(max(_wide(names[0]) + _wide(names[1]) + P, len(main) * CHAR + P, 6 * P))
-    wide = [_up(max([_wide(n), 5 * P, *(len(b["title"]) * CHAR + 1 for b in col)])) if col else 0.0
-            for n, col in zip(names, (left, right))]
+    wide = [_up(max([_wide([s["name"] for b in col if not b.get("rows") for s in b["signals"]]), 5 * P,
+                     *(b["long"] if b.get("rows") else len(b["title"]) * CHAR + 1 for b in col)])) if col else 0.0
+            for col in (left, right)]
     x_main = wide[0] + WIRE if left else 0.0
-    sheets, wires, pins = [], [], []
+    sheets, wires, pins, parts = [], [], [], []
     for col, side in ((left, "left"), (right, "right")):
         y = math.floor((tall - _column(col)) / 2 / P) * P
         x = 0.0 if side == "left" else x_main + width + WIRE
@@ -85,17 +89,23 @@ def arrange(boxes: list[dict], main: str = MAIN) -> dict[str, Any]:
         for b in col:
             own = []
             for k, s in enumerate(b["signals"], start=1):
-                at = round(y + k * P, 4)
+                at = round(y + s.get("row", k) * P, 4)
                 inside, outside = _TYPES.get(s["way"], ("passive", "passive"))
                 own.append({"name": s["name"], "side": "right" if side == "left" else "left",
                             "y": at, "type": outside})
                 pins.append({"name": s["name"], "side": side, "y": at, "type": inside})
-                wires.append(((near, at), (edge, at)))
+                # La punta de un conector queda un paso más atrás que los cuadros: ahí baja su masa.
+                back = 0 if not b.get("rows") else -P if side == "left" else P
+                wires.append(((round(near + back, 4), at), (edge, at)))
+            if b.get("rows"):
+                parts.append({"box": b, "side": side, "x": round(near + (-P if side == "left" else P), 4), "y": round(y + P, 4)})
+                y += _tall(b) + BETWEEN
+                continue
             sheets.append({"name": b["title"], "x": x, "y": y, "w": wide[side == "right"], "h": _tall(b),
                            "pins": own})
             y += _tall(b) + BETWEEN
     sheets.append({"name": main, "x": x_main, "y": 0.0, "w": width, "h": tall, "pins": pins})
-    return {"sheets": sheets, "wires": wires,
+    return {"sheets": sheets, "wires": wires, "parts": parts,
             "size": (x_main + width + (WIRE + wide[1] if right else 0.0), tall)}
 
 
@@ -127,6 +137,10 @@ def _ask(boxes: list[dict]) -> tuple[list[dict], list[str]]:
             name = str(s.get("name") or "").strip()
             if not name:
                 raise SheetError(f"A una señal de «{title}» le falta el nombre.")
+            direct = b.get("part") or b.get("refs") and not b.get("block")
+            if spots.is_ground(name) and direct and s.get("pin"):
+                signals.append({"name": name, "way": "", "pin": str(s["pin"]).strip()})
+                continue
             if spots.is_ground(name):
                 notes.append(f"{name} no lleva pin: va con su símbolo dentro de cada cuadro")
                 continue
@@ -139,7 +153,7 @@ def _ask(boxes: list[dict]) -> tuple[list[dict], list[str]]:
             seen[name.lower()] = title
             signals.append({"name": name, "way": str(s.get("way") or ""), "pin": str(s.get("pin") or "").strip()})
         out.append({"title": title, "side": b.get("side"), "signals": signals,
-                    "refs": [str(r).strip() for r in b.get("refs") or []],
+                    "refs": [str(r).strip() for r in b.get("refs") or []], "part": b.get("part") or None,
                     "block": str(b.get("block") or "").strip()})
     if not out:
         raise SheetError("Falta outside: los cuadros de lo que va fuera de la placa.")
@@ -154,7 +168,8 @@ def _inside(item: dict, box: Box) -> bool:
 
 def _split(sheet: LiveSheet, boxes: list[dict], notes: list[str]) -> dict[str, list[str]]:
     """Qué elementos de la hoja se lleva cada cuadro: los de su marco, y «Placa» todo lo demás."""
-    state = sheet.state
+    own = {b["id"] for b in boxes if b.get("rows")}             # los conectores se quedan fuera
+    state = {**sheet.state, "symbols": [s for s in sheet.state["symbols"] if s["id"] not in own]}
     items = [*state["symbols"], *state["labels"], *state["junctions"], *state.get("extras", []),
              *(o for o in state["others"] if o["kind"] != "sheet")]
     owner: dict[str, str] = {}
@@ -183,6 +198,7 @@ def _split(sheet: LiveSheet, boxes: list[dict], notes: list[str]) -> dict[str, l
         if la["kind"] != "global":
             where.setdefault(la["text"], set()).add(owner.get(la["id"], MAIN))
     have = {s["name"]: b["title"] for b in boxes for s in b["signals"]}
+    boxes = [b for b in boxes if not b.get("rows")]
     for name, spots_in in sorted(where.items()):
         out = spots_in - {MAIN}
         if len(spots_in) < 2:
@@ -201,7 +217,7 @@ def _split(sheet: LiveSheet, boxes: list[dict], notes: list[str]) -> dict[str, l
     return take
 
 
-def _pull_out(sheet: LiveSheet, box: dict) -> None:
+def _pull_out(sheet: LiveSheet, box: dict, frame: bool = True) -> None:
     """Separa unas piezas (la bornera) de su circuito, con un nombre a cada lado de cada cable, y las
     deja en un marco propio: lo que protege o convierte se queda en la placa."""
     mine = {r.lower() for r in box["refs"]}
@@ -238,9 +254,177 @@ def _pull_out(sheet: LiveSheet, box: dict) -> None:
             else:
                 sheet.link.do("delete", ids=list(sheet._framed(title)))
                 sheet.refresh()
+    if not frame:
+        return
     sheet.block(box["title"], box["refs"])
     sheet.refresh()
     box["block"] = box["title"]
+
+
+_PLUG = re.compile(r"^(J|P|X|CN|TB|BT|K_?J)\d", re.I)
+
+
+def _is_plug(lib: str, ref: str) -> bool:
+    """Una bornera o una tira de pines: va tal cual en la hoja principal. El USB tiene circuito propio."""
+    return "USB" not in lib.upper() and (lib.startswith("Connector") or bool(_PLUG.match(ref)))
+
+
+def _one_sided(s: dict) -> bool:
+    return len({wiring.outward(p["at"], s["body"]) for p in s["pins"]}) == 1
+
+
+def _one_each(sheet: LiveSheet, boxes: list[dict]) -> list[dict]:
+    """Lo que son solo conectores, uno por uno."""
+    out, found = [], {s["ref"].lower(): s for s in sheet.state["symbols"]}
+    for b in boxes:
+        got = [found.get(r.lower()) for r in b["refs"]]
+        b["plug"] = bool(b["part"]) or bool(got) and not b["block"] and all(
+            s and _is_plug(s["lib"], s["ref"]) and _one_sided(s) for s in got)
+        if not b["plug"] or len(got) < 2:
+            out.append(b)
+            continue
+        for ref in b["refs"]:
+            own = [s for s in b["signals"] if s["pin"].partition(".")[0].lower() == ref.lower()]
+            out.append({**b, "title": f"{b['title']} {ref}", "refs": [ref], "signals": own})
+        if left := [s["name"] for s in b["signals"] if not any(s in o["signals"] for o in out[-len(got):])]:
+            raise SheetError(f"«{b['title']}» lleva varios conectores: di en pin de cuál es {', '.join(left)}.")
+    return out
+
+
+def _nets_of(state: dict, part: dict) -> dict[str, tuple[str, bool]]:
+    """A qué va cada pin de un conector: (nombre, si es con su símbolo)."""
+    gates = {cell(p["at"]): p["name"] for o in state["others"] if o["kind"] == "sheet" for p in o.get("pins", []) if p.get("at")}
+    out = {}
+    for p in part["pins"]:
+        net = wiring.cluster_at(state, cell(p["at"]))
+        rail = next((spots.net_name(o) for o, _q in net.pins if o["power"]), "")
+        name = next((la["text"] for la in net.labels), "") or next((gates[c] for c in net.cells if c in gates), "")
+        if name or rail:
+            out[p["num"]] = (name or rail, not name)
+    return out
+
+
+def _lift(sheet: LiveSheet, b: dict) -> dict | None:
+    """Un cuadro que solo tenía dentro un conector: se quita, y el conector vuelve a la hoja principal."""
+    old = next((o for o in sheet.state["others"] if o["kind"] == "sheet" and o["text"].lower() == b["title"].lower()), None)
+    if not old:
+        return None
+    sheet.open(b["title"])
+    inside_ = [s for s in sheet.state["symbols"] if not s["power"]]
+    if len(inside_) != 1 or not _is_plug(inside_[0]["lib"], inside_[0]["ref"]) or not _one_sided(inside_[0]) \
+            or any(o["kind"] == "sheet" for o in sheet.state["others"]):
+        sheet.open("/")
+        return None
+    part, nets = inside_[0], _nets_of(sheet.state, inside_[0])
+    sheet.open("/")
+    sheet.link.do("delete", ids=[old["id"]])
+    sheet.refresh()
+    fields = {k: v for k, v in part["fields"].items() if k not in ("Reference", "Value", "Footprint") and v}
+    return {"lib": part["lib"], "ref": part["ref"], "value": part["value"],
+            "footprint": part["fields"].get("Footprint", ""), "fields": fields, "nets": nets}
+
+
+def _plug(sheet: LiveSheet, b: dict, k: int, first: bool) -> None:
+    """Deja el conector solo, aparte y mirando a la placa, y apunta en `b` sus filas y sus señales."""
+    want = dict(b["part"] or {})
+    here = {s["ref"].lower(): s for s in sheet.state["symbols"] if not s["power"]}
+    ref = (b["refs"] or [want.get("ref") or ""])[0]
+    nets: dict[str, tuple[str, bool]] = {}
+    part = here.get(ref.lower()) if ref else None
+    if part is None and (was := b.pop("was", None) or _lift(sheet, b)):
+        nets, want = was.pop("nets"), was
+    aside = {"x": sheet.state["page"][0] + 50.8, "y": round(25.4 * (k + 1), 4)}
+    if part is not None:
+        if first:
+            _pull_out(sheet, {**b, "refs": [part["ref"]]}, frame=False)
+            part = sheet.symbols(part["ref"])[0]
+        nets = _nets_of(sheet.state, part)
+        gone: set[str] = set()
+        for p in part["pins"]:
+            net = wiring.cluster_at(sheet.state, cell(p["at"]))
+            gone |= {i["id"] for i in (*net.wires, *net.labels)} | {o["id"] for o, _q in net.pins if o["power"]}
+        if gone:
+            sheet.link.do("delete", ids=sorted(gone))
+    else:
+        if not want.get("lib"):
+            raise SheetError(f"A «{b['title']}» le falta part con lib (p. ej. Connector:Screw_Terminal_01x02), ref y value.")
+        if any(o["kind"] == "sheet" and o["text"].lower() == b["title"].lower() for o in sheet.state["others"]):
+            raise SheetError(f"El cuadro «{b['title']}» ya existe y tiene su propio circuito: déjalo como cuadro.")
+        part = sheet._new(want["lib"], aside["x"], aside["y"], {k2: v for k2, v in want.items() if k2 in ("ref", "value", "footprint", "fields") and v})
+        if not _one_sided(part):
+            sheet.link.do("delete", ids=[part["id"]])
+            raise SheetError(f"{want['lib']} tiene pines a los dos lados: usa uno de una fila, o ponlo en un cuadro.")
+    nums = {q for p in part["pins"] for q in (p["num"], p["name"]) if q}
+    for s in b["signals"]:
+        pin = s["pin"].rpartition(".")[2]
+        if pin and pin not in nums:
+            raise SheetError(f"{part['ref']} no tiene el pin {pin}. Tiene: {', '.join(p['num'] for p in part['pins'])}.")
+        if pin:
+            num = next(p["num"] for p in part["pins"] if pin in (p["num"], p["name"]))
+            nets[num] = s["name"], spots.is_ground(s["name"])
+    free = [p["num"] for p in part["pins"] if p["num"] not in nets]
+    for s in b["signals"]:
+        if s["name"] not in {n for n, _r in nets.values()}:
+            if len(free) != 1:
+                raise SheetError(f"Di en pin a qué pin de {part['ref']} va {s['name']}.")
+            nets[free.pop()] = s["name"], False
+    ways = {s["name"]: s["way"] for s in b["signals"]}
+    b.update(id=part["id"], ref=part["ref"], aside=aside, nets=nets)
+    b["signals"] = [{"name": n, "way": ways.get(n, "")} for n, rail in nets.values() if not rail]
+    b["rails"] = {num: n for num, (n, rail) in nets.items() if rail}
+    ys = [p["at"][1] for p in part["pins"]]
+    xs = [p["at"][0] for p in part["pins"]]
+    b["rows"] = round(max(max(ys) - min(ys), max(xs) - min(xs)) / P) + 1
+    b["long"] = max(lettering.wide(part["ref"]), lettering.wide(part["value"])) + 4 * P
+    sheet.refresh()
+
+
+def _face(sheet: LiveSheet, b: dict, side: str) -> None:
+    """Gira el conector para que mire a la placa, con la masa abajo si puede ser y el pin 1 arriba."""
+    way = (1, 0) if side == "left" else (-1, 0)
+    best = None
+    tries = [(rot, mirror) for rot in (0, 180, 90, 270) for mirror in ("", "x")]
+    for rot, mirror in tries:
+        done = sheet.link.do("edit", id=b["id"], rot=rot, **b["aside"], **({"mirror": mirror} if mirror else {}))
+        pins = sorted(done["pins"], key=lambda p: p["at"][1])
+        if {wiring.outward(p["at"], done["body"]) for p in pins} != {way} or len({p["at"][1] for p in pins}) < len(pins):
+            continue
+        ground = [spots.is_ground(b["rails"].get(p["num"], "")) for p in pins]
+        order = [(len(p["num"]), p["num"]) for p in pins]
+        bad = 10 * sum(g and not all(ground[i:]) for i, g in enumerate(ground)) + sum(a > c for a, c in zip(order, order[1:]))
+        if best is None or bad < best[0]:
+            best = bad, rot, mirror
+        if not bad:
+            break
+    if best is None:
+        raise SheetError(f"{b['ref']} no tiene todos los pines a un lado: ponlo dentro de un cuadro, con block.")
+    if best[0]:
+        done = sheet.link.do("edit", id=b["id"], rot=best[1], **b["aside"], **({"mirror": best[2]} if best[2] else {}))
+    top = min(p["at"][1] for p in done["pins"])
+    row = {p["num"]: round((p["at"][1] - top) / P) + 1 for p in done["pins"]}
+    names_at = {n: row[num] for num, (n, rail) in b["nets"].items() if not rail}
+    b["signals"] = sorted(({**s, "row": names_at[s["name"]]} for s in b["signals"]), key=lambda s: s["row"])
+    b["side"] = side
+
+
+def _put_plug(sheet: LiveSheet, one: dict, x0: float, y0: float) -> None:
+    """El conector en su sitio, con las letras hacia fuera y su masa debajo."""
+    b, left = one["box"], one["side"] == "left"
+    s = next(o for o in sheet.state["symbols"] if o["id"] == b["id"])
+    top = min(s["pins"], key=lambda p: p["at"][1])["at"]
+    done = sheet.link.do("edit", id=b["id"], x=round(s["at"][0] + x0 + one["x"] - top[0], 4), y=round(s["at"][1] + y0 + one["y"] - top[1], 4))
+    done = sheet.link.do("edit", id=b["id"], names=lettering.order(lettering.beside(done, "left" if left else "right"), lettering.SMALL))
+    sheet.link.ours[b["id"]] = tuple(done["at"])
+    sheet.link.named[b["id"]] = lettering.mark(done)
+    low = max(p["at"][1] for p in done["pins"])
+    sheet.refresh()
+    for p in done["pins"]:
+        if (rail := b["rails"].get(p["num"])) and p["at"][1] == low and spots.is_ground(rail):
+            x, y = p["at"]
+            to = round(x + (P if left else -P), 4), round(y + P, 4)
+            sheet.link.do("wire", points=[(x, y), (to[0], y), to])
+            gnd = sheet.link.do("symbol", lib=f"power:{rail}", x=to[0], y=to[1])
+            sheet.link.ours[gnd["id"]] = tuple(gnd["at"])
 
 
 def build(sheet: LiveSheet, outside: list[dict]) -> dict[str, Any]:
@@ -249,30 +433,46 @@ def build(sheet: LiveSheet, outside: list[dict]) -> dict[str, Any]:
         sheet.open("/")
     state = sheet.state
     boxes, notes = _ask(outside)
+    boxes = _one_each(sheet, boxes)
     here = {o["text"].lower(): o for o in state["others"] if o["kind"] == "sheet"}
     lost = [o["text"] for k, o in here.items() if k not in {MAIN.lower(), *(b["title"].lower() for b in boxes)}]
     if lost:
         raise SheetError("En la hoja principal ya están estos cuadros y no los nombraste: " + ", ".join(lost)
                          + ". Inclúyelos en outside con el mismo title.")
     first = MAIN.lower() not in here
-    parts = [s["ref"] for s in state["symbols"] if not s["power"]]
+    known = {r.lower() for b in boxes if b["plug"] for r in (*b["refs"], str((b["part"] or {}).get("ref") or ""))}
+    parts = [s["ref"] for s in state["symbols"] if not s["power"] and s["ref"].lower() not in known]
     take: dict[str, list[str]] = {}
+    if parts and not first:
+        raise SheetError("En la hoja principal hay piezas que no nombraste (" + ", ".join(parts[:12]) + "). Si son "
+                         "conectores, inclúyelos en outside con refs; si no, bórralas y dibújalas dentro de "
+                         f"«{MAIN}» o de su cuadro.")
+    for k, b in enumerate(boxes):
+        if not b["plug"] and not first and b["title"].lower() in here and not b["block"] and b["refs"]:
+            b["was"] = _lift(sheet, b)          # un conector que se quedó dentro de un cuadro
+            b["plug"] = bool(b["was"])
+        if b["plug"]:
+            _plug(sheet, b, k, first)
     if first:
         for b in boxes:
-            if b["refs"]:
+            if b["refs"] and not b["plug"]:
                 _pull_out(sheet, b)
         state = sheet.state
         take = _split(sheet, boxes, notes)
         taken = [b["title"] for b in boxes if b["title"].lower() in here and b["title"] in take]
         if taken:
             raise SheetError(f"El cuadro «{taken[0]}» ya existe y tiene su propio dibujo.")
-    elif parts:
-        raise SheetError("En la hoja principal hay piezas sueltas (" + ", ".join(parts[:12]) + "): bórralas y "
-                         f"dibújalas dentro de «{MAIN}» o de su cuadro.")
     else:
-        old = [i["id"] for key in ("wires", "labels", "junctions", "symbols") for i in state[key]]
+        plugs = {b.get("id") for b in boxes}
+        state = sheet.state
+        old = [i["id"] for key in ("wires", "labels", "junctions", "symbols") for i in state[key] if i["id"] not in plugs]
         if old:
             sheet.link.do("delete", ids=old)
+    for col, side in zip(_sides(boxes), ("left", "right")):
+        for b in col:
+            if b["plug"]:
+                _face(sheet, b, side)
+            b["side"] = side
     plan = arrange(boxes)
     page, wide, tall, x0, y0 = _page_for(plan["size"])
     titles = dict(sheet.link.blocks)
@@ -293,17 +493,22 @@ def build(sheet: LiveSheet, outside: list[dict]) -> dict[str, Any]:
     if [round(v) for v in state["page"]] != [wide, tall] and (first or wide > state["page"][0]):
         sheet.link.do("page", size=page)
     sheet.refresh()
+    for one in plan["parts"]:
+        _put_plug(sheet, one, x0, y0)
     for a, b in plan["wires"]:
         sheet.link.do("wire", points=[(round(x0 + x, 4), round(y0 + y, 4)) for x, y in (a, b)])
         sheet._pause()
     sheet.refresh()
+    for one in plan["parts"]:           # lo que no es masa de abajo: 3V3 de un sensor, una masa en medio
+        for num, rail in one["box"]["rails"].items():
+            sheet.power(rail, f"{one['box']['ref']}.{num}")
     sheet.show((x0 - 5, y0 - 8, x0 + plan["size"][0] + 5, y0 + plan["size"][1] + 5))
     out: dict[str, Any] = {
         "sheets": {s["name"]: [p["name"] for p in s["pins"]] for s in plan["sheets"]},
-        "page": page,
+        "page": page, "conectores": {one["box"]["title"]: one["box"]["ref"] for one in plan["parts"]},
         "next": f"Dibuja dentro de cada cuadro: sch_draw con el paso open y su title, y en cada hoja una "
-                "etiqueta kind hier por cada uno de sus pines, con el mismo nombre. En la hoja principal no "
-                "se pone nada más."}
+                "etiqueta kind hier por cada uno de sus pines, con el mismo nombre. Los conectores ya están "
+                "puestos y unidos en la hoja principal, que no lleva nada más."}
     if notes:
         out["notes"] = notes
     return out
@@ -396,6 +601,13 @@ def inside(sheet: LiveSheet, boxes: list[dict]) -> dict[str, Any]:
     asked.sort(key=lambda a: -len(a["signals"]))
     sizes = [_box_in(a) for a in asked]
     rest = [i for key in ("symbols", "wires", "labels", "others") for i in state[key] if i["id"] not in gone]
+    if rest and not here and all(i.get("power", True) for i in rest) and not any(i["id"] not in gone and not i["power"] for i in state["symbols"]):
+        # Sin piezas, lo que queda son marcos vacíos y nombres sueltos de lo que se fue.
+        titled = {i for t in titles_of(state) for i in sheet._framed(t)}
+        if all(i["id"] in titled or i.get("kind") not in ("text", "frame", "other") for i in rest):
+            sheet.link.do("delete", ids=[i["id"] for i in rest])
+            sheet.refresh()
+            rest = []
     page, spots_at = ("", None) if rest else _shelves([z["room"] for z in sizes])
     for a, size, at_ in zip(asked, sizes, spots_at or [None] * len(asked)):
         x, y = at_ or _free_spot(sheet, size["room"], gone)
@@ -505,6 +717,21 @@ def titles_of(state: dict) -> dict[str, list[str]]:
             if t["kind"] == "text" and f["kind"] == "frame" and t.get("text") \
                     and abs(f["box"][0] - t["box"][0]) < 4 and abs(f["box"][1] - t["box"][1]) < 4:
                 out[t["text"]] = [s["ref"] for s in state["symbols"] if not s["power"] and _inside(s, f["box"])]
+    return out
+
+
+def empty_frames(state: dict) -> list[str]:
+    """Marcos con título que ya no tienen nada dentro: el marco y su título."""
+    out = []
+    things = [*state["symbols"], *state["labels"], *(o for o in state["others"] if o["kind"] == "sheet")]
+    for t in state["others"]:
+        for f in state["others"]:
+            if t["kind"] == "text" and f["kind"] == "frame" and t.get("text") \
+                    and abs(f["box"][0] - t["box"][0]) < 4 and abs(f["box"][1] - t["box"][1]) < 4 \
+                    and not any(_inside(i, f["box"]) for i in things) \
+                    and not any(_inside({"at": w[k]}, f["box"]) for w in state["wires"] for k in "ab") \
+                    and not any(o is not t and o is not f and _inside(o, f["box"]) for o in state["others"]):
+                out += [t["id"], f["id"]]
     return out
 
 

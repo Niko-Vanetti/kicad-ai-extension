@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from . import spots, tree, wiring
 from .attach import attach, in_order
-from .compact import compact, far
+from .compact import compact, far, tidy, tidy_all
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped
 from .sheet import PAGES, LiveSheet, SheetError
 from .spots import grow as _grow, room, touch as _touch
@@ -33,6 +33,31 @@ def _leads_nowhere(state: dict, at) -> bool:
     net = wiring.cluster_at(state, wiring.cell(at))
     edges = [wiring.Obstacles._cells(o["box"]) for o in state["others"] if o["kind"] == "sheet"]
     return len(net.pins) < 2 and not net.labels and not any(net.cells & set(e) for e in edges)
+
+
+def theirs(state: dict) -> str:
+    """Dónde trabaja ahora la persona: «en «USB»», o vacío si no está tocando el dibujo."""
+    who = state.get("person")
+    if not who:
+        return ""
+    if who.get("block"):
+        return f"en «{who['block']}»"
+    title = str(who.get("sheet") or "").strip("/").split("/")[-1]
+    return "en esta hoja" if who.get("here") else f"en la hoja «{title or 'principal'}»"
+
+
+def _hands_off(sheet: LiveSheet, step: dict) -> None:
+    """Un paso que toca el bloque donde está la persona no se empieza: se queda para después."""
+    who = sheet.state.get("person") or {}
+    if not (box := who.get("box")):
+        return
+    refs = {str(r).partition(".")[0].strip().lower() for key in ("ref", "pin", "from", "to", "under") for r in [step.get(key)] if r}
+    refs |= {str(r).partition(".")[0].strip().lower() for key in ("refs", "pins") for r in step.get(key) or []}
+    inside = [s["ref"] for s in sheet.state["symbols"] if not s["power"] and _touch(room(s), box)]
+    at = (step["x"], step["y"]) if step.get("x") is not None and step.get("y") is not None else None
+    whole = step.get("do") == "clear" or (step.get("do") in ("compact", "letters") and not step.get("refs"))
+    if whole or refs & {r.lower() for r in inside} or (at and box[0] <= at[0] <= box[2] and box[1] <= at[1] <= box[3]):
+        raise SheetError(f"La persona está trabajando {theirs(sheet.state)}: haz antes otro bloque y repite este paso al final.")
 
 
 def describe(state: dict) -> dict:
@@ -73,6 +98,8 @@ def describe(state: dict) -> dict:
     boxes = [room(s) for s in state["symbols"]]
     out: dict[str, Any] = {"sheet": state["sheet"], "file": Path(state["file"]).name,
                            "page_mm": state["page"], "parts": parts, "nets": dict(nets)}
+    if where := theirs(state):
+        out["persona"] = f"La persona está trabajando {where}: no toques eso, sigue con otro bloque."
     if boxes:
         out["used_mm"] = _mm((min(b[0] for b in boxes), min(b[1] for b in boxes),
                               max(b[2] for b in boxes), max(b[3] for b in boxes)))
@@ -183,7 +210,7 @@ def tidiness_report(state: dict) -> list[str]:
         + [(f"el texto de {s['ref'] if not s['power'] else s['value']}", s["id"], t)
            for s in symbols for t in s["texts"]]
     # Las cajas de KiCad llevan un margen alrededor de la letra.
-    names = [(who, key, _grow(box, -0.4)) for who, key, box in names]
+    names = [(who, key, _grow(box, -0.4 if box[3] - box[1] > 1.6 else -0.2)) for who, key, box in names]
     for k, (who, key, box) in enumerate(names):
         out += [f"{who} está encima de {ref}" for ref, other, body in bodies
                 if other != key and _touch(box, body)]
@@ -392,7 +419,7 @@ def _facing(steps: list[dict], step: dict, state: dict) -> Callable[[dict], floa
 def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> dict:
     do = step.get("do")
     if do in ("place", "attach", "power", "label", "connect", "block") and tree.only_boxes(sheet.state):
-        raise SheetError(f"La hoja principal solo lleva cuadros: entra antes con open en «{tree.MAIN}» o en el "
+        raise SheetError(f"La hoja principal solo lleva cuadros y los conectores que pone sch_hierarchy: entra antes con open en «{tree.MAIN}» o en el "
                          "cuadro que toque.")
     if do == "page":
         return {"note": sheet.page(*_need(step, "size"))}
@@ -433,11 +460,7 @@ def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> d
         near = compact(sheet, refs, only_ours=True)
         note = "; ".join(filter(None, (f"junté {', '.join(near)}" if near else "", sheet.block(title, refs))))
     elif do == "compact":
-        frames = tree.titles_of(sheet.refresh())
-        near = compact(sheet, step.get("refs"))
-        for title, refs in frames.items():
-            if refs:
-                sheet.block(title, refs)
+        near = tidy(sheet, step.get("refs"))
         note = f"junté {', '.join(near)}" if near else "apreté los bloques"
     elif do == "letters":
         note = sheet.letter_all()
@@ -465,6 +488,8 @@ MESS = 4            # y cosas feas sin arreglar
 
 def unfinished(link: EditorLink, state: dict) -> dict[str, list[str]]:
     """Lo que falta para que la parte dibujada por la IA quede limpia: piezas sin marco y lo feo."""
+    if tree.only_boxes(state):
+        return {}
     framed = {r.strip().lower() for refs in link.blocks.values() for r in refs}
     ours = [s for s in state["symbols"] if not s["power"] and link.ours.get(s["id"]) == tuple(s["at"])]
     out = {"sin_marco": sorted(s["ref"] for s in ours if s["ref"].lower() not in framed),
@@ -508,7 +533,9 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
 
     def leave() -> None:
         # Lo que nuestros pasos dejaron suelto: el ERC lo marcaría.
-        if not tree.only_boxes(sheet.refresh()):
+        if sheet.refresh().get("person", None) and sheet.state["person"].get("here"):
+            notes.append("No repasé letras ni marcos porque la persona está en esta hoja; al acabar, usa compact.")
+        elif not tree.only_boxes(sheet.state):
             notes.extend(f"Limpieza: {n}" for n in sheet.tidy(start))
             sheet.letter()
             sheet.polish()
@@ -522,7 +549,8 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
             if todo[i - 1].get("do") == "attach" and (i == 1 or todo[i - 2].get("do") != "attach"):
                 todo[i - 1:] = in_order(todo[i - 1:], sheet.state)
             step = todo[i - 1]
-            link.progress(f"{say(step)} · {i} de {len(steps)}")
+            busy_at = theirs(sheet.state)
+            link.progress((f"{link.name} está trabajando {busy_at} · " if busy_at else "") + f"{say(step)} · {i} de {len(steps)}")
             if step.get("do") == "open":
                 try:
                     if i > 1:
@@ -541,6 +569,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                     start = sheet.state
                     break
             try:
+                _hands_off(sheet, step)
                 out = run_step(sheet, step, here)
                 if "ref" in out and sheet.crowded() and (grown := sheet.grow_page()):
                     notes.append(grown)
@@ -687,9 +716,10 @@ def register_draw_tools(tool: Callable, link: EditorLink,
 
     @tool("sch_hierarchy",
           "Monta la hoja principal con hojas jerárquicas de KiCad: un cuadro «Placa», donde va todo el "
-          "circuito, y fuera, a los lados, un cuadro por cada cosa con la que se conecta o interactúa la "
-          "persona: alimentación, USB, borneras, motores, botones o pantalla con cable. El cuadro de alimentación, y los de "
-          "motores o sensores, llevan solo su bornera o conector (refs: [«J1»]): el fusible, el TVS, los condensadores y los reguladores son parte de la placa y van dentro de ella. El cuadro se llama por "
+          "circuito, y fuera, a los lados, lo que toca la persona. Las borneras y tiras de pines (batería, motores, "
+          "sensores, pantalla con cable) van tal cual, sin cuadro: una entrada de outside por conector, con refs: [«J1»] si ya está "
+          "dibujado o con part si es nuevo, y en signals el nombre y el pin de cada señal, también GND con su pin. El fusible, el TVS, los condensadores y los reguladores son parte de la placa y van dentro de ella. "
+          "Solo lleva cuadro la conexión que tiene circuito propio, como el USB. El cuadro se llama por "
           "su función («USB UART», «USB Full Speed», «Alimentación 12 V»), nunca por el conector; el de USB lleva dentro "
           "además lo que es del propio puerto (ESD, resistencias CC, conversor USB-UART). Con inside, dentro de «Placa» pones un cuadro por función "
           "(«Alimentación y protección», «Microcontrolador», «Drivers»), que es lo que toca cuando tiene más de tres o cuatro bloques. Medidas, sitio y cables los "
@@ -707,8 +737,11 @@ def register_draw_tools(tool: Callable, link: EditorLink,
                       "way": {"type": "string", "enum": ["entra", "sale", "ambos"],
                               "description": "Visto desde la placa"},
                       "pin": {"type": "string", "description": "Con refs: el pin de esa señal, J1.1"}}, "required": ["name", "way"]}},
-                  "refs": {"type": "array", "items": {"type": "string"}, "description": "Piezas ya dibujadas que pasan solas a este cuadro, "
-                           "separadas de su circuito: la bornera. A cada señal suya sin nombre ponle pin"},
+                  "refs": {"type": "array", "items": {"type": "string"}, "description": "El conector ya dibujado, que queda fuera separado de su "
+                           "circuito. A cada señal suya sin nombre ponle pin"},
+                  "part": {"type": "object", "description": "Un conector nuevo", "properties": {
+                      "lib": {"type": "string", "description": "Connector:Screw_Terminal_01x02"}, "ref": {"type": "string"},
+                      "value": {"type": "string", "description": "Motor 1"}, "footprint": {"type": "string"}}, "required": ["lib", "ref", "value"]},
                   "block": {"type": "string", "description": "Título del marco ya dibujado que pasa a este cuadro"}},
               "required": ["title", "signals"]}},
            "inside": {"type": "array", "description": "Cuadros dentro de «Placa», uno por función. Se puede pedir después, sin outside", "items": {
@@ -736,6 +769,8 @@ def register_draw_tools(tool: Callable, link: EditorLink,
                     if not out:
                         raise
                     out["inside"] = {"error": str(err), "consejo": "La hoja principal ya quedó hecha: repite solo inside."}
+            if tidied := tidy_all(sheet, [b.get("title") for k in ("outside", "inside") for b in args.get(k) or []]):
+                out["ordenadas"] = f"Ya apreté y limpié {', '.join(tidied)}: no muevas nada ahí a mano, salvo lo que salga en «arreglar»."
             return out
         finally:
             link.do("finish")
