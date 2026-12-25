@@ -255,6 +255,12 @@ public:
         if( op == "open" )
             return open( S( aOrder, "name" ) );
 
+        if( op == "paste" )
+            return paste( aOrder );
+
+        if( op == "reuse" )
+            return reuse( S( aOrder, "file" ) );
+
         if( op == "edit" )
             return edit( aOrder );
 
@@ -1493,6 +1499,117 @@ private:
         return out;
     }
 
+    /// Las bibliotecas que llegaron con un bloque de otro proyecto.
+    void reloadProjectLibraries( const json& aOrder )
+    {
+        if( aOrder.value( "libraries", false ) )
+        {
+            Pgm().GetLibraryManager().ReloadTables( LIBRARY_TABLE_SCOPE::PROJECT,
+                                                    { LIBRARY_TABLE_TYPE::SYMBOL,
+                                                      LIBRARY_TABLE_TYPE::FOOTPRINT } );
+        }
+    }
+
+    /// Pone en esta hoja lo que trae un archivo, movido (dx, dy), sin preguntar nada. Las
+    /// referencias ya vienen sin repetir.
+    json paste( const json& aOrder )
+    {
+        const wxString file = S( aOrder, "file" );
+        const VECTOR2I by = Iu( N( aOrder, "dx" ), N( aOrder, "dy" ) );
+
+        if( !wxFileName::FileExists( file ) )
+            throw ORDER_ERROR{ wxS( "No está el archivo del bloque." ) };
+
+        reloadProjectLibraries( aOrder );
+        unlight();
+        clearSelection();
+
+        std::set<const SCH_ITEM*> before;
+        SCH_SHEET_PATH            current = m_path;
+
+        for( const SCH_ITEM* item : screen()->Items() )
+            before.insert( item );
+
+        if( !m_frame->LoadSheetFromFile( m_path.Last(), &current, file, true, true ) )
+            throw ORDER_ERROR{ wxS( "KiCad no pudo leer el bloque." ) };
+
+        std::vector<SCH_ITEM*> fresh;
+
+        for( SCH_ITEM* item : screen()->Items() )
+        {
+            if( !before.count( item ) )
+                fresh.push_back( item );
+        }
+
+        SCH_COMMIT       commit( m_frame->GetToolManager() );
+        std::set<KIID>   boxes;
+        json             ids = json::array();
+
+        for( SCH_ITEM* item : fresh )
+        {
+            screen()->Remove( item );       // el índice va por posición: se saca, se mueve y se pone
+            item->SetParent( screen() );
+            item->Move( by );
+
+            if( item->Type() == SCH_SYMBOL_T )
+                ownRef( static_cast<SCH_SYMBOL*>( item ), m_path );
+
+            if( item->Type() == SCH_SHEET_T )
+                boxes.insert( item->m_Uuid );
+
+            m_frame->AddToScreen( item, screen() );
+            commit.Added( item, screen() );
+            ids.push_back( U( item->m_Uuid.AsString() ) );
+        }
+
+        if( !boxes.empty() )
+        {
+            m_frame->Schematic().RefreshHierarchy();
+            numberPages();
+
+            for( SCH_SHEET_PATH& path : m_frame->Schematic().Hierarchy() )
+            {
+                bool inside = false;
+
+                for( unsigned i = 0; i < path.size(); ++i )
+                    inside |= boxes.count( path.at( i )->m_Uuid ) > 0;
+
+                if( !inside )
+                    continue;
+
+                for( SCH_ITEM* item : path.LastScreen()->Items().OfType( SCH_SYMBOL_T ) )
+                    ownRef( static_cast<SCH_SYMBOL*>( item ), path );
+            }
+        }
+
+        push( commit, wxS( "reutilizar un bloque" ) );
+
+        if( !boxes.empty() )
+            m_frame->SetSheetNumberAndCount();
+
+        return { { "ids", ids } };
+    }
+
+    static void ownRef( SCH_SYMBOL* aSymbol, const SCH_SHEET_PATH& aPath )
+    {
+        aSymbol->SetRef( &aPath, aSymbol->GetField( FIELD_T::REFERENCE )->GetText() );
+    }
+
+    /// La persona eligió un bloque de otro proyecto: queda en el cursor y ella hace clic donde lo
+    /// quiere. El archivo de paso se borra al terminar.
+    json reuse( const wxString& aFile )
+    {
+        if( !wxFileName::FileExists( aFile ) )
+            throw ORDER_ERROR{ wxS( "No está el archivo del bloque." ) };
+
+        reloadProjectLibraries( { { "libraries", true } } );
+        m_reused = aFile;
+        m_frame->Raise();
+        m_frame->GetCanvas()->SetFocus();
+        m_frame->GetToolManager()->PostAction( SCH_ACTIONS::importSheet, &m_reused );
+        return json::object();
+    }
+
     /// Da número a las páginas que no lo tienen: la hoja nueva y las que se mudaron dentro de ella.
     /// Sin él, KiCad avisa al abrir de que el archivo está dañado.
     void numberPages()
@@ -1746,6 +1863,7 @@ private:
     SCH_EDIT_FRAME*         m_frame;
     std::shared_ptr<PERSON> m_person;
     KIID_PATH               m_sheet;          ///< la hoja de la IA; vacía, la que se ve
+    wxString                m_reused;         ///< el bloque que la persona está colocando
     SCH_SHEET_PATH          m_path;           ///< esa hoja, buscada en cada orden
     std::vector<KIID> m_lit; ///< lo último que tocó la IA, iluminado
 };

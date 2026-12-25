@@ -57,7 +57,9 @@ class ManagerTests(unittest.TestCase):
         self.assertLessEqual({"project_create", "project_open", "project_list", "project_editor"},
                              manager)
         self.assertFalse([n for n in manager if n.startswith(("sch_", "live_"))])
-        self.assertFalse([n for n in editor if n.startswith("project_")])
+        self.assertEqual([n for n in editor if n.startswith("project_")], ["project_blocks"])
+        self.assertIn("sch_reuse", editor)
+        self.assertIn("project_blocks", manager)
         self.assertIn("sch_draw", editor)
 
     def test_las_instrucciones_no_mezclan_ventanas(self):

@@ -87,6 +87,12 @@ public:
         if( op == "project_editor" )
             return editor( Arg( aOrder, "editor" ) == wxS( "board" ), Arg( aOrder, "task" ) );
 
+        if( op == "project_close" )
+            return close();
+
+        if( op == "project_reuse" )
+            return reuse( Arg( aOrder, "file" ) );
+
         throw PROJECT_ERROR{ T( "Eso se hace en el editor de esquemas o de placas." ) };
     }
 
@@ -239,7 +245,34 @@ private:
         return project();
     }
 
-    json editor( bool aBoard, const wxString& aTask )
+    json close()
+    {
+        if( m_frame->IsProjectActive() && !m_frame->CloseProject( true ) )
+            throw PROJECT_ERROR{ T( "El proyecto sigue abierto: no se cerraron sus editores." ) };
+
+        // Windows no suelta una carpeta si es la de trabajo de un programa.
+        wxLogNull noLog;
+        wxSetWorkingDirectory( wxGetHomeDir() );
+        return json::object();
+    }
+
+    /// Un bloque de otro proyecto, ya copiado junto al abierto: queda en el cursor del esquema.
+    json reuse( const wxString& aFile )
+    {
+        wxWindow* chat = editorChat( false );
+
+        wxCommandEvent handOver( wxEVT_MENU, CHAT_REUSE_ID );
+        handOver.SetString( aFile );
+        chat->GetEventHandler()->ProcessEvent( handOver );
+
+        if( handOver.GetInt() != 1 )
+            throw PROJECT_ERROR{ handOver.GetString() };
+
+        return project();
+    }
+
+    /// Abre el editor y devuelve su chat.
+    wxWindow* editorChat( bool aBoard )
     {
         if( !m_frame->IsProjectActive() )
             throw PROJECT_ERROR{ T( "No hay ningún proyecto abierto: crea uno o ábrelo antes." ) };
@@ -253,16 +286,22 @@ private:
             throw PROJECT_ERROR{ T( "El editor no se abrió: KiCad no pudo leer el archivo. No hay nada abierto; "
                                     "díselo a la persona y no sigas como si lo estuviera." ) };
 
-        json out = project();
-
-        if( aTask.IsEmpty() )
-            return out;
-
         // Cada editor es una biblioteca aparte con su propio panel: se le habla con un evento.
         wxWindow* chat = wxWindow::FindWindowByName( CHAT_WINDOW_NAME, player );
 
         if( !chat )
             throw PROJECT_ERROR{ T( "El editor se abrió, pero sin su chat: no pude pasarle el encargo." ) };
+
+        return chat;
+    }
+
+    json editor( bool aBoard, const wxString& aTask )
+    {
+        wxWindow* chat = editorChat( aBoard );
+        json      out = project();
+
+        if( aTask.IsEmpty() )
+            return out;
 
         wxCommandEvent handOver( wxEVT_MENU, CHAT_TASK_ID );
         handOver.SetString( aTask );

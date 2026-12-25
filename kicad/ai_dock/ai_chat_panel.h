@@ -45,6 +45,10 @@ namespace AI_DOCK
 inline const wxString CHAT_WINDOW_NAME = wxS( "KiCadAI_Chat" );
 constexpr int         CHAT_TASK_ID = 29341;
 
+/// Lo mismo para un bloque de otro proyecto: GetString() lleva su archivo y en GetInt() vuelve 1 si
+/// quedó en el cursor; si no, GetString() dice por qué.
+constexpr int         CHAT_REUSE_ID = 29342;
+
 
 /// Un mensaje de la conversación.
 struct CHAT_MESSAGE

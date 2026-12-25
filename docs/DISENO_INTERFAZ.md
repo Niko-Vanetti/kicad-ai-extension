@@ -310,6 +310,26 @@ segundos sin tocar el dibujo, se da por libre.
 
 En el panel de jerarquía, la hoja donde está la IA cambia su ícono por la marca animada de Trace PCB.
 
+### Los proyectos, en la ventana principal
+
+A la izquierda salen todos los proyectos de la persona, no los archivos del que está abierto: los de la
+carpeta de proyectos de KiCad, los de Documentos, los que abrió hace poco y los de las carpetas que añada.
+
+- «Nuevo» pide un nombre y crea el proyecto vacío. Doble clic abre.
+- Los grupos se hacen arrastrando o con «Mover a…». Son una lista en `~/.kicad-ai/proyectos.json`: no
+  mueven ningún archivo.
+- Se eligen varios con Ctrl, Mayús o Ctrl+A. Borrar manda a la papelera, después de decir qué carpetas
+  van y si dentro hay archivos que no son de KiCad. Un repositorio de git nunca se borra entero: solo los
+  archivos del proyecto.
+- Al desplegar un proyecto salen sus bloques: cada marco con título y cada hoja. «Usar en…» copia uno en el
+  proyecto abierto y lo deja en el cursor. Van sus símbolos, huellas y modelos 3D, con referencias nuevas y
+  sin repetir nombres de red internos. Un cable que seguía hacia otro bloque se corta en el marco y lleva el
+  nombre de su red. El trazado de la placa no viaja.
+- El buscador mira nombres, bloques y piezas: «buck» encuentra los de todos los proyectos.
+- La IA hace lo mismo con `project_blocks` y `sch_reuse`: antes de diseñar un bloque corriente mira si ya está hecho.
+- Los archivos del proyecto abierto se recuperan en «···».
+- El motor que busca se cierra a los 25 segundos sin usarse, para no gastar memoria.
+
 ### El chat de la ventana principal
 
 Los lanzadores van en tarjetas por tipo de trabajo, que se pliegan al pulsar el título y se quedan como

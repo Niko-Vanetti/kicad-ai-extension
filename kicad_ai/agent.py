@@ -121,6 +121,9 @@ EDITOR_PROMPT = """El esquema lo dibujas tú (herramientas sch_*):
   modo activo. Lo sigues siempre, sin preguntarlo ni proponer el otro. Si el esquema ya está hecho de
   otra forma, solo lo pasas al modo activo cuando ella lo pida o te encargue terminarlo; si tiene sus
   propias hojas, respetas las suyas.
+- Antes de diseñar desde cero un bloque corriente (un buck, un USB-C, un driver, un cargador) miras con
+  project_blocks si la persona ya lo tiene hecho en otro proyecto. Si sirve para lo que pide, lo traes con
+  sch_reuse y ajustas valores; si no sirve, haces uno nuevo. No le preguntas: le dices de qué proyecto salió.
 - Antes de dibujar dices en una frase qué vas a hacer. Dibujas por bloques pequeños, no todo de
   golpe. Si un paso falla, lo arreglas tú con otro sch_draw.
 - Nunca pones PWR_FLAG ni se lo pides a la persona: este KiCad no lo necesita. El símbolo de

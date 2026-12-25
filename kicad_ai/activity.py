@@ -28,6 +28,8 @@ _KINDS = (
     ("web_fetch", "web", "Leyendo una página"),
     ("web_search", "web", "Buscando en internet"),
     ("project_list", "read", "Mirando tus proyectos"),
+    ("project_blocks", "read", "Buscando un bloque ya hecho"),
+    ("sch_reuse", "draw", "Reutilizando un bloque"),
     ("project_create", "draw", "Creando el proyecto"),
     ("project_open", "read", "Abriendo el proyecto"),
     ("project_editor", "draw", "Abriendo el editor"),
@@ -146,6 +148,10 @@ def describe(name: str, args: Any) -> dict:
             detail = "1 paso" if len(steps) == 1 else f"{len(steps)} pasos"
     elif name == "project_editor":
         detail = "Placa" if args.get("editor") == "board" else "Esquema"
+    elif name == "project_blocks":
+        detail = f"«{args['query']}»" if args.get("query") else ""
+    elif name == "sch_reuse":
+        detail = str(args.get("block") or "").rpartition("|")[2].removesuffix(".kicad_sch")
     elif name.startswith("project_"):
         detail = PurePath(str(args.get("name") or args.get("project") or "").replace("\\", "/")).name
     elif address := next((args[k] for k in _ADDRESS if args.get(k)), None):
@@ -166,6 +172,7 @@ _COUNTED = (("matches", "resultado", "resultados"), ("results", "resultado", "re
             ("symbols", "símbolo", "símbolos"), ("violations", "aviso", "avisos"),
             ("issues", "aviso", "avisos"), ("findings", "aviso", "avisos"),
             ("problems", "aviso", "avisos"), ("parts", "pieza", "piezas"),
+            ("blocks", "bloque", "bloques"),
             ("pages", "página", "páginas"), ("substitutes", "candidato", "candidatos"))
 
 

@@ -185,6 +185,8 @@ class PanelBridge:
                 self._firmware(rid, request)
             elif cmd == "modules":
                 self._modules(rid, request)
+            elif cmd == "projects":
+                self._projects(rid, request)
             elif cmd in ("components", "component", "shares", "share_decide", "share_policy"):
                 self._components(rid, cmd, request)
             elif cmd == "reset":
@@ -637,6 +639,45 @@ class PanelBridge:
         else:
             self._lookups = [t for t in self._lookups if t.is_alive()]
             self._lookups.append(thread)
+        thread.start()
+
+    def _projects(self, rid, request: dict) -> None:
+        """La lista de proyectos de la ventana principal."""
+        from . import proyectos as own
+        action = str(request.get("action") or "list")
+        path, name = str(request.get("path") or ""), str(request.get("name") or "")
+        paths = [str(p) for p in request.get("paths") or []]
+
+        def job() -> dict:
+            out: dict = {}
+            if action == "blocks":
+                return {"path": path, "blocks": own.blocks(path)}
+            if action == "search":
+                return {"blocks": own.search(name)}
+            if action == "removal":
+                return {"plan": own.removal(paths)}
+            if action == "take_out":
+                own.sweep(os.path.dirname(str(request.get("into") or "")))
+                return own.take_out(path, str(request.get("block") or ""), str(request.get("into") or ""))
+            if action == "rename":
+                out["path"] = own.rename(path, name)
+            elif action == "duplicate":
+                out["path"] = own.duplicate(path, name)
+            elif action == "removed":
+                own.forget(paths)
+            elif action != "list":
+                own.organize(action, name, paths, str(request.get("new") or ""))
+            return out | own.listing(str(request.get("root") or ""), [str(p) for p in request.get("recent") or []])
+
+        def run() -> None:
+            try:
+                self._reply(rid, _plain({"type": "projects", "action": action, **job()}))
+            except Exception as exc:  # noqa: BLE001  (el fallo se enseña en el panel)
+                self._reply(rid, {"type": "error", "action": action, "text": _message(exc)})
+
+        self._lookups = [t for t in self._lookups if t.is_alive()]
+        thread = threading.Thread(target=run, name=f"kicad-ai-projects-{action}", daemon=True)
+        self._lookups.append(thread)
         thread.start()
 
     def wait(self, timeout: float | None = None) -> None:

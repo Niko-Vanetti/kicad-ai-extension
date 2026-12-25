@@ -1345,6 +1345,19 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
               Ask( aEvent.GetString() );
           },
           CHAT_TASK_ID );
+
+    Bind( wxEVT_MENU,
+          [this]( wxCommandEvent& aEvent )
+          {
+              const nlohmann::json done =
+                      m_drawer ? m_drawer( { { "op", "reuse" },
+                                             { "file", std::string( aEvent.GetString().ToUTF8() ) } } )
+                               : nlohmann::json::object();
+
+              aEvent.SetInt( done.value( "ok", false ) ? 1 : 0 );
+              aEvent.SetString( wxString::FromUTF8( done.value( "error", "" ) ) );
+          },
+          CHAT_REUSE_ID );
 }
 
 
