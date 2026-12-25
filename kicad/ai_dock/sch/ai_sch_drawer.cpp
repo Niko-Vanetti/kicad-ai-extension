@@ -172,6 +172,16 @@ public:
 
         wxWindow* canvas = m_frame->GetCanvas();
 
+        // Quien se mueve por el dibujo lo está mirando: la vista no se le quita.
+        auto look = [person = m_person]( wxMouseEvent& aEvent )
+        {
+            aEvent.Skip();
+            person->looked = wxGetUTCTimeMillis();
+        };
+
+        canvas->Bind( wxEVT_MOUSEWHEEL, look );
+        canvas->Bind( wxEVT_MIDDLE_DOWN, look );
+
         for( const wxEventTypeTag<wxMouseEvent>& type :
              { wxEVT_LEFT_DOWN, wxEVT_LEFT_UP, wxEVT_LEFT_DCLICK, wxEVT_RIGHT_DOWN } )
         {
@@ -191,7 +201,6 @@ public:
             // Primera orden de una respuesta: la mano vuelve a la hoja que se ve, y lo que la
             // persona tocó antes de escribir en el chat ya no cuenta.
             m_sheet = KIID_PATH();
-            m_follow = false;
 
             if( m_person->when < wxGetUTCTimeMillis() - static_cast<long>( N( aOrder, "fresh" ) * 1000 ) )
                 m_person->when = 0;
@@ -216,7 +225,6 @@ public:
             m_frame->SetAssistantSheet( m_sheet );
 
         checkFree( op );
-        follow();
         keepOff( aOrder );
         fixBodyStyles();
 
@@ -276,6 +284,7 @@ private:
         KIID_PATH  sheet;
         VECTOR2I   at;
         wxLongLong when = 0;
+        wxLongLong looked = 0; ///< la última vez que movió la vista
     };
 
     static constexpr int ACTIVE_MS = 20000; ///< sin tocar el dibujo este rato, ya no trabaja en él
@@ -304,7 +313,6 @@ private:
 
         m_path = m_frame->GetCurrentSheet();
         m_sheet = m_path.Path();
-        m_follow = false;
     }
 
     bool drawingWire() const
@@ -437,19 +445,6 @@ private:
                                                            theirs->second ),
                                true };
         }
-    }
-
-    /// Si la vista se quedó atrás porque la persona estaba trabajando, la alcanza cuando lo deja.
-    /// Si entretanto se fue a otra hoja, no se la quita.
-    void follow()
-    {
-        if( !m_follow || active() )
-            return;
-
-        m_follow = false;
-
-        if( m_frame->GetCurrentSheet().Path() == m_from && !visible() )
-            m_frame->GetToolManager()->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, &m_path );
     }
 
     /// Lo elegido por la persona se le deja si está trabajando: al borrar, KiCad ya quita de la
@@ -787,7 +782,7 @@ private:
     json view( const json& aOrder )
     {
         // Mientras trabaja la persona, la vista es suya.
-        if( !visible() || active() )
+        if( !visible() || active() || wxGetUTCTimeMillis() - m_person->looked < ACTIVE_MS )
             return { { "moved", false } };
 
         BOX2D want( VECTOR2D( Iu( N( aOrder, "x0" ), N( aOrder, "y0" ) ) ), VECTOR2D( 0, 0 ) );
@@ -1317,7 +1312,8 @@ private:
         return { { "page", json::array( { info.GetWidthMM(), info.GetHeightMM() } ) } };
     }
 
-    /// Abre una hoja del proyecto, como un doble clic en su cuadro. «/» es la principal.
+    /// Pasa a dibujar en otra hoja del proyecto; «/» es la principal. La que se ve la elige solo la
+    /// persona: en cuál está la IA se enseña en el panel de jerarquía.
     json open( const wxString& aName )
     {
         SCH_SHEET_LIST sheets = m_frame->Schematic().Hierarchy();
@@ -1343,20 +1339,6 @@ private:
         m_path = *found;
         m_sheet = m_path.Path();
         m_frame->SetAssistantSheet( m_sheet );
-        m_follow = false;
-
-        if( !visible() )
-        {
-            if( active() )
-            {
-                m_follow = true;
-                m_from = m_frame->GetCurrentSheet().Path();
-            }
-            else
-            {
-                m_frame->GetToolManager()->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, found );
-            }
-        }
 
         return { { "sheet", U( m_path.PathHumanReadable() ) } };
     }
@@ -1699,7 +1681,11 @@ private:
             SCH_ITEM* junction = screen()->GetItem( p, 0, SCH_JUNCTION_T );
 
             if( junction && gone.insert( junction ).second && !screen()->IsExplicitJunction( p ) )
-                m_frame->DeleteJunction( &commit, junction );
+            {
+                // SCH_EDIT_FRAME::DeleteJunction lo quitaría de la hoja que se ve, no de esta.
+                junction->SetFlags( STRUCT_DELETED );
+                commit.Remove( junction, screen() );
+            }
         }
 
         push( commit, wxS( "borrar" ) );
@@ -1734,11 +1720,25 @@ private:
     json undo( int aSteps )
     {
         unlight();
-        int done = 0;
+        int                  done = 0;
+        const SCH_SHEET_PATH theirs = m_frame->GetCurrentSheet();
 
         // Solo lo que hizo la IA: un paso de la persona no se toca.
         while( done < aSteps && m_frame->StepHistory( false, true ) )
             ++done;
+
+        // Deshacer un tamaño de página lleva la vista a su hoja: la persona se queda en la suya.
+        if( !( m_frame->GetCurrentSheet() == theirs ) )
+        {
+            for( SCH_SHEET_PATH& path : m_frame->Schematic().Hierarchy() )
+            {
+                if( path == theirs )
+                {
+                    m_frame->GetToolManager()->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, &path );
+                    break;
+                }
+            }
+        }
 
         return { { "undone", done } };
     }
@@ -1747,8 +1747,6 @@ private:
     std::shared_ptr<PERSON> m_person;
     KIID_PATH               m_sheet;          ///< la hoja de la IA; vacía, la que se ve
     SCH_SHEET_PATH          m_path;           ///< esa hoja, buscada en cada orden
-    KIID_PATH               m_from;           ///< la que se veía al irse la IA a otra
-    bool                    m_follow = false; ///< la vista tiene que alcanzar a la IA
     std::vector<KIID> m_lit; ///< lo último que tocó la IA, iluminado
 };
 

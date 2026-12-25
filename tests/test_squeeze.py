@@ -257,6 +257,14 @@ class SqueezeTests(unittest.TestCase):
         self.assertEqual((label["at"][1], label.get("side", "right")), (up[1], "right"))
         self.assertGreater(label["at"][0], top[0])
         self.assertIn([top[0], up[1]], [j["at"] for j in state["junctions"]])
+        # Las dos CC, gemelas: una sobre otra, unidas por fuera y con su única masa acostada en medio.
+        one, two = (next(s for s in state["symbols"] if s["ref"] == r) for r in ("R1", "R2"))
+        self.assertEqual(one["at"][0], two["at"][0])
+        self.assertEqual({s["at"][1] for s in (one, two)}, {self.pin("J1", n)[1] for n in ("A5", "B5")})
+        lying = [s for s in state["symbols"] if s["power"] and s["rot"] in (90, 270)]
+        self.assertEqual([s["at"][1] for s in lying], [(one["at"][1] + two["at"][1]) / 2])
+        self.assertLess(max(t[3] for t in one["texts"]), one["body"][1])
+        self.assertGreater(min(t[1] for t in two["texts"]), two["body"][3])
 
     def pin(self, ref, num):
         return next(p["at"] for s in self.ed.state()["symbols"] if s["ref"] == ref for p in s["pins"] if p["num"] == num)

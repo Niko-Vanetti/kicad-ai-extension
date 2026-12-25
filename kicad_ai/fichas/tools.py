@@ -27,12 +27,17 @@ def register_ficha_tools(tool) -> None:
                               "typ_v": r.typ_v, "top_v": r.top_v} for r in ficha.rails]}
 
     @tool("datasheet_download",
-          "Baja a este equipo una hoja de datos en PDF desde la página del fabricante y devuelve su "
-          "ruta, lista para datasheet_read. No acepta otras páginas. Las de Texas Instruments están en "
-          "https://www.ti.com/lit/gpn/<pieza sin el encapsulado>, p. ej. .../gpn/drv8876.",
-          {"url": {"type": "string", "description": "Enlace directo al PDF"}}, ["url"])
+          "Encuentra y baja sola la hoja de datos de una pieza y devuelve su ruta, lista para datasheet_read, y "
+          "su enlace. Basta con part: prueba al fabricante, las bibliotecas de KiCad, el catálogo de LCSC y "
+          "la copia archivada del mismo PDF. Con url prueba antes ese enlace. El PDF se borra "
+          "solo al día siguiente. Nunca le pidas a la persona que descargue nada.",
+          {"part": {"type": "string", "description": "Número de pieza, p. ej. PRTR5V0U2X"},
+           "url": {"type": "string", "description": "Enlace, si ya lo tienes"}})
     def _(args):
-        return {"path": str(download(args["url"]))}
+        from .hojas import obtain
+        got = obtain(args.get("part") or "", args.get("url") or "")
+        return {"path": str(got["path"]), "url": got["url"],
+                **({"note": got["note"]} if got["note"] else {})}
 
     @tool("chip_limits_save",
           "Guarda la ficha de tensiones de un chip leída de su hoja de datos. Cada número lleva su "

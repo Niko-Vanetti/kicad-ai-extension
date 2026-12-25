@@ -760,6 +760,8 @@ def main() -> None:
         from .components import panel
         panel.warm()
         from . import fichas
+        from .fichas import hojas
+        hojas.prune()               # los datasheets de ayer ya no hacen falta
         try:
             fichas.refresh()        # las que otros publicaron desde ayer
         except (OSError, ValueError):

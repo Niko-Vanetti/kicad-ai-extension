@@ -303,8 +303,8 @@ y `sch_hierarchy` monta la principal y ordena las demás.
 
 ### Trabajar a la vez
 
-La persona puede editar un bloque mientras la IA dibuja en otro. La vista no se mueve de donde está la
-persona, y la IA sigue en su hoja sin que se vea. El paso en marcha lo dice: «Ana está trabajando en
+La persona puede editar un bloque mientras la IA dibuja en otro. La IA nunca cambia la hoja que ve la
+persona: si pasa a otra, dibuja en ella sin que se vea, y la vista tampoco se mueve bajo quien la está usando. El paso en marcha lo dice: «Ana está trabajando en
 «USB»». La IA no toca ese bloque: lo deja para el final, o avisa de que quedó sin ordenar. A los 20
 segundos sin tocar el dibujo, se da por libre.
 

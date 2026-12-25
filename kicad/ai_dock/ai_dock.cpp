@@ -88,9 +88,6 @@ struct FRAME_INFO
     int chatFitted = 0;
     int chatWanted = 0;
 
-    /// Abre el panel de herramientas en Simulación.
-    std::function<void()> showSimulation;
-
     /// La pestaña activa de la columna es Propiedades (y no la IA).
     bool propertiesTab = false;
 };
@@ -903,7 +900,6 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
     };
 
     chat->OnShowSimulation = showSimulation;
-    Frames()[aFrame].showSimulation = [showSimulation]() { showSimulation( {} ); };
 
     aFrame->Bind( wxEVT_SIZE,
                   [aFrame]( wxSizeEvent& aEvent )
@@ -1073,12 +1069,6 @@ void AddPanelsToMenu( ACTION_MENU* aShowHidePanels )
     aShowHidePanels->Add( AI_ACTIONS::showAssistant, ACTION_MENU::CHECK );
     aShowHidePanels->Add( AI_ACTIONS::showTools, ACTION_MENU::CHECK );
     aShowHidePanels->AppendSeparator();
-}
-
-void ShowSimulation( EDA_BASE_FRAME* aFrame )
-{
-    if( auto it = Frames().find( aFrame ); it != Frames().end() && it->second.showSimulation )
-        it->second.showSimulation();
 }
 
 

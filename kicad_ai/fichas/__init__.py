@@ -42,6 +42,10 @@ MAKERS = ("espressif.com", "raspberrypi.com", "raspberrypi.org", "st.com", "ti.c
           "allegromicro.com", "melexis.com", "bosch-sensortec.com", "invensense.tdk.com",
           "maximintegrated.com", "toshiba.semicon-storage.com", "holtek.com", "wiznet.io")
 
+# Distribuidores que guardan el PDF original del fabricante.
+SELLERS = ("sparkfun.com", "adafruit.com", "mouser.com", "digikey.com", "lcsc.com", "farnell.com",
+           "seeedstudio.com", "pololu.com", "waveshare.com", "arrow.com")
+
 
 class FichaError(ValueError):
     """Una ficha que no se puede aceptar, con el motivo."""
@@ -123,11 +127,20 @@ def _texts(data: dict, key: str, pattern: str, least: int = 1) -> tuple[str, ...
     return tuple(found)
 
 
-def official(url: str) -> bool:
+def _host_in(url: str, hosts: tuple[str, ...]) -> bool:
     parts = urllib.parse.urlsplit(url)
     host = (parts.hostname or "").lower()
     return parts.scheme in ("https", "http") and parts.port is None and not parts.username \
-        and any(host == m or host.endswith("." + m) for m in MAKERS)
+        and any(host == m or host.endswith("." + m) for m in hosts)
+
+
+def official(url: str) -> bool:
+    return _host_in(url, MAKERS)
+
+
+def known(url: str) -> bool:
+    """Del fabricante o de un distribuidor que publica sus PDF tal cual."""
+    return _host_in(url, MAKERS + SELLERS)
 
 
 def _numbers_in(quote: str) -> set[float]:
@@ -161,8 +174,8 @@ def parse(data: dict, validated: bool = True) -> Ficha:
     if any(len(plain(p)) < 4 for p in parts):
         raise FichaError("Un nombre de pieza tan corto coincidiría con otras")
     sheet = data.get("datasheet")
-    if not isinstance(sheet, dict) or not official(str(sheet.get("url") or "")):
-        raise FichaError("La hoja de datos tiene que venir de la página del fabricante")
+    if not isinstance(sheet, dict) or not known(str(sheet.get("url") or "")):
+        raise FichaError("La hoja de datos tiene que venir del fabricante o de un distribuidor conocido")
     if not re.fullmatch(r"[0-9a-f]{64}", str(sheet.get("sha256") or "")):
         raise FichaError("Falta la huella SHA-256 del PDF")
     rails = []
@@ -205,23 +218,10 @@ def check_against_pdf(data: dict, pdf: str | Path) -> Ficha:
     return ficha
 
 
-def download(url: str, limit: int = 60_000_000) -> Path:
-    """Baja una hoja de datos de la página del fabricante. Se guarda y no se vuelve a bajar."""
-    if not official(url):
-        raise FichaError("Solo bajo hojas de datos de la página del fabricante de la pieza")
-    path = _home() / "datasheets" / (hashlib.sha256(url.encode()).hexdigest()[:20] + ".pdf")
-    if path.is_file():
-        return path
-    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 kicad-ai-extension"})
-    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 (dominio de la lista)
-        if not official(response.geturl()):
-            raise FichaError("El enlace lleva fuera de la página del fabricante")
-        data = response.read(limit + 1)
-    if not data.startswith(b"%PDF") or len(data) > limit:
-        raise FichaError("Ese enlace no da un PDF. Busca el enlace directo de la hoja de datos")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    return path
+def download(url: str) -> Path:
+    """El PDF de ese enlace en este equipo. Si el fabricante no lo da a un programa, su copia archivada."""
+    from .hojas import obtain
+    return obtain(url=url)["path"]
 
 
 # ------------------------------------------------------------------ cargar
