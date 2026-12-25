@@ -1,0 +1,797 @@
+# KiCad AI - asistente de diseño electrónico para KiCad
+# Copyright (C) 2026 Niko Vanetti y colaboradores
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Todos los proyectos de la persona y sus bloques, para organizarlos y reutilizarlos.
+
+Los grupos son solo una lista en `proyectos.json`: agrupar no mueve ningún archivo. Un bloque es lo que hay
+dentro de un marco con título, o una hoja jerárquica entera. Sacarlo escribe en la carpeta del otro proyecto un
+esquema suelto con ese bloque, sin pisar nombres ni referencias de allí, y le lleva las bibliotecas que solo
+tenía el proyecto de origen."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Iterable, Iterator
+
+from .modules import sexpr
+from .modules.sexpr import QStr
+
+DEPTH = 8
+SKIP = ("~", ".git", ".history", ".svn", ".venv", ".vs", ".idea", ".cache", ".trash", "$")
+LOOSE = ".bloque.kicad_sch"         # así acaba el archivo de un bloque de paso: el editor lo coloca y se borra
+WHOLE = "Todo el esquema"
+Box = tuple[float, float, float, float]
+_lock = threading.Lock()
+_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+class ProjectError(ValueError):
+    """Algo que no se puede hacer con un proyecto, con el motivo."""
+
+
+# ---- la lista ----
+
+def _file() -> Path:
+    return Path(os.environ.get("KICAD_AI_HOME") or Path.home() / ".kicad-ai") / "proyectos.json"
+
+
+def _read() -> dict:
+    try:
+        data = json.loads(_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    return {"root": str(data.get("root") or ""), "known": list(data.get("known") or []),
+            "folders": list(data.get("folders") or []), "groups": list(data.get("groups") or [])}
+
+
+def _write(data: dict) -> None:
+    _file().parent.mkdir(parents=True, exist_ok=True)
+    fresh = _file().with_suffix(".tmp")
+    fresh.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    fresh.replace(_file())
+
+
+def key(path: str | Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _hidden(name: str) -> bool:
+    low = name.lower()
+    # «.Github repos» es una carpeta de la persona; «.git» y «.github», no.
+    return (low.startswith(SKIP) and " " not in low) or low.endswith("-backups") or low in ("node_modules", "__pycache__", "venv")
+
+
+def _where(data: dict) -> list[Path]:
+    """Dónde se busca: la carpeta de proyectos de KiCad, los documentos y lo que añadió la persona."""
+    out = [Path(f) for f in (data["root"], *data["folders"]) if f]
+    root = Path(data["root"]) if data["root"] else None
+    if root and root.name == "projects" and len(root.parents) > 3 and root.parents[1].name.lower() == "kicad":
+        out.append(root.parents[2])         # Documentos/KiCad/10.0/projects
+    return out
+
+
+def _find(folder: Path, depth: int = DEPTH) -> Iterator[Path]:
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return
+    for e in entries:
+        try:
+            if e.is_dir(follow_symlinks=False):
+                if depth and not _hidden(e.name):
+                    yield from _find(Path(e.path), depth - 1)
+            elif e.name.endswith(".kicad_pro") and not _hidden(e.name):
+                yield Path(e.path)
+        except OSError:
+            continue
+
+
+def _changed(pro: Path) -> float:
+    times = [0.0]
+    for ext in (".kicad_pro", ".kicad_sch", ".kicad_pcb"):
+        try:
+            times.append(pro.with_suffix(ext).stat().st_mtime)
+        except OSError:
+            pass
+    return max(times)
+
+
+def listing(root: str = "", recent: Iterable[str] = ()) -> dict:
+    """{groups: [nombre], projects: [{path, name, folder, group, changed, board}]}, lo último primero."""
+    with _lock:
+        data = _read()
+        data["root"] = root or data["root"]
+        found: dict[str, Path] = {}
+        for path in [*recent, *data["known"]]:
+            if os.path.isfile(path):
+                found.setdefault(key(path), Path(path))
+        for folder in _where(data):
+            for path in _find(folder):
+                if "template" not in path.parts:
+                    found.setdefault(key(path), path)
+        data["known"] = sorted(str(p) for p in found.values())
+        if data != _read():
+            _write(data)
+    group = {key(p): g["name"] for g in data["groups"] for p in g["paths"]}
+    projects = [{"path": str(p), "name": p.stem, "folder": str(p.parent), "group": group.get(k, ""),
+                 "changed": _changed(p), "board": _has_board(p)} for k, p in found.items()]
+    projects.sort(key=lambda p: -p["changed"])
+    return {"groups": [g["name"] for g in data["groups"]], "folders": data["folders"], "projects": projects}
+
+
+def _has_board(pro: Path) -> bool:
+    try:
+        return pro.with_suffix(".kicad_pcb").stat().st_size > 2000      # una placa vacía ocupa menos
+    except OSError:
+        return False
+
+
+def organize(action: str, name: str = "", paths: Iterable[str] = (), new: str = "") -> None:
+    """group (mete esos proyectos en un grupo; vacío, los saca), rename_group, drop_group, add_folder, drop_folder."""
+    paths, name, new = list(paths), name.strip(), new.strip()
+    with _lock:
+        data = _read()
+        groups = data["groups"]
+        if action == "group":
+            mine = {key(p) for p in paths}
+            for g in groups:
+                g["paths"] = [p for p in g["paths"] if key(p) not in mine]
+            if name:
+                same = next((g for g in groups if g["name"].casefold() == name.casefold()), None)
+                if same is None:
+                    same = {"name": name, "paths": []}
+                    groups.append(same)
+                same["paths"] += paths
+        elif action == "rename_group":
+            if not new or any(g["name"].casefold() == new.casefold() != name.casefold() for g in groups):
+                raise ProjectError("Ya hay un grupo con ese nombre." if new else "El grupo necesita un nombre.")
+            for g in groups:
+                g["name"] = new if g["name"] == name else g["name"]
+        elif action == "drop_group":
+            data["groups"] = [g for g in groups if g["name"] != name]
+        elif action == "add_folder":
+            data["folders"] = list(dict.fromkeys([*data["folders"], *paths]))
+        elif action == "drop_folder":
+            gone = {key(p) for p in paths}
+            data["folders"] = [f for f in data["folders"] if key(f) not in gone]
+        else:
+            raise ProjectError(f"Acción desconocida: {action}")
+        _write(data)
+
+
+def _replace_path(old: Path, new: Path | None) -> None:
+    with _lock:
+        data = _read()
+        swap = lambda paths: [str(new) if key(p) == key(old) else p for p in paths if new or key(p) != key(old)]  # noqa: E731
+        data["known"] = swap(data["known"])
+        for g in data["groups"]:
+            g["paths"] = swap(g["paths"])
+        _write(data)
+
+
+# ---- los archivos de un proyecto ----
+
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _split(text: str) -> tuple[str, list[str]]:
+    """(cabecera, elementos) de un esquema: cada elemento de primer nivel va en una línea con un tabulador."""
+    parts = re.split(r"\n\t(?=\()", text.replace("\r\n", "\n").rstrip().removesuffix(")").rstrip())
+    return parts[0], parts[1:]
+
+
+def _head(item: str) -> str:
+    return re.match(r"\((\w+)", item)[1]
+
+
+def _sheet_file(item: str) -> str:
+    m = re.search(r'\(property "Sheet ?file" "((?:[^"\\]|\\.)*)"', item, re.I)
+    return sexpr._unescape(m[1]) if m else ""
+
+
+def _sheet_name(item: str) -> str:
+    m = re.search(r'\(property "Sheet ?name" "((?:[^"\\]|\\.)*)"', item, re.I)
+    return sexpr._unescape(m[1]) if m else ""
+
+
+def _tree(first: Path, seen: dict[str, Path] | None = None) -> dict[str, Path]:
+    """Ese esquema y todas las hojas que cuelgan de él."""
+    seen = {} if seen is None else seen
+    if key(first) in seen or not first.is_file():
+        return seen
+    seen[key(first)] = first
+    for item in _split(_text(first))[1]:
+        if _head(item) == "sheet" and _sheet_file(item):
+            _tree(first.parent / _sheet_file(item), seen)
+    return seen
+
+
+def _alone(pro: Path) -> bool:
+    """La carpeta es solo de este proyecto y se puede tratar entera."""
+    home = pro.parent
+    if home == Path.home() or home.parent == home or key(home) in map(key, _where(_read())):
+        return False
+    if (home / ".git").exists() or home.name.lower() in ("documents", "documentos", "desktop", "escritorio", "downloads", "descargas"):
+        return False
+    return not any(key(p) != key(pro) for p in _find(home, 6))
+
+
+def _own(pro: Path) -> list[Path]:
+    """Los archivos que son de este proyecto en una carpeta compartida."""
+    mine = {key(p): p for p in pro.parent.glob(f"{_literal(pro.stem)}.kicad_*")}
+    mine.update(_tree(pro.with_suffix(".kicad_sch")))
+    for other in pro.parent.glob("*.kicad_pro"):
+        if key(other) != key(pro):
+            for k in _tree(other.with_suffix(".kicad_sch")):
+                mine.pop(k, None)
+    return [p for p in mine.values() if pro.parent in p.parents]
+
+
+def _literal(name: str) -> str:
+    return re.sub(r"([\[\]*?])", r"[\1]", name)
+
+
+def _pro(path: str) -> Path:
+    pro = Path(path)
+    if pro.suffix != ".kicad_pro" or not pro.is_file():
+        raise ProjectError(f"Ese proyecto ya no está: {path}")
+    return pro
+
+
+def in_use(pro: Path) -> bool:
+    return (pro.parent / f"~{pro.name}.lck").exists()
+
+
+def removal(paths: Iterable[str]) -> list[dict]:
+    """Lo que iría a la papelera por cada proyecto. No borra nada: eso lo hace la ventana cuando la persona dice que sí."""
+    out = []
+    for pro in map(_pro, paths):
+        whole = _alone(pro)
+        what = [pro.parent] if whole else _own(pro)
+        files = [f for p in what for f in (p.rglob("*") if p.is_dir() else [p]) if f.is_file()]
+        ours = {".kicad_pro", ".kicad_sch", ".kicad_pcb", ".kicad_prl", ".kicad_sym", ".kicad_mod", ".kicad_dru", ".kicad_wks", ".lck"}
+        other = [f for f in files if whole and f.suffix not in ours and f.name not in ("sym-lib-table", "fp-lib-table", "fp-info-cache")
+                 and not any(_hidden(part) for part in f.relative_to(pro.parent).parts)]
+        out.append({"path": str(pro), "name": pro.stem, "whole": whole, "items": [str(p) for p in what],
+                    "files": len(files), "other": len(other), "in_use": in_use(pro)})
+    return out
+
+
+def forget(paths: Iterable[str]) -> None:
+    for path in paths:
+        if not os.path.exists(path):
+            _replace_path(Path(path), None)
+
+
+def _clean(name: str) -> str:
+    name = _NAME.sub("_", name).strip(" .")
+    if not name:
+        raise ProjectError("Ese nombre no sirve para una carpeta.")
+    return name[:80]
+
+
+def _retitle(folder: Path, old: str, new: str) -> None:
+    """Cambia el nombre del proyecto en sus archivos."""
+    for path in _tree(folder / f"{old}.kicad_sch").values():
+        if folder not in path.parents:
+            continue
+        text = _text(path)
+        fresh = text.replace(f"(project {sexpr.quote(old)}", f"(project {sexpr.quote(new)}")
+        if fresh != text:
+            path.write_text(fresh, encoding="utf-8", newline="\n")
+    for path in folder.glob(f"{_literal(old)}.kicad_*"):
+        if path.suffix in (".kicad_pro", ".kicad_prl"):
+            text = _text(path).replace(json.dumps(f"{old}{path.suffix}", ensure_ascii=False), json.dumps(f"{new}{path.suffix}", ensure_ascii=False))
+            path.write_text(text, encoding="utf-8", newline="\n")
+        path.rename(folder / f"{new}{path.suffix}")
+
+
+def rename(path: str, name: str) -> str:
+    """Cambia el nombre del proyecto, sus archivos y su carpeta. Devuelve la ruta nueva."""
+    pro, name = _pro(path), _clean(name)
+    if name == pro.stem:
+        return str(pro)
+    if in_use(pro):
+        raise ProjectError(f"«{pro.stem}» está abierto en KiCad: ciérralo antes de cambiarle el nombre.")
+    home = pro.parent
+    clash = pro.with_name(f"{name}.kicad_pro")
+    if clash.exists() and key(clash) != key(pro):
+        raise ProjectError(f"Ya hay un proyecto «{name}» en esa carpeta.")
+    target = home.with_name(name) if home.name == pro.stem and _alone(pro) else home
+    if target != home and target.exists() and key(target) != key(home):
+        raise ProjectError(f"Ya existe la carpeta {target}.")
+    if target != home:
+        try:
+            home.rename(target)         # antes que nada: si algo la tiene abierta, no queda a medias
+        except OSError as err:
+            raise ProjectError("Windows no deja cambiar esa carpeta: algún programa la tiene abierta.") from err
+    _retitle(target, pro.stem, name)
+    fresh = target / f"{name}.kicad_pro"
+    _replace_path(pro, fresh)
+    return str(fresh)
+
+
+def duplicate(path: str, name: str) -> str:
+    """Copia el proyecto con otro nombre, al lado del original. Devuelve la ruta de la copia."""
+    pro, name = _pro(path), _clean(name)
+    alone = _alone(pro)
+    base = pro.parent.parent if alone else Path(_read()["root"] or pro.parent.parent)
+    target = base / name
+    if target.exists():
+        raise ProjectError(f"Ya existe la carpeta {target}.")
+    if alone:
+        shutil.copytree(pro.parent, target, ignore=lambda _d, names: [n for n in names if _hidden(n) or n.endswith(".lck")])
+    else:
+        target.mkdir(parents=True)
+        for file in [*_own(pro), *(pro.parent / t for t in ("sym-lib-table", "fp-lib-table"))]:
+            if file.is_file():
+                to = target / file.relative_to(pro.parent)
+                to.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(file, to)
+        for table, kind in (("sym-lib-table", "sym_lib"), ("fp-lib-table", "fp_lib")):
+            for _nick, uri in _rows(pro.parent / table):
+                lib = _local(uri, pro.parent)
+                if lib and lib.exists() and pro.parent in lib.parents:
+                    to = target / lib.relative_to(pro.parent)
+                    shutil.copytree(lib, to, dirs_exist_ok=True) if lib.is_dir() else (to.parent.mkdir(parents=True, exist_ok=True), shutil.copy2(lib, to))
+    _retitle(target, pro.stem, name)
+    fresh = target / f"{name}.kicad_pro"
+    with _lock:
+        data = _read()
+        data["known"].append(str(fresh))
+        for g in data["groups"]:
+            if key(pro) in map(key, g["paths"]):
+                g["paths"].append(str(fresh))
+        _write(data)
+    return str(fresh)
+
+
+# ---- los bloques ----
+
+_cache: dict[str, tuple[float, list[dict]]] = {}
+
+
+def _numbers(item: str, what: str) -> list[float]:
+    m = re.search(rf"\({what} ([-\d.]+) ([-\d.]+)", item)
+    return [float(m[1]), float(m[2])] if m else []
+
+
+def _frames(items: list[str]) -> list[tuple[str, Box]]:
+    """Los marcos con título: un rectángulo con un texto en su esquina de arriba a la izquierda."""
+    rects = []
+    for item in items:
+        if _head(item) == "rectangle" and (a := _numbers(item, "start")) and (b := _numbers(item, "end")):
+            rects.append((min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])))
+    out = []
+    for item in items:
+        m = re.match(r'\(text "((?:[^"\\]|\\.)*)"', item)
+        at = _numbers(item, "at") if m else []
+        title = sexpr._unescape(m[1]).strip().split("\n")[0] if m else ""
+        near = [r for r in rects if at and -1 <= at[0] - r[0] < max(6, (r[2] - r[0]) * 0.7) and -5 < at[1] - r[1] < 6]
+        if title and near:
+            box = min(near, key=lambda r: abs(at[0] - r[0]) + abs(at[1] - r[1]))
+            if box not in [b for _t, b in out]:
+                out.append((title, box))
+    return out
+
+
+def _parts_in(items: list[str], box: Box | None = None) -> int:
+    count = 0
+    for item in items:
+        if _head(item) == "symbol" and not re.search(r'\(property "Reference" "#', item):
+            at = _numbers(item, "at")
+            count += box is None or _within(at, box)
+    return count
+
+
+def _within(at: list[float], box: Box) -> bool:
+    return box[0] <= at[0] <= box[2] and box[1] <= at[1] <= box[3]
+
+
+def blocks(path: str) -> list[dict]:
+    """[{id, title, sheet, parts}]: los marcos con título y las hojas con piezas."""
+    pro = _pro(path)
+    root = pro.with_suffix(".kicad_sch")
+    if not root.is_file():
+        return []
+    files = _tree(root)
+    stamp = max(f.stat().st_mtime for f in files.values()) + len(files)
+    if (had := _cache.get(key(pro))) and had[0] == stamp:
+        return had[1]
+    names = {key(root): ""}
+    out = []
+    for k, file in files.items():
+        items = _split(_text(file))[1]
+        for item in items:
+            if _head(item) == "sheet" and _sheet_file(item):
+                names.setdefault(key(file.parent / _sheet_file(item)), _sheet_name(item))
+        frames = [(t, b, _parts_in(items, b)) for t, b in _frames(items)]
+        frames = [f for f in frames if f[2]]
+        rel = os.path.relpath(file, pro.parent).replace("\\", "/")
+        total = _parts_in(items)
+        # Una hoja con un solo marco que lo abarca todo es ese mismo bloque.
+        if (k != key(root) or len(files) == 1) and total and not (len(frames) == 1 and frames[0][2] == total):
+            out.append({"id": rel, "title": names.get(k) or WHOLE, "sheet": names.get(k, ""), "parts": total, "whole": True})
+        out += [{"id": f"{rel}|{t}", "title": t, "sheet": names.get(k, ""), "parts": n, "whole": False} for t, _b, n in frames]
+    _cache[key(pro)] = stamp, out
+    return out
+
+
+def search(query: str = "", limit: int = 40) -> list[dict]:
+    """Los bloques de todos los proyectos que nombran lo que se busca, por lo que dicen y por sus piezas."""
+    words = [w for w in re.split(r"\W+", _bare(query)) if len(w) > 1]
+    out = []
+    for p in listing()["projects"]:
+        try:
+            for b in blocks(p["path"]):
+                text = _bare(f"{b['title']} {b['sheet']} {p['name']}")
+                parts = _bare(" ".join(values(p["path"], b["id"]))) if words else ""
+                hits = sum(2 if w in text else 1 if w in parts else 0 for w in words)
+                if not words or hits:
+                    out.append((-hits, {"project": p["name"], "path": p["path"], "block": b["id"], "title": b["title"],
+                                        "sheet": b["sheet"], "parts": b["parts"]}))
+        except (OSError, ValueError):
+            continue
+    out.sort(key=lambda t: t[0])
+    return [b for _n, b in out[:limit]]
+
+
+def _bare(text: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", text.casefold()) if not unicodedata.combining(c))
+
+
+def values(path: str, block: str) -> list[str]:
+    """Referencia y valor de las piezas de un bloque: «U3 LMR33630ADDA»."""
+    _file_, items, box, _title = _open_block(_pro(path), block)
+    out = []
+    for item in items:
+        if _head(item) == "symbol" and (box is None or _within(_numbers(item, "at"), box)):
+            ref, value = (re.search(rf'\(property "{k}" "((?:[^"\\]|\\.)*)"', item) for k in ("Reference", "Value"))
+            if ref and value and not ref[1].startswith("#"):
+                out.append(f"{ref[1]} {sexpr._unescape(value[1])}")
+    return sorted(out)
+
+
+def _open_block(pro: Path, block: str) -> tuple[Path, list[str], Box | None, str]:
+    rel, _, title = block.partition("|")
+    file = pro.parent / rel
+    if key(file) not in _tree(pro.with_suffix(".kicad_sch")):
+        raise ProjectError(f"«{pro.stem}» no tiene la hoja {rel}.")
+    items = _split(_text(file))[1]
+    if not title:
+        name = next((b["title"] for b in blocks(str(pro)) if b["id"] == rel), pro.stem)
+        return file, items, None, pro.stem if name == WHOLE else name
+    box = next((b for t, b in _frames(items) if t == title), None)
+    if box is None:
+        raise ProjectError(f"«{pro.stem}» ya no tiene el bloque «{title}».")
+    return file, items, box, title
+
+
+# ---- llevar un bloque a otro proyecto ----
+
+def _points(node: list) -> list[tuple[float, float]]:
+    if pts := sexpr.child(node, "pts"):
+        return [(float(p[1]), float(p[2])) for p in sexpr.children(pts, "xy")]
+    found = [sexpr.child(node, k) for k in ("at", "start", "end", "center", "mid")]
+    return [(float(p[1]), float(p[2])) for p in found if p]
+
+
+_LABELS = ("label", "global_label", "hierarchical_label")
+
+
+def _names_in(files: Iterable[Path]) -> tuple[set[str], set[str]]:
+    """(etiquetas locales, referencias) de esos esquemas."""
+    labels, refs = set(), set()
+    for file in files:
+        text = _text(file)
+        labels |= {sexpr._unescape(m) for m in re.findall(r'\n\t\((?:label|hierarchical_label) "((?:[^"\\]|\\.)*)"', text)}
+        refs |= set(re.findall(r'\((?:property "Reference"|reference) "([^"]+)"', text))
+    return labels, refs
+
+
+def _free(name: str, taken: set[str]) -> str:
+    n = 2
+    while f"{name}_{n}" in taken:
+        n += 1
+    return f"{name}_{n}"
+
+
+class _Refs:
+    """Referencias nuevas sin repetir las que ya hay; las unidades de una misma pieza siguen juntas."""
+
+    def __init__(self, taken: set[str]) -> None:
+        self.taken, self.given = set(taken), {}
+
+    def __call__(self, ref: str) -> str:
+        if ref not in self.given:
+            m = re.fullmatch(r"(.*?)(\d+)", ref)
+            fresh = ref
+            if m and ref in self.taken:
+                n = 1
+                width = len(m[2]) if m[2].startswith("0") else 0
+                while (fresh := f"{m[1]}{n:0{width}d}") in self.taken:
+                    n += 1
+            self.taken.add(fresh)
+            self.given[ref] = fresh
+        return self.given[ref]
+
+
+def _renew(node: list, refs: _Refs) -> None:
+    """Identificadores nuevos y sin rastro del proyecto de origen."""
+    if node[0] == "symbol":
+        node[:] = [c for c in node if sexpr.head(c) != "instances"]
+        for p in sexpr.children(node, "property"):
+            if p[1] == "Reference":
+                p[2] = QStr(refs(str(p[2])))
+    if node[0] == "sheet":
+        node[:] = [c for c in node if sexpr.head(c) != "instances"]
+    for sub in sexpr.walk(node):
+        if sub and sub[0] == "uuid" and len(sub) > 1:
+            sub[1] = QStr(str(uuid.uuid4()))
+
+
+def _write_sheet(source: Path, header: str, items: list[str], keep: list[list], to: Path) -> None:
+    used = {str(sexpr.value(n, "lib_id")) for n in keep if n[0] == "symbol"} \
+        | {str(sexpr.value(n, "lib_name")) for n in keep if n[0] == "symbol" and sexpr.child(n, "lib_name")}
+    library = next((sexpr.parse(i) for i in items if _head(i) == "lib_symbols"), ["lib_symbols"])
+    library = ["lib_symbols", *(s for s in library[1:] if str(s[1]) in used)]
+    start = [sexpr.parse(i) for i in items if _head(i) in ("version", "generator", "generator_version", "paper")]
+    tree = ["kicad_sch", *start, ["uuid", QStr(str(uuid.uuid4()))], library, *keep, ["embedded_fonts", "no"]]
+    to.write_text(sexpr.dumps(tree) + "\n", encoding="utf-8", newline="\n")
+
+
+_PLAIN = ("version", "generator", "generator_version", "uuid", "paper", "title_block", "lib_symbols", "sheet_instances",
+          "symbol_instances", "embedded_fonts", "embedded_files", "group")
+
+
+_STEP = 1.27
+
+
+def _touches(point: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> bool:
+    cross = (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])
+    return abs(cross) < 0.01 and all(min(p, q) - 0.01 <= v <= max(p, q) + 0.01 for v, p, q in zip(point, a, b))
+
+
+def _net_beyond(point: tuple[float, float], nodes: list[list]) -> tuple[str, str] | None:
+    """(tipo, nombre) de la red que sigue por ese punto fuera del bloque: su etiqueta o su símbolo de alimentación."""
+    wires = [_points(n) for n in nodes if n[0] == "wire"]
+    reached, todo = [], [point]
+    while todo:
+        here = todo.pop()
+        for w in [w for w in wires if _touches(here, *w) or any(_touches(p, here, here) for p in w)]:
+            wires.remove(w)
+            reached.append(w)
+            todo += w
+            todo += [p for other in wires for p in other if _touches(p, *w)]
+    on = lambda p: p == point or any(_touches(p, *w) for w in reached)  # noqa: E731
+    for n in nodes:
+        if n[0] in _LABELS and on(_points(n)[0]):
+            return ("global_label" if n[0] == "global_label" else "label"), str(n[1])
+    for n in nodes:
+        if n[0] == "symbol" and str(sexpr.value(n, "lib_id")).startswith("power:") and on(_points(n)[0]):
+            name = str(sexpr.prop(n, "Value") or "")
+            if name and "PWR_FLAG" not in name:
+                return "global_label", name
+    return None
+
+
+def _cut(wire: list, box: Box, nodes: list[list]) -> list | None:
+    """Acorta en el borde del marco un cable que sigue hacia otro bloque. Devuelve la etiqueta con el nombre de su red."""
+    ends = list(sexpr.children(sexpr.child(wire, "pts"), "xy"))
+    a, b = _points(wire)
+    if len(ends) != 2 or _within(list(a), box) == _within(list(b), box):
+        return None
+    out, far, near = (0, a, b) if _within(list(b), box) else (1, b, a)
+    axis = 0 if abs(far[1] - near[1]) < 0.01 else 1
+    if axis == 1 and abs(far[0] - near[0]) > 0.01:
+        return None                             # en diagonal se queda como está
+    up = far[axis] > near[axis]
+    edge = box[axis + 2] if up else box[axis]
+    # Un paso por fuera del marco, contado desde el otro extremo para no salirse de su cuadrícula.
+    steps = int(abs(edge - near[axis]) / _STEP) + 1
+    at = list(near)
+    at[axis] = round(near[axis] + (steps if up else -steps) * _STEP, 4)
+    net = _net_beyond(far, [n for n in nodes if n is not wire])
+    if abs(far[axis] - near[axis]) > steps * _STEP:
+        ends[out][1:3] = at
+    else:
+        at = list(far)
+    if net is None:
+        net = "label", "SALIDA" if up else "ENTRADA"        # allí no tenía nombre
+    turn = (0 if up else 180) if axis == 0 else (270 if up else 90)
+    side = "left" if turn in (0, 90) else "right"
+    effects = ["effects", ["font", ["size", 1.27, 1.27]], ["justify", side, *(["bottom"] if net[0] == "label" else [])]]
+    shape = [["shape", "bidirectional"]] if net[0] == "global_label" else []
+    return [net[0], QStr(net[1]), *shape, ["at", *at, turn], effects, ["uuid", QStr(str(uuid.uuid4()))]]
+
+
+def take_out(path: str, block: str, into: str, labels: Iterable[str] = (), refs: Iterable[str] = ()) -> dict:
+    """Escribe el bloque en la carpeta del proyecto `into` (su .kicad_pro) para que el editor lo coloque.
+
+    labels y refs: nombres que ya hay allí y aún no están guardados. Devuelve {file, title, box, parts, renamed, libraries}."""
+    pro, target = _pro(path), Path(into)
+    if target.suffix == ".kicad_sch":
+        target = target.with_suffix(".kicad_pro")
+    if not target.parent.is_dir():
+        raise ProjectError("Abre antes el proyecto donde lo quieres usar.")
+    file, items, box, title = _open_block(pro, block)
+    there = _tree(target.with_suffix(".kicad_sch")).values()
+    busy, used = _names_in(there)
+    busy, new_ref = busy | set(labels), _Refs(used | set(refs))
+
+    keep, outside = [], set()
+    for item in items:
+        if _head(item) in _PLAIN:
+            continue
+        node = sexpr.parse(item)
+        points = _points(node)
+        if box is not None and not any(_within(list(p), box) for p in points[:1 if node[0] in ("symbol", "sheet") else None]):
+            if node[0] in _LABELS:
+                outside.add(str(node[1]))
+            continue
+        # El marco de otro bloque que solo toca a este por una esquina no entra.
+        if box is not None and node[0] == "rectangle" and not all(_within(list(p), _grow(box)) for p in points):
+            continue
+        keep.append(node)
+    if box is not None:
+        every = [sexpr.parse(i) for i in items if _head(i) in ("wire", "symbol", *_LABELS)]
+        named = {tuple(_points(n)[0]) for n in keep if n[0] in _LABELS}
+        for node in [n for n in keep if n[0] == "wire"]:
+            label = _cut(node, box, every)
+            if label and tuple(_points(label)[0]) not in named:
+                if (name := str(label[1])) in ("ENTRADA", "SALIDA"):
+                    mine = {str(n[1]) for n in keep if n[0] in _LABELS}
+                    label[1] = QStr(_free(name, mine) if name in mine else name)
+                else:
+                    outside.add(name)
+                keep.append(label)
+    if not any(n[0] in ("symbol", "sheet") for n in keep):
+        raise ProjectError(f"«{title}» no tiene piezas.")
+
+    renamed = {}
+    for node in keep:
+        if node[0] == "hierarchical_label":         # fuera de su hoja no tiene a qué pin unirse
+            node[0] = "label"
+            node[:] = [c for c in node if sexpr.head(c) != "shape"]
+            outside.add(str(node[1]))
+    for node in keep:
+        # Un nombre interno (SW, FB) que allí ya existe uniría dos circuitos distintos.
+        if node[0] == "label" and (name := str(node[1])) in busy and name not in outside:
+            renamed.setdefault(name, _free(name, busy | set(renamed.values())))
+            node[1] = QStr(renamed[name])
+
+    copied: dict[str, str] = {}
+    trees = [(file, keep)]
+    libs: set[str] = set()
+    prints: set[str] = set()
+
+    def bring(node: list, base: Path) -> None:
+        """La hoja que cuelga del bloque viaja con él, con un nombre de archivo libre."""
+        for p in sexpr.children(node, "property"):
+            if re.fullmatch(r"Sheet ?file", str(p[1]), re.I):
+                child = base / str(p[2])
+                if key(child) not in copied:
+                    if not child.is_file():
+                        raise ProjectError(f"A «{pro.stem}» le falta la hoja {p[2]}.")
+                    name = child.name
+                    n = 2
+                    while (target.parent / name).exists() or name in copied.values():
+                        name, n = f"{child.stem}_{n}.kicad_sch", n + 1
+                    copied[key(child)] = name
+                    inside = [sexpr.parse(i) for i in _split(_text(child))[1] if _head(i) not in _PLAIN]
+                    trees.append((child, inside))
+                    for sub in inside:
+                        if sub[0] == "sheet":
+                            bring(sub, child.parent)
+                p[2] = QStr(copied[key(child)])
+
+    for node in keep:
+        if node[0] == "sheet":
+            bring(node, file.parent)
+    out = target.parent / f"{_clean(_clean(title)[:40])}{LOOSE}"
+    for source, nodes in trees:
+        for node in nodes:
+            _renew(node, new_ref)
+            if node[0] == "symbol":
+                libs.add(str(sexpr.value(node, "lib_id")).partition(":")[0])
+                prints.add(str(sexpr.prop(node, "Footprint") or ""))
+        head, own = _split(_text(source))
+        _write_sheet(source, head, own, nodes, out if source is file and nodes is keep else target.parent / copied[key(source)])
+    brought = _bring_libraries(pro.parent, target.parent, libs, prints)
+
+    points = [p for n in keep for p in _points(n)]
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    if box:                         # con sitio para los nombres que asoman del marco
+        for n in keep:
+            if n[0] in _LABELS and not _within(list(at := _points(n)[0]), box):
+                turn, reach = sexpr.child(n, "at")[3:4] or [0], 1.2 * len(str(n[1])) + 2
+                dx, dy = {0: (reach, 0), 90: (0, -reach), 180: (-reach, 0)}.get(int(float(turn[0])), (0, reach))
+                box = min(box[0], at[0] + dx), min(box[1], at[1] + dy), max(box[2], at[0] + dx), max(box[3], at[1] + dy)
+    return {"file": str(out), "title": title, "box": list(box) if box else [min(xs) - 10, min(ys) - 10, max(xs) + 10, max(ys) + 10],
+            "parts": sum(n[0] == "symbol" and not str(sexpr.prop(n, "Reference")).startswith("#") for _f, ns in trees for n in ns),
+            "renamed": renamed, "libraries": brought, "sheets": list(copied.values())}
+
+
+def _grow(box: Box, by: float = 0.5) -> Box:
+    return box[0] - by, box[1] - by, box[2] + by, box[3] + by
+
+
+def _rows(table: Path) -> list[tuple[str, str]]:
+    try:
+        tree = sexpr.parse(_text(table))
+    except (OSError, ValueError):
+        return []
+    return [(str(sexpr.value(r, "name")), str(sexpr.value(r, "uri"))) for r in sexpr.children(tree, "lib")]
+
+
+def _local(uri: str, home: Path) -> Path | None:
+    uri = re.sub(r"\$[{(]KIPRJMOD[})]", lambda _m: home.as_posix(), uri)
+    return None if "${" in uri or "$(" in uri else Path(uri) if os.path.isabs(uri) else home / uri
+
+
+def _add_row(table: Path, kind: str, name: str, uri: str) -> None:
+    row = f'\t(lib (name {sexpr.quote(name)})(type "KiCad")(uri {sexpr.quote(uri)})(options "")(descr ""))\n'
+    text = _text(table).rstrip() if table.is_file() else f"({kind}\n\t(version 7)\n)"
+    table.write_text(text[:-1].rstrip() + "\n" + row + ")\n", encoding="utf-8", newline="\n")
+
+
+def _bring_libraries(source: Path, target: Path, symbols: set[str], prints: set[str]) -> list[str]:
+    """Copia las bibliotecas que solo conocía el proyecto de origen. Las globales ya valen en todos."""
+    if key(source) == key(target):
+        return []
+    brought = []
+    mine, theirs = dict(_rows(source / "sym-lib-table")), dict(_rows(target / "sym-lib-table"))
+    for name in sorted(symbols & set(mine)):
+        lib = _local(mine[name], source)
+        if name in theirs or not lib or not lib.is_file():
+            continue                # el símbolo viaja dentro del esquema: solo falta poder editarlo
+        to = target / lib.name
+        if to.exists():
+            to = target / f"{_free(lib.stem, {p.stem for p in target.glob('*.kicad_sym')})}.kicad_sym"
+        shutil.copy2(lib, to)
+        _add_row(target / "sym-lib-table", "sym_lib_table", name, f"${{KIPRJMOD}}/{to.name}")
+        brought.append(name)
+    mine, theirs = dict(_rows(source / "fp-lib-table")), dict(_rows(target / "fp-lib-table"))
+    for full in sorted(prints):
+        name, _, footprint = full.partition(":")
+        lib = _local(mine[name], source) if name in mine else None
+        if not footprint or not lib or not (mod := lib / f"{footprint}.kicad_mod").is_file():
+            continue
+        home = _local(theirs[name], target) if name in theirs else target / lib.name
+        if home is None:
+            continue
+        home.mkdir(parents=True, exist_ok=True)
+        if not (home / mod.name).exists():
+            text = _text(mod)
+            for model in re.findall(r'\(model "?(\$[{(]KIPRJMOD[})]/[^"\s)]+)', text):
+                shape = _local(model, source)
+                to = _local(model, target)
+                if shape and to and shape.is_file() and not to.exists():
+                    to.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(shape, to)
+            (home / mod.name).write_text(text, encoding="utf-8", newline="\n")
+        if name not in theirs:
+            _add_row(target / "fp-lib-table", "fp_lib_table", name, f"${{KIPRJMOD}}/{lib.name}")
+            theirs[name] = f"${{KIPRJMOD}}/{lib.name}"
+            brought.append(name)
+    return brought
+
+
+def sweep(folder: str | Path) -> None:
+    """Quita los archivos de paso que quedaron de una colocación a medias."""
+    for path in Path(folder).glob(f"*{LOOSE}"):
+        try:
+            if time.time() - path.stat().st_mtime > 600:
+                path.unlink()
+        except OSError:
+            continue

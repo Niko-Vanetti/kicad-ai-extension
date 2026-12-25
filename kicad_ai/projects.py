@@ -24,10 +24,40 @@ este mismo chat con manos para dibujar.
   añadir requisitos que no puso.
 - Después de pasar el encargo terminas con una frase corta: dónde quedó el proyecto y que sigues
   en el esquema. No dices que el circuito está hecho: lo está haciendo el otro chat.
-- Si ya hay un proyecto abierto y lo que pide es de ese proyecto, no creas otro.
+- Cada diseño nuevo va en un proyecto nuevo, creado de cero, aunque haya otro abierto o uno con un nombre
+  parecido. Solo sigues en el abierto si la persona habla de ese proyecto («añádele», «corrige», «en este»).
+- Si un proyecto suyo ya tiene hecho un bloque que hace falta (project_blocks), dilo en el encargo con su
+  proyecto y su título, para que el editor lo reutilice en vez de diseñarlo otra vez.
 - Si pide abrir uno, usas project_open; con dudas, project_list. Nunca pisas un proyecto que ya
   existe: si el nombre está ocupado, pruebas con otro o preguntas si era abrir ese.
 - Para dudas, cálculos, datasheets o revisar los archivos del proyecto abierto contestas aquí."""
+
+
+def register_block_tools(tool: Callable, link: EditorLink | None = None, project: Callable[[], str] | None = None) -> None:
+    """Los bloques ya hechos en otros proyectos. Con link y project, además se colocan en el esquema abierto."""
+    from . import proyectos
+
+    @tool("project_blocks",
+          "Busca en todos los proyectos de la persona los bloques que ya tiene hechos (un buck, un USB-C, un driver), por su "
+          "título o por sus piezas. Mira aquí antes de diseñar un bloque desde cero.",
+          {"query": {"type": "string", "description": "Función o pieza: buck 5V, LMR33630, USB-C. Vacío: todos"}})
+    def _(args) -> Any:
+        found = proyectos.search(str(args.get("query") or ""), limit=15)
+        for b in found[:5]:
+            b["pieces"] = proyectos.values(b["path"], b["block"])[:40]
+        return {"blocks": found}
+
+    if link is None or project is None:
+        return
+
+    @tool("sch_reuse",
+          "Copia en la hoja abierta un bloque de otro proyecto de la persona, tal como lo dibujó, con referencias nuevas y "
+          "sus bibliotecas. path y block salen de project_blocks. Después únelo con lo de aquí por sus nombres de red. "
+          "Se deshace con sch_undo.",
+          {"path": {"type": "string"}, "block": {"type": "string"}}, ["path", "block"])
+    def _(args) -> Any:
+        from .draw.reuse import place_block
+        return place_block(link, args["path"], args["block"], project())
 
 
 def register_project_tools(tool: Callable, link: EditorLink,
@@ -39,6 +69,8 @@ def register_project_tools(tool: Callable, link: EditorLink,
         if op != "project_editor" and out.get("schematic"):
             opened(str(out.get("board") or ""), str(out["schematic"]))
         return out
+
+    register_block_tools(tool)
 
     @tool("project_list",
           "El proyecto abierto en KiCad, los últimos que abrió la persona y la carpeta donde se "

@@ -1,0 +1,171 @@
+diff --git a/eeschema/tools/sch_drawing_tools.cpp b/eeschema/tools/sch_drawing_tools.cpp
+index ad3d38dd..3407ab71 100644
+--- a/eeschema/tools/sch_drawing_tools.cpp
++++ b/eeschema/tools/sch_drawing_tools.cpp
+@@ -846,6 +846,10 @@ int SCH_DRAWING_TOOLS::ImportSheet( const TOOL_EVENT& aEvent )
+             sheetFileName = *importSourceFile;
+     }
+ 
++    // KiCad AI: un bloque de otro proyecto llega ya preparado (nombres y bibliotecas), en un archivo
++    // de paso. Se coloca una vez, sin preguntar, y el archivo se borra.
++    const bool reusedBlock = !placingDesignBlock && sheetFileName.EndsWith( wxS( ".bloque.kicad_sch" ) );
++
+     auto setCursor =
+             [&]()
+             {
+@@ -860,7 +864,7 @@ int SCH_DRAWING_TOOLS::ImportSheet( const TOOL_EVENT& aEvent )
+                 SCH_SELECTION_TOOL* selectionTool = m_toolMgr->GetTool<SCH_SELECTION_TOOL>();
+ 
+                 EDA_ITEMS newItems;
+-                bool      keepAnnotations = cfg->m_DesignBlockChooserPanel.keep_annotations;
++                bool      keepAnnotations = !reusedBlock && cfg->m_DesignBlockChooserPanel.keep_annotations;
+                 bool      placeAsGroup = cfg->m_DesignBlockChooserPanel.place_as_group;
+ 
+                 selectionTool->ClearSelection();
+@@ -870,7 +874,7 @@ int SCH_DRAWING_TOOLS::ImportSheet( const TOOL_EVENT& aEvent )
+                     item->SetFlags( SKIP_STRUCT );
+ 
+                 if( !m_frame->LoadSheetFromFile( sheetPath.Last(), &sheetPath, sheetFileName, true,
+-                                                 placingDesignBlock ) )
++                                                 placingDesignBlock || reusedBlock ) )
+                 {
+                     return false;
+                 }
+@@ -902,7 +906,7 @@ int SCH_DRAWING_TOOLS::ImportSheet( const TOOL_EVENT& aEvent )
+                     group->SetName( UniqueGroupName( screen, baseName ) );
+                 }
+ 
+-                bool autoAnnotate = !keepAnnotations && cfg->m_AnnotatePanel.automatic;
++                bool autoAnnotate = !keepAnnotations && ( reusedBlock || cfg->m_AnnotatePanel.automatic );
+ 
+                 // Select all new items
+                 for( EDA_ITEM* item : screen->Items() )
+@@ -1075,6 +1079,16 @@ int SCH_DRAWING_TOOLS::ImportSheet( const TOOL_EVENT& aEvent )
+             return 0;
+     }
+ 
++    if( reusedBlock )
++    {
++        const wxString file = sheetFileName;
++        placeSheetContents();
++        wxRemoveFile( file );
++        m_toolMgr->RunAction( ACTIONS::selectionClear );
++        m_view->ClearPreview();
++        return 0;
++    }
++
+     // If we're placing sheet contents, we don't even want to run our tool loop, just add the items
+     // to the canvas and run the move tool
+     if( !cfg->m_DesignBlockChooserPanel.place_as_sheet )
+diff --git a/kicad/CMakeLists.txt b/kicad/CMakeLists.txt
+index d217f33f..9092bbe7 100644
+--- a/kicad/CMakeLists.txt
++++ b/kicad/CMakeLists.txt
+@@ -118,7 +118,9 @@ add_executable( kicad WIN32 MACOSX_BUNDLE
+     )
+ 
+ # KiCad AI: el chat de la ventana principal
+-target_sources( kicad PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/gestor/ai_project_hands.cpp )
++target_sources( kicad PRIVATE
++    ${CMAKE_SOURCE_DIR}/ai_dock/gestor/ai_project_hands.cpp
++    ${CMAKE_SOURCE_DIR}/ai_dock/gestor/ai_projects_panel.cpp )
+ target_link_libraries( kicad ai_dock )
+ 
+ add_executable( kicad-cli WIN32
+diff --git a/kicad/kicad_manager_frame.cpp b/kicad/kicad_manager_frame.cpp
+index fe3d127d..ca4a9302 100644
+--- a/kicad/kicad_manager_frame.cpp
++++ b/kicad/kicad_manager_frame.cpp
+@@ -32,6 +32,8 @@
+ 
+ #include <advanced_config.h>
+ #include <ai_dock.h>                // KiCad AI
++#include <ai_dock_theme.h>
++#include <gestor/ai_projects_panel.h>
+ #include <background_jobs_monitor.h>
+ #include <bitmaps.h>
+ #include <build_version.h>
+@@ -150,6 +152,7 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
+         m_active_project( false ),
+         m_showHistoryPanel( false ),
+         m_projectTreePane( nullptr ),
++        m_projectsPane( nullptr ),
+         m_historyPane( nullptr ),
+         m_launcher( nullptr ),
+         m_lastToolbarIconSize( 0 ),
+@@ -234,14 +237,23 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
+ 
+     // There is no wxAUIPaneInfo::SetSize(), but a trick is to use MinSize() to set the required pane width,
+     // and after give a reasonable MinSize value.
++    // KiCad AI: the user's projects take the column; the files of the open one show on request.
++    m_projectsPane = new AI_DOCK::PROJECTS_PANEL( this );
++    m_auimgr.AddPane( m_projectsPane,
++                      EDA_PANE().Palette().Name( "KiCadAI_Projects" ).Left().Layer( 1 ).Position( 0 )
++                                .Caption( AI_DOCK::T( "Proyectos" ) ).PaneBorder( false ).CloseButton( false )
++                                .MinSize( m_leftWinWidth, -1 ).Floatable( false ).Movable( false ) );
++
+     m_auimgr.AddPane( m_projectTreePane,
+-                      EDA_PANE().Palette().Name( "ProjectTree" ).Left().Layer( 1 )
++                      EDA_PANE().Palette().Name( AI_DOCK::PROJECT_FILES_PANE ).Left().Layer( 1 ).Position( 1 )
+                                 .Caption( PROJECT_FILES_CAPTION ).PaneBorder( false )
+-                                .MinSize( m_leftWinWidth, -1 ).Floatable( false ).Movable( false ) );
++                                .MinSize( -1, FromDIP( 120 ) ).Floatable( false ).Movable( false )
++                                .CloseButton( true )
++                                .Show( AI_DOCK::RememberedOpen( AI_DOCK::PROJECT_FILES_KEY, false ) ) );
+ 
+     m_historyPane = new LOCAL_HISTORY_PANE( this );
+     m_auimgr.AddPane( m_historyPane,
+-                      EDA_PANE().Palette().Name( "LocalHistory" ).Left().Layer( 1 ).Position( 1 )
++                      EDA_PANE().Palette().Name( "LocalHistory" ).Left().Layer( 1 ).Position( 2 )
+                                 .Caption( _( "Local History" ) ).PaneBorder( false )
+                                 .Floatable( false ).Movable( false ).CloseButton( true ).Hide() );
+ 
+@@ -273,8 +285,8 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
+ 
+     m_auimgr.Update();
+ 
+-    // Now the actual m_projectTreePane size is set, give it a reasonable min width
+-    m_auimgr.GetPane( m_projectTreePane ).MinSize( defaultLeftWinWidth, FromDIP( 80 ) );
++    // Now the actual m_projectsPane size is set, give it a reasonable min width
++    m_auimgr.GetPane( m_projectsPane ).MinSize( defaultLeftWinWidth, FromDIP( 160 ) );
+ 
+ 
+     wxSizer* mainSizer = GetSizer();
+@@ -293,7 +305,7 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
+         SetTitle( wxString( "KiCad " ) + GetMajorMinorVersion() );
+ 
+     // Do not let the messages window have initial focus
+-    m_projectTreePane->SetFocus();
++    m_projectsPane->FocusList();
+ 
+     // Init for dropping files
+     m_acceptedExts.emplace( FILEEXT::ProjectFileExtension, &KICAD_MANAGER_ACTIONS::loadProject );
+@@ -1340,7 +1352,7 @@ void KICAD_MANAGER_FRAME::SaveSettings( APP_SETTINGS_BASE* aCfg )
+ 
+     wxCHECK( settings, /*void*/ );
+ 
+-    settings->m_LeftWinWidth = m_projectTreePane->GetSize().x;
++    settings->m_LeftWinWidth = m_projectsPane->GetSize().x;
+     settings->m_ShowHistoryPanel = m_historyPane && m_auimgr.GetPane( m_historyPane ).IsShown();
+ 
+     if( !m_isClosing )
+diff --git a/kicad/kicad_manager_frame.h b/kicad/kicad_manager_frame.h
+index 6fb670b6..5873a9fc 100644
+--- a/kicad/kicad_manager_frame.h
++++ b/kicad/kicad_manager_frame.h
+@@ -29,6 +29,7 @@
+ 
+ class ACTION_TOOLBAR;
+ class BITMAP_BUTTON;
++namespace AI_DOCK { class PROJECTS_PANEL; }
+ class EDA_BASE_FRAME;
+ class KICAD_SETTINGS;
+ class PANEL_KICAD_LAUNCHER;
+@@ -252,6 +253,7 @@ private:
+     bool                  m_showHistoryPanel;
+ 
+     PROJECT_TREE_PANE*    m_projectTreePane;
++    AI_DOCK::PROJECTS_PANEL* m_projectsPane;    // KiCad AI: every project of the user
+     LOCAL_HISTORY_PANE*   m_historyPane;
+     wxAuiNotebook*        m_notebook;
+     PANEL_KICAD_LAUNCHER* m_launcher;
