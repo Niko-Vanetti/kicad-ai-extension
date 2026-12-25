@@ -170,10 +170,11 @@ con circuito propio, como el USB. El fusible, las protecciones, los condensadore
 de «Placa». Si «Placa» tiene más de tres o cuatro bloques, dentro
 lleva a su vez un cuadro por función (inside). Entras en cada cuadro con open y lo dibujas entero, con una
 etiqueta hier por pin, hasta que ninguno quede vacío. Solo un circuito de prueba de unas pocas piezas, sin
-conectores, va directo en la hoja.""",
+conectores, va directo en la hoja. Si la persona pide en su mensaje todo en una hoja, manda lo que pide.""",
     "bloques": """[Modo del esquema: bloques en una hoja] Todo el circuito va en la misma hoja, sin cuadros jerárquicos:
 cada función en su bloque con marco de líneas discontinuas y título (paso block), y los bloques se unen con
-etiquetas. Si no cabe, agrandas la hoja con page."""}
+etiquetas. Si no cabe, agrandas la hoja con page. Si la persona pide en su mensaje hojas o cuadros
+jerárquicos, manda lo que pide: sch_hierarchy con requested: true."""}
 
 
 def system_prompt(manager: bool = False) -> str:

@@ -16,7 +16,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from fakesheet import LIBS, FakeEditor  # noqa: E402
 from kicad_ai.draw import compact, wiring  # noqa: E402
 from kicad_ai.draw.link import EditorError, EditorLink  # noqa: E402
-from kicad_ai.draw.sheet import LiveSheet  # noqa: E402
+from kicad_ai.draw.sheet import LiveSheet, SheetError  # noqa: E402
 from kicad_ai.draw.tools import (describe, draw_steps, layout_report,  # noqa: E402
                                   register_draw_tools, snapshot, tidiness_report)
 
@@ -662,6 +662,16 @@ class DrawTests(unittest.TestCase):
         with self.assertRaises(EditorError):
             link.do("wire", timeout=0.05)
         self.assertEqual(seen, ["wire"])
+
+    def test_what_the_person_writes_wins_over_the_selector(self):
+        link, tools = FakeEditor().link, {}
+        link.layout = lambda: "bloques"
+        register_draw_tools(lambda name, *_a: lambda f: tools.setdefault(name, f), link, lambda: "")
+        order = {"inside": [], "outside": []}
+        with self.assertRaisesRegex(SheetError, "requested"):
+            tools["sch_hierarchy"](order)
+        with self.assertRaisesRegex(SheetError, "qué cuadros"):
+            tools["sch_hierarchy"]({**order, "requested": True})
 
     def test_finding_a_symbol_never_waits_for_the_editor(self):
         tools, link = {}, EditorLink()

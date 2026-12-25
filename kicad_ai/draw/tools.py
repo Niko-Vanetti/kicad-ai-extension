@@ -755,10 +755,12 @@ def register_draw_tools(tool: Callable, link: EditorLink,
                               "items": {"type": "object", "properties": {"name": {"type": "string"}, "way": {
                                   "type": "string", "enum": ["entra", "sale", "ambos"], "description": "Visto desde este cuadro"}},
                                   "required": ["name"]}}},
-              "required": ["title"]}}})
+              "required": ["title"]}},
+           "requested": {"type": "boolean", "description": "true solo si la persona pidió con sus palabras hojas o cuadros jerárquicos; gana al selector del chat"}})
     def _(args) -> Any:
-        if link.layout() == "bloques":
-            raise SheetError("La persona eligió «Bloques en una hoja»: dibuja en la hoja, con un marco (block) por función.")
+        if link.layout() == "bloques" and args.get("requested") is not True:
+            raise SheetError("El selector está en «Bloques en una hoja»: dibuja en la hoja, con un marco (block) por función. "
+                             "Si la persona pidió hojas jerárquicas en su mensaje, manda lo que pidió: repite con requested: true.")
         link.progress("Montando la hoja principal")
         sheet = LiveSheet(link)
         try:
