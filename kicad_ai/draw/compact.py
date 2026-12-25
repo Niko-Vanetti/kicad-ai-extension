@@ -13,7 +13,7 @@ import re
 
 from . import spots, tree, wiring
 from .attach import attach
-from .sheet import LiveSheet, NoRoom, SheetError
+from .sheet import Broken, LiveSheet, NoRoom, SheetError
 from .squeeze import squeeze, squeeze_plan
 from .wiring import cell
 
@@ -142,7 +142,12 @@ def stand_up(sheet: LiveSheet, can: set[str]) -> list[str]:
 
 
 def tidy(sheet: LiveSheet, refs: list[str] | None = None) -> list[str]:
-    """Junta las piezas y ajusta los marcos; los que se quedaron vacíos se van."""
+    """Junta las piezas y ajusta los marcos; los que se quedaron vacíos se van. Si al final cambió
+    alguna conexión, la hoja vuelve a como estaba."""
+    return sheet.keeping_nets(lambda: _tidy(sheet, refs))
+
+
+def _tidy(sheet: LiveSheet, refs: list[str] | None) -> list[str]:
     from .tools import tidiness_report
     frames = tree.titles_of(sheet.refresh())
     near = compact(sheet, refs)
@@ -157,12 +162,12 @@ def tidy(sheet: LiveSheet, refs: list[str] | None = None) -> list[str]:
     return near
 
 
-def tidy_all(sheet: LiveSheet, titles: list) -> tuple[list[str], list[str]]:
+def tidy_all(sheet: LiveSheet, titles: list) -> tuple[list[str], list[str], list[str]]:
     """Ordena las hojas que se acaban de montar con piezas dentro, y vuelve a la que se veía. Deja para
-    el final la que esté tocando la persona. Devuelve las ordenadas y las que siguen ocupadas."""
+    el final la que esté tocando la persona. Devuelve las ordenadas, las que siguen ocupadas y las que no se pudieron ordenar."""
     from .tools import theirs
     want = {str(t).strip().lower() for t in titles} - sheet.link.tidied
-    back, done, held = sheet.state["sheet"], [], []
+    back, done, held, bad = sheet.state["sheet"], [], [], []
     paths = list(sheet.state.get("sheets", []))
     many = len(paths)
     for i, path in enumerate(paths):        # la lista crece con las que se dejan para el final
@@ -179,12 +184,16 @@ def tidy_all(sheet: LiveSheet, titles: list) -> tuple[list[str], list[str]]:
         if any(not s["power"] for s in sheet.state["symbols"]):
             busy_at = theirs(sheet.state)
             sheet.link.progress((f"{sheet.link.name} está trabajando {busy_at} · " if busy_at else "") + f"Ordenando {title}")
-            tidy(sheet)
+            try:
+                tidy(sheet)
+            except SheetError as err:
+                bad.append(f"«{title}»: {err}")
+                continue
             sheet.link.tidied.add(title.lower())
             done.append(f"«{title}»")
     if sheet.state["sheet"] != back:
         sheet.open(back.strip("/").split("/")[-1] or "/")
-    return done, held
+    return done, held, bad
 
 
 def _owner(group: Group) -> str:
@@ -223,6 +232,8 @@ def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = F
                 out += sheet.keeping_nets(lambda pin=pin, parts=parts, to=to: attach(sheet, pin, parts, to, closer=True))["refs"]
             except NoRoom:
                 tight.append(g)
+            except Broken:
+                raise
             except SheetError:
                 continue        # no queda mejor: se queda como estaba
         return out
@@ -255,10 +266,14 @@ def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = F
             try:
                 moved += sheet.keeping_nets(lambda order=order, tight=tight: closer(order, tight), good)
                 break
+            except Broken:
+                raise
             except SheetError:
                 found = plan
         try:
             sheet.keeping_nets(lambda some=some, found=found: squeeze(sheet, some, found))
+        except Broken:
+            raise
         except SheetError:
             continue
     return moved

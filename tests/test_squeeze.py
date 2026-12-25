@@ -185,6 +185,27 @@ class SqueezeTests(unittest.TestCase):
         self.assertEqual(squeeze._crossed({"wires": [flat, {"a": [12.7, 0], "b": [12.7, 25.4]}]}), 1)
         self.assertEqual(squeeze._crossed({"wires": [flat, {"a": [12.7, 0], "b": [12.7, 12.7]}]}), 0)
 
+    def test_what_the_editor_forgets_on_undo_comes_back(self):
+        """KiCad une tramos entre paso y paso, y al deshacer se pierde algún cable."""
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:R", "R1", 90, 80), {"do": "connect", "from": "U1.OUT", "to": "R1.1"},
+                  {"do": "power", "name": "GND", "pin": "R1.2"}, {"do": "label", "pin": "U1.CFG", "text": "MODO"})
+        sheet = LiveSheet(self.ed.link, 0)
+        nets, real = sheet.joined_pins(), self.ed.link.do
+
+        def forgetful(op, **o):
+            out = real(op, **o)
+            if op == "undo":
+                self.ed.wires.clear()
+                self.ed.labels.clear()
+                self.ed.items = {k: i for k, i in self.ed.items.items() if not i["lib"].startswith("power:")}
+                next(i for i in self.ed.items.values() if i["ref"] == "R1").update(x=100, rot=90)
+            return out
+        sheet.link.do = forgetful
+        with self.assertRaises(SheetError) as caught:
+            sheet.keeping_nets(lambda: sheet.link.do("wire", points=[(60, 50), (70, 50)]), lambda: False)
+        self.assertNotIn("sch_check", str(caught.exception))
+        self.assertEqual(sheet.joined_pins(), nets)
+
     def test_undoing_a_touch_up_stops_where_it_began(self):
         self.draw(put("Device:R", "R1", 60, 80), put("Device:R", "R2", 90, 80))
         sheet = LiveSheet(self.ed.link, 0)

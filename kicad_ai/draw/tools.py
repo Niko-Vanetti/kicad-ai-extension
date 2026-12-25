@@ -774,7 +774,9 @@ def register_draw_tools(tool: Callable, link: EditorLink,
                     if not out:
                         raise
                     out["inside"] = {"error": str(err), "consejo": "La hoja principal ya quedó hecha: repite solo inside."}
-            tidied, held = tidy_all(sheet, [b.get("title") for k in ("outside", "inside") for b in args.get(k) or []])
+            tidied, held, bad = tidy_all(sheet, [b.get("title") for k in ("outside", "inside") for b in args.get(k) or []])
+            if bad:
+                out["revisa"] = bad
             if held:
                 out["sin_ordenar"] = f"La persona está trabajando en {', '.join(held)}: ordénala con compact cuando acabe."
             if tidied:

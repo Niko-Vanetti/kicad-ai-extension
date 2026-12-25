@@ -76,6 +76,9 @@ def _options(s: dict, size: float) -> Iterator[Names]:
             yield beside(s, "left", size, far + 3)
         elif not far:
             yield {"Reference": (x, top, "center"), "Value": (x, low, "center")}
+            for dx in (-1.27, 1.27):        # corridas, si a un lado hay una patilla o una masa
+                yield {"Reference": (x + dx, low, "center"), "Value": (x + dx, low + line, "center")}
+                yield {"Reference": (x + dx, top - line, "center"), "Value": (x + dx, top, "center")}
 
 
 def boxes(s: dict, names: Names, size: float) -> list[Box]:
@@ -88,7 +91,7 @@ def _own(s: dict) -> list[Box]:
     if len(s["pins"]) <= 2:
         return []
     legs = [spots._leg(s, p) for p in s["pins"]]
-    return [(b[0] - 1.9, b[1], b[2], b[3]) if b[3] - b[1] > b[2] - b[0] else (b[0], b[1] - 1.4, b[2], b[3]) for b in legs]
+    return [(b[0] - 1.6, b[1], b[2], b[3]) if b[3] - b[1] > b[2] - b[0] else (b[0], b[1] - 1.4, b[2], b[3]) for b in legs]
 
 
 def clutter(state: dict, but: str) -> tuple[list[Box], list[Box]]:
@@ -110,6 +113,13 @@ def _edges(b: Box) -> list[Box]:
             (b[0], b[1] - .1, b[2], b[1] + .1), (b[0], b[3] - .1, b[2], b[3] + .1)]
 
 
+def astray(s: dict, texts: list) -> bool:
+    """Las letras de una pieza pequeña quedaron tan lejos que parecen de su vecina."""
+    b = s["body"]
+    return two_pins(s) and bool(texts) and min(
+        max(t[0] - b[2], b[0] - t[2], t[1] - b[3], b[1] - t[3]) for t in texts) > 2
+
+
 def best(state: dict, s: dict) -> tuple[Names, float, int] | None:
     """El primer sitio limpio, o el que menos estorba: (sitio, letra, estorbos)."""
     size = SMALL
@@ -122,7 +132,7 @@ def best(state: dict, s: dict) -> tuple[Names, float, int] | None:
         mine = boxes(s, names, size)
         if not all(spots.on_page(b, state["page"]) for b in mine):
             continue
-        bad = sum(touch(b, o) for b in mine for o in solid) * 3 + sum(touch(b, o) for b in mine for o in words)
+        bad = sum(touch(b, o) for b in mine for o in solid) * 3 + 2 * sum(touch(b, o) for b in mine for o in words) + astray(s, mine)
         if found is None or bad < found[2]:
             found = names, size, bad
         if not bad:
@@ -135,7 +145,7 @@ def messy(state: dict, s: dict) -> int:
     solid, words = clutter(state, s["id"])
     solid += _own(s)
     mine = [grow(t, -0.15) for t in s["texts"]]
-    return sum(touch(b, o) for b in mine for o in solid) * 3 + sum(touch(b, o) for b in mine for o in words)
+    return sum(touch(b, o) for b in mine for o in solid) * 3 + 2 * sum(touch(b, o) for b in mine for o in words) + astray(s, mine)
 
 
 def mark(s: dict) -> tuple:

@@ -705,7 +705,7 @@ class DrawTests(unittest.TestCase):
                 if frees and "Radio" in text:
                     ed.person = None
             ed.link.on_progress, ed.link.name = progress, "Ana"
-            done, held = compact.tidy_all(LiveSheet(ed.link, 0), ["USB", "Radio"])
+            done, held, _bad = compact.tidy_all(LiveSheet(ed.link, 0), ["USB", "Radio"])
             self.assertEqual((done, held), (["«Radio»", "«USB»"], []) if frees else (["«Radio»"], ["«USB»"]))
             self.assertIn("Ana está trabajando en la hoja «USB» · Ordenando Radio", said)
 

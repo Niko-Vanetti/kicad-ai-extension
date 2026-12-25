@@ -38,6 +38,10 @@ class SheetError(ValueError):
     """Un paso mal pedido; la IA puede corregirlo."""
 
 
+class Broken(SheetError):
+    """Un retoque dejó la hoja con otras conexiones: no se sigue dibujando encima."""
+
+
 class NoRoom(SheetError):
     """La pieza no cabe al lado de su pin con lo que hay ahora."""
 
@@ -351,7 +355,7 @@ class LiveSheet:
     def keeping_nets(self, change: Callable, good: Callable[[], bool] = lambda: True):
         """Hace un retoque de estética y, si cambia alguna conexión o no queda bien, lo deshace entero."""
         self.refresh()
-        nets, depth = self.joined_pins(), self.state["undo"]
+        was, nets, depth = self.state, self.joined_pins(), self.state["undo"]
         ours, named = dict(self.link.ours), dict(self.link.named)
         error: Exception | None = None
         try:
@@ -372,9 +376,49 @@ class LiveSheet:
         self.link.named.clear()
         self.link.named.update(named)
         self.refresh()
+        self._put_back(was)
         if self.joined_pins() != nets:
-            raise SheetError("Un retoque cambió una conexión y no se pudo deshacer entero: revisa esta hoja con sch_check.")
+            raise Broken("Un retoque cambió una conexión y no se pudo deshacer entero: revisa esta hoja con sch_check.")
         raise SheetError("Ese retoque no mejoraba el dibujo: lo deshice." if same else "Ese retoque cambiaba una conexión: lo deshice.")
+
+    def _put_back(self, was: dict) -> None:
+        """Repone lo que el deshacer de KiCad no devolvió: entre paso y paso une tramos de cable por su
+        cuenta y alguno se pierde."""
+        def spot(at) -> tuple:
+            return round(at[0], 2), round(at[1], 2)
+
+        def cells(wires: list[dict]) -> set:
+            return {frozenset(two) for w in wires for run in [wiring.between(cell(w["a"]), cell(w["b"]))] for two in zip(run, run[1:])}
+
+        def tags(state: dict) -> dict:
+            return {(la["text"], la["kind"], spot(la["at"])): la for la in state["labels"]}
+
+        def rails(state: dict) -> dict:
+            return {(s["lib"], net_name(s), spot(s["at"]), s["rot"], s["mirror"]): s for s in state["symbols"] if s["power"]}
+
+        now = self.state
+        parts = {s["id"]: s for s in now["symbols"] if not s["power"]}
+        moved = [s for s in was["symbols"] if not s["power"] and s["id"] in parts
+                 and any(s[k] != parts[s["id"]][k] for k in ("at", "rot", "mirror"))]
+        rewire = cells(was["wires"]) != cells(now["wires"])
+        gone = [i["id"] for kind in (tags, rails) for key, i in kind(now).items() if key not in kind(was)]
+        gone += [w["id"] for w in now["wires"]] if rewire else []
+        back = [[i for key, i in kind(was).items() if key not in kind(now)] for kind in (tags, rails)]
+        if not (moved or gone or rewire or any(back)):
+            return
+        if gone:
+            self.link.do("delete", ids=gone)
+        for s in moved:
+            self.link.do("edit", id=s["id"], x=s["at"][0], y=s["at"][1], rot=s["rot"], **({"mirror": s["mirror"]} if s["mirror"] else {}))
+        for s in back[1]:
+            self.link.do("symbol", lib=s["lib"], x=s["at"][0], y=s["at"][1], rot=s["rot"], value=s["value"],
+                         **({"mirror": s["mirror"]} if s["mirror"] else {}))
+        for w in was["wires"] if rewire else ():
+            self.link.do("wire", points=[tuple(w["a"]), tuple(w["b"])])
+        for la in back[0]:
+            self.link.do("label", x=la["at"][0], y=la["at"][1], text=la["text"], kind=la["kind"], side=la.get("side", "right"),
+                         size=names.SMALL)
+        self.refresh()
 
     def _is_ours(self, item: dict) -> bool:
         """Lo puso la IA y sigue donde lo dejó: si lo movió la persona, manda su sitio."""
