@@ -43,7 +43,7 @@ class ChatLog:
             answer, self._answer = self._answer, ""
             self._write({"type": "text", "text": answer})
         if kind in ("tool_call", "tool_result", "notice", "error"):
-            self._write({k: event[k] for k in ("type", "step", "name", "label", "detail", "ok",
+            self._write({k: event[k] for k in ("type", "step", "name", "label", "detail", "ok", "outcome",
                                                "summary", "text") if event.get(k) not in (None, "")})
 
     def _write(self, entry: dict) -> None:

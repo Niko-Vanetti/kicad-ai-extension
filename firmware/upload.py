@@ -22,6 +22,9 @@ Qué se revisa:
 - módulo (WROOM, WROVER, MINI...): ya trae cristal y flash; si falta el
   camino de programación se avisa, sin bloquear (así lo pidió Niko);
 - placa de desarrollo (DevKit y similares): ya trae todo.
+
+Con un cable enchufado (`plug`) solo cuenta el camino de ese conector, y un fallo suyo no
+deja subir, tampoco en un módulo: es lo que pasaría al enchufarlo de verdad.
 """
 
 from __future__ import annotations
@@ -46,12 +49,27 @@ _EMBEDDED_FLASH_RE = re.compile(r"ESP32[-_]?[A-Z]\d{1,2}F[HN]\d", re.IGNORECASE)
 _GND_RE = re.compile(r"^/?(?:[ADP]?GND\w*|VSS\w*|0V)$", re.IGNORECASE)
 _PWR_RE = re.compile(r"3V3|3\.3V|VCC|VDD|\+5V|^/?5V|VBUS|VIN|VSYS|\+3V", re.IGNORECASE)
 
+# Protecciones que dejan pasar la línea: sus dos patillas del mismo nombre son el mismo punto.
+_ESD_RE = re.compile(r"USBLC6|SRV05|PRTR5V0|TPD\d+[ES]|ESDA?\d|SP05\d|IP4\d{3}|ECMF|D[FM][NF]?\d*USB", re.IGNORECASE)
+_VALUE_RE = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*([pnuµmkKMR]?)(\d*)")
+_SCALE = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "": 1.0, "R": 1.0, "k": 1e3, "K": 1e3, "M": 1e6}
+CABLES = {"usb": "Cable USB", "serial": "Adaptador USB-serie"}
+
 _EN_NAMES = ("EN", "CHIP_EN", "CHIP_PU", "RST", "RESET", "EN/CHIP_PU")
 _SPI_FLASH = ("SPICS0", "SPICLK", "SPID", "SPIQ")
 
 
 def _norm(name: str | None) -> str:
     return (name or "").strip().upper().replace(" ", "")
+
+
+def amount(value: str) -> float | None:
+    """El número de un valor: 5.1k -> 5100, 4k7 -> 4700, 22pF -> 2.2e-11."""
+    m = _VALUE_RE.match(value or "")
+    if not m:
+        return None
+    number = float(m[1].replace(",", ".")) + (float("0." + m[3]) if m[3] and m[2] else 0.0)
+    return number * _SCALE[m[2]]
 
 
 def _is_unconnected(net: str) -> bool:
@@ -137,6 +155,32 @@ class Board:
                     out.add(other)
         return out
 
+    def through(self, net: str) -> set[str]:
+        """La red y las que siguen por dentro de una protección ESD (USBLC6: 1 y 6, 3 y 4)."""
+        out = {net}
+        for node in self.others(net):
+            if not _ESD_RE.search(self.label(node["ref"])):
+                continue
+            name = self._pin_name(node)
+            if name and not re.match(r"GND|V|NC", name):
+                out |= {p["net"] for p in self.by_ref[node["ref"]]
+                        if self._pin_name(p) == name and not _is_unconnected(p["net"])}
+        return out
+
+    @staticmethod
+    def _pin_name(node: dict) -> str:
+        return re.sub(rf"_{re.escape(str(node.get('pin') or ''))}$", "", _norm(node.get("pinfunction")))
+
+    def line(self, net: str) -> set[str]:
+        """Todo el camino de una línea de datos: resistencias en serie y protecciones."""
+        out = {net}
+        for _hop in range(4):
+            more = {n for one in out for step in self.series_nets(one) for n in self.through(step)}
+            if more <= out:
+                break
+            out |= more
+        return out
+
     def pulled(self, net: str) -> str | None:
         """"up", "down", "both" o None según las resistencias o conexiones directas."""
         if _is_unconnected(net):
@@ -172,10 +216,11 @@ class Board:
                     return True
         return False
 
-    def on_connector(self, net: str) -> str | None:
+    def on_connector(self, net: str, only: str | None = None) -> str | None:
         for candidate in self.series_nets(net):
             for node in self.others(candidate):
-                if _prefix(node["ref"]) in _CONNECTORS and not self.is_usb(node["ref"]):
+                if _prefix(node["ref"]) in _CONNECTORS and not self.is_usb(node["ref"]) \
+                        and only in (None, node["ref"]):
                     return node["ref"]
         return None
 
@@ -255,8 +300,9 @@ PATH_NAMES = {
 
 
 class UploadChecker:
-    def __init__(self, board: Board, mcu_ref: str, target: Target) -> None:
+    def __init__(self, board: Board, mcu_ref: str, target: Target, plug: dict | None = None) -> None:
         self.b = board
+        self.plug = plug or {}      # {"kind": "usb" | "serial", "ref": "J1"}: el cable enchufado
         self.ref = mcu_ref
         self.t = target
         self.aliases = pin_aliases(target.program)
@@ -359,8 +405,8 @@ class UploadChecker:
 
     def _usb_reach(self, dm_net: str, dp_net: str) -> tuple[str | None, bool]:
         """(conector USB alcanzado con D-/D+ bien puestos, True si están cruzados)."""
-        dm_side, dp_side = self.b.series_nets(dm_net), self.b.series_nets(dp_net)
-        for ref in self.b.comps:
+        dm_side, dp_side = self.b.line(dm_net), self.b.line(dp_net)
+        for ref in ([self.plug["ref"]] if self.plug else self.b.comps):
             if not self.b.is_usb(ref) or _prefix(ref) not in ("J", "P", "CN", "USB", "X"):
                 continue
             pins = self._usb_pins(ref)
@@ -369,6 +415,52 @@ class UploadChecker:
             if pins["dm"] & dp_side and pins["dp"] & dm_side:
                 return ref, True
         return None, False
+
+    def usb_problems(self) -> list[str]:
+        """Lo que impide que la computadora vea el conector donde está el cable: energía, masa,
+        resistencias CC del USB-C y lo que haya en serie o a masa en D+ y D-."""
+        ref = self.plug["ref"]
+        out, pins = [], self.b.by_ref.get(ref, [])
+        gnd = [p for p in pins if _norm(p.get("pinfunction")).startswith("GND")]
+        if gnd and not any(is_gnd(p["net"]) for p in gnd):
+            out.append(f"El GND de {ref} no llega a la masa de la placa.")
+        vbus = [p for p in pins if _norm(p.get("pinfunction")).startswith(("VBUS", "VCC", "+5V", "5V"))]
+        name = self.b.label(ref).upper().replace("-", "_")
+        socket_c = "USB_C" in name and "PLUG" not in name       # sus patas se saben aunque nadie las cablee
+        if (vbus or socket_c) and all(_is_unconnected(p["net"]) or is_gnd(p["net"]) for p in vbus):
+            out.append(f"El VBUS de {ref} no está conectado: la placa no recibe los 5 V del cable.")
+        usb = self._usb_pins(ref)
+        if socket_c or usb["cc"]:
+            alone = {n for n in usb["cc"] if not _is_unconnected(n)}
+            wanted = {_norm(p.get("pinfunction"))[:3] for p in pins if _norm(p.get("pinfunction")).startswith("CC")}
+            wanted = wanted or {"CC1", "CC2"}
+            if len(alone) < len(wanted):
+                shared = 0 < len(usb["cc"]) < len(wanted)
+                out.append(f"CC1 y CC2 de {ref} " + ("comparten la misma resistencia: cada uno necesita la suya."
+                                                     if shared else "no están conectados los dos.")
+                           + " Va una de 5,1 kΩ a GND en cada uno; si no, un cargador o una computadora USB-C no da energía.")
+            for net in sorted(alone):
+                ohms = [amount(self.b.comps[n["ref"]].get("value", "")) for n in self.b.others(net, ref)
+                        if _prefix(n["ref"]) == "R" and is_gnd(self.b.two_terminal_other(n["ref"], net) or "")]
+                if len(alone) >= len(wanted) and not any(v and 4080 <= v <= 6120 for v in ohms):
+                    has = f"{ohms[0] / 1000:g} kΩ".replace(".", ",") if ohms and ohms[0] else ""
+                    line = re.search(r"CC\d", net)
+                    out.append(f"La línea {line[0] if line else net.split('/')[-1]} de {ref} necesita 5,1 kΩ a GND"
+                               + (f" y tiene {has}." if has else "."))
+        for name, nets in (("D+", usb["dp"]), ("D-", usb["dm"])):
+            for net in sorted({n for one in nets if not _is_unconnected(one) for n in self.b.line(one)}):
+                for node in self.b.others(net):
+                    kind, value = _prefix(node["ref"]), amount(self.b.comps[node["ref"]].get("value", ""))
+                    other = self.b.two_terminal_other(node["ref"], net) or ""
+                    if value is None or not other:
+                        continue
+                    if kind == "R" and value > 100 and not is_gnd(other) and not is_power(other):
+                        out.append(f"{node['ref']} pone {value:g} Ω en serie en {name}: van 22 o 33 Ω, o un cable; "
+                                   "con tanto, la señal no llega.")
+                    if kind == "C" and value >= 1e-9 and is_gnd(other):
+                        out.append(f"{node['ref']} pone {value * 1e9:g} nF de {name} a GND: aplasta la señal "
+                                   "(12 Mbit/s); quítalo o usa unos pocos pF.")
+        return list(dict.fromkeys(out))
 
     def _usb_c_warning(self, conn: str) -> list[str]:
         if "USB_C" not in self.b.label(conn).upper().replace("-", "_"):
@@ -472,7 +564,8 @@ class UploadChecker:
                     return check
                 check.warnings += self._usb_c_warning(conn)
         if link is None:
-            header, header_rx = self.b.on_connector(tx), self.b.on_connector(rx)
+            only = self.plug.get("ref")
+            header, header_rx = self.b.on_connector(tx, only), self.b.on_connector(rx, only)
             if header and header_rx:
                 link = header if header == header_rx else f"{header} y {header_rx}"
                 header = link
@@ -546,6 +639,20 @@ class UploadChecker:
 
     def run(self, kind: str) -> tuple[list[str], list[str], list[PathCheck]]:
         problems, warnings = self.essentials(kind)
+        if self.plug:
+            ref, serial = self.plug["ref"], self.plug["kind"] == "serial"
+            if serial:
+                paths = [self.check_uart()]
+                if not any(is_gnd(p["net"]) for p in self.b.by_ref.get(ref, [])):
+                    problems.append(f"{ref} no tiene GND: el adaptador y la placa necesitan la misma masa.")
+            else:
+                problems += self.usb_problems()
+                paths = [p for p in (self.check_usj(), self.check_otg(), self.check_uart() if self._bridge() else None)
+                         if p is not None]
+            for path in paths:
+                # Ya se dijo, y como fallo.
+                path.warnings = [w for w in path.warnings if "es USB-C" not in w and "hace falta un adaptador" not in w]
+            return problems, warnings, paths
         paths = [p for p in (self.check_usj(), self.check_otg(), self.check_uart(),
                              self.check_jtag()) if p is not None]
         return problems, warnings, paths
@@ -580,8 +687,34 @@ def find_mcus(board: Board) -> list[str]:
     return sorted(refs, key=lambda ref: (_is_connector(ref, board.comps[ref]), ref))
 
 
+def ports(board: Board) -> list[dict]:
+    """Los conectores donde cabe un cable para subir el código: ref, nombre y qué cable."""
+    out = []
+    for ref, comp in sorted(board.comps.items()):
+        if _prefix(ref) not in (*_CONNECTORS, "USB") or _prefix(ref) == "TP" or classify(comp) == "board":
+            continue
+        kind = "usb" if board.is_usb(ref) else "serial"
+        if kind == "usb" or len(board.by_ref.get(ref, [])) >= 3:
+            out.append({"ref": ref, "label": board.label(ref), "kind": kind})
+    return out
+
+
+def check_plug(board: Board, plug: dict) -> str:
+    """Por qué ese cable no entra en ese conector; vacío si entra."""
+    ref, kind = plug.get("ref"), plug.get("kind")
+    if kind not in CABLES:
+        return f"No conozco el cable «{kind}»."
+    if ref not in board.comps:
+        return f"{ref} ya no está: vuelve a conectar el cable."
+    if kind == "usb" and not board.is_usb(ref):
+        return f"El cable USB no entra en {ref} ({board.label(ref)}): conéctalo a un conector USB."
+    if kind == "serial" and (board.is_usb(ref) or _prefix(ref) not in _CONNECTORS):
+        return f"El adaptador USB-serie va en un conector de pines con TX, RX y GND, no en {ref} ({board.label(ref)})."
+    return ""
+
+
 def check_board(board: Board, target_id: str | None = None, mcu_ref: str | None = None,
-                source: str = "schematic") -> UploadReport:
+                source: str = "schematic", plug: dict | None = None) -> UploadReport:
     """Revisa la subida sobre un grafo de redes ya armado (del esquema o de la PCB)."""
     where = "la PCB" if source == "pcb" else "el esquema"
     if mcu_ref is None:
@@ -601,23 +734,26 @@ def check_board(board: Board, target_id: str | None = None, mcu_ref: str | None 
     if from_part and from_part != target.id and from_part in {t.id for t in all_targets()}:
         problems.append(f"El componente {symbol} es un {get_target(from_part).name}, pero el "
                         f"firmware es para {target.name}.")
-    if kind == "board":
+    if plug and (wrong := check_plug(board, plug)):
+        return UploadReport(mcu_ref, symbol, target.id, kind, False, None, [*problems, wrong], [], [], source)
+    if kind == "board" and not plug:
         return UploadReport(mcu_ref, symbol, target.id, kind, not problems,
                             "el USB de la placa de desarrollo", problems,
                             ["La placa de desarrollo ya trae el circuito de programación."], [],
                             source)
-    p, w, paths = UploadChecker(board, mcu_ref, target).run(kind)
+    p, w, paths = UploadChecker(board, mcu_ref, target, plug).run(kind)
     problems += p
     warnings += w
     good = [x for x in paths if x.ok]
     via = PATH_NAMES[good[0].name] if good else None
     if not good:
-        problems.append("No hay ningún camino completo para subir el código: "
+        problems.append((f"Desde {plug['ref']} no se llega al chip: " if plug else
+                         "No hay ningún camino completo para subir el código: ")
                         + " ".join(f"[{PATH_NAMES[x.name]}] " + " ".join(x.problems)
                                    for x in paths))
     else:
         warnings += good[0].warnings
-    if kind == "module":
+    if kind == "module" and not plug:
         # Un módulo ya trae cristal y flash; Niko pidió no exigirle el circuito de subida.
         prefix = "Para subir por la PCB: " if source == "pcb" else "En la placa real: "
         warnings = [f"{prefix}{x}" for x in problems] + warnings
@@ -641,9 +777,9 @@ def check_upload_pcb(pcb_text: str, target_id: str | None = None,
 
 
 def check_read_pcb(board: Board, data: PcbData, target_id: str | None = None,
-                   mcu_ref: str | None = None) -> UploadReport:
+                   mcu_ref: str | None = None, plug: dict | None = None) -> UploadReport:
     """Lo mismo con la placa ya leída: leerla es casi todo el tiempo."""
-    report = check_board(board, target_id, mcu_ref, source="pcb")
+    report = check_board(board, target_id, mcu_ref, source="pcb", plug=plug)
     report.unrouted = describe_unrouted(data)
     if report.unrouted:
         report.warnings.append(f"Faltan pistas en {len(report.unrouted)} red(es): "
@@ -663,8 +799,8 @@ def check_upload_nodes(comps: dict[str, dict], nodes: list[dict], target_id: str
 
 
 def check_upload(text: str, target_id: str | None = None,
-                 mcu_ref: str | None = None) -> UploadReport:
+                 mcu_ref: str | None = None, plug: dict | None = None) -> UploadReport:
     """Acepta la netlist del esquema o el texto de un .kicad_pcb."""
     if is_pcb_text(text):
-        return check_upload_pcb(text, target_id, mcu_ref)
-    return check_board(Board.from_text(text), target_id, mcu_ref)
+        return check_read_pcb(*Board.from_pcb(text), target_id, mcu_ref, plug)
+    return check_board(Board.from_text(text), target_id, mcu_ref, plug=plug)

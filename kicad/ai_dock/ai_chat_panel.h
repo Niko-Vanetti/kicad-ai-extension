@@ -41,7 +41,7 @@ namespace AI_DOCK
 {
 
 /// Con este nombre y este evento la ventana principal encuentra el chat de un editor y le pasa un
-/// encargo: el texto va en GetString() y en GetInt() vuelve 1 si empezó o 2 si espera en la caja.
+/// encargo: el texto va en GetString() y en GetInt() vuelve 1 si empezó o 2 si espera en la cola.
 inline const wxString CHAT_WINDOW_NAME = wxS( "KiCadAI_Chat" );
 constexpr int         CHAT_TASK_ID = 29341;
 
@@ -65,7 +65,9 @@ struct CHAT_MESSAGE
     {
         RUNNING,
         DONE,
-        FAILED
+        FAILED,     ///< un fallo de verdad
+        RETRY,      ///< la IA lo pidió mal: se le devolvió y ella lo corrige
+        MISSING     ///< buscó algo que no está, o la persona lo paró
     };
 
     int         step = 0;
@@ -97,7 +99,7 @@ public:
 
     /// Un paso en marcha cambia su detalle, o termina con su resultado.
     void SetStepDetail( int aStep, const wxString& aDetail );
-    void EndStep( int aStep, bool aOk, const wxString& aSummary );
+    void EndStep( int aStep, CHAT_MESSAGE::STATE aState, const wxString& aSummary );
 
     /// Los que quedaran en marcha se dan por acabados, o por parados.
     void EndAllSteps( bool aStopped = false );
@@ -174,6 +176,7 @@ private:
     bool                      m_busy = false;
     bool                      m_dirty = false;      ///< hay texto nuevo sin colocar
     wxRect                    m_busyRect;      ///< sitio de la marca animada, sin desplazar
+    int                       m_lastHeight = 0; ///< para seguir en el final si la vista encoge
     wxTimer                   m_busyTimer;
     wxLongLong                m_busySince;
     wxLongLong                m_quietSince;    ///< desde cuándo no llega nada: la IA piensa
@@ -261,6 +264,8 @@ private:
     void onModelMenu( wxCommandEvent& aEvent );
 
     /// Abre el selector con el grupo de aFocus primero, o con el que está en uso.
+    void onLayoutMenu( wxCommandEvent& aEvent );
+    void updateLayoutButton();
     void openPicker( const std::string& aFocus = std::string() );
     void fillPicker();
     void onPicked( const PICK_ROW& aRow );
@@ -272,6 +277,16 @@ private:
 
     /// Para la respuesta en marcha.
     void stopAnswer();
+
+    /// Lo escrito mientras la IA trabaja espera en la cola, encima de la caja.
+    void enqueue( const wxString& aText );
+    void showQueue();
+
+    /// Envía ya un mensaje de la cola, o todos con -1: la IA deja lo que hace y lo atiende.
+    void sendNow( int aIndex );
+
+    /// Parar mientras haya respuesta; enviar o poner en la cola si hay algo escrito.
+    void updateSend();
     void onKeyDown( wxKeyEvent& aEvent );
 
     /// Pide al motor el catálogo (una vez) y luego llama a aThen, o a aFailed
@@ -295,7 +310,8 @@ private:
 
     /// Muestra un error del motor; si pide entrar otra vez en la cuenta, lo recuerda.
     void showError( const std::string& aProvider, const nlohmann::json& aEvent );
-    void sendToEngine( const wxString& aText );
+    /// aFromBox: el texto es el de la caja, que se vacía. El de la cola no toca el borrador.
+    void sendToEngine( const wxString& aText, bool aFromBox = true );
 
     /// La IA pide un cambio en el lienzo: se hace y se le contesta.
     void onCanvasOrder( const nlohmann::json& aEvent );
@@ -321,7 +337,13 @@ private:
     CHAT_VIEW*   m_view;
     TEXT_BOX*    m_input;
     FLAT_BUTTON* m_send;
+    FLAT_BUTTON* m_stop;            ///< solo cuando m_send sirve para la cola
     FLAT_BUTTON* m_modelButton;
+    FLAT_BUTTON* m_layoutButton;
+    bool         m_sheets = true;     ///< el esquema va en hojas jerárquicas, no en una sola
+    wxPanel*     m_queueBox;
+    std::vector<wxString> m_queue;  ///< escrito mientras la IA trabaja, sin enviar
+    wxString     m_urgent;          ///< lo que se envía en cuanto la IA suelte lo que hace
 
     std::unique_ptr<AI_ENGINE> m_engine;
     std::vector<PROVIDER_INFO> m_providers;
@@ -332,6 +354,7 @@ private:
     bool                       m_answering = false; ///< el motor ya tiene la pregunta
     bool                       m_inOrder = false;   ///< cambiando de proyecto
     bool                       m_stopped = false;   ///< la persona paró esta respuesta
+    bool                       m_failed = false;    ///< esta respuesta acabó en error
     int                        m_sendTurn = 0;      ///< cambia al parar antes de enviar
     std::map<std::string, std::vector<std::string>> m_models; ///< modelos ya pedidos, por proveedor
     std::map<std::string, std::string> m_modelErrors;         ///< por qué no llegó una lista

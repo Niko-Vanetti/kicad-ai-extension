@@ -22,11 +22,13 @@
 #ifndef AI_FIRMWARE_PAGE_H
 #define AI_FIRMWARE_PAGE_H
 
+#include "ai_dock_logic.h"
 #include "ai_dock_widgets.h"
 
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,6 +47,7 @@ namespace AI_DOCK
 
 class AI_ENGINE;
 class FLAT_BUTTON;
+class PROBE_SOURCE;
 class ROW_LIST;
 class TAB_STRIP;
 
@@ -62,6 +65,20 @@ public:
 
     /// Lo que hace «Pedir a la IA»: deja el texto escrito en el chat.
     std::function<void( const wxString& )> OnAskAssistant;
+
+    /// El cable de programar se arrastra de aquí a un conector del lienzo.
+    std::function<wxString( const SIM_PROBE&, const wxPoint& )> OnDragCable;
+    std::function<std::optional<SIM_PROBE>( const wxPoint& )>   OnDropCable;
+    std::function<void()>                                       OnCancelCable;
+
+    /// Dónde está enchufado ahora, para dibujarlo; nada si no hay cable.
+    std::function<void( const std::optional<SIM_PROBE>& )> OnCable;
+
+    /// Los conectores del circuito donde cabe cada cable.
+    std::function<void( const std::vector<std::pair<char, std::string>>& )> OnPorts;
+
+    /// Lo enchufa en esa pieza; el motor dice si entra.
+    void PlugCable( const SIM_PROBE& aCable );
 
     /// Ruta de kicad-cli para leer el esquema.
     std::function<wxString()> KicadCli;
@@ -90,6 +107,7 @@ private:
     void showTools();
     void showUpload();
     void showStatus();
+    void showCable();
     void showRun( const nlohmann::json& aRun );
     void showLive( const nlohmann::json& aSession );
     void showButtons();
@@ -125,6 +143,8 @@ private:
     FLAT_BUTTON*  m_askAi;
     wxStaticText* m_runNote;
     ROW_LIST*     m_status;
+    PROBE_SOURCE* m_usbCable;
+    PROBE_SOURCE* m_serialCable;
 
     // A la derecha, una vista a la vez
     TAB_STRIP*    m_views;

@@ -211,6 +211,36 @@ wxWindow* FIRMWARE_PAGE::buildProgramColumn()
     m_status = new ROW_LIST( col, T( "Guarda el esquema o la placa para elegir el chip." ) );
     m_status->SetMinSize( FromDIP( wxSize( 120, 40 ) ) );
 
+    // El cable con el que se sube el código: entra en el conector que se diseñó.
+    auto makeCable = [&]( char aTip, const wxString& aLabel, const wxString& aToolTip )
+    {
+        PROBE_SOURCE* source = new PROBE_SOURCE( col, aTip, aLabel );
+        source->SetToolTip( aToolTip );
+        source->OnDrag = [this, aTip]( const wxPoint& aScreen )
+        {
+            SIM_PROBE cable;
+            cable.tip = aTip;
+            return OnDragCable ? OnDragCable( cable, aScreen ) : wxString();
+        };
+        source->OnDrop = [this]( const wxPoint& aScreen )
+        {
+            if( const auto cable = OnDropCable ? OnDropCable( aScreen ) : std::nullopt )
+                PlugCable( *cable );
+        };
+        source->OnCancel = [this]()
+        {
+            if( OnCancelCable )
+                OnCancelCable();
+        };
+        return source;
+    };
+
+    m_usbCable = makeCable( 'u', T( "Cable USB" ),
+                            T( "Arrástralo hasta el conector USB de tu circuito. Si el USB está mal "
+                               "hecho, el código no sube" ) );
+    m_serialCable = makeCable( 's', T( "Adaptador USB-serie" ),
+                               T( "Arrástralo hasta el conector de pines que lleva TX, RX y GND" ) );
+
     // El botón principal va junto al chip: con el panel bajo, la lista cabe debajo.
     wxBoxSizer* chip = new wxBoxSizer( wxVERTICAL );
     chip->Add( m_chipTitle, 0, wxEXPAND );
@@ -227,6 +257,11 @@ wxWindow* FIRMWARE_PAGE::buildProgramColumn()
     wxSizer* vs = col->Body();
     vs->Add( first, 0, wxEXPAND );
     vs->Add( live, 0, wxEXPAND );
+
+    wxBoxSizer* cables = new wxBoxSizer( wxHORIZONTAL );
+    cables->Add( m_usbCable, 1, wxRIGHT, FromDIP( 6 ) );
+    cables->Add( m_serialCable, 1 );
+    vs->Add( cables, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
     vs->Add( m_runNote, 0, wxEXPAND );
     vs->Add( m_status, 1, wxEXPAND | wxTOP, FromDIP( 6 ) );
 
@@ -508,6 +543,9 @@ void FIRMWARE_PAGE::onReply( const std::string& aAction, const nlohmann::json& a
         return;
     }
 
+    if( aAction == "plug" )
+        setNote( m_runNote, wxEmptyString, theme.Muted() );
+
     if( aAction == "live_status" )
     {
         showLive( Object( aEvent, "session" ) );
@@ -564,6 +602,7 @@ void FIRMWARE_PAGE::showOverview()
     showTools();
     showUpload();
     showStatus();
+    showCable();
     showButtons();
     Layout();
 
@@ -742,8 +781,10 @@ void FIRMWARE_PAGE::showUpload()
             detail << ( detail.IsEmpty() ? wxString() : wxString( wxS( "\n" ) ) )
                    << Join( warnings, wxS( "\n" ) );
 
-        rows.push_back( { pathOk ? theme.Ok() : theme.Error(), W( Str( path, "name" ) ), detail,
-                          pathOk ? T( "Listo" ) : T( "Falta cablear" ) } );
+        // Los datos llegan al chip, pero otra cosa del circuito impide subir: no está listo.
+        rows.push_back( { !pathOk ? theme.Error() : ok ? theme.Ok() : theme.Warn(),
+                          W( Str( path, "name" ) ), detail,
+                          !pathOk ? T( "Falta cablear" ) : ok ? T( "Listo" ) : T( "Llega al chip" ) } );
         rows.back().wrapDetail = true;
     }
 
@@ -778,6 +819,27 @@ void FIRMWARE_PAGE::showStatus()
     std::vector<ROW_LIST::ROW> rows;
 
     m_statusKeys.clear();
+
+    // El cable va primero: con el panel bajo solo se ven dos filas.
+    const nlohmann::json plug = Object( m_overview, "plug" );
+
+    if( !plug.empty() )
+    {
+        const nlohmann::json way = Object( m_overview, "upload" );
+        const bool           talks = way.empty() || Bool( way, "ok" );
+        rows.push_back( { talks ? theme.Ok() : theme.Error(), W( Str( plug, "name" ) ), wxEmptyString,
+                          wxString::Format( talks ? T( "Enchufado en %s · quitar" )
+                                                  : T( "En %s, no comunica · quitar" ),
+                                            W( Str( plug, "ref" ) ) ) } );
+        m_statusKeys.push_back( "unplug" );
+    }
+    else if( Bool( m_overview, "needs_plug" ) )
+    {
+        rows.push_back( { theme.Warn(), T( "Cable" ), wxEmptyString,
+                          Array( m_overview, "ports" ).empty() ? T( "No hay conector para subir" )
+                                                               : T( "Arrástralo al conector" ) } );
+        m_statusKeys.push_back( "wiring" );
+    }
 
     if( !Object( m_overview, "source" ).empty() )
     {
@@ -826,6 +888,52 @@ void FIRMWARE_PAGE::showStatus()
     }
 
     m_status->SetRows( rows );
+}
+
+
+/// Solo se ofrecen los cables que caben en algún conector del circuito.
+void FIRMWARE_PAGE::showCable()
+{
+    bool usb = false, serial = false;
+
+    std::vector<std::pair<char, std::string>> ports;
+
+    for( const nlohmann::json& port : Array( m_overview, "ports" ) )
+    {
+        const bool isUsb = Str( port, "kind" ) == "usb";
+        ( isUsb ? usb : serial ) = true;
+        ports.emplace_back( isUsb ? 'u' : 's', Str( port, "ref" ) );
+    }
+
+    if( OnPorts )
+        OnPorts( ports );
+
+    const nlohmann::json plug = Object( m_overview, "plug" );
+    m_usbCable->Show( usb );
+    m_serialCable->Show( serial );
+
+    if( !OnCable )
+        return;
+
+    if( plug.empty() )
+    {
+        OnCable( std::nullopt );
+        return;
+    }
+
+    SIM_PROBE cable;
+    cable.tip = Str( plug, "kind" ) == "usb" ? 'u' : 's';
+    cable.net = Str( plug, "ref" );
+    OnCable( cable );
+}
+
+
+void FIRMWARE_PAGE::PlugCable( const SIM_PROBE& aCable )
+{
+    if( m_running || !m_session.empty() )
+        return;
+
+    send( "plug", { { "kind", aCable.tip == 'u' ? "usb" : "serial" }, { "ref", aCable.Part() } } );
 }
 
 
@@ -1035,6 +1143,11 @@ void FIRMWARE_PAGE::onStatusClicked( int aRow )
         showView( VIEW::WIRING );
     else if( key == "tools" )
         showView( VIEW::SETTINGS );
+    else if( key == "unplug" )
+    {
+        if( !m_running && m_session.empty() )
+            send( "plug" );
+    }
     else if( !m_running )
     {
         m_status->SetSelected( aRow );

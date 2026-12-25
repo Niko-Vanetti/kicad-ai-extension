@@ -114,6 +114,10 @@ EDITOR_PROMPT = """El esquema lo dibujas tú (herramientas sch_*):
   sch_check. Si sch_draw devuelve «estetica» o «layout», o sch_check trae avisos tuyos, los
   arreglas antes de dar el dibujo por terminado: un esquema feo cuenta como sin acabar. Un pedido claro ya es permiso; el paso 1 de arriba (proponer y esperar) es solo
   para un diseño nuevo con decisiones que le tocan a ella.
+- Cómo se organiza el esquema lo elige la persona en un selector del chat, no tú: cada mensaje trae el
+  modo activo. Lo sigues siempre, sin preguntarlo ni proponer el otro. Si el esquema ya está hecho de
+  otra forma, solo lo pasas al modo activo cuando ella lo pida o te encargue terminarlo; si tiene sus
+  propias hojas, respetas las suyas.
 - Antes de dibujar dices en una frase qué vas a hacer. Dibujas por bloques pequeños, no todo de
   golpe. Si un paso falla, lo arreglas tú con otro sch_draw.
 - Nunca pones PWR_FLAG ni se lo pides a la persona: este KiCad no lo necesita. El símbolo de
@@ -157,9 +161,30 @@ La respuesta final se tiene que poder leer de un vistazo:
 Las piezas, por su referencia (C2, U1), no con rutas de archivos."""
 
 
+# Lo que se le dice a la IA de cada modo del selector «Organización».
+LAYOUTS = {
+    "hojas": """[Modo del esquema: hojas jerárquicas] Lo primero es sch_hierarchy: en la hoja principal un
+cuadro «Placa» con todo el circuito dentro, y fuera solo lo que toca la persona. Las borneras y tiras de
+pines (batería, motores, sensores) van tal cual, unidas a «Placa», sin cuadro; solo lleva cuadro una conexión
+con circuito propio, como el USB. El fusible, las protecciones, los condensadores y los reguladores van dentro
+de «Placa». Si «Placa» tiene más de tres o cuatro bloques, dentro
+lleva a su vez un cuadro por función (inside). Entras en cada cuadro con open y lo dibujas entero, con una
+etiqueta hier por pin, hasta que ninguno quede vacío. Solo un circuito de prueba de unas pocas piezas, sin
+conectores, va directo en la hoja. Si la persona pide en su mensaje todo en una hoja, manda lo que pide.""",
+    "bloques": """[Modo del esquema: bloques en una hoja] Todo el circuito va en la misma hoja, sin cuadros jerárquicos:
+cada función en su bloque con marco de líneas discontinuas y título (paso block), y los bloques se unen con
+etiquetas. Si no cabe, agrandas la hoja con page. Si la persona pide en su mensaje hojas o cuadros
+jerárquicos, manda lo que pide: sch_hierarchy con requested: true."""}
+
+
 def system_prompt(manager: bool = False) -> str:
     """manager: en la ventana principal no hay hoja en la que dibujar, sino proyectos."""
     return "\n\n".join((SYSTEM_PROMPT, MANAGER_PROMPT if manager else EDITOR_PROMPT, TALK_PROMPT))
+
+
+STOPPED_NOTE = "[Paré tu respuesta anterior antes de que terminaras.]"
+INTERRUPTED = ("[Te escribo mientras trabajabas. Ten en cuenta este mensaje y sigue con lo que hacías desde "
+               "donde ibas, sin repetir lo que ya está hecho, salvo que aquí te pida otra cosa.]")
 
 
 class ChatController:
@@ -182,10 +207,15 @@ class ChatController:
             projects=(lambda tool: register_project_tools(tool, self.editor, self.set_open_files))
             if manager else None)
         self._prompt = system_prompt(manager)
+        self.layout = "" if manager else "hojas"    # cómo se organiza el esquema (LAYOUTS)
+        self._told = ""                             # el modo que ya sabe esta conversación
+        self.editor.layout = lambda: self.layout
         self._session: Session | None = None
         self._lock = threading.Lock()
         self._turn: threading.Thread | None = None      # quien está contestando
-        self._after_stop = False
+        self._note = ""             # cómo acabó la respuesta anterior, si no acabó sola
+        self._in_round = False      # hay herramientas trabajando
+        self._interrupt = False     # cortar en cuanto acaben
         self.provider_id: str | None = None
         self._turn_lock = threading.Lock()
         self._stopped: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
@@ -195,6 +225,11 @@ class ChatController:
         self._open_files = {name: path for name, path in (("Placa", board), ("Esquema", schematic))
                             if path and os.path.isfile(path)}
 
+    def set_layout(self, layout: str) -> None:
+        """El modo elegido en el chat; vale desde el siguiente mensaje."""
+        if layout in LAYOUTS and self.layout:
+            self.layout = layout
+
     def configure(self, provider_id: str, model: str | None = None,
                   api_key: str | None = None) -> None:
         from .user_rules import system_rules
@@ -202,6 +237,7 @@ class ChatController:
                                  api_key=api_key or None, model=model or None)
         with self._lock:
             old, self._session = self._session, session
+            self._told = ""
             self.provider_id = provider_id
         if old is not None:
             old.close()
@@ -216,12 +252,24 @@ class ChatController:
             self.narrator.begin()
             self._turn = me
             narrator, text = self.narrator, self._with_live_context(text)
-            if self._after_stop:
-                text = "[Paré tu respuesta anterior antes de que terminaras.]\n\n" + text
-                self._after_stop = False
+            if self.layout and self.layout != self._told:
+                text, self._told = f"{text}\n\n{LAYOUTS[self.layout]}", self.layout
+            if self._note:
+                text, self._note = f"{self._note}\n\n{text}", ""
+            self._in_round = self._interrupt = False
             for event in self._session.send(text):
                 if self._turn is not me:        # la persona paró: no se sigue ni se cobra más
                     return
+                if event.get("type") in ("tool_call", "round"):
+                    with self._turn_lock:
+                        self._in_round = event["type"] == "tool_call"
+                        cut = self._interrupt and not self._in_round
+                    if cut:
+                        self._note = INTERRUPTED
+                        yield from narrator.close()
+                        return
+                    if event["type"] == "round":
+                        continue
                 if event.get("type") == "done":
                     yield from narrator.close()
                 yield narrator.follow(event)
@@ -231,7 +279,14 @@ class ChatController:
                     self._turn = None
                     self._lock.release()
 
-    def stop(self) -> None:
+    def interrupt(self) -> bool:
+        """La persona quiere decir algo ya. True: la respuesta acaba sola en cuanto terminen las
+        herramientas en marcha, sin dejar nada a medias. False: se puede parar ahora mismo."""
+        with self._turn_lock:
+            self._interrupt = self._turn is not None and self._in_round
+            return self._interrupt
+
+    def stop(self, note: str = STOPPED_NOTE) -> None:
         """Para la respuesta en marcha sin esperarla. La conversación sigue donde estaba."""
         with self._turn_lock:
             thread, self._turn = self._turn, None
@@ -241,7 +296,7 @@ class ChatController:
             self._stopped.add(thread)
             self._session = self._session.stopped()
             self.narrator = self.narrator.next()
-            self._after_stop = True
+            self._note = note
             self._lock.release()
 
     def _execute(self, name: str, args: dict):
@@ -255,7 +310,7 @@ class ChatController:
         except Exception as exc:
             # La ruta de una placa que aún no se ha hecho: la IA la supone por el nombre del proyecto.
             if not any(str(v).endswith(".kicad_pcb") and not os.path.exists(v) for v in args.values()):
-                narrator.failed(name, exc)
+                narrator.failed(name, args, exc)
                 raise
             result = self._without_board(FileNotFoundError("Esa placa no existe todavía."))
         narrator.finished(name, args, result)
@@ -298,8 +353,10 @@ class ChatController:
         return self._bridge
 
     def reset(self) -> None:
+        self._note = ""
         if self._session is not None:
             self._session.reset()
+            self._told = ""
 
     def execute_tool(self, name: str, args: dict):
         """Llama a una herramienta sin pasar por el modelo (la usa la ventana

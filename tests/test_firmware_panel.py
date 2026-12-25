@@ -65,11 +65,25 @@ def test_choices_are_saved_next_to_the_project(board):
     assert out["folder"]["shown"] == "codigo" and out["level"] == "host"
     saved = json.loads((board.parent / "placa.fw.json").read_text(encoding="utf-8"))
     assert saved == {"target": "esp32s3", "mcu": None, "folder": "codigo", "level": "host",
-                     "duration_ms": 1000}
+                     "duration_ms": 1000, "plug": None}
     with pytest.raises(ValueError):
         fw.set_value(str(board), "", "pcbnew", "level", "wokwi")
     with pytest.raises(KeyError):
         fw.set_value(str(board), "", "pcbnew", "target", "esp99")
+
+
+def test_the_cable_goes_in_its_connector_and_comes_out(board):
+    where = (str(board), "", "pcbnew")
+    out = fw.overview(*where)
+    assert out["needs_plug"] and out["plug"] is None
+    assert [(p["ref"], p["kind"]) for p in out["ports"]] == [("J1", "usb")]
+    for kind, ref in (("serial", "J1"), ("usb", "R1"), ("usb", "J9"), ("hdmi", "J1")):
+        with pytest.raises(FirmwareError):
+            fw.plug(*where, kind, ref)
+    out = fw.plug(*where, "usb", "J1")
+    assert out["plug"] == {"kind": "usb", "ref": "J1", "name": "Cable USB"} and out["upload"]["ok"]
+    assert not out["needs_plug"]
+    assert fw.plug(*where)["needs_plug"]
 
 
 def test_run_without_code_explains(board):
@@ -85,6 +99,9 @@ def test_new_blink_project_runs_and_moves_the_led(board):
     assert "main/main.c" in out["created"] and out["folder"]["kind"] == "idf"
     fw.set_value(str(board), "", "pcbnew", "level", "host")
     fw.set_value(str(board), "", "pcbnew", "duration_ms", 1000)
+    with pytest.raises(FirmwareError, match="arrastra «Cable USB» hasta J1"):
+        fw.run(str(board), "", "pcbnew")
+    fw.plug(str(board), "", "pcbnew", "usb", "J1")
     done = fw.run(str(board), "", "pcbnew")["run"]
     assert done["backend"] == "host" and done["exit_code"] == 0
     assert done["level_label"] == "Simulador propio"

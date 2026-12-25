@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -64,6 +65,19 @@ class ManagerTests(unittest.TestCase):
         self.assertNotIn("sch_draw", system_prompt(True))
         self.assertIn("sch_draw", system_prompt())
         self.assertNotIn("project_create", system_prompt())
+
+    def test_the_layout_is_a_mode_told_once(self):
+        chat, heard = ChatController(bridge=object()), []
+        chat._session = mock.Mock()
+        chat._session.send = lambda text: heard.append(text) or iter([{"type": "done"}])
+        self.assertNotIn("sch_hierarchy es", chat._prompt)
+        for layout in ("", "", "bloques", "raro"):
+            chat.set_layout(layout)
+            list(chat.send("hola"))
+        self.assertEqual(["hojas jerárquicas]" in t for t in heard], [True, False, False, False])
+        self.assertEqual(["bloques en una hoja]" in t for t in heard], [False, False, True, False])
+        with self.assertRaisesRegex(Exception, "Bloques en una hoja|abierto|editor"):
+            chat._run("sch_hierarchy", {"outside": []})
 
     def test_crear_abre_y_recuerda_el_proyecto(self):
         out = self.chat.execute_tool("project_create", {"name": "Sensor"})

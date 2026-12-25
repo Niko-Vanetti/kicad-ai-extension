@@ -86,6 +86,27 @@ PICKER CopperPicker( EDA_DRAW_FRAME* aFrame )
             PROBE_TARGET part;
             double       nearest = 0;
 
+            // Sin margen se pide la pieza que está justo debajo, tenga ahí un pad o no.
+            if( aSlack <= 0 )
+            {
+                for( auto* footprint : frame->GetBoard()->Footprints() )
+                {
+                    const BOX2I  box = footprint->GetBoundingBox( false );
+                    const double area = double( box.GetWidth() ) * box.GetHeight();
+
+                    if( !box.Contains( at ) || ( part.part && area >= nearest ) )
+                        continue;
+
+                    part.part = true;
+                    part.net = std::string( footprint->GetReference().ToUTF8() );
+                    part.box = BOX2D( VECTOR2D( box.GetOrigin() ), VECTOR2D( box.GetSize() ) );
+                    part.point = part.box.GetCenter();
+                    nearest = area;
+                }
+
+                return part;
+            }
+
             for( auto* footprint : frame->GetBoard()->Footprints() )
             {
                 std::set<wxString> nets;

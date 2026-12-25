@@ -1,5 +1,6 @@
 """Pruebas de la pestaña Componentes: búsqueda, ficha y cola de subidas."""
 
+import pytest
 import json
 
 from kicad_ai.components import LocalLibrary, build_component, panel
@@ -8,6 +9,12 @@ from kicad_ai.components.community import ExportBackend, SharePolicy, ShareQueue
 from kicad_ai.modules.kicad_libs import LibIndex
 from test_catalog import _libs
 from test_components import MOS, MOS_PINS, src
+
+
+@pytest.fixture(autouse=True)
+def _own_home(tmp_path, monkeypatch):
+    """Las piezas que la persona tenga en su biblioteca KiCad_AI no cuentan aquí."""
+    monkeypatch.setenv("KICAD_AI_HOME", str(tmp_path / "home"))
 
 
 def _cat(tmp_path):

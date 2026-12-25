@@ -13,9 +13,12 @@ from . import wiring
 from .wiring import DIRS, GRID, Box, Cell, Obstacles, cell, mm
 
 BEND = 6            # un codo se nota más que seis pasos de cable
+EDGE = 13.0         # mm: el marco de la hoja va a 12
 EXIT = 4            # tapar la salida de un pin que aún no tiene cable
 NEAR = 20           # celdas: dos sitios de la misma red más cerca que esto van con cable
-CHAR = 1.12         # ancho de una letra del esquemático (texto de 1,27 mm)
+CHAR = 1.12         # ancho de una letra de 1,27 mm
+LETTERS = 0.762     # mm: 30 milésimas de pulgada, la altura de todo lo que escribimos
+_K = LETTERS / 1.27
 SIDES = {(1, 0): "right", (-1, 0): "left", (0, -1): "up", (0, 1): "down"}
 Spot = tuple[list[Cell], str]       # recorrido del cable (o la celda sola) y lado del texto
 
@@ -26,6 +29,10 @@ def grow(box, by: float) -> Box:
 
 def touch(a, b) -> bool:
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def on_page(box, page) -> bool:
+    return box[0] > EDGE and box[1] > EDGE and box[2] < page[0] - EDGE and box[3] < page[1] - EDGE
 
 
 def room(symbol: dict) -> Box:
@@ -65,10 +72,10 @@ def is_rail(name: str) -> bool:
 def label_box(at, text: str, kind: str, side: str) -> Box:
     """Lo que ocupará una etiqueta antes de ponerla."""
     x, y = at
-    long = len(text) * CHAR + 0.4
+    long = len(text) * CHAR * _K + 0.4
     # El texto local va encima de su cable; el de una global o jerárquica, centrado y con marco.
-    above, below = (1.9, -0.15) if kind == "local" else (1.2, 1.2)
-    long += 0 if kind == "local" else 2.5
+    above, below = (0.4 + 1.5 * _K, -0.15) if kind == "local" else (1.2 * _K, 1.2 * _K)
+    long += 0 if kind == "local" else 2.5 * _K
     if side == "right":
         return x + 0.15, y - above, x + long, y + below
     if side == "left":
@@ -81,9 +88,11 @@ def label_box(at, text: str, kind: str, side: str) -> Box:
 def power_boxes(at, name: str, down: int) -> list[Box]:
     """El dibujo de un símbolo de alimentación y su nombre."""
     x, y = at
-    half = len(name.split(":")[-1]) * CHAR / 2 + 0.2
+    name = name.split(":")[-1]
+    half = len(name) * CHAR * _K / 2 + 0.2
+    # La masa va sin letrero: su dibujo ya lo dice.
     return [(x - w, min(y + down * a, y + down * b), x + w, max(y + down * a, y + down * b))
-            for w, a, b in ((1.6, 0.1, 3.0), (half, 3.9, 6.1))]
+            for w, a, b in ((1.6, 0.1, 3.0), (half, 2.8, 4.0))[:1 if name == "GND" else 2]]
 
 
 def _leg(symbol: dict, pin: dict) -> Box:
@@ -101,7 +110,8 @@ class Occupied:
             + [_leg(s, p) for s in here for p in s["pins"]] \
             + [grow(t, -0.3) for s in here for t in s["texts"]] \
             + [grow(la["box"], -0.3) for la in state["labels"] if la["id"] not in but] \
-            + [o["box"] for o in state["others"] if o["kind"] != "frame"] + title_block(state["page"])
+            + [o["box"] for o in state["others"] if o["kind"] != "frame" and o["id"] not in but] \
+            + title_block(state["page"])
         self.wires = [line(w["a"], w["b"]) for w in state["wires"] if w["id"] not in but]
         wired = {cell(p) for w in state["wires"] for p in (w["a"], w["b"])} \
             | {cell(la["at"]) for la in state["labels"]}
@@ -115,9 +125,14 @@ class Occupied:
         self.page = state["page"]
 
     def free(self, box: Box) -> bool:
-        inside = box[0] > 10 and box[1] > 10 and box[2] < self.page[0] - 10 and box[3] < self.page[1] - 10
-        return inside and not any(touch(box, b) for b in self.boxes) \
-            and not any(touch(box, w) for w in self.wires)
+        if not on_page(box, self.page):
+            return False
+        x0, y0, x1, y1 = box        # lo mismo que `touch`, sin una llamada por cada cosa de la hoja
+        for group in (self.boxes, self.wires):
+            for a0, b0, a1, b1 in group:
+                if x0 < a1 and a0 < x1 and y0 < b1 and b0 < y1:
+                    return False
+        return True
 
     def blocks(self, box: Box, mine: set[Cell]) -> int:
         """Cuántas salidas de pines ajenos tapa."""
@@ -228,12 +243,51 @@ def short_path(state: dict, a: wiring.Cluster, b: wiring.Cluster, bends: int = 2
     return path if steps <= reach and turns <= bends and mess <= crosses else None
 
 
+def under_wire(state: dict, pin: Cell, name: str, down: int,
+               net: wiring.Cluster) -> tuple[int, Cell, list[Cell]] | None:
+    """El símbolo justo debajo (o encima) de una esquina o un extremo del cable que ya tiene la red."""
+    if not net.wires:
+        return None
+    walls, seen = Obstacles(state, net.cells), Occupied(state)
+    best = None
+    for c in sorted({cell(w[k]) for w in net.wires for k in "ab"} & ends(state, net)):
+        for n in (2, 3, 4):
+            spot = _add(c, (0, down), n)
+            path = wiring.between(c, spot)[1:]
+            if any(q in net.cells or q in walls.hard or q in walls.across for q in path) \
+                    or not all(seen.free(b) for b in power_boxes(mm(spot), name, down)):
+                continue
+            cost = n + (abs(c[0] - pin[0]) + abs(c[1] - pin[1])) // 4
+            if best is None or cost < best[0]:
+                best = cost, spot, [c, spot]
+    return best
+
+
+def power_place(state: dict, pin: Cell, out: Cell, name: str, down: int,
+                net: wiring.Cluster) -> tuple[int, Cell, list[Cell]] | None:
+    """Dónde queda mejor el símbolo de alimentación de una red, y su cable."""
+    best: tuple[int, Cell, list[Cell]] | None = under_wire(state, pin, name, down, net)
+    for cost, spot in power_spots(state, pin, out, name, down, net.cells, 16):
+        if best and cost >= best[0]:
+            break
+        path = wiring.find_path(state, ends(state, net), {spot}, exits(state))
+        # Un cable que llega por el lado del dibujo lo atravesaría.
+        if not path or (path[-2][0] == spot[0] and (path[-2][1] - spot[1]) * down > 0):
+            continue
+        steps, turns, mess = measure(state, path)
+        # El símbolo cuelga de su cable: si llega de lado se ve pegado.
+        real = max(cost, steps + BEND * (turns + 4 * mess)) + (BEND + 3) * (path[-2][1] == spot[1])
+        if best is None or real < best[0]:
+            best = real, spot, path
+    return best
+
+
 def power_spots(state: dict, pin: Cell, out: Cell, name: str, down: int,
-                mine: set[Cell]) -> list[tuple[int, Cell]]:
-    """Sitios libres para el símbolo, del mejor al peor, con lo que cuesta cada uno."""
+                mine: set[Cell], top: int) -> list[tuple[int, Cell]]:
+    """Los `top` mejores sitios libres para el símbolo, del mejor al peor, con lo que cuesta cada uno."""
     walls, seen = Obstacles(state, set()), Occupied(state)
     side = (out[1], out[0])
-    found = []
+    spots_, found = [], []
     for along in range(-4, 13):
         for off in range(-12, 13):
             steps = abs(along) + abs(off)
@@ -243,8 +297,13 @@ def power_spots(state: dict, pin: Cell, out: Cell, name: str, down: int,
             at = (pin[0] + out[0] * along + side[0] * off, pin[1] + out[1] * along + side[1] * off)
             if at in walls.hard or at in walls.across or at in mine:
                 continue
-            boxes = power_boxes(mm(at), name, down)
-            if all(seen.free(b) for b in boxes):
-                jog = 4 if abs(off) == 1 and along else 0       # un saltito de una celda se ve torcido
-                found.append((steps + jog + BEND * bends + EXIT * max(seen.blocks(b, mine) for b in boxes), at))
-    return sorted(found)
+            jog = 4 if abs(off) == 1 and along else 0       # un saltito de una celda se ve torcido
+            spots_.append((steps + jog + BEND * bends, at))
+    for cost, at in sorted(spots_):
+        # Tapar salidas solo encarece: con bastantes más baratos que este, los demás no entran.
+        if len(found) >= top and sorted(found)[top - 1][0] < cost:
+            break
+        boxes = power_boxes(mm(at), name, down)
+        if all(seen.free(b) for b in boxes):
+            found.append((cost + EXIT * max(seen.blocks(b, mine) for b in boxes), at))
+    return sorted(found)[:top]

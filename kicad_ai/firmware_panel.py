@@ -27,8 +27,8 @@ from firmware.pcb import PcbData, is_pcb_text
 from firmware.pin_bridge import PinTrace
 from firmware.targets import all_targets, get_target
 from firmware.toolchain import ToolStatus, detect_tools, install_plan
-from firmware.upload import (PATH_NAMES, Board, check_board, check_read_pcb, classify, find_mcus,
-                             target_from_part)
+from firmware.upload import (CABLES, PATH_NAMES, Board, check_board, check_plug, check_read_pcb, classify,
+                             find_mcus, ports, target_from_part)
 
 LEVELS = [("auto", "Automático"), ("qemu_gpio", "QEMU con pines"),
           ("qemu", "QEMU de Espressif"), ("host", "Simulador propio")]
@@ -75,6 +75,7 @@ class FwState:
     folder: str = "firmware"
     level: str = "auto"
     duration_ms: int = 5000
+    plug: dict | None = None        # el cable enchufado: {"kind": "usb" | "serial", "ref": "J1"}
 
 
 def _state_path(source: Path) -> Path:
@@ -248,8 +249,12 @@ def overview(board_path: str = "", schematic_path: str = "", editor: str = "pcbn
                                "ESP32.")
         return out
     try:
-        report = check_read_pcb(board, copper, target.id, mcu["ref"]) if copper else \
-            check_board(board, target.id, mcu["ref"])
+        out["ports"] = ports(board)
+        out["plug"] = {**state.plug, "name": CABLES.get(state.plug.get("kind", ""), "")} if state.plug else None
+        # Una placa de desarrollo trae su USB; en las demás se sube por donde se enchufe el cable.
+        out["needs_plug"] = mcu["kind"] != "board" and not state.plug
+        report = check_read_pcb(board, copper, target.id, mcu["ref"], state.plug) if copper else \
+            check_board(board, target.id, mcu["ref"], plug=state.plug)
         out["upload"] = {**report.to_dict(), "summary": report.summary()}
         for path in out["upload"]["paths"]:
             path["name"] = PATH_NAMES.get(path["path"], path["path"])
@@ -290,6 +295,33 @@ def set_value(board_path: str, schematic_path: str, editor: str, key: str, value
         raise ValueError(f"Opción desconocida: {key}")
     _save_state(source, state)
     return overview(board_path, schematic_path, editor, kicad_cli)
+
+
+def plug(board_path: str, schematic_path: str, editor: str, kind: str = "", ref: str = "",
+         kicad_cli: str | None = None) -> dict:
+    """Enchufa un cable en un conector; sin conector, lo quita."""
+    source = _source(board_path, schematic_path, editor)
+    state = _load_state(source)
+    cable = {"kind": kind, "ref": ref} if ref else None
+    if cable:
+        board, _copper = _board(_netlist(source, manager(kicad_cli)).read_text(encoding="utf-8"))
+        if wrong := check_plug(board, cable):
+            raise FirmwareError(wrong)
+    state.plug = cable
+    _save_state(source, state)
+    return overview(board_path, schematic_path, editor, kicad_cli)
+
+
+def _need_plug(view: dict) -> None:
+    if not view.get("needs_plug"):
+        return
+    usb = [p["ref"] for p in view["ports"] if p["kind"] == "usb"]
+    pins = [p["ref"] for p in view["ports"] if p["kind"] == "serial"]
+    if usb:
+        raise FirmwareError(f"Falta el cable: arrastra «Cable USB» hasta {usb[0]} y vuelve a subir.")
+    if pins:
+        raise FirmwareError("Falta el cable: arrastra «Adaptador USB-serie» hasta el conector que lleva TX, RX y GND.")
+    raise FirmwareError("No hay por dónde subir el código: pon un conector USB, o uno de pines con TX, RX y GND.")
 
 
 def new_project(board_path: str, schematic_path: str, editor: str, gpio: int | None = None,
@@ -345,7 +377,8 @@ def run(board_path: str, schematic_path: str, editor: str,
                             "elige la carpeta de tu firmware.")
     if view.get("mcu") is None:
         raise FirmwareError(view.get("upload_error") or "No hay un ESP32 en el proyecto.")
-    result = mgr.simulate(folder, view["target"]["id"], backend=state.level,
+    _need_plug(view)
+    result = mgr.simulate(folder, view["target"]["id"], backend=state.level, plug=state.plug,
                           schematic=_netlist(source, mgr), mcu_ref=view["mcu"]["ref"],
                           timeout_ms=state.duration_ms)
     out = result.to_dict(max_lines=300)
@@ -365,7 +398,8 @@ def live_start(board_path: str, schematic_path: str, editor: str,
     view = overview(board_path, schematic_path, editor, kicad_cli)
     if view.get("mcu") is None:
         raise FirmwareError(view.get("upload_error") or "No hay un ESP32 en el proyecto.")
-    session = mgr.start_live(_folder(source, state), view["target"]["id"],
+    _need_plug(view)
+    session = mgr.start_live(_folder(source, state), view["target"]["id"], plug=state.plug,
                              schematic=_netlist(source, mgr), mcu_ref=view["mcu"]["ref"],
                              wait_s=30.0)
     return {"session": session.status(), **view}

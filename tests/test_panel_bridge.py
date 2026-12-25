@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +24,7 @@ from providers import ProviderError  # noqa: E402
 
 
 os.environ["KICAD_AI_REGISTRO"] = tempfile.mkdtemp(prefix="kicad_ai_reg_")
+atexit.register(shutil.rmtree, os.environ["KICAD_AI_REGISTRO"], ignore_errors=True)
 
 
 class FakeController:
@@ -101,7 +104,8 @@ class PanelBridgeTests(unittest.TestCase):
         bridge.wait(5)
         self.assertEqual(got, [{"ok": True, "undone": 1}])
         self.assertEqual([e["type"] for e in events], ["canvas", "text", "done"])
-        self.assertEqual(events[0]["order"], {"op": "undo", "steps": 1})
+        self.assertEqual({k: v for k, v in events[0]["order"].items() if k != "fresh"}, {"op": "undo", "steps": 1})
+        self.assertGreaterEqual(events[0]["order"]["fresh"], 0)     # la primera orden de la respuesta lo dice
 
     def _stopped_chat(self, session, wait):
         """Un chat real parado cuando `wait` dice que ya está a medias. Devuelve lo que salió."""
@@ -168,6 +172,83 @@ class PanelBridgeTests(unittest.TestCase):
         last = controller._session._messages[-1]
         self.assertEqual((last["role"], last["tool_call_id"]), ("tool", "a"))
         self.assertIn("STOPPED", last["content"])
+
+    def test_interrupting_a_step_lets_it_finish(self):
+        """«Enviar ahora» con una herramienta en marcha: acaba, su resultado queda y no se pide más."""
+        from providers.base import ToolSpec
+        from providers.openai_compat import OpenAICompatSession
+        working, finish, sent = threading.Event(), threading.Event(), []
+
+        def transport(_url, _key, payload):
+            sent.append(json.loads(json.dumps(payload["messages"])))
+            if len(sent) == 1:
+                return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": i, "function": {"name": "sch_x", "arguments": "{}"}} for i in "ab"]}}]}
+            return {"choices": [{"message": {"role": "assistant", "content": "sigo"}}]}
+
+        def make(c):
+            def tool(_name, _args):
+                working.set()
+                finish.wait(5)
+                return {"dibujado": True}
+            c._run = tool
+            return OpenAICompatSession("s", [ToolSpec("sch_x", "")], c._execute, "http://x", "m",
+                                       transport=transport)
+        from kicad_ai.agent import ChatController
+        controller = ChatController(bridge=object())
+        controller._session = make(controller)
+        events, ended = [], threading.Event()
+
+        def write(event):
+            events.append(event)
+            if event["type"] == "done" and event["id"] == 1:    # como el panel: envía en el acto
+                bridge.handle({"id": 3, "cmd": "send", "text": "el motor es de 12 V"})
+            if event["type"] == "done" and event["id"] == 3:
+                ended.set()
+        bridge = PanelBridge(write, controller=controller)
+        bridge._turn_lock = threading.RLock()       # aquí contesta el mismo hilo que escribe
+        bridge.handle({"id": 1, "cmd": "send", "text": "dibuja"})
+        self.assertTrue(working.wait(5))
+        bridge.handle({"id": 2, "cmd": "interrupt"})
+        self.assertNotIn("done", [e["type"] for e in events])
+        finish.set()
+        self.assertTrue(ended.wait(5))
+        self.assertEqual([e["ok"] for e in events if e["type"] == "tool_result"], [True, True])
+        self.assertNotIn("error", [e["type"] for e in events])
+        self.assertNotIn("round", [e["type"] for e in events])
+        self.assertEqual(len(sent), 2)
+        self.assertEqual([m["role"] for m in sent[1]],
+                         ["system", "user", "assistant", "tool", "tool", "user"])
+        self.assertNotIn("STOPPED", str(sent[1]))
+        self.assertIn("mientras trabajabas", sent[1][-1]["content"])
+        self.assertIn("12 V", sent[1][-1]["content"])
+
+    def test_interrupting_a_thought_is_immediate(self):
+        from providers.openai_compat import OpenAICompatSession
+        asked, net, sent = threading.Event(), threading.Event(), []
+
+        def transport(_url, _key, payload):
+            sent.append(json.loads(json.dumps(payload["messages"])))
+            if len(sent) == 1:
+                asked.set()
+                net.wait(5)
+                return {"choices": [{"message": {"role": "assistant", "content": "tarde"}}]}
+            return {"choices": [{"message": {"role": "assistant", "content": "sigo"}}]}
+        from kicad_ai.agent import ChatController
+        controller, events = ChatController(bridge=object()), []
+        controller._session = OpenAICompatSession("s", [], controller._execute, "http://x", "m",
+                                                  transport=transport)
+        bridge = PanelBridge(events.append, controller=controller)
+        bridge.handle({"id": 1, "cmd": "send", "text": "piensa"})
+        self.assertTrue(asked.wait(5))
+        bridge.handle({"id": 2, "cmd": "interrupt"})
+        self.assertEqual(events[0], {"id": 1, "type": "done"})
+        bridge.handle({"id": 3, "cmd": "send", "text": "12 V"})
+        bridge.wait(5)
+        net.set()
+        self.assertNotIn("tarde", str(events))
+        self.assertIn("mientras trabajabas", sent[1][-1]["content"])
+        self.assertNotIn("Paré", sent[1][-1]["content"])
 
     def test_stopping_claude_leaves_a_history_it_accepts(self):
         """Cada tool_use lleva su resultado y una búsqueda web a medias no se reenvía."""

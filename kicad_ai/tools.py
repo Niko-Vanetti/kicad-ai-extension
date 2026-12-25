@@ -3,6 +3,7 @@ entregan a cualquier proveedor (y, en la fase 2, al servidor MCP)."""
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -43,7 +44,7 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
         return register
 
     # Simulador de circuito (kicad_ai/sim): instrumentos, longitudes por net y ESD.
-    from .sim.tools import register_sim_tools
+    from .sim.tools import on_screen, register_sim_tools
     register_sim_tools(tool, bridge, editor, project)
     from .firmware_code import register_firmware_code_tools
     register_firmware_code_tools(tool, project, editor)
@@ -219,8 +220,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
            "mcu_ref": {"type": "string", "description": "Referencia del ESP32, p. ej. U1"}},
           ["schematic"])
     def _(args):
-        return firmware.check_upload(Path(args["schematic"]), args.get("target"),
-                                     args.get("mcu_ref")).to_dict()
+        with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:
+            return firmware.check_upload(Path(on_screen(args["schematic"], editor, project, tmp)),
+                                         args.get("target"), args.get("mcu_ref")).to_dict()
 
     @tool("firmware_run",
           "Sube el firmware del proyecto a la placa simulada y la ejecuta. Con 'schematic' "
@@ -241,12 +243,14 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
           ["project", "target"])
     def _(args):
         stimulus = [(float(t), str(k), int(g), int(v)) for t, k, g, v in args.get("inputs") or []]
-        result = firmware.simulate(Path(args["project"]), args["target"],
-                                   args.get("backend", "auto"),
-                                   Path(args["schematic"]) if args.get("schematic") else None,
-                                   args.get("mcu_ref"), timeout_ms=int(args.get("timeout_ms", 10_000)),
-                                   expect_text=args.get("expect_text"), stimulus=stimulus)
-        return result.to_dict()
+        with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:
+            sheet = args.get("schematic")
+            result = firmware.simulate(Path(args["project"]), args["target"],
+                                       args.get("backend", "auto"),
+                                       Path(on_screen(sheet, editor, project, tmp)) if sheet else None,
+                                       args.get("mcu_ref"), timeout_ms=int(args.get("timeout_ms", 10_000)),
+                                       expect_text=args.get("expect_text"), stimulus=stimulus)
+            return result.to_dict()
 
     _wifi_fix = {"type": "object", "description":
                  "Corrige lo que no se leyó del código: ssid, password, static_ip, gateway, "

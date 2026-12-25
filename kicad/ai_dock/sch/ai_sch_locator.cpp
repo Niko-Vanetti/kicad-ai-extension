@@ -32,6 +32,8 @@
 #include <sch_painter.h>
 #include <sch_pin.h>
 #include <sch_screen.h>
+#include <sch_sheet.h>
+#include <sch_sheet_pin.h>
 #include <sch_sheet_path.h>
 #include <sch_symbol.h>
 #include <transform.h>
@@ -397,6 +399,65 @@ LOCATOR PartLocator( EDA_DRAW_FRAME* aFrame )
 }
 
 
+/// El cuadro de la hoja que se ve por el que se llega a una pieza que está más adentro.
+LOCATOR SheetLocator( EDA_DRAW_FRAME* aFrame )
+{
+    auto* frame = dynamic_cast<SCH_EDIT_FRAME*>( aFrame );
+    return [frame]( const PROBLEM& query )
+    {
+        std::vector<MARK_SPOT> spots;
+
+        if( !frame || !frame->GetScreen() || query.nearRef.empty() )
+            return spots;
+
+        const SCH_SHEET_PATH here = frame->GetCurrentSheet();
+        const wxString       ref = wxString::FromUTF8( query.nearRef );
+
+        for( const SCH_SHEET_PATH& path : frame->Schematic().Hierarchy() )
+        {
+            if( path.size() <= here.size() || !path.LastScreen() )
+                continue;
+
+            bool below = true;
+
+            for( unsigned i = 0; i < here.size() && below; ++i )
+                below = path.GetSheet( i )->m_Uuid == here.GetSheet( i )->m_Uuid;
+
+            if( !below || !FindPart( path.LastScreen(), path, ref, wxEmptyString ) )
+                continue;
+
+            const SCH_SHEET* box = path.GetSheet( here.size() );
+            MARK_SPOT        spot;
+            spot.box = BOX2D( VECTOR2D( box->GetPosition() ), VECTOR2D( box->GetSize() ) );
+            spot.box.Normalize();
+            spot.center = spot.box.GetCenter();
+            spot.hasBox = true;
+
+            // En un borde sin pines, para no tapar sus nombres.
+            bool left = false, right = false;
+
+            for( const SCH_SHEET_PIN* pin : box->GetPins() )
+            {
+                left |= pin->GetSide() == SHEET_SIDE::LEFT;
+                right |= pin->GetSide() == SHEET_SIDE::RIGHT;
+            }
+
+            if( !left )
+                spot.center.x = spot.box.GetLeft();
+            else if( !right )
+                spot.center.x = spot.box.GetRight();
+            else
+                spot.center.y = spot.box.GetBottom();
+
+            spots.push_back( spot );
+            break;
+        }
+
+        return spots;
+    };
+}
+
+
 /// Lo que hay bajo la sonda: el cable, el pin o la etiqueta más cercanos y, sobre una pieza, su
 /// pata más próxima. La de corriente mide siempre en una pata.
 PICKER MakePicker( EDA_DRAW_FRAME* aFrame )
@@ -580,6 +641,7 @@ PICKER MakePicker( EDA_DRAW_FRAME* aFrame )
 
 const bool g_registered = RegisterPicker( wxS( "eeschema" ), &MakePicker )
                           && RegisterLocator( wxS( "eeschema-part" ), &PartLocator )
+                          && RegisterLocator( wxS( "eeschema-sheet" ), &SheetLocator )
                           && RegisterLocator( wxS( "eeschema-probe" ), &ProbeLocator )
                           && RegisterLocator( wxS( "eeschema" ), &MakeLocator )
                           && RegisterRevealer( wxS( "eeschema" ), &MakeRevealer );

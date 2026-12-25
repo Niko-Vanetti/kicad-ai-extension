@@ -5,11 +5,12 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Callable
 
-from . import spots, wiring
-from .link import EditorError, EditorLink
+from . import names, spots, wiring
+from .link import EditorBusy, EditorError, EditorLink, EditorStopped, EditorTimeout
 from .spots import grow as _grow, net_name, room, touch as _touch
 from .wiring import GRID, Box, Cell, Point, cell, mm, snap
 
@@ -19,8 +20,30 @@ FRAMES = 5          # dibujos intermedios de un cable que crece
 NUDGE = 6           # celdas que se corre una pieza recién puesta para que su cable salga recto
 
 
+TITLE = 1.75        # mm por letra del título de un marco
+PAGES = (("A4", 297, 210), ("A3", 420, 297), ("A2", 594, 420), ("A1", 841, 594), ("A0", 1189, 841))
+CROWDED = 0.35      # parte de la hoja que pueden ocupar las piezas con su aire; con más, se amontonan
+_SMALL = re.compile(r"^Device:((?:R|C|L|D|LED|Crystal|Fuse|Polyfuse|FerriteBead|Resonator)(?:_(?:Polarized|"
+                    r"Trim|Potentiometer|Schottky|Zener|TVS|Current-regulator|Ferrite|Iron|Coupled|GND\d+))*)"
+                    r"((?:_(?:US|Filled|Series_2C|\d{4}))*)$")
+
+
+def small(lib: str) -> str:
+    """El símbolo pequeño equivalente (mismos pines): Device:R -> Device:R_Small."""
+    m = _SMALL.match(lib)
+    return f"Device:{m[1]}_Small{m[2]}" if m else lib
+
+
 class SheetError(ValueError):
     """Un paso mal pedido; la IA puede corregirlo."""
+
+
+class Broken(SheetError):
+    """Un retoque dejó la hoja con otras conexiones: no se sigue dibujando encima."""
+
+
+class NoRoom(SheetError):
+    """La pieza no cabe al lado de su pin con lo que hay ahora."""
 
 
 def _union(boxes) -> Box:
@@ -39,6 +62,7 @@ class LiveSheet:
 
     def refresh(self) -> dict:
         self.state = self.link.do("state")
+        self.link.sheet = self.state["sheet"]
         return self.state
 
     def _pause(self, times: float = 1.0) -> None:
@@ -115,34 +139,112 @@ class LiveSheet:
         step = 2 * GRID
         places = sorted(((dx, dy) for dx in range(-18, 19) for dy in range(-18, 19)),
                         key=lambda d: (d[0] ** 2 + d[1] ** 2, abs(d[1])))
-        width, height = self.state["page"]
         for dx, dy in places:
             x, y = dx * step, dy * step
             moved = at(box)
-            inside = moved[0] > 10 and moved[1] > 10 and moved[2] < width - 10 and moved[3] < height - 10
-            if (inside or (dx, dy) == (0, 0)) and not any(_touch(moved, b) for b in around) \
+            if spots.on_page(moved, self.state["page"]) and not any(_touch(moved, b) for b in around) \
                     and not any(_touch(at(t), b) for t in own for b in about):
                 return x, y
         return None
 
-    def place(self, lib: str, x: float, y: float, **options) -> tuple[dict, str]:
-        """Pone una pieza. Si cae encima de algo, la corre al hueco más cercano."""
+    # ---- hoja ----
+
+    def open(self, title: str) -> str:
+        """Entra en la hoja de un cuadro; «/» vuelve a la principal."""
+        want = title.strip()
+        now = self.link.do("open", name="/" if want.lower() in ("/", "principal", "") else want)
+        self.touched = self.seen = None
+        self.refresh()
+        self._pause(3)
+        return str(now.get("sheet") or self.state["sheet"])
+
+    def page(self, size: str) -> str:
+        """Cambia el tamaño de la hoja."""
+        size = size.strip().upper()
+        if size not in [p[0] for p in PAGES]:
+            raise SheetError(f"Hoja {size}: valen {', '.join(p[0] for p in PAGES)}.")
+        self.link.do("page", size=size)
+        self.refresh()
+        width, height = self.state["page"]
+        return f"la hoja ahora es {size} ({width:.0f}x{height:.0f} mm): reparte los bloques por toda ella"
+
+    def grow_page(self, right: float = 0, bottom: float = 0) -> str:
+        """Pasa a la siguiente hoja más grande donde quepa ese punto. Vacío si no se pudo."""
+        width, height = self.state["page"]
+        for name, w, h in PAGES:
+            if w > width + 1 and h > height + 1 and w - spots.EDGE > right and h - spots.EDGE > bottom:
+                try:
+                    note = self.page(name)
+                except EditorError:
+                    return ""
+                return note if self.state["page"][0] > width else ""
+        return ""
+
+    def crowded(self) -> bool:
+        width, height = self.state["page"]
+        boxes = [_grow(room(s), 7.5) for s in self.state["symbols"] if not s["power"]]
+        return sum((b[2] - b[0]) * (b[3] - b[1]) for b in boxes) > CROWDED * width * height
+
+    def _new(self, lib: str, x: float, y: float, order: dict) -> dict:
+        """El símbolo, en su versión pequeña si la biblioteca la trae."""
+        if small(lib) != lib:
+            try:
+                return self.link.do("symbol", lib=small(lib), x=snap(x), y=snap(y), **order)
+            except (EditorBusy, EditorStopped, EditorTimeout):
+                raise
+            except EditorError:
+                pass
+        return self.link.do("symbol", lib=lib, x=snap(x), y=snap(y), **order)
+
+    def place(self, lib: str, x: float, y: float, facing: Callable[[dict], float | None] | None = None,
+              **options) -> tuple[dict, str]:
+        """Pone una pieza. Si cae encima de algo, la corre al hueco más cercano. `facing` dice con
+        qué giro queda mejor, vista la pieza."""
         order = {k: v for k, v in options.items() if v not in (None, "")}
-        done = self.link.do("symbol", lib=lib, x=snap(x), y=snap(y), **order)
+        done = self._new(lib, x, y, order)
         self._pause()
         note = ""
+        if facing and (rot := facing(done)) is not None:
+            done = self.link.do("edit", id=done["id"], rot=rot)
+            note = f"la giré a {rot:g}° para que su alimentación o su masa salga recta"
+        box = room(done)
+        if box[2] > self.state["page"][0] - spots.EDGE or box[3] > self.state["page"][1] - spots.EDGE:
+            note = "; ".join(filter(None, (note, self.grow_page(box[2], box[3]))))
         # Tocar solo con la punta de un pin es conectar, no estorbar.
+        self.link.ours[done["id"]] = tuple(done["at"])
+        self.refresh()
+        self.letter(near=done)
+        done = next(s for s in self.state["symbols"] if s["id"] == done["id"])
         shift = self._free_shift(done, inset=0.2)
         if shift and shift != (0, 0):
             at = done["at"]
             done = self.link.do("edit", id=done["id"], x=snap(at[0] + shift[0]),
                                 y=snap(at[1] + shift[1]))
-            note = "la corrí a un hueco libre"
+            note = "; ".join(filter(None, (note, "la corrí a un hueco libre")))
         self.link.ours[done["id"]] = tuple(done["at"])
         self.refresh()
         self.show(_grow(room(done), 5))
         self._pause()
         return done, note
+
+    def letter(self, near: dict | None = None) -> int:
+        """Coloca los nombres de las piezas que puso la IA; con `near`, solo los de su alrededor."""
+        area = _grow(room(near), 15) if near else None
+        return names.arrange(self.link, self.state, [
+            s for s in self.state["symbols"] if not s["power"] and self._is_ours(s)
+            and (area is None or _touch(room(s), area))])
+
+    def letter_all(self) -> str:
+        """Limpia las letras de toda la hoja, también de lo que no puso la IA. Las piezas no se mueven."""
+        for s in self.state["symbols"]:
+            if s["power"] and net_name(s) == "GND" and s["texts"]:
+                self.link.do("edit", id=s["id"], names={"size": names.SMALL, "at": {}})
+        self.refresh()
+        # Quien pide limpiar la hoja deja recolocar también sus nombres y símbolos sueltos.
+        self.link.ours.update({i["id"]: tuple(i["at"]) for key in ("symbols", "labels") for i in self.state[key]})
+        count = names.arrange(self.link, self.state, [s for s in self.state["symbols"] if not s["power"]])
+        self.refresh()
+        return f"recoloqué las letras de {count} piezas" if count else ""
 
     def change(self, ref: str, value: str | None = None, fields: dict | None = None,
                new_ref: str | None = None, footprint: str | None = None) -> None:
@@ -171,7 +273,7 @@ class LiveSheet:
         """Vacía la hoja. Las hojas que cuelgan de ella se quedan: borrarlas perdería su dibujo."""
         s = self.refresh()
         ids = [i["id"] for key in ("symbols", "wires", "labels", "junctions") for i in s[key]] \
-            + [o["id"] for o in s["others"] if o["kind"] != "sheet"]
+            + [o["id"] for o in s["others"] if o["kind"] != "sheet"] + [o["id"] for o in s.get("extras", [])]
         kept = len(s["others"]) - sum(o["kind"] != "sheet" for o in s["others"])
         if ids:
             self.link.do("delete", ids=ids)
@@ -216,6 +318,107 @@ class LiveSheet:
         for num, names in hung.items():
             self._hang(f"{ref}.{num}", names)
         return [f"{ref}.{num}" for num in loose]
+
+    def joined_pins(self) -> set[frozenset]:
+        return self.pins_joined(self.state)
+
+    @staticmethod
+    def pins_joined(state: dict) -> set[frozenset]:
+        """Qué pines une una hoja, y con qué alimentación: lo que ningún retoque puede cambiar."""
+        parent: dict = {}
+
+        def root(p):
+            parent.setdefault(p, p)
+            while parent[p] != p:
+                p = parent[p]
+            return p
+
+        done: set[Cell] = set()
+        for s in state["symbols"]:
+            for p in s["pins"]:
+                c, me = cell(p["at"]), ("pin", s["id"], p["num"]) if not s["power"] else ("red", net_name(s))
+                parent[root(me)] = root(("celda", c))
+                if c in done:
+                    continue
+                net = wiring.cluster_at(state, c)
+                for q in [cell(q["at"]) for _o, q in net.pins]:
+                    done.add(q)
+                    parent[root(("celda", q))] = root(("celda", c))
+                for la in net.labels:
+                    parent[root(("red", la["text"]))] = root(("celda", c))
+        out: dict = {}
+        for key in list(parent):
+            if key[0] != "celda":
+                out.setdefault(root(key), set()).add(key)
+        return {frozenset(g) for g in out.values() if any(k[0] == "pin" for k in g)}
+
+    def keeping_nets(self, change: Callable, good: Callable[[], bool] = lambda: True):
+        """Hace un retoque de estética y, si cambia alguna conexión o no queda bien, lo deshace entero."""
+        self.refresh()
+        was, nets, depth = self.state, self.joined_pins(), self.state["undo"]
+        ours, named = dict(self.link.ours), dict(self.link.named)
+        error: Exception | None = None
+        try:
+            out = change()
+        except SheetError as err:
+            out, error = None, err
+        self.refresh()
+        same = self.joined_pins() == nets
+        if same and error:
+            raise error
+        if same and good():
+            return out
+        # Solo lo de este retoque: ni un paso más, que antes puede haber hojas enteras recién montadas.
+        while (extra := self.state["undo"] - depth) > 0 and self.link.do("undo", steps=min(extra, 40)).get("undone"):
+            self.refresh()
+        self.link.ours.clear()
+        self.link.ours.update(ours)
+        self.link.named.clear()
+        self.link.named.update(named)
+        self.refresh()
+        self._put_back(was)
+        if self.joined_pins() != nets:
+            raise Broken("Un retoque cambió una conexión y no se pudo deshacer entero: revisa esta hoja con sch_check.")
+        raise SheetError("Ese retoque no mejoraba el dibujo: lo deshice." if same else "Ese retoque cambiaba una conexión: lo deshice.")
+
+    def _put_back(self, was: dict) -> None:
+        """Repone lo que el deshacer de KiCad no devolvió: entre paso y paso une tramos de cable por su
+        cuenta y alguno se pierde."""
+        def spot(at) -> tuple:
+            return round(at[0], 2), round(at[1], 2)
+
+        def cells(wires: list[dict]) -> set:
+            return {frozenset(two) for w in wires for run in [wiring.between(cell(w["a"]), cell(w["b"]))] for two in zip(run, run[1:])}
+
+        def tags(state: dict) -> dict:
+            return {(la["text"], la["kind"], spot(la["at"])): la for la in state["labels"]}
+
+        def rails(state: dict) -> dict:
+            return {(s["lib"], net_name(s), spot(s["at"]), s["rot"], s["mirror"]): s for s in state["symbols"] if s["power"]}
+
+        now = self.state
+        parts = {s["id"]: s for s in now["symbols"] if not s["power"]}
+        moved = [s for s in was["symbols"] if not s["power"] and s["id"] in parts
+                 and any(s[k] != parts[s["id"]][k] for k in ("at", "rot", "mirror"))]
+        rewire = cells(was["wires"]) != cells(now["wires"])
+        gone = [i["id"] for kind in (tags, rails) for key, i in kind(now).items() if key not in kind(was)]
+        gone += [w["id"] for w in now["wires"]] if rewire else []
+        back = [[i for key, i in kind(was).items() if key not in kind(now)] for kind in (tags, rails)]
+        if not (moved or gone or rewire or any(back)):
+            return
+        if gone:
+            self.link.do("delete", ids=gone)
+        for s in moved:
+            self.link.do("edit", id=s["id"], x=s["at"][0], y=s["at"][1], rot=s["rot"], **({"mirror": s["mirror"]} if s["mirror"] else {}))
+        for s in back[1]:
+            self.link.do("symbol", lib=s["lib"], x=s["at"][0], y=s["at"][1], rot=s["rot"], value=s["value"],
+                         **({"mirror": s["mirror"]} if s["mirror"] else {}))
+        for w in was["wires"] if rewire else ():
+            self.link.do("wire", points=[tuple(w["a"]), tuple(w["b"])])
+        for la in back[0]:
+            self.link.do("label", x=la["at"][0], y=la["at"][1], text=la["text"], kind=la["kind"], side=la.get("side", "right"),
+                         size=names.SMALL)
+        self.refresh()
 
     def _is_ours(self, item: dict) -> bool:
         """Lo puso la IA y sigue donde lo dejó: si lo movió la persona, manda su sitio."""
@@ -357,14 +560,14 @@ class LiveSheet:
             return f"alineé {s['ref']} con {other['ref']}"
         return ""
 
-    def label(self, pin: str, text: str, kind: str = "local") -> str:
+    def label(self, pin: str, text: str, kind: str = "local", join: bool = True) -> str:
         """Da nombre a la red de un pin. Si ese nombre ya está al lado, los une con un cable."""
         s, p = self.pin(pin)
         at = cell(p["at"])
         net = wiring.cluster_at(self.state, at)
         if any(la["text"] == text and la["kind"] == kind for la in net.labels):
             return ""
-        for la in self.state["labels"]:
+        for la in self.state["labels"] if join else ():
             if la["text"] == text and la["kind"] == kind:
                 path = spots.short_path(self.state, net, wiring.cluster_at(self.state, cell(la["at"])))
                 if path:
@@ -374,7 +577,7 @@ class LiveSheet:
         spot = spots.label_spot(self.state, at, out, text, kind, net, spots.ends(self.state, net))
         if spot is None:
             # Encajonado: mejor un cable algo más largo, aunque cruce otro, que un nombre encima.
-            for la in self.state["labels"]:
+            for la in self.state["labels"] if join else ():
                 if la["text"] == text and la["kind"] == kind:
                     path = spots.short_path(self.state, net, wiring.cluster_at(
                         self.state, cell(la["at"])), 3, 2 * spots.NEAR, 1)
@@ -385,7 +588,7 @@ class LiveSheet:
         if len(points) > 1:
             self.draw([mm(c) for c in points])
         x, y = mm(points[-1])
-        done = self.link.do("label", x=x, y=y, text=text, kind=kind, side=side)
+        done = self.link.do("label", x=x, y=y, text=text, kind=kind, side=side, size=names.SMALL)
         if done.get("id"):
             self.link.ours[done["id"]] = (x, y)
         self.refresh()
@@ -403,18 +606,7 @@ class LiveSheet:
             return f"{pin} ya estaba en {plain}"
         out = wiring.outward(p["at"], s["body"])
         down = 1 if spots.is_ground(plain) else -1
-        best: tuple[int, Cell, list[Cell]] | None = None
-        for cost, spot in spots.power_spots(self.state, at, out, plain, down, net.cells)[:16]:
-            if best and cost >= best[0]:
-                break
-            path = wiring.find_path(self.state, spots.ends(self.state, net), {spot}, spots.exits(self.state))
-            # Un cable que llega por el lado del dibujo lo atravesaría.
-            if not path or (path[-2][0] == spot[0] and (path[-2][1] - spot[1]) * down > 0):
-                continue
-            steps, turns, mess = spots.measure(self.state, path)
-            real = max(cost, steps + spots.BEND * (turns + 4 * mess))
-            if best is None or real < best[0]:
-                best = real, spot, path
+        best = spots.power_place(self.state, at, out, plain, down, net)
         if best is None or best[0] > spots.BEND:
             # Recto no cabe: mejor colgar del mismo símbolo si está al lado.
             for o in self.state["symbols"]:
@@ -428,6 +620,8 @@ class LiveSheet:
             return f"no había hueco para el símbolo; puse la etiqueta global {plain}"
         x, y = mm(best[1])
         done = self.link.do("symbol", lib=lib, x=x, y=y)
+        if spot := names.best({**self.state, "symbols": []}, done):
+            done = self.link.do("edit", id=done["id"], names=names.order(*spot[:2]))
         self.refresh()
         self._pause()
         self.link.ours[done["id"]] = tuple(done["at"])
@@ -604,7 +798,7 @@ class LiveSheet:
             busy = spots.Occupied(self.state, {item["id"], *(w["id"] for w in net.wires)})
             boxes = [_grow(b, -0.4) for b in (item["texts"] if is_power else [item["box"]])]
             ends = [cell(w[k]) for w in net.wires for k in "ab"]
-            straight = any(len({e[k] for e in ends}) == 1 for k in (0, 1))
+            straight = not ends or any(len({e[k] for e in ends}) == 1 for k in (0, 1))     # sin cable, pegado al pin
             twin = not is_power and any(
                 la["text"] == item["text"] and la["kind"] == item["kind"] and cell(la["at"]) not in net.cells
                 and spots.short_path(self.state, net, wiring.cluster_at(self.state, cell(la["at"])))
@@ -672,20 +866,21 @@ class LiveSheet:
                   if o["kind"] == "frame" and o["id"] not in old]
         seen = spots.Occupied(self.state, ids)
         others = [(s["ref"], s["body"]) for s in self.state["symbols"] if s["id"] not in ids]
-        width, height = self.state["page"]
 
         def around(by: float) -> Box:
-            return inner[0] - by, inner[1] - by - 4, inner[2] + by, inner[3] + by
+            # Nunca más estrecho que su título.
+            more = max(0.0, len(title) * TITLE + 3 - (inner[2] - inner[0] + 2 * by))
+            return inner[0] - by, inner[1] - by - 4, inner[2] + by + more, inner[3] + by
 
         def fits(b: Box) -> bool:
-            return b[0] > 11 and b[1] > 11 and b[2] < width - 11 and b[3] < height - 11 \
+            return spots.on_page(b, self.state["page"]) \
                 and not any(_touch(b, f) for f in frames) and not any(_touch(b, o) for o in seen.boxes)
 
-        box = next((b for b in map(around, (5.0, 3.0, 1.5)) if fits(b)), None)
+        box = next((b for b in map(around, (3.0, 1.5)) if fits(b)), None)
         if box is None:
             box = around(3.0)
             parts = [s for s in group["symbols"].values() if not s["power"]]
-            if not leaves and all(self._is_ours(s) for s in parts):
+            while not leaves and all(self._is_ours(s) for s in parts):
                 step = 2 * GRID
                 far = sorted(((dx * step, dy * step) for dx in range(-110, 111) for dy in range(-75, 76)),
                              key=lambda d: d[0] ** 2 + d[1] ** 2)
@@ -695,6 +890,9 @@ class LiveSheet:
                 if shift:
                     self._shift(group, *shift)
                     box = box[0] + shift[0], box[1] + shift[1], box[2] + shift[0], box[3] + shift[1]
+                if shift or not self.grow_page():
+                    break
+                seen = spots.Occupied(self.state, ids)      # el cajetín se fue a otra esquina
         self.link.blocks[title] = list(refs)
         self._frame(title, box)
         hit = [ref for ref, b in others if _touch(box, b)]
@@ -717,7 +915,7 @@ class LiveSheet:
         for la in group["labels"].values():
             at = round(la["at"][0] + dx, 4), round(la["at"][1] + dy, 4)
             done = self.link.do("label", x=at[0], y=at[1], text=la["text"], kind=la["kind"],
-                                side=la.get("side", "right"))
+                                side=la.get("side", "right"), size=names.SMALL)
             if done.get("id"):
                 self.link.ours[done["id"]] = at
         self.refresh()

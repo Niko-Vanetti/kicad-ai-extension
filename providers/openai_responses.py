@@ -133,6 +133,7 @@ class OpenAIResponsesSession(Session):
             self._input += items + results
             if not calls:
                 break
+            yield {"type": "round"}      # todo lo hecho ya está en el historial: aquí se puede interrumpir
         else:
             yield {"type": "notice", "text": "Paré tras demasiados pasos seguidos."}
         yield {"type": "done"}

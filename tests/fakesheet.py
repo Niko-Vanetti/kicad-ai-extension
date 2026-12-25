@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import copy
 import math
 
 from kicad_ai.draw.link import EditorLink
+from kicad_ai.draw import names as lettering
 from kicad_ai.draw.spots import label_box
 
 # cuerpo (x0, y0, x1, y1) y pines {número: (nombre, x, y)} en rotación 0
 LIBS = {
     "Device:R": ((-1.02, -2.54, 1.02, 2.54), {"1": ("", 0, -3.81), "2": ("", 0, 3.81)}, "R"),
+    "Device:C_Small": ((-1.0, -0.5, 1.0, 0.5), {"1": ("", 0, -2.54), "2": ("", 0, 2.54)}, "C"),
+    "Test:Chip": ((-7.62, -7.62, 7.62, 7.62), {
+        "1": ("VDD", -10.16, -5.08), "2": ("CFG", -10.16, 0), "3": ("GND", 0, 10.16),
+        "4": ("OUT", 10.16, -5.08), "5": ("VM", 0, -10.16)}, "U"),
     "Device:C": ((-2.03, -0.76, 2.03, 0.76), {"1": ("", 0, -3.81), "2": ("", 0, 3.81)}, "C"),
     "Device:D": ((-1.27, -1.27, 1.27, 1.27), {"1": ("K", -3.81, 0), "2": ("A", 3.81, 0)}, "D"),
     "Simulation_SPICE:VSIN": ((-2.54, -2.54, 2.54, 2.54),
                               {"1": ("", 0, -5.08), "2": ("", 0, 5.08)}, "V"),
+    "Connector:Screw_Terminal_01x02": ((-1.27, -3.81, 1.27, 1.27), {"1": ("Pin_1", -5.08, 0), "2": ("Pin_2", -5.08, 2.54)}, "J"),
     "power:GND": ((-1.27, 0, 1.27, 2.54), {"1": ("", 0, 0)}, "#PWR"),
     "power:+5V": ((-1.27, -2.54, 1.27, 0), {"1": ("", 0, 0)}, "#PWR"),
 }
@@ -32,14 +39,22 @@ class FakeEditor:
         self.others: list[dict] = []
         self.log: list[dict] = []
         self.busy = 0
+        self.person = None      # {"here", "box", "block"}: dónde trabaja la persona
+        self.page = [297, 210]
+        self.here, self.saved = "/", {}         # la hoja abierta y las demás
+        self.boxes: dict[str, dict] = {}        # cuadros de la hoja principal
         self.texts: list | None = None      # caja de los textos respecto a la pieza
         self.n = 0
+        self.past: list[tuple] = []
         self.link = EditorLink()
         self.link.attach(self._order)
 
     def _order(self, call: int, order: dict) -> None:
         self.log.append(order)
         self.link.answer(call, self.do(order))
+
+    def _bags(self) -> tuple:
+        return self.items, self.wires, self.labels, self.others, self.page
 
     def _id(self) -> str:
         self.n += 1
@@ -52,6 +67,45 @@ class FakeEditor:
             return {"ok": False, "busy": True, "error": "La persona está usando una herramienta."}
         if op == "state":
             return {"ok": True, **self.state()}
+        if op == "open":
+            name = "/" if o["name"] == "/" else next((self.path(b) for b in self.boxes if b.lower() == o["name"].lower()), "")
+            if not name:
+                return {"ok": False, "error": f"No hay ninguna hoja «{o['name']}»."}
+            self.saved[self.here] = self._bags()
+            self.here = name
+            self.items, self.wires, self.labels, self.others, self.page = self.saved.pop(name, ({}, {}, {}, [], [297, 210]))
+            return {"ok": True, "sheet": name}
+        if op == "sheet":
+            moved, inside = {}, self.saved.setdefault(f"{self.here}{o['name']}/", ({}, {}, {}, [], list(self.page)))
+            names = {p["name"] for p in o["pins"]}
+            for key in o.get("take") or []:
+                new = moved[key] = self._id()
+                for k, bag in enumerate((self.items, self.wires, self.labels)):
+                    if key in bag:
+                        inside[k][new] = {**bag.pop(key), **({"id": new} if k == 0 else {})}
+                        if k == 2 and inside[k][new]["text"] in names:
+                            inside[k][new]["kind"] = "hier"
+                for x in [x for x in self.others if x["id"] == key]:
+                    self.others.remove(x)
+                    inside[3].append({**x, "id": new})
+            box = [o["x"], o["y"], o["x"] + o["w"], o["y"] + o["h"]]
+            self.boxes[o["name"]] = {"id": f"caja {o['name']}", "kind": "sheet", "text": o["name"], "box": box, "parent": self.here,
+                                     "body": box, "pins": [{"name": p["name"], "type": p["type"], "at": [
+                                         box[2] if p["side"] == "right" else box[0], p["y"]]} for p in o["pins"]]}
+            return {"ok": True, "moved": moved, **self.boxes[o["name"]]}
+        if op == "undo":
+            if not self.past:
+                return {"ok": True, "undone": 0}
+            steps = min(o.get("steps", 1), len(self.past))
+            for _ in range(steps):
+                self.items, self.wires, self.labels, self.others, self.page = self.past.pop()
+            return {"ok": True, "undone": steps}
+        if op in ("symbol", "edit", "wire", "label", "delete", "block", "page"):
+            self.past.append(copy.deepcopy(self._bags()))
+        if op == "page":
+            self.page = {"A4": [297, 210], "A3": [420, 297], "A2": [594, 420], "A1": [841, 594],
+                         "A0": [1189, 841]}[o["size"]]
+            return {"ok": True, "page": self.page}
         if op == "library":
             return {"ok": True}
         if op == "symbol":
@@ -68,6 +122,14 @@ class FakeEditor:
             return {"ok": True, **self._symbol(self.items[key])}
         if op == "edit":
             item = self.items[o["id"]]
+            if any(k in o for k in ("x", "rot")):
+                item.pop("names", None)
+            if "names" in o:
+                item["names"] = o["names"]
+            if "rot" in o:
+                item["flip"] = False        # como SetOrientation: el giro quita el espejo
+            if o.get("mirror"):
+                item["flip"] = not item.get("flip")
             for k in ("x", "y", "rot", "value"):
                 if k in o:
                     item[k] = o[k]
@@ -89,6 +151,9 @@ class FakeEditor:
                 self.others.append({"id": self._id(), "kind": kind, "box": box,
                                     "text": o["text"] if kind == "text" else ""})
         elif op == "delete":
+            for name in [n for n, b in self.boxes.items() if b["id"] in o.get("ids", [])]:
+                self.saved.pop(self.path(name), None)
+                del self.boxes[name]
             self.others = [x for x in self.others if x["id"] not in o.get("ids", [])]
             for key in o.get("ids", []):
                 for bag in (self.items, self.wires, self.labels):
@@ -97,17 +162,29 @@ class FakeEditor:
 
     # ---- lo que vería KiCad ----
 
+    def path(self, name: str) -> str:
+        return f"{self.boxes[name]['parent']}{name}/"
+
     def _symbol(self, i: dict) -> dict:
         body, pins, _prefix = LIBS[i["lib"]]
         cs = [_turn(x, y, i["rot"]) for x in (body[0], body[2]) for y in (body[1], body[3])]
+        cs = [(x, -y) for x, y in cs] if i.get("flip") else cs
         placed = []
         for num, (name, x, y) in pins.items():
             px, py = _turn(x, y, i["rot"])
+            py = -py if i.get("flip") else py
             placed.append({"num": num, "name": name or num, "net": "",
                            "at": [round(i["x"] + px, 4), round(i["y"] + py, 4)]})
+        out = self._bare(i, cs, placed)
+        if put := i.get("names"):
+            out["texts"] = [list(lettering.text_box(tuple(at), {"Reference": i["ref"], "Value": i["value"]}[k],
+                                                    put["size"])) for k, at in put["at"].items()]
+        return out
+
+    def _bare(self, i: dict, cs: list, placed: list) -> dict:
         return {"id": i["id"], "ref": i["ref"], "value": i["value"], "lib": i["lib"], "unit": 1,
                 "units": 1, "power": i["lib"].startswith("power:"), "at": [i["x"], i["y"]],
-                "rot": i["rot"], "mirror": "", "texts": [[i["x"] + t[0], i["y"] + t[1], i["x"] + t[2], i["y"] + t[3]]
+                "rot": i["rot"], "mirror": "x" if i.get("flip") else "", "texts": [[i["x"] + t[0], i["y"] + t[1], i["x"] + t[2], i["y"] + t[3]]
                                                     for t in [self.texts] if t], "pins": placed,
                 "fields": dict(i["fields"]),
                 "body": [round(v, 4) for v in (i["x"] + min(c[0] for c in cs), i["y"] + min(c[1] for c in cs),
@@ -157,8 +234,12 @@ class FakeEditor:
         for w in self.wires.values():
             for p in (tuple(w["a"]), tuple(w["b"])):
                 ends[p] = ends.get(p, 0) + 1
-        return {"file": "C:/p/demo.kicad_sch", "sheet": "/", "page": [297, 210], "modified": True,
-                "symbols": symbols, "others": list(self.others),
+        main = self.here == "/"
+        boxes = [{**b, "empty": not any(self.saved.get(self.path(n), ({},))[0])} for n, b in self.boxes.items() if b["parent"] == self.here]
+        ports = [] if main else [{k: p[k] for k in ("name", "type")} for p in self.boxes[self.here.strip("/").split("/")[-1]]["pins"]]
+        return {"person": self.person and {**self.person, "here": self.person.get("sheet", self.here) == self.here}, "file": "C:/p/demo.kicad_sch", "sheet": self.here, "ports": ports, "extras": [],
+                "sheets": ["/", *map(self.path, self.boxes)], "page": list(self.page), "modified": True, "undo": len(self.past),
+                "symbols": symbols, "others": [*self.others, *boxes],
                 "wires": [{"id": k, "net": "", **w} for k, w in self.wires.items()],
                 "labels": [{"id": k, **la} for k, la in self.labels.items()],
                 "junctions": [{"id": f"j{i}", "at": list(p)} for i, (p, n) in enumerate(ends.items())

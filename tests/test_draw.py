@@ -14,8 +14,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from fakesheet import LIBS, FakeEditor  # noqa: E402
-from kicad_ai.draw import wiring  # noqa: E402
+from kicad_ai.draw import compact, wiring  # noqa: E402
 from kicad_ai.draw.link import EditorError, EditorLink  # noqa: E402
+from kicad_ai.draw.sheet import LiveSheet, SheetError  # noqa: E402
 from kicad_ai.draw.tools import (describe, draw_steps, layout_report,  # noqa: E402
                                   register_draw_tools, snapshot, tidiness_report)
 
@@ -543,6 +544,80 @@ class DrawTests(unittest.TestCase):
         pins = [tuple(p["at"]) for s in ed.state()["symbols"] for p in s["pins"]]
         self.assertFalse([e for e in ends if ends.count(e) == 1 and e not in pins])
 
+    def test_the_small_symbol_is_used_when_the_library_has_it(self):
+        from kicad_ai.draw.sheet import small
+        for big, little in (("R", "R_Small"), ("C_Polarized", "C_Polarized_Small"), ("R_US", "R_Small_US"),
+                            ("D_TVS", "D_TVS_Small"), ("Crystal_GND24", "Crystal_GND24_Small"),
+                            ("Fuse", "Fuse_Small"), ("D_Schottky_Filled", "D_Schottky_Small_Filled"),
+                            ("L_Coupled_1243", "L_Coupled_Small_1243"), ("R_Small", "R_Small"),
+                            ("Q_NMOS", "Q_NMOS"), ("Rotary_Encoder", "Rotary_Encoder"), ("LED", "LED_Small")):
+            self.assertEqual(small(f"Device:{big}"), f"Device:{little}")
+        self.assertEqual(small("Driver_Motor:R"), "Driver_Motor:R")
+        ed = FakeEditor()
+        with mock.patch.dict(LIBS, {"Device:R_Small": ((-0.8, -1.3, 0.8, 1.3), {
+                "1": ("", 0, -2.54), "2": ("", 0, 2.54)}, "R")}):
+            draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 100, "y": 100},
+                 {"do": "place", "lib": "Device:D", "ref": "D1", "x": 120, "y": 100})
+            self.assertEqual([i["lib"] for i in ed.items.values()], ["Device:R_Small", "Device:D"])
+
+    def test_a_part_turns_to_leave_ground_down_and_power_up(self):
+        def down_of(rot, *steps):
+            ed = FakeEditor()
+            out = draw(ed, {"do": "place", "lib": "Simulation_SPICE:VSIN", "ref": "V1", "x": 60, "y": 100},
+                       {"do": "place", "lib": "Device:R", "ref": "R1", "x": 120, "y": 100, "rot": rot}, *steps)
+            self.assertNotIn("failed", out)
+            part = next(s for s in ed.state()["symbols"] if s["ref"] == "R1")
+            (_, y1), (_, y2) = (p["at"] for p in part["pins"])
+            return (y2 > y1) - (y2 < y1)
+        for rot in (0, 90, 180, 270):
+            self.assertEqual(down_of(rot, {"do": "power", "name": "GND", "pin": "R1.2"}), 1)
+            self.assertEqual(down_of(rot, {"do": "power", "name": "GND", "pin": "R1.1"}), -1)
+            self.assertEqual(down_of(rot, {"do": "power", "name": "+5V", "pin": "R1.2"}), -1)
+            # La masa llega por otra pieza.
+            self.assertEqual(down_of(rot, {"do": "connect", "from": "V1.2", "to": "R1.1"},
+                                     {"do": "power", "name": "GND", "pin": "V1.2"}), -1)
+        self.assertEqual(down_of(90), 0)        # sin saber qué se le une, se queda como la pidió
+
+    def test_a_series_part_looks_at_both_neighbours(self):
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:C", "ref": "C1", "x": 60, "y": 100},
+             {"do": "place", "lib": "Device:C", "ref": "C2", "x": 140, "y": 100},
+             {"do": "place", "lib": "Device:R", "ref": "R1", "x": 100, "y": 90, "rot": 270},
+             {"do": "connect", "from": "C1.1", "to": "R1.1"}, {"do": "connect", "from": "R1.2", "to": "C2.1"})
+        [r] = [s for s in ed.state()["symbols"] if s["ref"] == "R1"]
+        self.assertLess(r["pins"][0]["at"][0], r["pins"][1]["at"][0])
+
+    def test_the_sheet_grows_when_it_gets_crowded(self):
+        big = ((-25, -70, 25, 70), {"1": ("", -27.94, 0), "2": ("", 27.94, 0)}, "U")
+        ed = FakeEditor()
+        with mock.patch.dict(LIBS, {"KiCad_AI:P4": big}):
+            out = draw(ed, *({"do": "place", "lib": "KiCad_AI:P4", "ref": f"U{k}", "x": 50 + 80 * k, "y": 100}
+                             for k in (1, 2, 3)))
+            self.assertGreater(ed.page[0], 297)
+            self.assertIn("la hoja ahora es A", " ".join(out["notes"]))
+            self.assertFalse([m for m in tidiness_report(ed.state()) if "se sale" in m])
+            self.assertEqual(draw(ed, {"do": "page", "size": "A1"})["done"], 1)
+            self.assertEqual(ed.page, [841, 594])
+
+    def test_no_more_parts_until_what_is_drawn_is_framed(self):
+        from kicad_ai.draw.sheet import SheetError
+        ed = FakeEditor()
+        ed.page = [594, 420]
+        draw(ed, *({"do": "place", "lib": "Device:R", "ref": f"R{k}", "x": 40 + 20 * (k % 8),
+                    "y": 50 + 25 * (k // 8)} for k in range(1, 17)))
+        more = {"do": "place", "lib": "Device:R", "ref": "R30", "x": 300, "y": 300}
+        with self.assertRaisesRegex(SheetError, "enmarca con block.*R16"):
+            draw(ed, more)
+        self.assertEqual(draw(ed, {"do": "set", "ref": "R1", "value": "1k"})["done"], 1)   # arreglar sí se puede
+        frame = {"do": "block", "title": "Divisores", "refs": [f"R{k}" for k in range(1, 17)]}
+        self.assertEqual(draw(ed, frame, more)["done"], 2)
+        # Tras dos avisos seguidos no se queda atascada.
+        ed.link.blocks.clear()
+        for _ in range(2):
+            with self.assertRaises(SheetError):
+                draw(ed, {**more, "ref": "R31"})
+        self.assertEqual(draw(ed, {**more, "ref": "R31"})["done"], 1)
+
     def test_an_error_is_told_and_the_rest_goes_on(self):
         ed = FakeEditor()
         out = draw(ed, {"do": "place", "lib": "No:Existe", "x": 50, "y": 50},
@@ -588,12 +663,69 @@ class DrawTests(unittest.TestCase):
             link.do("wire", timeout=0.05)
         self.assertEqual(seen, ["wire"])
 
+    def test_what_the_person_writes_wins_over_the_selector(self):
+        link, tools = FakeEditor().link, {}
+        link.layout = lambda: "bloques"
+        register_draw_tools(lambda name, *_a: lambda f: tools.setdefault(name, f), link, lambda: "")
+        order = {"inside": [], "outside": []}
+        with self.assertRaisesRegex(SheetError, "requested"):
+            tools["sch_hierarchy"](order)
+        with self.assertRaisesRegex(SheetError, "qué cuadros"):
+            tools["sch_hierarchy"]({**order, "requested": True})
+
     def test_finding_a_symbol_never_waits_for_the_editor(self):
         tools, link = {}, EditorLink()
         link.attach(lambda *_: self.fail("no hace falta el editor"))
         register_draw_tools(lambda name, *_a: lambda f: tools.setdefault(name, f), link, lambda: "")
         with mock.patch("kicad_ai.components.panel.search", return_value={"hits": []}):
             self.assertEqual(tools["sch_find_symbol"]({"query": "ESP32-S3"}), {"symbols": []})
+
+    def test_works_elsewhere_while_the_person_edits_a_block(self):
+        ed = FakeEditor()
+        said = []
+        ed.link.on_progress, ed.link.name = said.append, "Ana"
+        draw_steps(ed.link, [{"do": "place", "lib": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1"}], pause_s=0)
+        ed.person = {"here": True, "wire": True, "sheet": "/", "box": [30, 30, 70, 70], "block": "USB"}
+        out = draw_steps(ed.link, [
+            {"do": "move", "ref": "R1", "x": 101.6, "y": 50.8},
+            {"do": "place", "lib": "Device:R", "x": 55.88, "y": 60.96, "ref": "R2"},
+            {"do": "place", "lib": "Device:R", "x": 152.4, "y": 101.6, "ref": "R3"},
+            {"do": "letters"}], pause_s=0)
+        self.assertEqual([f["step"] for f in out["failed"]], [1, 2, 4])
+        self.assertIn("«USB»", out["failed"][0]["error"])
+        self.assertEqual(out["done"], 1)
+        self.assertEqual({s["ref"]: s["at"] for s in ed.state()["symbols"]}["R1"], [50.8, 50.8])
+        self.assertTrue(any(s.startswith("Ana está trabajando en «USB» · Poniendo R3") for s in said))
+        self.assertIn("«USB»", describe(ed.state())["persona"])
+        self.assertNotIn("Ana", str(out))       # a la IA no le llega el nombre
+
+    def test_the_sheet_the_person_is_in_is_left_for_the_end(self):
+        for frees in (True, False):
+            ed, said = FakeEditor(), []
+            for title in ("USB", "Radio"):
+                draw_steps(ed.link, [{"do": "open", "title": "/"}], pause_s=0)
+                ed.link.do("sheet", name=title, x=50.8 if title == "USB" else 127.0, y=50.8, w=25.4, h=25.4, pins=[])
+                draw_steps(ed.link, [{"do": "open", "title": title},
+                                     {"do": "place", "lib": "Device:R", "x": 50.8, "y": 50.8}], pause_s=0)
+            usb = next(p for p in ed.state()["sheets"] if "USB" in p)
+            ed.person = {"sheet": usb, "wire": False}
+
+            def progress(text):
+                said.append(text)
+                if frees and "Radio" in text:
+                    ed.person = None
+            ed.link.on_progress, ed.link.name = progress, "Ana"
+            done, held, _bad = compact.tidy_all(LiveSheet(ed.link, 0), ["USB", "Radio"])
+            self.assertEqual((done, held), (["«Radio»", "«USB»"], []) if frees else (["«Radio»"], ["«USB»"]))
+            self.assertIn("Ana está trabajando en la hoja «USB» · Ordenando Radio", said)
+
+    def test_first_order_of_a_turn_goes_to_the_sheet_in_view(self):
+        ed = FakeEditor()
+        ed.link.new_turn()
+        ed.link.do("state")
+        ed.link.do("state")
+        self.assertIn("fresh", ed.log[0])
+        self.assertNotIn("fresh", ed.log[1])
 
     def test_waits_while_the_person_is_busy(self):
         ed = FakeEditor()

@@ -141,11 +141,11 @@ class FirmwareManager:
     probes_from_schematic = probes_from_netlist
 
     def check_upload(self, netlist: Path, target_id: str | None = None,
-                     mcu_ref: str | None = None) -> UploadReport:
+                     mcu_ref: str | None = None, plug: dict | None = None) -> UploadReport:
         """Revisa que el código se pueda subir como en la placa real: en el esquema
         (.kicad_sch o .net) o en el cobre de la PCB terminada (.kicad_pcb)."""
         try:
-            return check_upload(self.netlist_text(Path(netlist)), target_id, mcu_ref)
+            return check_upload(self.netlist_text(Path(netlist)), target_id, mcu_ref, plug)
         except (KeyError, ValueError) as exc:
             raise FirmwareError(str(exc)) from exc
 
@@ -198,7 +198,7 @@ class FirmwareManager:
         return {"wifi": True, "supported": True, **plan.to_dict()}
 
     def start_live(self, project: Path, target_id: str, schematic: Path | None = None,
-                   mcu_ref: str | None = None, share: str = "auto", wifi: dict | None = None,
+                   mcu_ref: str | None = None, plug: dict | None = None, share: str = "auto", wifi: dict | None = None,
                    router: dict | None = None, kind: str = "auto",
                    on_line: LineSink | None = None, wait_s: float = 0.0) -> LiveSession:
         """Compila, sube y deja la placa encendida en tiempo real (QEMU con GPIO).
@@ -214,7 +214,7 @@ class FirmwareManager:
         probes: list[PinProbe] = []
         note = ""
         if schematic is not None:
-            upload = self.check_upload(Path(schematic), target.id, mcu_ref)
+            upload = self.check_upload(Path(schematic), target.id, mcu_ref, plug)
             if not upload.ok:
                 raise FirmwareError("La subida falló: " + upload.summary())
             probes = self.probes_from_netlist(Path(schematic), upload.mcu_ref, target.id)
@@ -294,7 +294,7 @@ class FirmwareManager:
 
     def simulate(self, project: Path, target_id: str, backend: str = "auto",
                  schematic: Path | None = None, mcu_ref: str | None = None,
-                 probes: list[PinProbe] | None = None, timeout_ms: int = 10_000,
+                 plug: dict | None = None, probes: list[PinProbe] | None = None, timeout_ms: int = 10_000,
                  expect_text: str | None = None, fail_text: str | None = None,
                  stimulus: list[tuple[float, str, int, int]] | None = None,
                  kind: str = "auto", on_line: LineSink | None = None,
@@ -311,7 +311,7 @@ class FirmwareManager:
         project = Path(project)
         upload: UploadReport | None = None
         if schematic is not None:
-            upload = self.check_upload(Path(schematic), target.id, mcu_ref)
+            upload = self.check_upload(Path(schematic), target.id, mcu_ref, plug)
             if not upload.ok:
                 raise FirmwareError("La subida falló: " + upload.summary())
             mcu_ref = upload.mcu_ref

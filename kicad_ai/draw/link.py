@@ -44,11 +44,46 @@ class EditorLink:
         self.on_progress: Callable[[str], None] | None = None
         # Piezas que puso la IA y dónde las dejó: si ya no están ahí, las movió la persona.
         self.ours: dict[str, tuple[float, float]] = {}
-        self.blocks: dict[str, list[str]] = {}      # título del marco y sus piezas
+        self.named: dict[str, tuple] = {}           # piezas con sus nombres ya colocados, y cómo estaban
+        self.sheet = "/"                            # la hoja abierta la última vez que se miró
+        self.tidied: set[str] = set()               # cuadros ya ordenados al montarlos
+        self._blocks: dict[str, dict[str, list[str]]] = {}
+        self._old_mess: dict[str, set[str]] = {}
+        self._settled: dict[str, set[str]] = {}
+        self.layout: Callable[[], str] = lambda: "hojas"    # el modo que eligió la persona
+        self.name = "La persona"                    # cómo se la nombra en el chat; a la IA, siempre «la persona»
+        self._turn_at: float | None = None          # respuesta recién empezada, sin ninguna orden aún
+        self.refused = 0                            # veces seguidas que se le pidió ordenar antes de seguir
+
+    def blocks_of(self, sheet: str) -> dict[str, list[str]]:
+        return self._blocks.setdefault(sheet, {})
+
+    @property
+    def blocks(self) -> dict[str, list[str]]:
+        """En la hoja abierta: título de cada marco y sus piezas."""
+        return self.blocks_of(self.sheet)
+
+    @property
+    def old_mess(self) -> set[str] | None:
+        """Lo feo que ya estaba en la hoja abierta antes de que dibujara la IA."""
+        return self._old_mess.get(self.sheet)
+
+    @property
+    def settled(self) -> set[str]:
+        """Lo que en la hoja abierta ya no cabe más cerca, comprobado al ordenarla: no se vuelve a pedir."""
+        return self._settled.setdefault(self.sheet, set())
+
+    @old_mess.setter
+    def old_mess(self, value: set[str]) -> None:
+        self._old_mess[self.sheet] = value
 
     def attach(self, send: Callable[[int, dict], None] | None) -> None:
         """`send(llamada, orden)` lleva la orden al panel. None: no hay editor."""
         self._send = send
+
+    def new_turn(self) -> None:
+        """Empieza una respuesta: su primera orden trabaja en la hoja que se esté viendo."""
+        self._turn_at = time.monotonic()
 
     @property
     def ready(self) -> bool:
@@ -97,6 +132,9 @@ class EditorLink:
     def do(self, op: str, timeout: float = 20.0, **args) -> dict:
         """Hace una orden. Si la persona está usando el editor, espera a que termine."""
         order = {"op": op, **args}
+        if self._turn_at is not None:
+            order["fresh"] = round(time.monotonic() - self._turn_at, 1)
+            self._turn_at = None
         end = time.monotonic() + BUSY_S
         told = False
         while True:
@@ -114,6 +152,7 @@ class EditorLink:
             if time.monotonic() > end:
                 raise EditorBusy(f"{out.get('error')} Espera a que termine y vuelve a pedirlo.")
             if not told:
-                self.progress("Esperando a que sueltes el editor")
+                self.progress("Esperando a que acabes ahí" if "trabajando" in str(out.get("error"))
+                              else "Esperando a que sueltes el editor")
                 told = True
             time.sleep(0.4)

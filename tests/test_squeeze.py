@@ -1,0 +1,255 @@
+# KiCad AI - asistente de diseño electrónico para KiCad
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Apretar un bloque: menos hueco, mismas conexiones y nada encima de las letras."""
+
+import random
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
+
+from fakesheet import FakeEditor  # noqa: E402
+from kicad_ai.draw import compact, names, squeeze  # noqa: E402
+from kicad_ai.draw.sheet import LiveSheet, SheetError  # noqa: E402
+from kicad_ai.draw.tools import draw_steps, tidiness_report  # noqa: E402
+
+
+def put(lib, ref, x, y, **more):
+    return {"do": "place", "lib": lib, "ref": ref, "x": x, "y": y, "value": "1k", **more}
+
+
+def size(state):
+    at = [s["at"] for s in state["symbols"]]
+    return max(a[0] for a in at) - min(a[0] for a in at), max(a[1] for a in at) - min(a[1] for a in at)
+
+
+class SqueezeTests(unittest.TestCase):
+    def setUp(self):
+        self.ed = FakeEditor()
+
+    def draw(self, *steps):
+        out = draw_steps(self.ed.link, list(steps), pause_s=0)
+        self.assertNotIn("failed", out)
+        return out
+
+    def test_far_chips_come_together(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Test:Chip", "U2", 200, 120),
+                  {"do": "connect", "from": "U1.OUT", "to": "U2.VDD"}, {"do": "power", "name": "GND", "pin": "U1.GND"},
+                  {"do": "power", "name": "GND", "pin": "U2.GND"})
+        nets, before = LiveSheet.pins_joined(self.ed.state()), size(self.ed.state())
+        self.draw({"do": "compact"})
+        self.assertEqual(LiveSheet.pins_joined(self.ed.state()), nets)
+        self.assertLess(size(self.ed.state())[0], before[0] / 2)
+        self.assertEqual(tidiness_report(self.ed.state()), [])
+
+    def test_a_t_in_the_middle_of_a_wire_stays_joined(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:R", "R1", 150, 60), put("Device:R", "R2", 150, 110))
+        state = self.ed.state()
+        a, b = (next(p["at"] for s in state["symbols"] if s["ref"] == r for p in s["pins"] if p["num"] == n)
+                for r, n in (("R1", "2"), ("R2", "1")))
+        middle = [a[0], squeeze.mm(squeeze.cell([a[0], (a[1] + b[1]) / 2]))[1]]
+        out = next(p["at"] for s in state["symbols"] if s["ref"] == "U1" for p in s["pins"] if p["name"] == "OUT")
+        for points in ([a, b], [middle, [out[0] + 25.4, middle[1]], [out[0] + 25.4, out[1]], out]):
+            self.ed.link.do("wire", points=points)
+        nets = LiveSheet.pins_joined(self.ed.state())
+        self.assertTrue(any(len(g) == 3 for g in nets))
+        state = self.ed.state()
+        for axis in (0, 1):
+            state = squeeze._tight(state, axis)
+            self.assertEqual(LiveSheet.pins_joined(state), nets)
+
+    def test_a_staircase_of_capacitors_becomes_level(self):
+        steps = [put("Test:Chip", "U1", 100, 120), {"do": "power", "name": "+5V", "pin": "U1.VM"}]
+        for i, y in enumerate((60, 65, 70), start=1):
+            steps += [put("Device:C", f"C{i}", 150 + 15 * i, y), {"do": "power", "name": "+5V", "pin": f"C{i}.1"},
+                      {"do": "power", "name": "GND", "pin": f"C{i}.2"}]
+        self.draw(*steps)
+        nets = LiveSheet.pins_joined(self.ed.state())
+        self.draw({"do": "compact"})
+        state = self.ed.state()
+        self.assertEqual(LiveSheet.pins_joined(state), nets)
+        self.assertEqual(len({s["at"][1] for s in state["symbols"] if s["ref"].startswith("C")}), 1)
+
+    def test_empty_frames_go_away(self):
+        self.draw(put("Device:R", "R1", 100, 100), {"do": "power", "name": "GND", "pin": "R1.2"},
+                  {"do": "power", "name": "+5V", "pin": "R1.1"}, {"do": "block", "title": "Lleno", "refs": ["R1"]})
+        self.ed.link.do("block", x0=20, y0=150, x1=60, y1=180, text="Vacío")
+        self.assertIn("Vacío", [o.get("text") for o in self.ed.state()["others"]])
+        self.draw({"do": "compact"})
+        self.assertEqual([o["text"] for o in self.ed.state()["others"] if o["kind"] == "text"], ["Lleno"])
+
+    def test_letters_are_30_mils(self):
+        self.draw(put("Device:R", "R1", 100, 100), {"do": "power", "name": "GND", "pin": "R1.2"},
+                  {"do": "power", "name": "+5V", "pin": "R1.1"})
+        sizes = {o["names"]["size"] for o in self.ed.log if o["op"] == "edit" and "names" in o}
+        self.assertEqual(sizes, {names.SMALL})
+        self.assertAlmostEqual(names.SMALL, 30 * 0.0254)
+
+    def test_loose_capacitors_become_one_row(self):
+        self.draw(put("Test:Chip", "U1", 100, 120), {"do": "power", "name": "+5V", "pin": "U1.VM"},
+                  *(s for i, (x, y) in enumerate([(30, 50), (170, 60), (240, 150)], start=1) for s in (
+                      put("Device:C", f"C{i}", x, y), {"do": "power", "name": "+5V", "pin": f"C{i}.1"},
+                      {"do": "power", "name": "GND", "pin": f"C{i}.2"})))
+        sheet = LiveSheet(self.ed.link, 0)
+        nets = sheet.joined_pins()
+        self.assertTrue(squeeze.squeeze(sheet))
+        self.assertEqual(sheet.joined_pins(), nets)
+        caps = [s for s in sheet.state["symbols"] if s["ref"].startswith("C")]
+        self.assertEqual(len({c["at"][1] for c in caps}), 1)
+        self.assertEqual(tidiness_report(sheet.state), [])
+
+    def test_wires_leave_the_pin_straight_before_turning(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:C_Small", "C1", 90, 95), put("Device:C_Small", "C2", 97, 95),
+                  {"do": "connect", "from": "C1.1", "to": "C2.1"}, {"do": "connect", "from": "C1.2", "to": "C2.2"},
+                  {"do": "connect", "from": "U1.OUT", "to": "C1.1"}, {"do": "power", "name": "GND", "pin": "C2.2"},
+                  {"do": "power", "name": "GND", "pin": "U1.GND"})
+        nets = LiveSheet.pins_joined(self.ed.state())
+        self.draw({"do": "compact"})
+        state = self.ed.state()
+        self.assertEqual(LiveSheet.pins_joined(state), nets)
+        self.assertEqual(squeeze._roots(state, state["wires"]), 0)
+
+    def test_compacting_twice_changes_nothing(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:C_Small", "C1", 100, 95), put("Device:C_Small", "C2", 120, 95),
+                  {"do": "connect", "from": "U1.VDD", "to": "C1.1"}, {"do": "connect", "from": "C1.1", "to": "C2.1"},
+                  {"do": "power", "name": "+5V", "pin": "U1.VDD"}, {"do": "power", "name": "GND", "pin": "C1.2"},
+                  {"do": "power", "name": "GND", "pin": "C2.2"}, {"do": "compact"})
+        there = {s["ref"]: s["at"] for s in self.ed.state()["symbols"] if not s["power"]}
+        self.draw({"do": "compact"})
+        self.assertEqual({s["ref"]: s["at"] for s in self.ed.state()["symbols"] if not s["power"]}, there)
+
+    def test_twin_groups_hang_at_the_same_height(self):
+        self.draw(put("Device:R", "R1", 60, 60), put("Device:C_Small", "C1", 60, 80), put("Device:R", "R2", 85, 67), put("Device:C_Small", "C2", 85, 87),
+                  *({"do": "connect", "from": f"R{i}.2", "to": f"C{i}.1"} for i in (1, 2)),
+                  *({"do": "power", "name": "+5V", "pin": f"R{i}.1"} for i in (1, 2)),
+                  *({"do": "power", "name": "GND", "pin": f"C{i}.2"} for i in (1, 2)))
+        state = {**self.ed.state(), "others": []}
+        self.assertEqual(squeeze._stairs(state), 1)
+        new = squeeze.better(state)[0]
+        y = {s["ref"]: s["at"][1] for s in new["symbols"]}
+        self.assertEqual(y["R1"], y["R2"])
+        self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(state))
+
+    def test_letters_go_back_when_the_way_is_clear(self):
+        self.draw(put("Device:C_Small", "C1", 100, 80, rot=90), put("Device:C_Small", "C2", 100, 84, rot=90))
+        state = {**self.ed.state(), "others": []}
+        for s in state["symbols"]:          # como si las dos hubieran acabado arriba
+            up = 6 if s["ref"] == "C1" else 7
+            s["texts"] = [[s["at"][0] - 2, s["at"][1] - up - k, s["at"][0] + 2, s["at"][1] - up - k + 0.9] for k in (1.2, 0)]
+        one, two = sorted(squeeze._letters(state, True)["symbols"], key=lambda s: s["ref"])
+        self.assertTrue(all(b[3] < one["at"][1] for b in one["texts"]))
+        self.assertTrue(all(b[1] > two["at"][1] for b in two["texts"]))
+        self.assertLess(one["at"][1] - max(b[3] for b in one["texts"]), 3)
+
+    def test_neighbours_on_the_same_rail_share_one_symbol(self):
+        self.draw(put("Device:R", "R1", 60, 80, rot=90), put("Device:C", "C1", 72, 90), put("Device:C", "C2", 82, 90),
+                  {"do": "power", "name": "+5V", "pin": "R1.2"}, {"do": "connect", "from": "C1.1", "to": "C2.1"},
+                  {"do": "power", "name": "+5V", "pin": "C2.1"},
+                  {"do": "power", "name": "GND", "pin": "C1.2"}, {"do": "power", "name": "GND", "pin": "C2.2"})
+        nets = LiveSheet.pins_joined(self.ed.state())
+        self.draw({"do": "compact"})
+        state = self.ed.state()
+        self.assertEqual(LiveSheet.pins_joined(state), nets)
+        self.assertEqual(sum(squeeze.spots.net_name(s) == "+5V" for s in state["symbols"]), 1)
+
+    def test_nothing_strikes_a_label(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:R", "R1", 100, 60), {"do": "label", "pin": "U1.OUT", "text": "SALIDA"})
+        state = {**self.ed.state(), "others": []}
+        [la], x = state["labels"], 0
+        box, r = la["box"], next(s for s in state["symbols"] if s["ref"] == "R1")
+        x = squeeze.mm(squeeze.cell(((box[0] + box[2]) / 2, 0)))[0]
+        state["symbols"] = [squeeze._moved(s, (x - r["at"][0], box[3] + 2 - r["pins"][0]["at"][1])) if s is r else s for s in state["symbols"]]
+        top = min(next(s for s in state["symbols"] if s["ref"] == "R1")["pins"], key=lambda p: p["at"][1])["at"]
+        state["wires"] = [*state["wires"], {"id": "w", "net": "", "a": list(top), "b": [top[0], top[1] - 12.7]}]
+        self.assertTrue(squeeze._struck(state))
+        self.assertTrue(any("tacha la etiqueta SALIDA" in m for m in tidiness_report(state)))
+        new = squeeze._clear(state)
+        self.assertFalse(squeeze._struck(new))
+        self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(state))
+
+    def test_a_label_goes_back_in_front_of_its_pin(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), {"do": "label", "pin": "U1.OUT", "text": "SALIDA"})
+        state = {**self.ed.state(), "others": []}
+        pin = next(p for s in state["symbols"] for p in s["pins"] if p["name"] == "OUT")["at"]
+        far, low = pin[0] + 5.08, pin[1] + 10.16
+        [la] = state["labels"]
+        state["labels"] = [{**la, "at": [far, low], "box": [far, low - 1.4, far + 6, low]}]
+        state["wires"] = [{"id": "a", "net": "", "a": pin, "b": [far, pin[1]]}, {"id": "b", "net": "", "a": [far, pin[1]], "b": [far, low]}]
+        new = squeeze._tags(state)
+        self.assertEqual(new["labels"][0]["at"][1], pin[1])
+        self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(state))
+
+    def test_crossed_wires_count_and_joined_ones_do_not(self):
+        flat = {"a": [0, 12.7], "b": [25.4, 12.7]}
+        self.assertEqual(squeeze._crossed({"wires": [flat, {"a": [12.7, 0], "b": [12.7, 25.4]}]}), 1)
+        self.assertEqual(squeeze._crossed({"wires": [flat, {"a": [12.7, 0], "b": [12.7, 12.7]}]}), 0)
+
+    def test_what_the_editor_forgets_on_undo_comes_back(self):
+        """KiCad une tramos entre paso y paso, y al deshacer se pierde algún cable."""
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:R", "R1", 90, 80), {"do": "connect", "from": "U1.OUT", "to": "R1.1"},
+                  {"do": "power", "name": "GND", "pin": "R1.2"}, {"do": "label", "pin": "U1.CFG", "text": "MODO"})
+        sheet = LiveSheet(self.ed.link, 0)
+        nets, real = sheet.joined_pins(), self.ed.link.do
+
+        def forgetful(op, **o):
+            out = real(op, **o)
+            if op == "undo":
+                self.ed.wires.clear()
+                self.ed.labels.clear()
+                self.ed.items = {k: i for k, i in self.ed.items.items() if not i["lib"].startswith("power:")}
+                next(i for i in self.ed.items.values() if i["ref"] == "R1").update(x=100, rot=90)
+            return out
+        sheet.link.do = forgetful
+        with self.assertRaises(SheetError) as caught:
+            sheet.keeping_nets(lambda: sheet.link.do("wire", points=[(60, 50), (70, 50)]), lambda: False)
+        self.assertNotIn("sch_check", str(caught.exception))
+        self.assertEqual(sheet.joined_pins(), nets)
+
+    def test_undoing_a_touch_up_stops_where_it_began(self):
+        self.draw(put("Device:R", "R1", 60, 80), put("Device:R", "R2", 90, 80))
+        sheet = LiveSheet(self.ed.link, 0)
+        before, steps = sheet.state, len(self.ed.past)
+
+        def change():
+            sheet.link.do("wire", points=[(60, 60), (70, 60)])
+            sheet.link.do("wire", points=[(60, 50), (70, 50)])
+        for touch_up in (change, lambda: None):
+            with self.assertRaises(SheetError):
+                sheet.keeping_nets(touch_up, lambda: False)
+            self.assertEqual(len(self.ed.past), steps)
+            self.assertEqual(sheet.state, before)
+
+    def test_what_cannot_get_closer_is_not_asked_again(self):
+        """Tras ordenar, la IA no recibe otra vez el encargo que compact ya vio que no cabe."""
+        draw_steps(self.ed.link, [put("Test:Chip", "U1", 90, 90)], pause_s=0)
+        far = "C1 es el desacoplo de U1 y está lejos: júntalo con compact"
+        other = "una patilla de R1 tacha la etiqueta X"
+        with mock.patch("kicad_ai.draw.tools.tidiness_report", lambda state: [far, other]):
+            asked = lambda x: draw_steps(self.ed.link, [put("Device:R", f"R{x}", x, 40)], pause_s=0)["estetica"]["arreglar"]
+            self.assertEqual(asked(50), [far, other])
+            compact.tidy(LiveSheet(self.ed.link, 0))
+            self.assertEqual(asked(150), [other])
+
+    def test_random_sheets_keep_every_net(self):
+        for seed in range(12):
+            with self.subTest(seed=seed):
+                self.ed, rnd = FakeEditor(), random.Random(seed)
+                steps = [put("Test:Chip", "U1", 90, 90), put("Test:Chip", "U2", 190, 100)]
+                steps += [put(rnd.choice(["Device:R", "Device:C", "Device:D"]), f"X{i}", rnd.randrange(40, 250, 5),
+                              rnd.randrange(30, 150, 5), rot=rnd.choice([0, 90])) for i in range(5)]
+                ends = [f"X{i}.{k}" for i in range(5) for k in "12"] + ["U1.VDD", "U1.OUT", "U2.CFG", "U2.OUT"]
+                rnd.shuffle(ends)
+                steps += [{"do": "connect", "from": a, "to": b} for a, b in zip(ends[:10:2], ends[1:10:2])]
+                steps += [{"do": "power", "name": rnd.choice(["GND", "+5V"]), "pin": e} for e in ends[10:]]
+                draw_steps(self.ed.link, steps, pause_s=0)
+                sheet = LiveSheet(self.ed.link, 0)
+                nets, was = sheet.joined_pins(), squeeze.mess(sheet.state)
+                squeeze.squeeze(sheet)
+                self.assertEqual(sheet.joined_pins(), nets)
+                self.assertLessEqual(squeeze.mess(sheet.state), was + 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,6 +12,7 @@ from __future__ import annotations
 import heapq
 import math
 from dataclasses import dataclass, field
+from math import floor
 
 GRID = 1.27
 Cell = tuple[int, int]
@@ -23,12 +24,16 @@ BEND, CROSS, TEXT, NEAR, SIDEWAYS = 6, 6, 9, 1, 3
 MAX_VISITS = 120_000
 
 
+# `round` lleva las mitades al par: dos bloques iguales saldrían distintos según dónde estén.
+HALF = 0.5 + 1e-6
+
+
 def snap(mm: float) -> float:
-    return round(round(mm / GRID) * GRID, 4)
+    return round(floor(mm / GRID + HALF) * GRID, 4)
 
 
 def cell(p) -> Cell:
-    return round(p[0] / GRID), round(p[1] / GRID)
+    return floor(p[0] / GRID + HALF), floor(p[1] / GRID + HALF)
 
 
 def mm(c: Cell) -> Point:
@@ -42,9 +47,12 @@ def on_grid(p) -> bool:
 
 def between(a: Cell, b: Cell) -> list[Cell]:
     """Las celdas de un tramo recto, con los dos extremos."""
+    (x, y), (u, v) = a, b
+    if y == v:
+        return [(i, y) for i in range(x, u + 1)] if u >= x else [(i, y) for i in range(x, u - 1, -1)]
+    if x == u:
+        return [(x, i) for i in range(y, v + 1)] if v >= y else [(x, i) for i in range(y, v - 1, -1)]
     n = max(abs(b[0] - a[0]), abs(b[1] - a[1]))
-    if n == 0:
-        return [a]
     return [(a[0] + round((b[0] - a[0]) * i / n), a[1] + round((b[1] - a[1]) * i / n))
             for i in range(n + 1)]
 
@@ -72,32 +80,47 @@ class Cluster:
     labels: list[dict] = field(default_factory=list)
 
 
+_seen: list = [None, None, None, None, None]      # el último dibujo mirado: sus listas y lo ya calculado
+
+
+def _segments(state: dict) -> tuple[list, set[Cell], list]:
+    """Los cables con sus límites en celdas, los puntos donde un cable puede unirse a otro y las patillas."""
+    same = [state["wires"], state["symbols"], state["labels"], state["junctions"]]
+    size = tuple(map(len, same))
+    if _seen[4] and _seen[4][0] == size and all(x is y for x, y in zip(_seen, same)):
+        return _seen[4][1]
+    wires, pins = [], [(s, p, cell(p["at"])) for s in state["symbols"] for p in s["pins"]]
+    anchors = {cell(i["at"]) for i in (*state["junctions"], *state["labels"])} | {c for _s, _p, c in pins}
+    for w in state["wires"]:
+        a, b = cell(w["a"]), cell(w["b"])
+        anchors.update((a, b))
+        wires.append((w, a, b, min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1])))
+    _seen[:] = [*same, (size, (wires, anchors, pins))]
+    return wires, anchors, pins
+
+
 def cluster_at(state: dict, start: Cell) -> Cluster:
     """Todo lo que toca un punto, siguiendo los cables."""
     out = Cluster(cells={start})
-    wires = [(w, cell(w["a"]), cell(w["b"])) for w in state["wires"]]
-    joints = {cell(j["at"]) for j in state["junctions"]}
-    anchors = joints | {cell(la["at"]) for la in state["labels"]} \
-        | {cell(p["at"]) for s in state["symbols"] for p in s["pins"]}
-    left, frontier = list(wires), [start]
+    left, anchors, pins = _segments(state)
+    frontier, been = [start], {start}
     while frontier:
-        here = frontier.pop()
+        here = x, y = frontier.pop()
         rest = []
         for item in left:
-            _w, a, b = item
-            if here in (a, b) or on_segment(here, a, b):
-                out.wires.append(item[0])
+            w, a, b, x0, x1, y0, y1 = item
+            if x0 <= x <= x1 and y0 <= y <= y1 and (x0 == x1 or y0 == y1 or on_segment(here, a, b)):
+                out.wires.append(w)
                 for c in between(a, b):
                     out.cells.add(c)
                     # Se sigue por los extremos y por lo que se apoye en medio del cable.
-                    if c != here and (c in (a, b) or c in anchors
-                                      or any(c in (wa, wb) for _o, wa, wb in left)):
+                    if c in anchors and c not in been:
+                        been.add(c)
                         frontier.append(c)
             else:
                 rest.append(item)
         left = rest
-    for s in state["symbols"]:
-        out.pins += [(s, p) for p in s["pins"] if cell(p["at"]) in out.cells]
+    out.pins = [(s, p) for s, p, c in pins if c in out.cells]
     out.labels = [la for la in state["labels"] if cell(la["at"]) in out.cells]
     return out
 

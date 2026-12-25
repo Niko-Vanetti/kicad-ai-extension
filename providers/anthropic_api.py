@@ -120,6 +120,7 @@ class AnthropicSession(Session):
                                     "content": content, "is_error": not ok})
                 # todos los resultados van juntos en un solo mensaje del usuario
                 self._messages.append({"role": "user", "content": results})
+                yield {"type": "round"}      # todo lo hecho ya está en el historial: aquí se puede interrumpir
                 continue
             break
         else:
