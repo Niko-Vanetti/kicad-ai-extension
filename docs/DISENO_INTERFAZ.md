@@ -316,8 +316,11 @@ A la izquierda salen todos los proyectos de la persona, no los archivos del que 
 carpeta de proyectos de KiCad, los de Documentos, los que abrió hace poco y los de las carpetas que añada.
 
 - Cada proyecto es una caja con su nombre. Al pulsarla se abre y queda solo ese, con lo suyo; «‹ Proyectos» vuelve.
-- Un proyecto puede tener varias placas, por ejemplo un carro y su control. Cada una tiene su PCB y sus esquemáticos,
-  y no comparte nada con las demás: ni redes, ni referencias, ni revisión. «Añadir otra placa» la crea dentro.
+- La lista de proyectos es como la vista «Detalles» del Explorador: una línea por proyecto, con icono pequeño y columnas
+  (Nombre, Modificado y, si hay ancho, Carpetas y Ubicación). Pulsar una cabecera ordena por ella.
+- Un proyecto se ve por carpetas, por ejemplo «Dron» y «Control». Cada una tiene su PCB y sus esquemáticos, y no comparte
+  nada con las demás: ni redes, ni referencias, ni revisión. «Nueva carpeta» la crea dentro. El nombre de una carpeta es
+  el que la persona quiera y no cambia sus archivos.
 - Para KiCad cada placa es un proyecto normal. `<principal>.placas.json`, junto a la principal, dice cuáles van juntas
   con rutas relativas: viaja con la carpeta y con git, y un KiCad corriente abre cada placa igual que siempre.
 - Pulsar una hoja o una PCB la abre; si es de otra placa, cambia a ella.

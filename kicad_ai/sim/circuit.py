@@ -200,7 +200,7 @@ class Circuit:
         out += meters.lines if meters else []
         out += extra or []
         if save_currents:
-            out += [".save all", *save_currents(out)]
+            out += [".save all", *current_saves(out)]
         out.append(analysis)
         out.append(".end")
         return "\n".join(out) + "\n"
@@ -211,7 +211,7 @@ _CURRENTS = {"r": ("i",), "c": ("i",), "l": ("i",), "d": ("id",), "s": ("i",), "
 _PIN_SWITCH = re.compile(r"s\w+_gpio\d+(_p)?\s")      # los mandos de los pines del ESP32: su corriente no la mira nadie
 
 
-def save_currents(lines: list[str], prefix: str = "") -> list[str]:
+def current_saves(lines: list[str], prefix: str = "") -> list[str]:
     """Las órdenes para guardar la corriente de cada pieza. `.options savecurrents` haría lo mismo, pero se mete también
     en los modelos de los fabricantes, y con uno dentro de otro ngspice corrompe su memoria y se cierra."""
     wanted, depth = [], 0

@@ -226,9 +226,7 @@ class NgspiceShared:
         lib.ngSpice_AllVecs.argtypes = [ctypes.c_char_p]
         lib.ngSpice_AllVecs.restype = ctypes.POINTER(ctypes.c_char_p)
         lib.ngSpice_Init(*self._keep[:6], None)
-        ident = ctypes.c_int(0)
-        lib.ngSpice_Init_Sync(self._keep[6], self._keep[7], self._keep[8],
-                              ctypes.byref(ident), None)
+        self._sync(False)
         if sys.platform.startswith("win") and not os.environ.get("SPICE_SCRIPTS"):
             # KiCad instala los modelos XSPICE aparte de la biblioteca y no
             # incluye spinit. Las comillas simples permiten rutas con espacios.
@@ -289,6 +287,12 @@ class NgspiceShared:
 
     def _on_isrc(self, value_ptr, time, name, _ident, _user):
         return self._on_vsrc(value_ptr, time, name, _ident, _user)
+
+    def _sync(self, on: bool) -> None:
+        """Con el control del paso conectado ngspice calcula de otra manera, más lento y menos fino en los flancos: solo
+        se conecta mientras alguien lo usa."""
+        self._lib.ngSpice_Init_Sync(self._keep[6], self._keep[7], self._keep[8] if on else _GetSync(0),
+                                    ctypes.byref(ctypes.c_int(0)), None)
 
     def _on_sync(self, time, delta_ptr, _old, redo, _ident, _loc, _user):
         if self.limit_step is not None:
@@ -358,6 +362,7 @@ class NgspiceShared:
             try:
                 self._load(deck, external, on_step, compat, folder)
                 self.limit_step = limit_step
+                self._sync(limit_step is not None)
                 self._finished.clear()
                 self._cmd("bg_run")
                 while not self._finished.wait(0.02) and not self._dead:
@@ -370,6 +375,7 @@ class NgspiceShared:
                 NgspiceShared._release = None
                 self.external = self.on_step = self.limit_step = None
                 if not self._dead:
+                    self._sync(False)
                     self._cmd("destroy all")
 
     def script(self, deck: str) -> list[str]:

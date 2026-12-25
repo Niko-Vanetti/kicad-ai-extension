@@ -228,3 +228,27 @@ def test_long_steps_that_stop_at_every_edge(start):
     assert len(times) / (times[-1] - times[0]) < 5000
     gate = [v["b1"]["v(/gate)"] for _, v in sim._seen]
     assert sum(1 for v in gate if v > 3 or v < 0.3) > 0.8 * len(gate)
+
+
+@needs_library
+def test_the_panel_saves_the_scene_and_runs_it(tmp_path, monkeypatch):
+    import test_sim_live as single
+    from kicad_ai.panel_bridge import PanelBridge
+    monkeypatch.setenv("KICAD_AI_HOME", str(tmp_path / "home"))
+    project = tmp_path / "Carro.kicad_pro"
+    project.write_text("{}")
+    project.with_suffix(".kicad_sch").write_text("x")
+    cli = single.fake_kicad_cli(tmp_path, single.RECTIFIER)
+    events = []
+    bridge = PanelBridge(events.append)
+    ask = lambda n, action, **more: bridge.handle({"id": n, "cmd": "real", "action": action, "project": str(project), **more})  # noqa: E731
+    ask(1, "scene")
+    assert [(b["name"], b["label"]) for b in events[-1]["boards"]] == [("Carro", "Carro")]
+    ask(2, "save", scene={"boards": [{"name": "Carro", "at": [10, 0]}], "motors": [{"ref": "M1"}], "wires": []})
+    ask(3, "scene")
+    assert events[-1]["boards"][0]["at"] == [10, 0] and events[-1]["motors"] == [{"ref": "M1"}]
+    ask(4, "start", kicad_cli=cli)
+    assert wait_for(lambda: any(e["type"] == "real_state" for e in events)), events[-3:]
+    ask(5, "stop")
+    assert wait_for(lambda: {"id": 4, "type": "done"} in events), events[-3:]
+    assert not [e for e in events if e["type"] == "error"]

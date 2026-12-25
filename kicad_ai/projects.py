@@ -94,9 +94,9 @@ def register_project_tools(tool: Callable, link: EditorLink,
         return do("project_create", name=args["name"], folder=args.get("folder") or "")
 
     @tool("project_add_board",
-          "Añade otra placa al proyecto abierto y la abre: una PCB nueva con sus propios esquemas, aparte de los de las "
-          "demás. Por ejemplo, el control de un carro.",
-          {"name": {"type": "string", "description": "Nombre corto de la placa, p. ej. Control"}}, ["name"])
+          "Añade otra placa al proyecto abierto y la abre: una carpeta con su PCB y sus propios esquemas, aparte de los de "
+          "las demás. Por ejemplo, el control de un carro.",
+          {"name": {"type": "string", "description": "Nombre corto de la carpeta, p. ej. Control"}}, ["name"])
     def _(args) -> Any:
         from . import proyectos
         now = (do("project_list").get("open") or {}).get("schematic")
@@ -105,7 +105,7 @@ def register_project_tools(tool: Callable, link: EditorLink,
         first = proyectos.head(Path(now).with_suffix(".kicad_pro"))
         out = do("project_create", name=args["name"], folder=str(first.parent))
         proyectos.join(str(first), [str(Path(out["schematic"]).with_suffix(".kicad_pro"))])
-        return out | {"project": proyectos.title(first), "boards": [p.stem for p in proyectos.boards(first)]}
+        return out | {"project": proyectos.title(first), "boards": [proyectos.label(p) for p in proyectos.boards(first)]}
 
     @tool("project_open",
           "Abre un proyecto que ya existe, por su nombre o por la ruta de su .kicad_pro.",

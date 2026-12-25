@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .circuit import GROUND_NAMES, Circuit, save_currents, spice_node
+from .circuit import GROUND_NAMES, Circuit, current_saves, spice_node
 from .controls import Level
 from .engine import SimResult, SimulationError
 from .live import SEND_S, LiveSim
@@ -83,7 +83,7 @@ def scene_file(project: str | Path) -> Path:
 
 
 def load_scene(project: str | Path) -> dict:
-    """{boards: [{name, path, at, turn}], motors: [...], wires: [{from, to}]}. Una placa nueva del proyecto sale sola."""
+    """{boards: [{name, label, path, at, turn}], motors: [...], wires: [{from, to}]}. Una placa nueva del proyecto sale sola."""
     from .. import proyectos
     try:
         data = json.loads(scene_file(project).read_text(encoding="utf-8"))
@@ -91,13 +91,13 @@ def load_scene(project: str | Path) -> dict:
         data = {}
     data = data if isinstance(data, dict) else {}
     saved = {b.get("name"): b for b in data.get("boards") or [] if isinstance(b, dict)}
-    boards = [{**saved.get(p.stem, {}), "name": p.stem, "path": str(p)} for p in proyectos.boards(project)]
+    boards = [{**saved.get(p.stem, {}), "name": p.stem, "label": proyectos.label(p), "path": str(p)} for p in proyectos.boards(project)]
     rest = {k: v for k, v in data.items() if k not in ("boards", "motors", "wires")}
     return {**rest, "boards": boards, "motors": list(data.get("motors") or []), "wires": list(data.get("wires") or [])}
 
 
 def save_scene(project: str | Path, scene: dict) -> Path:
-    boards = [{k: v for k, v in b.items() if k != "path"} for b in scene.get("boards") or []]
+    boards = [{k: v for k, v in b.items() if k not in ("path", "label")} for b in scene.get("boards") or []]
     file = scene_file(project)
     file.write_text(json.dumps({**scene, "boards": boards}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8",
                     newline="\n")
@@ -161,7 +161,7 @@ class Board:
         # ngspice no admite un subcircuito sin pines.
         if not self.ports:
             head, place = f".subckt placa_{self.tag} nada_{self.tag}", f"X{self.tag} nada_{self.tag} placa_{self.tag}"
-        return [head, *inside, ".ends", place], outside + save_currents(inside, f"x{self.tag}.")
+        return [head, *inside, ".ends", place], outside + current_saves(inside, f"x{self.tag}.")
 
 
 _KEY = re.compile(r"(?:(v|i)\()?(.*?)\)?$")
@@ -542,7 +542,7 @@ def build(project: str, emit: Callable[[dict], None], scene: dict | None = None,
     """La mesa del proyecto lista para `run()`, y las carpetas de trabajo que hay que borrar al terminar."""
     from .. import proyectos
     from .live_firmware import code_folder, start_program
-    from .panel import prepare
+    from .panel import NothingToSimulate, prepare
     scene = scene or load_scene(project)
     wires = [(End.of(w["from"]), End.of(w["to"])) for w in scene["wires"]]
     try:
@@ -550,6 +550,7 @@ def build(project: str, emit: Callable[[dict], None], scene: dict | None = None,
     except MotorError as err:
         raise RealError(str(err)) from err
     readies: dict[str, Ready] = {}
+    empty: list[str] = []
     for data in scene["boards"]:
         if data.get("off"):
             continue
@@ -557,10 +558,12 @@ def build(project: str, emit: Callable[[dict], None], scene: dict | None = None,
         schematic = Path(data["path"]).with_suffix(".kicad_sch")
         try:
             readies[data["name"]] = prepare(str(schematic), [], kicad_cli)
+        except NothingToSimulate:
+            empty.append(data["name"])
         except PanelSimError as err:
             raise RealError(f"{data['name']}: {err}") from err
     if not readies:
-        raise RealError("No hay ninguna placa en la mesa.")
+        raise RealError(f"{' y '.join(empty)}: el esquema todavía no tiene piezas." if empty else "No hay ninguna placa en la mesa.")
     powered = _feed_once(readies, wires)
     paths = {b["name"]: Path(b["path"]).with_suffix(".kicad_sch") for b in scene["boards"] if b["name"] in readies}
     macs = addresses({name: code_folder(path) for name, path in paths.items()},
@@ -581,5 +584,5 @@ def build(project: str, emit: Callable[[dict], None], scene: dict | None = None,
         for folder in folders:
             shutil.rmtree(folder, ignore_errors=True)
         raise
-    sim.warnings += powered
+    sim.warnings += powered + [f"{name} no está en la mesa: su esquema todavía no tiene piezas." for name in empty]
     return sim, folders

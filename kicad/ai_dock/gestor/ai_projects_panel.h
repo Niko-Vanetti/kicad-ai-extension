@@ -50,7 +50,7 @@ struct PROJECT_ROW
     {
         PROJECT,
         TITLE,      ///< el proyecto en el que se está
-        PART,       ///< una de sus placas, con lo suyo debajo
+        PART,       ///< una de sus carpetas: una placa con sus esquemáticos debajo
         SECTION,
         SHEET,
         BOARD,
@@ -60,13 +60,15 @@ struct PROJECT_ROW
 
     KIND        kind = KIND::NOTE;
     std::string text;
-    std::string detail;
+    std::string detail;    ///< a la derecha; en un proyecto, cuándo cambió
+    std::string count;     ///< cuántas carpetas tiene el proyecto
+    std::string place;     ///< en qué carpeta del disco está
     std::string path;      ///< el proyecto; en un bloque, el suyo
     std::string id;        ///< el bloque o el archivo
     bool        open = false;       ///< desplegado
     int         depth = 0;          ///< cuánto cuelga una hoja
     bool        loose = false;      ///< una hoja que no cuelga del esquema del proyecto
-    bool        current = false;    ///< el proyecto abierto en KiCad
+    bool        current = false;    ///< el proyecto abierto en KiCad; en una carpeta, que es la única
 
     /// Lo que la distingue de las demás al rehacer la lista.
     std::string Key() const { return std::to_string( static_cast<int>( kind ) ) + path + "|" + id; }
@@ -164,6 +166,9 @@ private:
     FLAT_BUTTON*                          m_bring;       ///< traer un bloque de otro proyecto
     wxString                              m_note;
     std::string                           m_lastOpen;
+    std::string                           m_reveal;      ///< la carpeta recién creada, para enseñarla
+    int                                   m_sort = 0;    ///< la columna que ordena la lista
+    bool                                  m_down = true;
     int                                   m_waiting = 0;
     int                                   m_searchTurn = 0;
     bool                                  m_asked  = false;

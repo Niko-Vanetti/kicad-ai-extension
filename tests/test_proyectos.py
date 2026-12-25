@@ -131,11 +131,22 @@ def test_two_boards_are_one_project(two):
     assert {p["name"] for p in P.listing()["projects"]} == {"viejo", "nuevo"}
 
 
-def test_a_board_changes_its_name_inside_the_project(two):
+def test_folders_have_the_name_you_want(two):
+    """Las carpetas de un proyecto («Dron», «Control»…) se llaman como quiera la persona y sus archivos no se tocan."""
+    names = lambda path: [b["name"] for b in P.files(path)["parts"]]  # noqa: E731
+    assert P.rename(two[0], "Dron: principal", whole=False) == two[0] and names(two[0]) == ["Dron: principal"]
     P.join(two[0], [two[1]])
-    fresh = P.rename(two[0], "Control", whole=False)
+    P.rename(two[1], "Control", whole=False)
     only, = P.listing()["projects"]
-    assert only["path"] == fresh and only["name"] == "viejo" and only["boards"] == [fresh, two[1]]
+    assert only["path"] == two[0] and only["name"] == "viejo" and only["boards"] == list(two)
+    assert names(two[1]) == ["Dron: principal", "Control"]
+    with pytest.raises(P.ProjectError):
+        P.rename(two[0], "control", whole=False)
+    assert names(P.duplicate(two[0], "copia")) == ["Dron: principal", "Control"]
+    P.part(two[1])
+    moved = P.rename(two[0], "Dron")            # el proyecto entero cambia de archivos y la carpeta conserva su nombre
+    assert names(moved) == ["Dron: principal"] and names(two[1]) == ["nuevo"]
+    assert [f.name for f in Path(moved).parent.glob("*.placas.json")] == ["Dron.placas.json"]
 
 
 def test_a_project_goes_and_is_copied_with_its_boards(two):

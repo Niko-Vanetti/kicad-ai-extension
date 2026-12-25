@@ -176,18 +176,34 @@ def _crew(pro: Path) -> tuple[str, list[Path]] | None:
     return (str(data.get("name") or pro.stem), others) if others else None
 
 
-def _save_crew(pro: Path, name: str, others: Iterable[Path]) -> None:
+def _labels(first: Path) -> dict[str, str]:
+    """{key(placa): el nombre de su carpeta}, solo de las que la persona nombró. `first` es la principal."""
+    try:
+        names = json.loads(_mark(first).read_text(encoding="utf-8"))["names"]
+        return {key(os.path.abspath(first.parent / str(f))): str(n) for f, n in names.items() if n}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def label(path: str | Path) -> str:
+    """Cómo se llama la carpeta de esa placa dentro de su proyecto."""
+    return _labels(head(path)).get(key(path)) or Path(path).stem
+
+
+def _save_crew(pro: Path, name: str, others: Iterable[Path], labels: dict[str, str] | None = None) -> None:
     def shown(p: Path) -> str:
         try:
             return Path(os.path.relpath(p, pro.parent)).as_posix()
         except ValueError:          # en otra unidad
             return str(p)
 
+    labels = _labels(pro) if labels is None else labels
     every = {key(p): p for p in others if key(p) != key(pro)}
-    if not every:
+    named = {shown(p): labels[key(p)] for p in [pro, *every.values()] if labels.get(key(p), p.stem) != p.stem}
+    if not every and not named:
         _mark(pro).unlink(missing_ok=True)
         return
-    data = {"name": name, "boards": [shown(p) for p in every.values()]}
+    data = {"name": name, "boards": [shown(p) for p in every.values()], **({"names": named} if named else {})}
     _mark(pro).write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
 
 
@@ -218,13 +234,14 @@ def title(path: str | Path) -> str:
 def join(path: str, paths: Iterable[str]) -> str:
     """Mete esas placas (o proyectos enteros) en el proyecto de `path`. Devuelve la principal."""
     first, name = head(_pro(path)), title(path)
-    every = boards(first)
+    every, labels = boards(first), _labels(first)
     for other in map(_pro, paths):
         if key(other) in map(key, every):
             continue
         every += boards(other)
+        labels |= _labels(head(other))
         _mark(head(other)).unlink(missing_ok=True)
-    _save_crew(first, name, every[1:])
+    _save_crew(first, name, every[1:], labels)
     return str(first)
 
 
@@ -234,11 +251,12 @@ def part(path: str) -> None:
     crew = _crew(first)
     if not crew:
         return
+    labels = _labels(first)
     rest = [p for p in crew[1] if key(p) != key(path)]
     if key(first) == key(path):
         _mark(first).unlink(missing_ok=True)
         first, rest = rest[0], rest[1:]
-    _save_crew(first, crew[0], rest)
+    _save_crew(first, crew[0], rest, labels)
 
 
 def _replace_path(old: Path, new: Path | None) -> None:
@@ -292,7 +310,7 @@ def files(path: str) -> dict:
     del proyecto con lo suyo, en su orden."""
     pro = _pro(path)
     return {"name": title(pro), "head": str(head(pro)),
-            "parts": [{"name": p.stem, "path": str(p), **_files(p)} for p in boards(pro)]}
+            "parts": [{"name": label(p), "path": str(p), **_files(p)} for p in boards(pro)]}
 
 
 def _files(pro: Path) -> dict:
@@ -378,7 +396,7 @@ def removal(paths: Iterable[str], whole: bool = True) -> list[dict]:
         other = [f for home in homes for f in home.rglob("*") if f.is_file() and f.suffix not in ours and not f.name.endswith(MARK)
                  and f.name not in ("sym-lib-table", "fp-lib-table", "fp-info-cache")
                  and not any(_hidden(p) for p in f.relative_to(home).parts)]
-        out.append({"path": str(pro), "paths": [str(p) for p in every], "name": title(pro) if whole else pro.stem,
+        out.append({"path": str(pro), "paths": [str(p) for p in every], "name": title(pro) if whole else label(pro),
                     "whole": all(entire), "items": [str(p) for p in what], "files": len(files), "other": len(other),
                     "in_use": any(map(in_use, every))})
     return out
@@ -416,11 +434,21 @@ def _retitle(folder: Path, old: str, new: str) -> None:
 
 def rename(path: str, name: str, whole: bool = True) -> str:
     """Cambia el nombre del proyecto, sus archivos y su carpeta. Devuelve la ruta nueva. Si tiene varias placas, el
-    nombre del proyecto va aparte de los suyos; con whole=False se cambia el de esa placa."""
-    pro, name = _pro(path), _clean(name)
+    nombre del proyecto va aparte de los suyos. Con whole=False es el de la carpeta de esa placa: solo cambia cómo se
+    ve, así que vale cualquiera y no toca ningún archivo."""
+    pro = _pro(path)
     first, called = head(pro), title(pro)
-    crew = boards(pro)
-    if whole and len(crew) > 1:
+    crew, labels = boards(pro), _labels(first)
+    if not whole:
+        name = " ".join(name.split())[:80]
+        if not name:
+            raise ProjectError("Escribe un nombre para la carpeta.")
+        if any(label(p).casefold() == name.casefold() for p in crew if key(p) != key(pro)):
+            raise ProjectError(f"En este proyecto ya hay una carpeta «{name}».")
+        _save_crew(first, called, crew[1:], labels | {key(pro): name})
+        return str(pro)
+    name = _clean(name)
+    if len(crew) > 1:
         _save_crew(first, name, crew[1:])
         return str(pro)
     if name == pro.stem:
@@ -442,11 +470,8 @@ def rename(path: str, name: str, whole: bool = True) -> str:
     _retitle(target, pro.stem, name)
     fresh = target / f"{name}.kicad_pro"
     _replace_path(pro, fresh)
-    if len(crew) > 1:
-        crew = [fresh if key(p) == key(pro) else p for p in crew]
-        if key(first) == key(pro):
-            _mark(pro).unlink(missing_ok=True)
-        _save_crew(crew[0], called, crew[1:])
+    (target / f"{pro.stem}{MARK}").unlink(missing_ok=True)
+    _save_crew(fresh, name, [], {key(fresh): labels.get(key(pro), name)})
     return str(fresh)
 
 
@@ -473,7 +498,7 @@ def _copy(pro: Path, target: Path, mates: Iterable[Path] = ()) -> Path:
 def duplicate(path: str, name: str) -> str:
     """Copia el proyecto con otro nombre, con todas sus placas, al lado del original. Devuelve la ruta de la copia."""
     pro, name = head(_pro(path)), _clean(name)
-    crew = boards(pro)
+    crew, labels = boards(pro), _labels(pro)
     alone = _alone(pro, crew)
     base = pro.parent.parent if alone else Path(_read()["root"] or pro.parent.parent)
     target = base / name
@@ -487,10 +512,12 @@ def duplicate(path: str, name: str) -> str:
                 others.append(target / mate.relative_to(pro.parent))
             else:
                 others.append(_copy(mate, target / mate.stem))
-        _save_crew(fresh, name, others)
+        _save_crew(fresh, name, others, {key(new): labels[key(old)] for old, new in zip(crew, [fresh, *others]) if key(old) in labels})
     else:
         _retitle(target, pro.stem, name)
         fresh = target / f"{name}.kicad_pro"
+        (target / f"{pro.stem}{MARK}").unlink(missing_ok=True)
+        _save_crew(fresh, name, [], {key(fresh): labels.get(key(pro), name)})
     with _lock:
         data = _read()
         data["known"].append(str(fresh))
