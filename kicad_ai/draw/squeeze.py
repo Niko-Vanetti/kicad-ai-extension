@@ -337,6 +337,44 @@ def _tags(state: dict) -> dict:
     return state
 
 
+def _ends(state: dict) -> dict:
+    """La etiqueta de una red que une varias patillas, en la punta de su línea y mirando hacia fuera. El
+    cable se tiende como si ella no estuviera, para que no dé un rodeo por donde quedó."""
+    for la in state["labels"]:
+        net = wiring.cluster_at(state, cell(la["at"]))
+        pins = sorted({cell(p["at"]) for _s, p in net.pins})
+        if len(net.labels) != 1 or not 2 <= len(pins) <= 6 or any(s["power"] for s, _p in net.pins):
+            continue
+        ids, best = {w["id"] for w in net.wires}, (mess(state), state)
+        bare = _joints({**state, "labels": [o for o in state["labels"] if o is not la],
+                        "wires": [w for w in state["wires"] if w["id"] not in ids]})
+        for first in pins:
+            new, left, drawn = bare, set(pins) - {first}, []
+            while left:
+                tree = wiring.cluster_at(new, first)
+                left -= tree.cells
+                path = left and wiring.find_path(new, spots.ends(new, tree), left, spots.exits(new))
+                if not path:
+                    break
+                new = _with_path(new, path, drawn)
+            if left:
+                continue
+            tips = {(b, (b[0] > a[0]) - (b[0] < a[0])) for w in drawn for q in ((cell(w["a"]), cell(w["b"])),) for a, b in (q, q[::-1])
+                    if a[1] == b[1] and a != b and b not in pins}
+            for (x, y), way in sorted(tips):
+                side = "right" if way > 0 else "left"
+                for far in (1, 2, 3):
+                    at = list(mm((x + way * far, y)))
+                    tag = {**la, "at": at, "side": side, "box": list(spots.label_box(at, la["text"], la["kind"], side))}
+                    then = _joints({**new, "labels": [tag if o is la else o for o in state["labels"]],
+                                    "wires": [*new["wires"], {"id": f"e{la['id']}", "net": "", "a": list(mm((x, y))), "b": at}]})
+                    then = _letters(then, False)
+                    if LiveSheet.pins_joined(then) == LiveSheet.pins_joined(state) and (value := mess(then)) < best[0] - 0.5:
+                        best = value, then
+        state = best[1]
+    return state
+
+
 def _runs(state: dict, wires: list[dict], name: str) -> list[dict]:
     """Los mismos cables sin tramos repetidos ni solapados, partidos solo en nudos y esquinas."""
     edges: dict[Cell, set[Cell]] = {}
@@ -965,7 +1003,7 @@ def better(state: dict) -> tuple[dict, dict[str, tuple]] | None:
     def improve(new: dict, banks: tuple) -> dict:
         for _turn in range(3):
             old = new
-            for step in (_stubs, _rewire, *banks, _level, _stubs, _rewire, _unite, _rails, _islands, _align, _clear, _tags, *ends):
+            for step in (_stubs, _rewire, *banks, _level, _stubs, _rewire, _unite, _rails, _islands, _align, _clear, _tags, _ends, *ends):
                 then = do(step, new)
                 if then is new or LiveSheet.pins_joined(then) != nets:      # un retoque que cambie una conexión no vale
                     continue

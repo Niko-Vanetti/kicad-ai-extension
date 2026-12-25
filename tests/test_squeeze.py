@@ -232,6 +232,32 @@ class SqueezeTests(unittest.TestCase):
             compact.tidy(LiveSheet(self.ed.link, 0))
             self.assertEqual(asked(150), [other])
 
+    def test_the_label_goes_at_the_end_of_a_straight_wire(self):
+        """La tensión del conector va recta hasta encima de la patilla y baja; su etiqueta, en la punta."""
+        self.draw(put("Test:Usb", "J1", 60.96, 81.28), put("Test:Esd", "U1", 111.76, 81.28),
+                  put("Device:R", "R1", 88.9, 76.2), put("Device:R", "R2", 83.82, 73.66, rot=90),
+                  *({"do": "connect", "from": a, "to": b} for a, b in (
+                      ("J1.A5", "R1.1"), ("J1.B5", "R2.1"), ("J1.A7", "J1.B7"), ("J1.A6", "J1.B6"), ("J1.B7", "U1.1"),
+                      ("J1.A6", "U1.3"), ("J1.A1", "J1.SH"), ("R2.2", "R1.2"))),
+                  *({"do": "power", "name": "GND", "pin": p} for p in ("J1.A1", "R1.2", "U1.2")),
+                  *({"do": "label", "text": t, "pin": p, "kind": "hier"} for t, p in (
+                      ("USB_DM", "U1.6"), ("USB_DP", "U1.4"))))
+        up, top = ([p["at"] for s in self.ed.state()["symbols"] if s["ref"] == r for p in s["pins"] if p["num"] == n][0]
+                   for r, n in (("J1", "A4"), ("U1", "5")))
+        low = top[1] - 2.54
+        self.ed.link.do("wire", points=[up, [top[0] - 5.08, up[1]], [top[0] - 5.08, low], [top[0], low], top])
+        self.ed.link.do("label", x=top[0] - 5.08, y=low, text="VBUS", kind="hier", side="left")
+        nets = LiveSheet.pins_joined(self.ed.state())
+        self.draw({"do": "compact"})
+        state = self.ed.state()
+        self.assertEqual(LiveSheet.pins_joined(state), nets)
+        label = next(la for la in state["labels"] if la["text"] == "VBUS")
+        up, top = ([p["at"] for s in state["symbols"] if s["ref"] == r for p in s["pins"] if p["num"] == n][0]
+                   for r, n in (("J1", "A4"), ("U1", "5")))
+        self.assertEqual((label["at"][1], label.get("side", "right")), (up[1], "right"))
+        self.assertGreater(label["at"][0], top[0])
+        self.assertIn([top[0], up[1]], [j["at"] for j in state["junctions"]])
+
     def test_random_sheets_keep_every_net(self):
         for seed in range(12):
             with self.subTest(seed=seed):
