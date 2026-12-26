@@ -21,6 +21,7 @@
 #include "ai_fp_pack.h"
 #include "ai_dock_logic.h"
 #include "ai_model_list.h"
+#include "mesa/ai_bench_mesh.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -1111,8 +1112,67 @@ static void testModelList()
 }
 
 
+static void TestBench()
+{
+    // La cámara encuadra todo, y un punto de la pantalla vuelve al mismo sitio.
+    BENCH_CAMERA camera;
+    BOX3         all;
+    all.Add( V3{ -40, 0, -30 } );
+    all.Add( V3{ 160, 25, 90 } );
+
+    for( float wide : { 1600.0f, 500.0f } )
+    {
+        camera.Frame( all, wide, 900 );
+
+        for( const V3& corner : { V3{ -40, 0, -30 }, V3{ 160, 25, 90 }, V3{ 160, 0, -30 }, V3{ -40, 25, 90 } } )
+        {
+            const auto at = camera.Screen( corner, wide, 900 );
+            CHECK( at && ( *at )[0] > 0 && ( *at )[0] < wide && ( *at )[1] > 0 && ( *at )[1] < 900 );
+        }
+    }
+
+    // Un cable va de pin a pin, sin atravesar la mesa.
+    const CABLE_END a{ { 0, 8, 0 }, { 0, 0, 1 } }, b{ { 120, 12, 60 }, { -1, 0, 0 } };
+    const auto      path = CablePath( a, b, 0.95f );
+    CHECK( path.size() > 4 );
+    CHECK( Length( path.front() - a.at ) < 0.01f && Length( path.back() - b.at ) < 0.01f );
+
+    for( const V3& p : path )
+        CHECK( p.y > 0 );
+
+    // Y por encima de lo que haya en medio.
+    for( const V3& p : CablePath( a, b, 0.95f, 72, []( const V3& q ) { return q.x > 40 && q.x < 80 ? 20.0f : 0.0f; } ) )
+        CHECK( p.x <= 40 || p.x >= 80 || p.y > 20 );
+
+    const BENCH_MESH tube = TubeMesh( path, 0.95f, Paint( 0xD23A2E ) );
+    CHECK( !tube.points.empty() && tube.all.low.y > -0.01f );
+
+    // Un motor grande se ve más grande; el de escobillas tiene dos cables y el brushless, tres.
+    CHECK( MotorScale( 24, 20 ) > MotorScale( 6, 1.5 ) );
+    CHECK( MakeMotor( false, 1 ).ends.size() == 2 && MakeMotor( true, 1 ).ends.size() == 3 );
+    CHECK( MakeMotor( false, 1 ).body.all.low.y > -0.01f );
+
+    // Cada borne del ESC tiene su sitio, por fuera de la placa y sin repetir.
+    for( int outputs : { 1, 2, 4 } )
+    {
+        const MOTOR_MODEL esc = MakeEsc( outputs );
+        CHECK( esc.ends.size() == EscPins( outputs ).size() && esc.ends.size() == size_t( 2 + 4 * outputs ) );
+        CHECK( esc.body.all.low.y > -0.01f );
+
+        for( size_t k = 0; k < esc.ends.size(); ++k )
+        {
+            for( size_t n = 0; n < k; ++n )
+                CHECK( Length( esc.ends[k].at - esc.ends[n].at ) > 2 );
+        }
+    }
+
+    CHECK( EscPins( 4 ).back() == "C4" );
+}
+
+
 int main()
 {
+    TestBench();
     testModelList();
     SIM_RESULT result;
     result.traces = { { "out", "V", {}, {} }, { "in", "V", {}, {}, false },

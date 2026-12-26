@@ -44,6 +44,7 @@ struct AI_ACTIONS
 {
     static TOOL_ACTION showAssistant;
     static TOOL_ACTION showTools;
+    static TOOL_ACTION realSimulation;
 };
 
 

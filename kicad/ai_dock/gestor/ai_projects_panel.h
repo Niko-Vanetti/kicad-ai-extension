@@ -53,7 +53,6 @@ struct PROJECT_ROW
         PROJECT,
         TITLE,      ///< el proyecto en el que se está
         PART,       ///< una de sus carpetas: una placa con sus esquemáticos debajo
-        SECTION,
         SHEET,
         BOARD,
         BLOCK,
@@ -71,6 +70,7 @@ struct PROJECT_ROW
     bool        listed = false;     ///< la añadió la persona a la lista
     bool        open = false;       ///< desplegado
     int         depth = 0;          ///< cuánto cuelga una hoja
+    bool        kids = false;       ///< una hoja con otras dentro: se contrae
     bool        loose = false;      ///< una hoja que no cuelga del esquema del proyecto
     bool        current = false;    ///< el proyecto abierto en KiCad; en una carpeta, que es la única
 

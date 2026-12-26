@@ -252,3 +252,83 @@ def test_the_panel_saves_the_scene_and_runs_it(tmp_path, monkeypatch):
     ask(5, "stop")
     assert wait_for(lambda: {"id": 4, "type": "done"} in events), events[-3:]
     assert not [e for e in events if e["type"] == "error"]
+
+
+class Servo(Chip):
+    """Manda pulsos de ESC a 50 Hz por GPIO2: `width` µs."""
+
+    pwm_exact = 0.0
+    width = 1000.0
+
+    def output_voltage(self, pin, t):
+        return 3.3 if 0 < t * 50 % 1 / 50 < self.width * 1e-6 else 0.0
+
+    def next_wake(self):
+        return float("inf")
+
+    def next_edge(self, t):
+        k = t * 50 % 1 / 50
+        return t + (self.width * 1e-6 if k < self.width * 1e-6 else 0.02) - k
+
+
+def drone(phases="ABC", extra=(), width=1000.0, outputs=1):
+    chip = Servo(False)
+    chip.width = width
+    fc = board("FC", "b1", "t\nV1 /VM 0 12\nR1 /VM 0 10k\nR9 /ESC1 0 100k\n.end", {"J1": ["/VM", "GND"], "J2": ["/ESC1"]},
+               (LiveWires("U1", {"GPIO2": "/ESC1"}), chip))
+    motor = Motor("M1", "bldc", volts=12, rpm=9000, amps=2, stall=30)
+    wires = [("E1.BAT", "FC:J1.1"), ("E1.GND", "FC:J1.2"), ("E1.S1", "FC:J2.1")]
+    wires += [(f"E1.{p}1", f"M1.{k + 1}") for k, p in enumerate(phases)] + list(extra)
+    sim = real.RealSim([fc], [motor], [(END(a), END(b)) for a, b in wires], lambda e: None, "", [real.Esc("E1", outputs, 40)])
+    return sim, chip
+
+
+@needs_library
+@pytest.mark.parametrize("phases, way", [("ABC", 1), ("BCA", 1), ("ACB", -1)])
+def test_an_esc_turns_a_brushless(start, phases, way):
+    """Arma con el acelerador abajo, obedece al pulso, y con dos fases cambiadas gira al revés."""
+    sim, chip = drone(phases)
+    assert not sim.warnings
+    errors = start(sim)
+    state = lambda: sim.picture()["escs"][0]["channels"][0]["state"]  # noqa: E731
+    assert wait_for(lambda: state() == "ready"), (errors, sim.picture())
+    assert abs(sim.picture()["motors"][0]["rpm"]) < 10
+    chip.width = 1500.0
+    # A media tensión, algo más de la mitad: la carga también baja.
+    assert wait_for(lambda: 3800 < way * sim.picture()["motors"][0]["rpm"] < 5200), (errors, sim.picture())
+    picture = sim.picture()
+    assert picture["escs"][0]["channels"][0]["gas"] == pytest.approx(0.5, abs=0.01)
+    # La batería da la mitad de la corriente del motor.
+    assert wait_for(lambda: sim.picture()["escs"][0]["amps"] == pytest.approx(sim.picture()["motors"][0]["amps"] / 2, rel=0.15))
+    chip.width = 0.0
+    assert wait_for(lambda: state() == "quiet" and abs(sim.picture()["motors"][0]["rpm"]) < 500), (errors, sim.picture())
+    assert not errors
+
+
+@needs_library
+def test_an_esc_does_not_arm_with_the_throttle_up(start):
+    sim, chip = drone(width=1600.0)
+    errors = start(sim)
+    assert wait_for(lambda: sim.now > 1), errors
+    assert sim.picture()["escs"][0]["channels"][0]["state"] == "waiting" and abs(sim.picture()["motors"][0]["rpm"]) < 10
+
+
+def test_what_is_wrong_with_an_esc_is_said():
+    sim, _ = drone("AB")
+    assert any("tres cables" in w for w in sim.warnings) and any("falta conectar el cable 3" in w for w in sim.warnings)
+    fc = board("FC", "b1", "t\nV1 /VM 0 12\nR1 /VM 0 10k\n.end", {"J1": ["/VM", "GND"]})
+    straight = real.RealSim([fc], [Motor("M1", "bldc")], [(END("M1.1"), END("FC:J1.1")), (END("M1.2"), END("FC:J1.2")),
+                                                          (END("M1.3"), END("FC:J1.2"))], lambda e: None)
+    assert any("Ponle un ESC" in w for w in straight.warnings)
+    with pytest.raises(real.RealError, match="no tiene A2"):
+        drone(extra=[("E1.A2", "FC:J1.1")])
+    with pytest.raises(real.EscError, match="1, 2 o 4"):
+        real.Esc("E1", 3)
+    with pytest.raises(real.RealError, match="sin repetir"):
+        real.escs_of({"motors": [{"ref": "M1"}], "escs": [{"ref": "m1"}]})
+    assert not drone(outputs=4)[0].warnings
+
+
+def test_dshot_is_found_in_the_code(tmp_path):
+    (tmp_path / "main.ino").write_text("#include <DShotRMT.h>")
+    assert real._uses_dshot(tmp_path) and not real._uses_dshot(None)

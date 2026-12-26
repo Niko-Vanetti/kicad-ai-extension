@@ -1,0 +1,56 @@
+diff --git a/kicad/CMakeLists.txt b/kicad/CMakeLists.txt
+index 9092bbe7..d2aaa754 100644
+--- a/kicad/CMakeLists.txt
++++ b/kicad/CMakeLists.txt
+@@ -120,7 +120,9 @@ add_executable( kicad WIN32 MACOSX_BUNDLE
+ # KiCad AI: el chat de la ventana principal
+ target_sources( kicad PRIVATE
+     ${CMAKE_SOURCE_DIR}/ai_dock/gestor/ai_project_hands.cpp
+-    ${CMAKE_SOURCE_DIR}/ai_dock/gestor/ai_projects_panel.cpp )
++    ${CMAKE_SOURCE_DIR}/ai_dock/gestor/ai_projects_panel.cpp
++    ${CMAKE_SOURCE_DIR}/ai_dock/mesa/ai_bench_view.cpp
++    ${CMAKE_SOURCE_DIR}/ai_dock/mesa/ai_bench_frame.cpp )
+ target_link_libraries( kicad ai_dock )
+ 
+ add_executable( kicad-cli WIN32
+diff --git a/kicad/dialogs/panel_kicad_launcher.cpp b/kicad/dialogs/panel_kicad_launcher.cpp
+index f4a686b1..eb5a0068 100644
+--- a/kicad/dialogs/panel_kicad_launcher.cpp
++++ b/kicad/dialogs/panel_kicad_launcher.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include <ai_dock.h>                // KiCad AI
+ #include <ai_dock_widgets.h>
++#include <mesa/ai_bench_frame.h>
+ #include <bitmaps.h>
+ #include <bitmap_store.h>
+ #include <kicad_manager_frame.h>
+@@ -28,6 +29,7 @@
+ #include <tools/kicad_manager_actions.h>
+ #include <tools/kicad_manager_control.h>
+ #include <widgets/bitmap_button.h>
++#include <wx/msgdlg.h>
+ #include <wx/stattext.h>
+ 
+ #include "panel_kicad_launcher.h"
+@@ -196,6 +198,20 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+     addLauncher( KICAD_MANAGER_ACTIONS::editPCB, BITMAPS::icon_pcbnew,
+                  _( "Edit the project PCB design" ) );
+ 
++    // KiCad AI: the boards of the project working together, in 3D
++    BITMAP_BUTTON* bench = addLauncher( AI_DOCK::AI_ACTIONS::realSimulation, BITMAPS::icon_pcbnew,
++                                        AI_DOCK::T( "Probar juntas las placas, con motores y cables" ) );
++    bench->SetBitmap( AI_DOCK::BenchIcon() );
++    bench->Bind( wxEVT_BUTTON,
++                 [this]( wxCommandEvent& )
++                 {
++                     if( m_frame->IsProjectActive() )
++                         AI_DOCK::OpenBench( m_frame, m_frame->GetProjectFileName() );
++                     else
++                         wxMessageBox( AI_DOCK::T( "Abre antes un proyecto." ), AI_DOCK::T( "Simulación real" ),
++                                       wxOK | wxICON_INFORMATION, m_frame );
++                 } );
++
+     addGroup( "Creación de piezas", "piezas" );
+ 
+     addLauncher( KICAD_MANAGER_ACTIONS::editSymbols, BITMAPS::icon_libedit,

@@ -312,9 +312,11 @@ En el panel de jerarquía, la hoja donde está la IA cambia su ícono por la mar
 
 ### Los proyectos, en la ventana principal
 
-A la izquierda salen las carpetas que la persona ha puesto en la lista, no los archivos del proyecto abierto. De
+De izquierda a derecha: Trace PCB, los proyectos y las herramientas (diseño, simulación y lo demás).
+
+En los proyectos salen las carpetas que la persona ha puesto en la lista, no los archivos del proyecto abierto. De
 entrada está la de proyectos de KiCad; las demás se añaden con «Añadir una carpeta», y al abrir un proyecto de otro
-sitio se añade la suya. Nada más aparece por su cuenta. La barra de iconos de la izquierda no está: todo sigue en los menús.
+sitio se añade la suya. Nada más aparece por su cuenta. La barra de iconos de KiCad no está: todo sigue en los menús.
 
 - Una carpeta con varios proyectos se abre y enseña lo que tiene; la que es de uno solo lleva una «S» en el icono y abre
   ese proyecto. Se recuerda en qué carpeta se estaba. «Quitar de la lista» no toca el disco.
@@ -327,7 +329,8 @@ sitio se añade la suya. Nada más aparece por su cuenta. La barra de iconos de 
   el que la persona quiera y no cambia sus archivos.
 - Para KiCad cada placa es un proyecto normal. `<principal>.placas.json`, junto a la principal, dice cuáles van juntas
   con rutas relativas: viaja con la carpeta y con git, y un KiCad corriente abre cada placa igual que siempre.
-- Pulsar una hoja o una PCB la abre; si es de otra placa, cambia a ella.
+- Pulsar una hoja o una PCB la abre; si es de otra placa, cambia a ella. La flecha de una hoja con otras dentro las
+  contrae, y se recuerda.
 - Dos proyectos que ya existen se juntan arrastrando uno sobre otro o con «Juntar». No se mueve ningún archivo, y
   «Dejarla como proyecto aparte» lo deshace.
 - Se eligen varios con su casilla, Ctrl, Mayús o Ctrl+A. Borrar manda a la papelera, después de decir qué carpetas
@@ -341,12 +344,34 @@ sitio se añade la suya. Nada más aparece por su cuenta. La barra de iconos de 
 - Los archivos del proyecto abierto se recuperan en «···».
 - El motor que busca se cierra a los 25 segundos sin usarse, para no gastar memoria.
 
+### Simulación real
+
+Es el tercer entorno de trabajo, junto al esquemático y la PCB: una mesa en 3D donde las placas del proyecto funcionan a la
+vez, cada una con su programa. No necesita Trace Agent ni ningún otro programa.
+
+- Las placas salen solas, con sus piezas en 3D. La que no tiene PCB aparece apagada en la lista.
+- Se hablan por radio (ESP-NOW y nRF24) o por cable. Un paquete se ve salir de una antena y llegar a la otra.
+- Un cable se pone pulsando un pin y luego otro. Sale por la boca del conector, cae por su peso y pasa por encima de las
+  piezas. Rojo es alimentación, negro es GND.
+- «Motor» pone uno con escobillas o brushless. Se dan los datos de su hoja: tensión, velocidad, corriente usual y de
+  bloqueo. Se ve girar a su velocidad, con sus rpm y su corriente encima. Se puede cargar o bloquear el eje en marcha.
+- «ESC» pone lo que mueve a los brushless: va entre la batería y sus tres cables, para un motor o 4 en 1. Al unir una
+  fase se ponen solas las otras dos; cambiar dos de sitio invierte el giro. Obedece pulsos de 1000 a 2000 µs (también
+  OneShot125) y, como uno real, no arranca hasta ver el acelerador abajo. DShot no se simula y se avisa. Un brushless
+  puesto directo a la alimentación no gira, y también se avisa.
+- «Módulo o carcasa» trae un STEP, STL, WRL o GLB, por ejemplo una batería o la caja. La carcasa entra transparente
+  y no estorba para pulsar lo que lleva dentro.
+- Los pulsadores se pisan en la propia placa y los LED brillan según su corriente.
+- Cambiar un cable o un motor en marcha vuelve a probar solo. Todo se guarda en `<principal>.real.json`, sin botón.
+- Ratón: arrastrar una pieza la mueve; arrastrar la mesa gira la vista; la rueda acerca. R gira 90°, Supr quita, F
+  encuadra y Espacio prueba o pausa.
+
 ### El chat de la ventana principal
 
 Los lanzadores van en tarjetas por tipo de trabajo, que se pliegan al pulsar el título y se quedan como
 la persona las dejó.
 
-El chat va a la derecha de los lanzadores, en el espacio que quedaba vacío. La persona escribe qué quiere
+El chat va a la izquierda del todo. La persona escribe qué quiere
 construir y no toca «Nuevo proyecto»: Trace PCB elige el nombre, crea el proyecto con su esquema y
 su placa, lo abre, abre el editor de esquemas y le pasa el encargo entero al chat de allí, que es
 quien tiene manos para dibujar.

@@ -35,7 +35,8 @@ def test_parts_say_where_a_cable_goes():
     assert (one["x"], one["y"], one["net"], one["name"]) == (100, 50, "M+", "Pin_1")
     assert (two["x"], two["y"], two["net"]) == (100, 45, "GND")      # girada 90°: el segundo pin queda arriba
     assert parts["J2"]["box"] == [-3, -5, 8, 5] and parts["R1"]["box"] == [-1.5, -0.5, 1.5, 0.5]
-    assert parts["D1"]["color"] == "green"
+    assert parts["D1"]["color"] == "green" and parts["J2"]["mouth"] == [1, 0]
+    assert view._kind("U2", "RF_Module:nRF24L01_Breakout", "nRF24L01") == view._kind("U1", "RF_Module:ESP32-WROOM-32") == "radio"
 
 
 def test_board_without_anything_says_so(tmp_path):
