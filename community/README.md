@@ -4,7 +4,7 @@ Aquí la comunidad comparte los modelos de simulación que la extensión
 [KiCad AI](https://github.com/Niko-Vanetti/kicad-ai-extension) saca de los
 datasheets, para que nadie tenga que repetir el trabajo con la misma pieza.
 
-Licencia de los datos: CC-BY-SA-4.0 con un permiso adicional para tus diseños
+Licencia de los datos: CC-BY-NC-SA-4.0 con un permiso adicional para tus diseños
 (ver `LICENCIA.md`). Herramientas de `tools/`: GPL-3.0-or-later.
 
 ## Qué guarda y qué no
