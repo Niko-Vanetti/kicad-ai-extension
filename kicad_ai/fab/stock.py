@@ -96,7 +96,7 @@ def part_from_jlcsearch(item: dict) -> PartInfo:
         stock=int(stock) if isinstance(stock, (int, float)) else None,
         basic=bool(item.get("is_basic")), preferred=bool(item.get("is_preferred")),
         category=item.get("category") or "", subcategory=item.get("subcategory") or "",
-        prices=parse_prices(item.get("price")), datasheet=item.get("datasheet") or "")
+        prices=parse_prices(item.get("price", item.get("price1"))), datasheet=item.get("datasheet") or "")
 
 
 Fetcher = Callable[[str], dict]
@@ -140,6 +140,16 @@ class JlcSearchSource:
         data = self._get_json("/api/search", {"q": query, "package": package,
                                               "limit": limit, "full": "true"})
         return [part_from_jlcsearch(i) for i in data.get("components", [])]
+
+    def find(self, text: str) -> list[PartInfo]:
+        """Como search, con los precios por cantidad y el tipo de pieza."""
+        data = self._get_json("/components/list.json", {"search": text, "full": "true"})
+        return [part_from_jlcsearch(i) for i in data.get("components", [])]
+
+    def table(self, name: str, **filters) -> list[tuple[dict, PartInfo]]:
+        """Las piezas de un tipo (resistors, capacitors, fuses…) con sus datos en columnas."""
+        data = self._get_json(f"/{name}/list.json", {**filters, "full": "true"})
+        return [(i, part_from_jlcsearch(i)) for i in data.get(name, [])]
 
 
 class LocalCatalogSource:

@@ -392,27 +392,73 @@ private:
         updater.SetReporter( &messages );
         updater.SetIsDryRun( false );
         updater.SetLookupByTimestamp( true );
-        updater.SetDeleteUnusedFootprints( aOrder.value( "remove", true ) );
-        updater.SetReplaceFootprints( false );
+        updater.SetDeleteUnusedFootprints( false );     // borraría también lo que solo está en la placa
+        updater.SetReplaceFootprints( true );            // la huella manda el esquema: es la de la pieza comprada
         updater.SetUpdateFields( true );
         updater.SetRemoveExtraFields( false );
         netlist.SetFindByTimeStamp( true );
-        netlist.SetReplaceFootprints( false );
+        netlist.SetReplaceFootprints( true );
         updater.UpdateNetlist( netlist );
 
         bool drag = false;
         m_frame->OnNetlistChanged( updater, &drag );
         m_frame->GetToolManager()->RunAction( ACTIONS::selectionClear ); // KiCad las deja cogidas
 
+        // Recién traídas no cuentan en las conexiones hasta que alguien las suelta con el ratón. Aquí no hay ratón.
+        for( FOOTPRINT* footprint : board()->Footprints() )
+            footprint->SetAttributes( footprint->GetAttributes() & ~FP_JUST_ADDED );
+
+        board()->BuildConnectivity();
+
         json added = json::array();
 
         for( const FOOTPRINT* part : updater.GetAddedFootprints() )
             added.push_back( U( part->GetReference() ) );
 
+        out["removed"] = dropGone( netlist );
         out["added"] = added;
         out["notes"] = messages.lines;
         out["steps"] = sign( before, wxS( "traer piezas del esquema" ) );
         return out;
+    }
+
+    /// Quita las piezas que vinieron del esquema y ya no están en él. Las que la persona puso solo en
+    /// la placa (taladros, logotipos) y las bloqueadas se quedan.
+    json dropGone( NETLIST& aNetlist )
+    {
+        std::set<wxString> alive;
+        json               gone = json::array();
+
+        for( unsigned i = 0; i < aNetlist.GetCount(); ++i )
+        {
+            const COMPONENT* part = aNetlist.GetComponent( i );
+
+            for( const KIID& id : part->GetKIIDs() )
+            {
+                KIID_PATH path = part->GetPath();
+                path.push_back( id );
+                alive.insert( path.AsString() );
+            }
+        }
+
+        BOARD_COMMIT commit( m_frame->GetToolManager() );
+
+        for( FOOTPRINT* footprint : board()->Footprints() )
+        {
+            if( footprint->GetPath().empty() || footprint->IsLocked()
+                || ( footprint->GetAttributes() & FP_BOARD_ONLY ) || alive.count( footprint->GetPath().AsString() ) )
+            {
+                continue;
+            }
+
+            gone.push_back( U( footprint->GetReference() ) );
+            commit.Remove( footprint );
+        }
+
+        if( !commit.Empty() )
+            commit.Push( UNDO_OWNER::PREFIX + wxS( "quitar piezas que ya no están en el esquema" ) );
+
+        return gone;
     }
 
     /// Lo que KiCad confirmó por su cuenta también es de la IA: se le pone su nombre.
@@ -479,13 +525,25 @@ private:
         const int    before = m_frame->GetUndoCommandCount();
         BOARD_COMMIT commit( m_frame->GetToolManager() );
 
-        clear( commit, aOrder );
-        const bool ruled = rules( aOrder );
-        edges( commit, aOrder );
-        move( commit, aOrder );
-        copper( commit, aOrder );
-        zones( commit, aOrder );
-        letters( commit, aOrder );
+        bool         ruled = false;
+
+        try
+        {
+            clear( commit, aOrder );
+            ruled = rules( aOrder );
+            edges( commit, aOrder );
+            move( commit, aOrder );
+            copper( commit, aOrder );
+            zones( commit, aOrder );
+            letters( commit, aOrder );
+        }
+        catch( ... )
+        {
+            // O entra toda la orden, o nada.
+            commit.Revert();
+            resync();
+            throw;
+        }
 
         if( !commit.Empty() )
             commit.Push( UNDO_OWNER::PREFIX + S( aOrder, "what", wxS( "placa" ) ) );
@@ -493,11 +551,10 @@ private:
         if( ruled )
             resync();
 
-        if( aOrder.value( "fill", false ) )
-            fill();
+        const bool filled = !aOrder.value( "fill", false ) || fill();
 
         m_frame->GetCanvas()->Refresh();
-        return { { "steps", m_frame->GetUndoCommandCount() - before } };
+        return { { "steps", m_frame->GetUndoCommandCount() - before }, { "filled", filled } };
     }
 
     void clear( BOARD_COMMIT& aCommit, const json& aOrder )
@@ -544,19 +601,19 @@ private:
         {
             for( BOARD_ITEM* item : board()->Drawings() )
             {
-                if( ids.count( item->m_Uuid ) )
+                if( ids.count( item->m_Uuid ) && !item->IsLocked() )
                     gone.push_back( item );
             }
 
             for( PCB_TRACK* track : board()->Tracks() )
             {
-                if( ids.count( track->m_Uuid ) )
+                if( ids.count( track->m_Uuid ) && !track->IsLocked() )
                     gone.push_back( track );
             }
 
             for( ZONE* zone : board()->Zones() )
             {
-                if( ids.count( zone->m_Uuid ) )
+                if( ids.count( zone->m_Uuid ) && !zone->IsLocked() )
                     gone.push_back( zone );
             }
         }
@@ -591,7 +648,10 @@ private:
             lower( settings.m_HoleToHoleMin, "hole_to_hole" );
 
             if( it->contains( "min_spokes" ) )
-                settings.m_MinResolvedSpokes = static_cast<int>( N( *it, "min_spokes" ) );
+            {
+                settings.m_MinResolvedSpokes = std::min( settings.m_MinResolvedSpokes,
+                                                         static_cast<int>( N( *it, "min_spokes" ) ) );
+            }
 
             changed = true;
         }
@@ -619,7 +679,10 @@ private:
         }
 
         std::shared_ptr<NETCLASS> base = nets->GetDefaultNetclass();
-        int                       priority = static_cast<int>( classes.size() );
+        int                       priority = 0;
+
+        for( const auto& [name, theirs] : classes )         // las clases de la persona mandan
+            priority = std::max( priority, theirs->GetPriority() + 1 );
 
         for( const json& one : List( aOrder, "classes" ) )
         {
@@ -629,6 +692,10 @@ private:
             made->SetTrackWidth( Iu( N( one, "width", 0.25 ) ) );
             made->SetViaDiameter( Iu( N( one, "via", 0.6 ) ) );
             made->SetViaDrill( Iu( N( one, "drill", 0.3 ) ) );
+            made->SetuViaDiameter( base->GetuViaDiameter() );
+            made->SetuViaDrill( base->GetuViaDrill() );
+            made->SetDiffPairWidth( base->GetDiffPairWidth() );
+            made->SetDiffPairGap( base->GetDiffPairGap() );
             made->SetPriority( priority++ );
             classes[name] = made;
 
@@ -692,9 +759,14 @@ private:
         for( const json& one : List( aOrder, "move" ) )
         {
             FOOTPRINT* footprint = part( one );
+
+            if( footprint->IsLocked() )
+                continue;
+
             aCommit.Modify( footprint );
             footprint->SetPosition( VECTOR2I( Iu( N( one, "x" ) ), Iu( N( one, "y" ) ) ) );
             footprint->SetOrientationDegrees( N( one, "rot" ) );
+            hush( footprint );
             light( footprint );
         }
     }
@@ -703,7 +775,19 @@ private:
     {
         for( const json& one : List( aOrder, "tracks" ) )
         {
-            PCB_TRACK* track = new PCB_TRACK( board() );
+            PCB_TRACK* track = nullptr;
+
+            if( one.contains( "mid" ) )
+            {
+                PCB_ARC* arc = new PCB_ARC( board() );
+                arc->SetMid( Spot( one["mid"] ) );
+                track = arc;
+            }
+            else
+            {
+                track = new PCB_TRACK( board() );
+            }
+
             track->SetStart( Spot( one["a"] ) );
             track->SetEnd( Spot( one["b"] ) );
             track->SetWidth( Iu( N( one, "width", 0.25 ) ) );
@@ -768,7 +852,8 @@ private:
     {
         for( const json& one : List( aOrder, "zones" ) )
         {
-            NETINFO_ITEM* owner = net( S( one, "net" ) );
+            NETINFO_ITEM*  owner = net( S( one, "net" ) );
+            const unsigned rank = static_cast<unsigned>( N( one, "priority" ) );
 
             for( const json& name : List( one, "layers" ) )
             {
@@ -784,6 +869,16 @@ private:
                 }
                 else
                 {
+                    // Al repetir, el vertido nuevo sustituye al anterior.
+                    for( ZONE* old : board()->Zones() )
+                    {
+                        if( old->GetNetCode() == owner->GetNetCode() && old->GetFirstLayer() == id
+                            && old->GetAssignedPriority() == rank && !old->IsLocked() && !old->GetIsRuleArea() )
+                        {
+                            aCommit.Remove( old );
+                        }
+                    }
+
                     follow( shape, owner, id, Iu( N( one, "width", 2.0 ) ) );
                 }
 
@@ -794,10 +889,13 @@ private:
                     SHAPE_POLY_SET island;
                     island.AddOutline( shape.Outline( i ) );
 
+                    for( int h = 0; h < shape.HoleCount( i ); ++h )
+                        island.AddHole( shape.Hole( i, h ) );
+
                     zone->SetLayer( id );
                     zone->SetNet( owner );
                     *zone->Outline() = island;
-                    zone->SetAssignedPriority( static_cast<unsigned>( N( one, "priority" ) ) );
+                    zone->SetAssignedPriority( rank );
                     zone->SetLocalClearance( Iu( N( one, "clearance", 0.25 ) ) );
                     zone->SetMinThickness( Iu( 0.25 ) );
                     zone->SetPadConnection( one.value( "solid", false ) ? ZONE_CONNECTION::FULL
@@ -822,6 +920,13 @@ private:
         aText.SetVertJustify( GR_TEXT_V_ALIGN_CENTER );
     }
 
+    /// El valor no se fabrica y, con las piezas juntas, tapa todo lo demás. Sigue en sus propiedades.
+    static void hush( FOOTPRINT* aFootprint )
+    {
+        if( aFootprint->Value().GetLayer() == F_Fab || aFootprint->Value().GetLayer() == B_Fab )
+            aFootprint->Value().SetVisible( false );
+    }
+
     void letters( BOARD_COMMIT& aCommit, const json& aOrder )
     {
         for( const json& one : List( aOrder, "refs" ) )
@@ -833,7 +938,30 @@ private:
             ref.SetKeepUpright( true );
             write( ref, one );
             ref.SetPosition( VECTOR2I( Iu( N( one, "x" ) ), Iu( N( one, "y" ) ) ) );
+            hush( footprint );
         }
+
+        // Al repetir, el nombre nuevo de cada patilla sustituye al que había al lado.
+        std::set<PCB_TEXT*> old;
+
+        for( const json& one : List( aOrder, "texts" ) )
+        {
+            const VECTOR2I at( Iu( N( one, "x" ) ), Iu( N( one, "y" ) ) );
+
+            for( BOARD_ITEM* item : board()->Drawings() )
+            {
+                PCB_TEXT* text = item->Type() == PCB_TEXT_T ? static_cast<PCB_TEXT*>( item ) : nullptr;
+
+                if( text && !text->IsLocked() && text->GetText() == S( one, "text" ) && text->IsOnLayer( F_SilkS )
+                    && ( text->GetPosition() - at ).EuclideanNorm() < Iu( 5.0 ) )
+                {
+                    old.insert( text );
+                }
+            }
+        }
+
+        for( PCB_TEXT* text : old )
+            aCommit.Remove( text );
 
         for( const json& one : List( aOrder, "texts" ) )
         {
@@ -846,7 +974,7 @@ private:
         }
     }
 
-    void fill()
+    bool fill()
     {
         BOARD_COMMIT       commit( m_frame->GetToolManager() );
         ZONE_FILLER        filler( board(), &commit );
@@ -855,7 +983,9 @@ private:
         board()->IncrementTimeStamp();
         board()->BuildConnectivity();   // sin ella no sabe qué trozo de cobre queda suelto
 
-        if( filler.Fill( all ) )
+        const bool done = filler.Fill( all );
+
+        if( done )
         {
             commit.Push( UNDO_OWNER::PREFIX + wxS( "rellenar el cobre" ), SKIP_CONNECTIVITY | ZONE_FILL_OP );
             m_frame->m_ZoneFillsDirty = false;
@@ -869,6 +999,7 @@ private:
         m_frame->GetToolManager()->PostEvent( EVENTS::ConnectivityChangedEvent );
         canvasView()->UpdateAllItemsConditionally( KIGFX::REPAINT,
                 []( KIGFX::VIEW_ITEM* aItem ) { return dynamic_cast<ZONE*>( aItem ) != nullptr; } );
+        return done;
     }
 
     json undo( int aSteps )

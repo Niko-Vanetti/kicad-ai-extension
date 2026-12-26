@@ -40,6 +40,7 @@ _KINDS = (
     ("sch_hierarchy", "draw", "Montando la hoja principal"),
     ("sch_undo", "draw", "Deshaciendo en el esquema"),
     ("pcb_look", "read", "Mirando la placa"),
+    ("pcb_shop", "fab", "Eligiendo las piezas en la tienda"),
     ("pcb_make", "route", "Haciendo la placa"),
     ("pcb_move", "draw", "Moviendo piezas de la placa"),
     ("pcb_check", "check", "Pasando el DRC"),

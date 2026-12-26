@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from kicad_ai.pcb.model import BOX, turn_box  # noqa: E402
-from kicad_ai.pcb.place import RIM, plan_board, slot_in  # noqa: E402
-from pcb_boards import chip, layout_of, mounting_hole, radio_module, smd_2pin  # noqa: E402
+from kicad_ai.pcb.place import RIM, Item, Table, plan_board, slot_in, ties_of  # noqa: E402
+from pcb_boards import chip, connector, layout_of, mounting_hole, pad, radio_module, smd_2pin  # noqa: E402
 
 
 def _moved(b: BOX, x: float, y: float, rot: float) -> BOX:
@@ -170,6 +170,58 @@ class PlaceTests(unittest.TestCase):
         for ref in ("R1", "R2"):
             x, y, rot = plan.at[ref]
             self.assertFalse(_overlaps(_moved(layout.parts[ref].court, x, y, rot), keepout), (ref, keepout))
+
+    def test_placa_vacia_no_divide_por_cero(self):
+        plan = plan_board(layout_of(), effort=0.2)
+        self.assertEqual(plan.at, {})
+        self.assertTrue(plan.clear)
+
+    def test_slot_in_evita_pieza_tht_en_cara_inferior(self):
+        j_bot = connector("J1", "HDR", ["A", "B"], drill=1.0, x=112.0, y=112.0)
+        j_bot.bottom = True
+        r_new = smd_2pin("R1", "10k", "A", "B")
+        plan = slot_in(layout_of(j_bot, r_new), {"J1"}, (100.0, 100.0, 130.0, 125.0), effort=0.5)
+        self.assertTrue(plan.clear)
+        rx, ry, rrot = plan.at["R1"]
+        self.assertFalse(_overlaps(_moved(r_new.court, rx, ry, rrot), _moved(j_bot.court, j_bot.x, j_bot.y, j_bot.rot)))
+
+    def test_taladro_sobre_pieza_fija_no_marca_clear(self):
+        h1 = mounting_hole("H1")
+        # En la esquina superior izquierda (100 + RIM, 100 + RIM).
+        r_fixed = smd_2pin("R1", "10k", "A", "B", x=102.5, y=102.5, locked=True)
+        plan = plan_board(layout_of(h1, r_fixed), size=(100.0, 100.0, 120.0, 120.0), effort=0.2)
+        self.assertFalse(plan.clear)
+
+    def test_table_total_coincide_con_own_en_rims(self):
+        j1 = Item("J1", (-2, -2, 2, 2), [("A", 0, 0)], rim=2.0, x=0.0, y=0.0)
+        j2 = Item("J2", (-2, -2, 2, 2), [("B", 0, 0)], rim=2.0, x=10.0, y=3.0)
+        t = Table([j1, j2], {}, rim_y=True)
+        base = t.total()
+        before = t.own(j2)
+        j2.y = 0.0
+        delta_own = t.own(j2) - before
+        self.assertAlmostEqual(t.total() - base, delta_own, places=6)
+
+    def test_ties_of_incluye_regulador_pequeno_pero_no_mosfet(self):
+        ldo = chip("U1", "AMS1117", ["GND", "+3V3", "+5V"])
+        ldo.pads = [pad("1", "GND", -2, 0), pad("2", "+3V3", 0, 0), pad("3", "+5V", 2, 0)]
+        c1 = smd_2pin("C1", "100nF", "+3V3", "GND", lib="Capacitor_SMD:C_0603_1608Metric")
+        self.assertTrue(any(t.a[0] == "C1" and t.b[0] == "U1" for t in ties_of([ldo, c1])))
+
+        mos = chip("Q1", "2N7002", ["G", "+3V3", "GND"])
+        mos.pads = [pad("1", "G", -2, 0), pad("2", "+3V3", 0, 0), pad("3", "GND", 2, 0)]
+        self.assertFalse(any(t.b[0] == "Q1" for t in ties_of([mos, c1])))
+
+    def test_mas_de_cuatro_taladros_van_al_borde(self):
+        holes = [mounting_hole(f"H{i}") for i in range(1, 7)]
+        size = (100.0, 100.0, 160.0, 125.0)
+        plan = plan_board(layout_of(*holes), size=size, effort=0.2)
+        self.assertTrue(plan.clear)
+        self.assertEqual(set(plan.blocks["Fijación"]), {h.ref for h in holes})
+        for h in holes[4:]:
+            hx, hy, _ = plan.at[h.ref]
+            # Los taladros extra quedan pegados al borde superior o inferior.
+            self.assertTrue(abs(hy - (size[1] + RIM + 2.1)) < 1.0 or abs(hy - (size[3] - RIM - 2.1)) < 1.0, (h.ref, hx, hy))
 
 
 if __name__ == "__main__":

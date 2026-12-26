@@ -38,6 +38,45 @@ class CopperTests(unittest.TestCase):
         self.assertGreater(len(vias_alta), len(vias_baja))
         self.assertTrue(all(v["net"] == "+12V" for v in vias_alta))
 
+    def test_power_vias_respeta_separacion_con_pad_de_gnd(self):
+        outline = (100.0, 100.0, 130.0, 130.0)
+        clearance = 0.3
+        layout = layout_of(smd_2pin("R1", "0R", "+12V", "GND", x=115.0, y=115.0))
+        board = board_of(outline, vias=[Via(net="+12V", x=114.2, y=115.0, drill_mm=0.4, size_mm=0.8)])
+        copper = copper_for(layout, {"+12V": 6.0})
+        vias = power_vias(layout, board, copper, outline, clearance=clearance)
+        gnd_pad = layout.parts["R1"].pads[1]
+        tb = turn_box(gnd_pad.box, 0.0)
+        gnd_box = (tb[0] + 115.0, tb[1] + 115.0, tb[2] + 115.0, tb[3] + 115.0)
+        for v in vias:
+            self.assertGreaterEqual(_box_gap(v["x"], v["y"], gnd_box), v["size"] / 2 + max(0.2, clearance) - 1e-6, v)
+
+    def test_stitch_no_toca_otra_masa_ni_viola_borde_ni_antena(self):
+        outline = (100.0, 100.0, 128.0, 128.0)
+        clearance = 0.3
+        edge_clearance = 2.0
+        rf = radio_module("U1", x=120.0, y=112.0)
+        layout = layout_of(rf, smd_2pin("R1", "10k", "AGND", "GND", x=112.0, y=114.0))
+        segs = [Seg(net="AGND", layer="F.Cu", a=(102.0, 114.0), b=(126.0, 114.0), width_mm=0.4, length_mm=24.0)]
+        board = board_of(outline, segs=segs)
+        vias = stitch(layout, board, outline, "GND", clearance=clearance, edge_clearance=edge_clearance)
+        self.assertTrue(vias)
+        ant_tb = turn_box(rf.antenna, rf.rot)
+        ant_box = (ant_tb[0] + rf.x, ant_tb[1] + rf.y, ant_tb[2] + rf.x, ant_tb[3] + rf.y)
+        for v in vias:
+            r = v["size"] / 2
+            self.assertGreaterEqual(_seg_gap(v["x"], v["y"], segs[0].a, segs[0].b), r + 0.2 + clearance - 1e-6, v)
+            self.assertGreaterEqual(_box_gap(v["x"], v["y"], ant_box), r + clearance - 1e-6, v)
+            self.assertGreaterEqual(min(v["x"] - outline[0], outline[2] - v["x"],
+                                        v["y"] - outline[1], outline[3] - v["y"]),
+                                    edge_clearance + r - 1e-6, v)
+
+    def test_copper_for_en_capa_interna_pide_mas_ancho(self):
+        layout = layout_of(smd_2pin("R1", "0R", "+12V", "GND"))
+        ext = copper_for(layout, {"+12V": 2.0}, inner=False)
+        inn = copper_for(layout, {"+12V": 2.0}, inner=True)
+        self.assertGreater(inn.widths["+12V"], ext.widths["+12V"])
+
     def test_stitch_no_toca_cobre_de_otra_red(self):
         outline = (100.0, 100.0, 128.0, 128.0)
         clearance = 0.25

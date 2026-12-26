@@ -161,17 +161,28 @@ class Table:
         h = max(b[3] for b in boxes) - min(b[1] for b in boxes)
         return self.squeeze * (w + h + 2 * abs(w - h) * 0.15 + 0.06 * w * h)
 
+    def _rim_align(self) -> float:
+        if not self.rim_y:
+            return 0.0
+        rims = [o for o in self.items if o.rim is not None]
+        if not rims:
+            return 0.0
+        line = min(o.y + o.rim for o in rims)
+        return 40 * sum(abs(o.y + o.rim - line) for o in rims)
+
     def _below(self, it: Item) -> float:
         """En un bloque con conector, nada más puede asomar por el lado del borde."""
         if not self.rim_y:
             return 0.0
         rims = [o for o in self.items if o.rim is not None]
+        if not rims:
+            return 0.0
         line = min(o.y + o.rim for o in rims)
         if it.rim is None:
             over = it.at[3] + RIM - line
             return 15 + 12 * over if over > 0.001 else 0.0
         return sum(15 + 12 * (o.at[3] + RIM - line) for o in self.items if o.rim is None and o.at[3] + RIM - line > 0.001) \
-            + 40 * sum(abs(o.y + o.rim - line) for o in rims)
+            + self._rim_align()
 
     def own(self, it: Item) -> float:
         return sum(self.net_cost[n] for n in self.nets_of[it.name]) + sum(map(self._tie, self.ties[it.name])) \
@@ -179,7 +190,7 @@ class Table:
 
     def total(self) -> float:
         return sum(self.net_cost.values()) + sum(map(self._tie, self.tie_list)) + sum(map(self._clash, self.items)) / 2 \
-            + sum(self._below(it) for it in self.items if it.rim is None) + self._size()
+            + sum(self._below(it) for it in self.items if it.rim is None) + self._rim_align() + self._size()
 
     def clear(self) -> bool:
         return all(self._clash(it) == 0 and self._below(it) < 0.5 for it in self.items if not it.fixed)
@@ -314,7 +325,10 @@ def _farads(value: str) -> float:
 def ties_of(parts: list[Part], rules: list[dict] = ()) -> list[Tie]:
     """Cada condensador, con la patilla que desacopla; y lo que el datasheet pide cerca."""
     out = []
-    chips = [p for p in parts if len(p.pads) >= 5 and re.match(r"(U|IC|Q|M)\d", p.ref)]
+    chips = [p for p in parts
+             if (len(p.pads) >= 5 and re.match(r"(U|IC|Q|M)\d", p.ref))
+             or (len(p.pads) >= 3 and re.match(r"(U|IC|VR|REG)\d", p.ref)
+                 and any(is_ground(q.net) for q in p.pads) and any(is_rail(q.net) for q in p.pads))]
     load = Counter()
     caps = sorted((p for p in parts if re.match(r"C\d", p.ref) and len(p.pads) == 2), key=lambda p: (_farads(p.value), p.ref))
     for cap in caps:
@@ -500,7 +514,9 @@ def _exits(block: Block, parts: dict[str, Part], outside: set[str]) -> list[tupl
 
 def slot_in(layout: Layout, keep: set[str], size: BOX, rules: list[dict] = (), effort: float = 1.0) -> Plan:
     """Unas pocas piezas nuevas en una placa ya colocada: cada una junto a lo que se une, sin mover lo demás."""
-    everyone = [p for p in layout.parts.values() if not p.bottom]
+    new_tht = any(q.drill > 0 for p in layout.parts.values() if p.ref not in keep and not p.locked and not p.bottom for q in p.pads)
+    everyone = [p for p in layout.parts.values()
+                if not p.bottom or new_tht or any(q.drill > 0 for q in p.pads)]
     weights = {n: weight_of(n, everyone) for p in everyone for n in p.nets()}
     x0, y0 = size[0], size[1]
     items, new = [], []
@@ -535,10 +551,12 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
                keep: set[str] = frozenset(), size: BOX | None = None) -> Plan:
     """keep: piezas que se quedan donde están (las puso la persona). size: el contorno, si ya está decidido."""
     stay = {r for r, p in layout.parts.items() if p.locked or r in keep}
-    holes = sorted((p for p in layout.parts.values() if p.hole and p.ref not in stay), key=lambda p: p.ref)[:4]
+    holes = sorted((p for p in layout.parts.values() if p.hole and p.ref not in stay), key=lambda p: p.ref)
     out = stay | {p.ref for p in holes}
     parts = {r: p for r, p in layout.parts.items() if r not in out}
     groups = {t: left for t, refs in groups_of(layout, named).items() if (left := [r for r in refs if r not in out])}
+    if not parts and not holes:
+        return Plan({}, size or (0.0, 0.0, 0.0, 0.0), groups, True, {})
     done: dict[tuple, Block] = {}
     blocks: list[tuple[str, Block, tuple]] = []
     for title, refs in groups.items():
@@ -587,27 +605,54 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
         screws.append(Item(r, box, pads, gap=0.4, fixed=True, x=p.x - corner[0], y=p.y - corner[1],
                            away=[turn_box(p.away, p.rot)] if p.away else []))
     say("Repartiendo los bloques en la placa")
+    def _place_holes(w: float, h: float) -> None:
+        n_extra = max(0, len(holes) - 4)
+        for k, s in enumerate(screws[:len(holes)]):
+            if k < 4:                                   # los 4 primeros, a las esquinas
+                s.x = (w - RIM - s.box[2]) if k % 2 else RIM - s.box[0]
+                s.y = (h - RIM - s.box[3]) if k in (1, 2) else RIM - s.box[1]
+            else:                                       # los siguientes, en los bordes largos
+                j = k - 4
+                slot = j // 2 + 1
+                total = (n_extra + 1) // 2 + 1
+                s.x = w * slot / total - (s.box[0] + s.box[2]) / 2
+                s.y = (h - RIM - s.box[3]) if j % 2 else RIM - s.box[1]
+
+    def _holes_clear() -> bool:
+        fixed_stay = screws[len(holes):]
+        for h_item in screws[:len(holes)]:
+            hx0, hy0, hx1, hy1 = h_item.at
+            for st in fixed_stay:
+                sx0, sy0, sx1, sy1 = st.at
+                g = max(h_item.gap, st.gap)
+                if min(hx1, sx1) - max(hx0, sx0) + g > 0.001 and min(hy1, sy1) - max(hy0, sy0) + g > 0.001:
+                    return False
+                for ab in st.aways[st.rot]:
+                    if min(hx1, ab[2] + st.x) - max(hx0, ab[0] + st.x) > 0.001 and min(hy1, ab[3] + st.y) - max(hy0, ab[1] + st.y) > 0.001:
+                        return False
+        return True
+
     best = None
     grow, tries = 1.12, 0
+    area = max(area, 1.0)
     while tries < 14:
         found = None
         for shape in ((0,) if size else (ratio, 1 / ratio, 1.1)):
-            w = size[2] - size[0] if size else math.ceil(math.sqrt(area * grow * shape))
-            h = size[3] - size[1] if size else math.ceil(area * grow / w)
+            w = size[2] - size[0] if size else max(1, math.ceil(math.sqrt(area * grow * shape)))
+            h = size[3] - size[1] if size else max(1, math.ceil(area * grow / w))
             frame = (0.0, 0.0, float(w), float(h))
-            for seed in range(1, 6 if size else 3):
+            for seed in range(1, (6 if size else 3) if items else 2):
                 rnd = random.Random(seed * 7 + tries)
                 for it in items:
                     it.x, it.y, it.rot = rnd.uniform(0, w), rnd.uniform(0, h), rnd.choice(it.turns)
-                for k, s in enumerate(screws[:len(holes)]):              # los taladros, a las esquinas
-                    s.x = (w - RIM - s.box[2]) if k % 2 else RIM - s.box[0]
-                    s.y = (h - RIM - s.box[3]) if k in (1, 2) else RIM - s.box[1]
+                _place_holes(w, h)
                 table = Table(items + screws, weights, frame=frame)
                 for it in items:
                     table._settle(it, rnd)
                 table.net_cost = {n: table._net(n) for n in table.on}
-                table.anneal(int(effort * 1400 * len(items)), 60.0, 0.4, seed, reach=max(w, h) / 2)
-                if table.clear():
+                if items:
+                    table.anneal(int(effort * 1400 * len(items)), 60.0, 0.4, seed, reach=max(w, h) / 2)
+                if table.clear() and _holes_clear():
                     cost = table.total()
                     if found is None or cost < found[0]:
                         found = cost, frame, {it.name: (it.x, it.y, it.rot) for it in items + screws}

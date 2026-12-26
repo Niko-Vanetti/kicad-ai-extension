@@ -128,7 +128,7 @@ def place_module(board, record: dict, x: float, y: float, rotation: float = 0.0,
     if missing:
         raise PcbError("No encuentro en la placa: " + ", ".join(
             f"{record['sheet']['refs'].get(m, m)}" for m in missing) +
-            ". Pasa el esquema a la PCB (Herramientas > Actualizar PCB desde el esquema, F8) "
+            ". Trae las piezas con pcb_make (stages=[\"piezas\"]) o, sin esa herramienta, con F8 en el editor de placas, "
             "y vuelve a pedirlo.")
     if side not in ("top", "bottom"):
         raise PcbError("side debe ser top o bottom")

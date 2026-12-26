@@ -7,27 +7,31 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+from ..components.catalog import default_cache_dir
 from .footprint import clean_pads
 
 API = "https://easyeda.com/api/products/{}/components?version=6.4.19.5"
 STEP = "https://modules.easyeda.com/qAxj6KHrDKw4blvCG8QJPs7Y/{}"
 MM = 0.254                        # EasyEDA mide en décimas de pulgada partidas por cien
+SPACING, PATIENCE = 0.8, 15.0     # s entre dos consultas, y lo que se espera cuando dice que son muchas
+_turn, _last, _rest = threading.Lock(), 0.0, 0.0
 _SHAPES = {"RECT": "rect", "ELLIPSE": "circle", "OVAL": "oval", "POLYGON": "polygon"}
 
 
-def _get(url: str, limit: int = 20_000_000) -> bytes:
-    for turn in range(3):
+def _get(url: str, limit: int = 20_000_000, tries: int = 3) -> bytes:
+    for turn in range(tries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "kicad-ai-extension"})
             with urllib.request.urlopen(req, timeout=25) as resp:  # noqa: S310 (https fijo)
                 return resp.read(limit)
         except urllib.error.HTTPError as err:
-            if err.code not in (403, 429, 502, 503) or turn == 2:
+            if err.code not in (403, 429, 502, 503) or turn == tries - 1:
                 raise ValueError(f"EasyEDA respondió {err.code}") from err
             time.sleep(1.5 * (turn + 1))
         except OSError as err:
@@ -78,9 +82,48 @@ def parse(data: dict) -> dict:
             "pins": pins, "pads": clean_pads(pads), "body": body, "model": model}
 
 
+def _raw(code: str) -> str:
+    """La ficha de una pieza, guardada en este equipo: no cambia, y pedir muchas seguidas cansa al servidor."""
+    global _last, _rest
+    path = default_cache_dir() / "easyeda" / f"{code}.json"
+    if path.is_file():
+        return path.read_text(encoding="utf-8")
+    with _turn:                                 # de una en una y sin prisas
+        if time.monotonic() < _rest:
+            raise ValueError("EasyEDA pide esperar un poco: repítelo en un minuto")
+        for turn in range(3):
+            time.sleep(max(0.0, _last + SPACING - time.monotonic()))
+            try:
+                text = _get(API.format(code), tries=1).decode("utf-8")
+                break
+            except ValueError as err:
+                if not re.search(r"403|429", str(err)):
+                    raise
+                if turn == 2:
+                    _rest = time.monotonic() + 60
+                    raise ValueError("EasyEDA pide esperar un poco: repítelo en un minuto") from err
+                time.sleep(PATIENCE)            # pide ir más despacio: se le hace caso y se sigue
+            finally:
+                _last = time.monotonic()
+    if isinstance(json.loads(text).get("result"), dict):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return text
+
+
+def _code(lcsc: str) -> str:
+    return "C" + re.sub(r"\D", "", str(lcsc))
+
+
 def fetch(lcsc: str) -> dict:
-    code = "C" + re.sub(r"\D", "", str(lcsc))
-    return {"lcsc": code, **parse(json.loads(_get(API.format(code))))}
+    return {"lcsc": _code(lcsc), **parse(json.loads(_raw(_code(lcsc))))}
+
+
+def maker(lcsc: str) -> str:
+    """Quién fabrica ese número: «TI(德州仪器)» → TI."""
+    result = json.loads(_raw(_code(lcsc))).get("result") or {}
+    name = (((result.get("dataStr") or {}).get("head") or {}).get("c_para") or {}).get("Manufacturer") or ""
+    return re.sub(r"\s*\([^)]*\)\s*$", "", name).strip()
 
 
 def fetch_step(uuid: str, path: Path) -> Path:

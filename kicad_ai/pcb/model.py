@@ -219,6 +219,46 @@ def _part(node) -> Part | None:
     return part
 
 
+def _arc_points(a: tuple[float, float], mid: tuple[float, float], b: tuple[float, float], steps: int = 8) -> list[tuple[float, float]]:
+    """Trocea un arco por tres puntos en una polilínea."""
+    (ax, ay), (mx, my), (bx, by) = a, mid, b
+    d = 2 * (ax * (my - by) + mx * (by - ay) + bx * (ay - my))
+    if abs(d) < 1e-9:
+        return [a, b]
+    ux = ((ax * ax + ay * ay) * (my - by) + (mx * mx + my * my) * (by - ay) + (bx * bx + by * by) * (ay - my)) / d
+    uy = ((ax * ax + ay * ay) * (bx - mx) + (mx * mx + my * my) * (ax - bx) + (bx * bx + by * by) * (mx - ax)) / d
+    r = math.hypot(ax - ux, ay - uy)
+    ang = lambda p: math.atan2(p[1] - uy, p[0] - ux)
+    a0, am, a1 = ang(a), ang(mid), ang(b)
+    norm = lambda t: (t + 2 * math.pi) % (2 * math.pi)
+    span = norm(a1 - a0)
+    if norm(am - a0) > span:
+        span -= 2 * math.pi
+    return [(ux + r * math.cos(a0 + span * k / steps), uy + r * math.sin(a0 + span * k / steps)) for k in range(steps + 1)]
+
+
+def _seg_dist(px: float, py: float, a: tuple[float, float], b: tuple[float, float]) -> float:
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    size = dx * dx + dy * dy
+    t = 0.0 if size == 0 else max(0.0, min(1.0, ((px - a[0]) * dx + (py - a[1]) * dy) / size))
+    return math.hypot(px - a[0] - t * dx, py - a[1] - t * dy)
+
+
+def point_in_poly(x: float, y: float, poly: list[tuple[float, float]]) -> bool:
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        (x1, y1), (x2, y2) = poly[i], poly[(i + 1) % n]
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            inside = not inside
+    return inside
+
+
+def poly_edge_dist(x: float, y: float, poly: list[tuple[float, float]]) -> float:
+    n = len(poly)
+    return min(_seg_dist(x, y, poly[i], poly[(i + 1) % n]) for i in range(n))
+
+
 @dataclass
 class Layout:
     """Lo que hace falta de una placa para dibujarla."""
@@ -238,6 +278,69 @@ class Layout:
                   if _layer(g) == "Edge.Cuts" for q in _points(["fp" + g[0][2:], *g[1:]])]
         return box_of(points) if points else None
 
+    def edge_polygon(self) -> list[tuple[float, float]] | None:
+        """El contorno cerrado como polígono (segmentos y arcos), o None si no cierra."""
+        segs: list[list[tuple[float, float]]] = []
+        for g in _children(self.tree, "gr_rect"):
+            if _layer(g) == "Edge.Cuts":
+                (x0, y0), (x1, y1) = _xy(g, "start"), _xy(g, "end")
+                return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        for g in _children(self.tree, "gr_circle"):
+            if _layer(g) == "Edge.Cuts":
+                c, e = _xy(g, "center"), _xy(g, "end")
+                r = math.dist(c, e)
+                return [(c[0] + r * math.cos(2 * math.pi * k / 32), c[1] + r * math.sin(2 * math.pi * k / 32)) for k in range(32)]
+        for g in _children(self.tree, "gr_poly"):
+            if _layer(g) == "Edge.Cuts":
+                pts = [(float(p[1]), float(p[2])) for p in _children(_child(g, "pts") or ["pts"], "xy")]
+                if len(pts) >= 3:
+                    return pts
+        for kind in ("gr_line", "gr_arc"):
+            for g in _children(self.tree, kind):
+                if _layer(g) != "Edge.Cuts":
+                    continue
+                if kind == "gr_arc":
+                    segs.append(_arc_points(_xy(g, "start"), _xy(g, "mid"), _xy(g, "end")))
+                else:
+                    segs.append([_xy(g, "start"), _xy(g, "end")])
+        if not segs:
+            return None
+        loop = list(segs.pop(0))
+        while segs:
+            tail = loop[-1]
+            idx = next((i for i, s in enumerate(segs) if math.dist(s[0], tail) < 0.05 or math.dist(s[-1], tail) < 0.05), None)
+            if idx is None:
+                return None
+            seg = segs.pop(idx)
+            if math.dist(seg[-1], tail) < 0.05:
+                seg = list(reversed(seg))
+            loop.extend(seg[1:])
+        if len(loop) < 4 or math.dist(loop[0], loop[-1]) >= 0.05:
+            return None
+        return loop[:-1]
+
+    def contains(self, x: float, y: float, margin: float = 0.0) -> bool:
+        """Si (x, y) cae dentro del contorno real (positivo = holgura hacia fuera; negativo = hacia dentro)."""
+        poly = self.edge_polygon()
+        if poly is not None:
+            inside = point_in_poly(x, y, poly)
+            if margin >= 0:
+                return inside or poly_edge_dist(x, y, poly) <= margin
+            return inside and poly_edge_dist(x, y, poly) >= -margin
+        o = self.outline
+        if not o:
+            return False
+        return o[0] - margin <= x <= o[2] + margin and o[1] - margin <= y <= o[3] + margin
+
+    def copper_layers(self) -> tuple[str, ...]:
+        """Capas de cobre definidas en la placa; por defecto F.Cu y B.Cu."""
+        node = _child(self.tree, "layers")
+        if not node:
+            return ("F.Cu", "B.Cu")
+        out = [str(entry[1]) for entry in node[1:] if isinstance(entry, list) and len(entry) >= 3
+               and str(entry[1]).endswith(".Cu") and str(entry[2]) in ("signal", "power", "mixed")]
+        return tuple(out) if len(out) >= 2 else ("F.Cu", "B.Cu")
+
 
 def leaf(net: str) -> str:
     return net.rsplit("/", 1)[-1]
@@ -247,4 +350,5 @@ _RAIL = re.compile(r"(?i)^[+-]?\d+(?:[.,]\d+|V\d+)?\s?V\d*\w*$|^\+|V(CC|DD|IN|OU
 
 
 def is_rail(net: str) -> bool:
-    return bool(_RAIL.search(leaf(net))) and not is_ground(net)
+    name = leaf(net)        # BAT_ADC mide la batería, no la reparte
+    return bool(_RAIL.search(name)) and not is_ground(net) and not re.search(r"(?i)(ADC|SENSE?|MEAS|MON|_EN|_FB|_PG|DET)$", name)

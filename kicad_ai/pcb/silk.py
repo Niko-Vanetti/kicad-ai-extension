@@ -15,6 +15,7 @@ from ..sim.stimulus import is_ground
 from .model import BOX, Layout, Part, leaf, turn, turn_box
 
 SIZES = (0.8, 0.7, 0.6)     # mm de alto. Por debajo de 0,8 algunas fábricas no la garantizan
+MIN_STROKE = 0.12           # mm: trazo mínimo para que la serigrafía sea legible
 STROKE = 0.15               # grueso, en veces el alto
 AIR = 0.12
 WIDE, TALL = 1.02, 1.3     # lo que ocupa cada letra de KiCad con su trazo, en veces el alto
@@ -54,7 +55,8 @@ def _moved(b: BOX, x: float, y: float) -> BOX:
 
 
 def labels(layout: Layout, at: dict[str, tuple[float, float, float]], outline: BOX,
-           holes: list[tuple[float, float, float]] = ()) -> tuple[list[dict], list[dict]]:
+           holes: list[tuple[float, float, float]] = (),
+           missing: list[str] | None = None) -> tuple[list[dict], list[dict]]:
     """(dónde va cada referencia, los nombres de pines que se añaden). Las piezas de abajo no se tocan."""
     ink, bodies = _Map(), _Map()
     parts = {r: p for r, p in layout.parts.items() if r in at and not p.bottom}
@@ -83,23 +85,35 @@ def labels(layout: Layout, at: dict[str, tuple[float, float, float]], outline: B
         for pad in p.pads:
             b = _moved(turn_box(pad.box, rot), x, y)
             box = min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3])
-        spot = _near(p.ref, box, free)
-        if spot is None:            # dentro de su cuerpo: se lee hasta que se monta
-            cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-            wide = box[2] - box[0] >= box[3] - box[1]
-            inner = [(cx, cy, s, 0 if wide else 90) for s in (*SIZES, 0.5)]
-            spot = next((s for s in inner if not ink.hits(text_box(p.ref, s[2], s[0], s[1], s[3]), 0.05)), inner[-1])
+        # Primero se intenta con 0,8 mm (trazo >= 0,12 mm) fuera; luego dentro libre; solo al final se encoge.
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        wide = box[2] - box[0] >= box[3] - box[1]
+        spot = _near(p.ref, box, free, sizes=(SIZES[0],))
+        if spot is None:
+            cand = (cx, cy, SIZES[0], 0 if wide else 90)
+            if not ink.hits(text_box(p.ref, cand[2], cand[0], cand[1], cand[3]), 0.05):
+                spot = cand
+        if spot is None:
+            spot = _near(p.ref, box, free, sizes=SIZES[1:])
+        if spot is None:
+            inner = [(cx, cy, s, 0 if wide else 90) for s in (*SIZES[1:], 0.5)]
+            spot = next((s for s in inner if not ink.hits(text_box(p.ref, s[2], s[0], s[1], s[3]), 0.05)), None)
+        if spot is None:
+            if missing is not None:
+                missing.append(p.ref)
+            continue
         tx, ty, size, turned = spot
         ink.add(text_box(p.ref, size, tx, ty, turned))
-        refs.append({"ref": p.ref, "x": round(tx, 3), "y": round(ty, 3), "size": size, "width": round(size * STROKE, 3), "rot": turned})
+        width = max(MIN_STROKE, round(size * STROKE, 3))
+        refs.append({"ref": p.ref, "x": round(tx, 3), "y": round(ty, 3), "size": size, "width": width, "rot": turned})
     return refs, names
 
 
-def _near(text: str, box: BOX, free) -> tuple[float, float, float, float] | None:
+def _near(text: str, box: BOX, free, sizes=SIZES) -> tuple[float, float, float, float] | None:
     x0, y0, x1, y1 = box
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     best = None
-    for size in SIZES:
+    for size in sizes:
         w, h = len(text) * size * WIDE, size * TALL
         spots = []
         for off in (0.18, 0.4, 0.8):
@@ -140,14 +154,17 @@ def _pin_names(p: Part, at, free, ink: _Map) -> list[dict]:
     mx, my = turn(*p.mouth, rot)
     box = _moved(turn_box(p.body, rot), x, y)
     spots = [turn(q.x, q.y, rot) for q in pads]
-    words = [re.sub(r"^(Net-\()|\)$", "", leaf(q.net))[:10] for q in pads]
+    raw = [re.sub(r"^(Net-\()|\)$", "", leaf(q.net)) for q in pads]
+    words = [w[:10] for w in raw]
+    if len(set(words)) < len(set(raw)):
+        words = [w if words.count(w[:10]) == 1 else (w[:4] + "_" + w[-5:]) if len(w) > 10 else w for w in raw]
     longest = max(map(len, words))
     # Todos igual: el mismo tamaño, el mismo giro y a la misma distancia. Si uno no cabe, se cambian todos.
     ways = [(size, off, across) for across in (False, True) for size in (*SIZES[:2], 0.65, SIZES[2]) for off in (0.2, 0.45, 0.8, 1.2)]
     for size, off, across in ways:
         w, h = longest * size * WIDE, size * TALL
         deep = (w if across else h) / 2 + off
-        if my:
+        if abs(my) >= abs(mx):
             row = [(px + x, box[1] - deep if my > 0 else box[3] + deep, 90 if across else 0) for px, _ in spots]
         else:
             row = [(box[0] - deep if mx > 0 else box[2] + deep, py + y, 0 if across else 90) for _, py in spots]
@@ -155,6 +172,7 @@ def _pin_names(p: Part, at, free, ink: _Map) -> list[dict]:
         if all(map(free, boxes)) and not any(_hit(a, b, AIR) for k, a in enumerate(boxes) for b in boxes[:k]):
             for b in boxes:
                 ink.add(b)
-            return [{"text": t, "x": round(s[0], 3), "y": round(s[1], 3), "rot": s[2], "size": size, "width": round(size * STROKE, 3)}
+            width = max(MIN_STROKE, round(size * STROKE, 3))
+            return [{"text": t, "x": round(s[0], 3), "y": round(s[1], 3), "rot": s[2], "size": size, "width": width}
                     for t, s in zip(words, row)]
     return []

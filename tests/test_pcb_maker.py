@@ -48,6 +48,8 @@ class FakePcbEditor:
         self.parts = {p["ref"]: dict(p) for p in parts}
         self.outline = outline
         self.missing = list(missing)
+        self.schematic: list[dict] = [{"ref": "R1", "lib": "Device:R", "value": "10k", "nets": ["A", "B"],
+                                       "footprint": "Resistor_SMD:R_0603_1608Metric", "fields": {"LCSC": "C25804"}}]
         self.orders: list[dict] = []
         self.tracks = 0
         self.zones = 0
@@ -81,6 +83,8 @@ class FakePcbEditor:
             path = Path(o["dir"]) / "demo.kicad_pcb"
             path.write_text(_pcb_text(list(self.parts.values()), self.outline), encoding="utf-8")
             return {"ok": True, "source": str(path), "path": str(path)}
+        if op == "parts":
+            return {"ok": True, "parts": self.schematic}
         if op == "sync":
             if o.get("dry"):
                 return {"ok": True, "missing": list(self.missing)}
@@ -137,6 +141,14 @@ class MakerTests(unittest.TestCase):
         self.assertEqual(ed.orders[-1]["op"], "finish")
         m_route.assert_not_called()
         m_drc.assert_not_called()
+
+    def test_sin_elegir_las_piezas_no_empieza_la_placa(self):
+        ed = FakePcbEditor()
+        ed.schematic.append({"ref": "C1", "lib": "Device:C", "value": "100nF", "nets": ["A", "B"], "footprint": "", "fields": {}})
+        out = Maker(ed.link, pause=0).make()
+        self.assertEqual(out["sin_comprar"], ["C1"])
+        self.assertIn("pcb_shop", out["next"])
+        self.assertNotIn("sync", ed.ops())
 
     def test_undo_por_etapas_cuenta_bien_los_pasos(self):
         ed = FakePcbEditor(
@@ -259,6 +271,130 @@ class MakerTests(unittest.TestCase):
         self.assertEqual(tools["pcb_look"]({})["sin_colocar"], [])
         self.assertEqual(tools["pcb_move"]({"moves": [{"ref": "R1", "x": 115.0, "y": 112.0}]})["movidas"], ["R1"])
         self.assertEqual(tools["pcb_undo"]({})["undone"], 1)
+
+    def test_acabar_solo_sin_rutear_ejecuta_finish(self):
+        ed = FakePcbEditor(
+            parts=[{"ref": "R1", "value": "10k", "lib": "Resistor_SMD:R_0603_1608Metric", "x": 110.0, "y": 110.0}],
+            outline=(100.0, 100.0, 130.0, 125.0),
+        )
+        maker = Maker(ed.link, pause=0)
+        with mock.patch("kicad_ai.fab.gerbers.run_drc", side_effect=_fake_drc), \
+                mock.patch("kicad_ai.pcb.maker.picture_of", return_value=None):
+            maker.make(stages=("acabar",))
+        self.assertTrue(any(o.get("fill") for o in ed.orders if o["op"] == "apply"))
+
+    def test_colocar_sin_rutear_no_borra_cobre(self):
+        ed = FakePcbEditor(
+            parts=[{"ref": "R1", "value": "10k", "lib": "Resistor_SMD:R_0603_1608Metric", "x": 50.0, "y": 50.0}],
+            outline=(100.0, 100.0, 130.0, 125.0),
+        )
+        maker = Maker(ed.link, pause=0)
+        with mock.patch("kicad_ai.fab.gerbers.run_drc", side_effect=_fake_drc), \
+                mock.patch("kicad_ai.pcb.maker.picture_of", return_value=None):
+            maker.make(stages=("colocar",))
+        for o in ed.orders:
+            if o["op"] == "apply":
+                self.assertNotIn("copper", o.get("clear") or [])
+                self.assertNotIn("zones", o.get("clear") or [])
+
+    def test_make_conserva_steps_y_undo_parcial(self):
+        ed = FakePcbEditor(
+            parts=[{"ref": "R1", "value": "10k", "lib": "Resistor_SMD:R_0603_1608Metric", "x": 50.0, "y": 50.0}],
+            outline=(100.0, 100.0, 130.0, 125.0),
+        )
+        maker = Maker(ed.link, pause=0)
+        with mock.patch("kicad_ai.pcb.maker.orders.route", side_effect=_fake_route), \
+                mock.patch("kicad_ai.fab.gerbers.run_drc", side_effect=_fake_drc), \
+                mock.patch("kicad_ai.pcb.maker.picture_of", return_value=None):
+            maker.make(stages=("colocar",))
+            n_colocar = sum(n for k, n in maker.steps if k == "colocar")
+            maker.make(stages=("rutear",))
+        self.assertGreater(n_colocar, 0)
+        self.assertTrue(any(k == "colocar" for k, _ in maker.steps))
+        self.assertTrue(any(k == "rutear" for k, _ in maker.steps))
+
+        orig_do = ed.do
+
+        def partial_undo(o):
+            if o["op"] == "undo":
+                return {"ok": True, "undone": 1}
+            return orig_do(o)
+
+        with mock.patch.object(ed, "do", side_effect=partial_undo):
+            antes = sum(n for _k, n in maker.steps)
+            self.assertEqual(maker.undo(), 1)
+            self.assertEqual(sum(n for _k, n in maker.steps), antes - 1)
+
+    def test_finish_sin_contorno_falla_con_editor_error(self):
+        ed = FakePcbEditor(
+            parts=[{"ref": "R1", "value": "10k", "lib": "Resistor_SMD:R_0603_1608Metric", "x": 110.0, "y": 110.0}],
+            outline=None,
+        )
+        maker = Maker(ed.link, pause=0)
+        with self.assertRaisesRegex(EditorError, "contorno"):
+            maker.make(stages=("acabar",))
+
+    def test_contorno_en_L_y_piled_no_falso_positivo(self):
+        from kicad_ai.pcb.maker import _piled
+        from kicad_ai.pcb.model import Layout
+        from pcb_boards import chip, layout_of, smd_2pin
+
+        pcb_l = (
+            '(kicad_pcb (version 20240108)\n'
+            '  (gr_line (start 0 0) (end 20 0) (layer "Edge.Cuts"))\n'
+            '  (gr_line (start 20 0) (end 20 10) (layer "Edge.Cuts"))\n'
+            '  (gr_line (start 20 10) (end 10 10) (layer "Edge.Cuts"))\n'
+            '  (gr_line (start 10 10) (end 10 20) (layer "Edge.Cuts"))\n'
+            '  (gr_line (start 10 20) (end 0 20) (layer "Edge.Cuts"))\n'
+            '  (gr_line (start 0 20) (end 0 0) (layer "Edge.Cuts"))\n'
+            ')\n'
+        )
+        lay = Layout.read(pcb_l)
+        self.assertTrue(lay.contains(5.0, 5.0))
+        self.assertFalse(lay.contains(16.0, 16.0))
+
+        u1 = chip("U1", "MCU", ["A", "B", "C", "D", "E", "F"], x=10.0, y=10.0)
+        c1 = smd_2pin("C1", "100nF", "A", "B", x=15.5, y=10.0)
+        self.assertEqual(_piled(layout_of(u1, c1)), set())
+
+    def test_place_con_stay_sin_contorno_respeta_size(self):
+        ed = FakePcbEditor(
+            parts=[
+                {"ref": "U1", "value": "MCU", "lib": "Resistor_SMD:R_0603_1608Metric", "x": 100.0, "y": 100.0, "locked": True},
+                {"ref": "R1", "value": "10k", "lib": "Resistor_SMD:R_0603_1608Metric", "x": 50.0, "y": 50.0},
+            ],
+            outline=None,
+        )
+        maker = Maker(ed.link, pause=0)
+        with mock.patch("kicad_ai.fab.gerbers.run_drc", side_effect=_fake_drc), \
+                mock.patch("kicad_ai.pcb.maker.picture_of", return_value=None):
+            maker.make(stages=("colocar",), size=[20.0, 16.0])
+        edge_order = next(o for o in ed.orders if o["op"] == "apply" and "edge" in o)
+        xs = [pt[0] for s in edge_order["edge"] for pt in (s["a"], s["b"])]
+        ys = [pt[1] for s in edge_order["edge"] for pt in (s["a"], s["b"])]
+        self.assertAlmostEqual(max(xs) - min(xs), 20.0, places=3)
+        self.assertAlmostEqual(max(ys) - min(ys), 16.0, places=3)
+
+    def test_tools_rechaza_amps_y_moves_invalidos(self):
+        ed = FakePcbEditor()
+        tools = {}
+        register_pcb_tools(lambda name, *_a: lambda f: tools.setdefault(name, f), ed.link)
+        with self.assertRaises(ValueError):
+            tools["pcb_make"]({"amps": {"+5V": -1.0}})
+        with self.assertRaises(ValueError):
+            tools["pcb_make"]({"amps": {"+5V": float("nan")}})
+        with self.assertRaises(ValueError):
+            tools["pcb_move"]({"moves": [{"ref": "R1", "x": float("inf"), "y": 10.0}]})
+
+    def test_keep_design_tolera_kicad_pro_corrupto(self):
+        import tempfile
+        from kicad_ai.pcb.maker import _keep_design
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bad.kicad_pro"
+            p.write_text("{corrupto", encoding="utf-8")
+            _keep_design(p, {"rules": {"min_clearance": 0.2}, "classes": [], "patterns": []})
+            self.assertIn("min_clearance", p.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

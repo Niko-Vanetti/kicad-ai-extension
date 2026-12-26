@@ -56,18 +56,33 @@ def clearance_of(board: Path) -> float:
         return 0.2
 
 
-def place_orders(layout: Layout, plan: Plan, copper: Copper, layers: tuple[str, ...] = ("F.Cu", "B.Cu"), fresh: bool = True) -> list[dict]:
+def edge_clearance_of(board: Path) -> float:
+    """La separación mínima al borde de la placa que pide el proyecto."""
+    try:
+        project = json.loads(board.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+        return max(1.0, float(project["board"]["design_settings"]["rules"]["min_copper_edge_clearance"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return 1.0
+
+
+def place_orders(layout: Layout, plan: Plan, copper: Copper, layers: tuple[str, ...] | None = None,
+                 fresh: bool = True, clear_copper: bool = True) -> list[dict]:
     """fresh: la placa se hace desde cero, con su contorno. Si no, el contorno de la persona se queda."""
+    layers = layers or layout.copper_layers()
     ground, o = ground_of(layout), plan.outline
     inner = [[o[0] + 0.4, o[1] + 0.4], [o[2] - 0.4, o[1] + 0.4], [o[2] - 0.4, o[3] - 0.4], [o[0] + 0.4, o[3] - 0.4]]
-    # Las piezas van bloque a bloque, para que se vea cómo se monta.
-    shape = {"clear": ["copper", "zones", "edge"], "edge": edge(o)} if fresh else {"clear": ["copper", "zones"]}
+    clear_list = (["copper", "zones"] if clear_copper else []) + (["edge"] if fresh else [])
+    shape: dict = {"edge": edge(o)} if fresh else {}
+    if clear_list:
+        shape = {"clear": clear_list, **shape}
     out = [{**shape, "rules": RULES, "signal": list(layers), "classes": copper.classes()}]
     for title, refs in plan.blocks.items():
         out.append({"block": title, "move": [{"id": layout.parts[r].id, "x": plan.at[r][0], "y": plan.at[r][1], "rot": plan.at[r][2]}
                                              for r in refs if r in plan.at]})
-    if ground:
-        out.append({"zones": [{"net": ground, "layers": list(layers), "poly": inner}], "solid": heavy_grounds(layout, copper)})
+    if ground and clear_copper:
+        # En 4 capas o más, el plano de masa va en In1.Cu y se refuerza en las externas.
+        gnd_layers = ["In1.Cu", "F.Cu", "B.Cu"] if len(layers) >= 4 and "In1.Cu" in layers else list(layers)
+        out.append({"zones": [{"net": ground, "layers": gnd_layers, "poly": inner}], "solid": heavy_grounds(layout, copper)})
     return out
 
 
@@ -84,14 +99,28 @@ def project_with(project: dict, copper: Copper) -> dict:
                                         "netclass_assignments": None, "netclass_patterns": patterns}}
 
 
+_NOT_DIFF = re.compile(r"(?i)(^|/)(V|VBAT|BAT|PWR|VCC|VDD|VIN|VOUT|STEP|ENC|DIR|EN|PWM)")
+
+
 def pairs_of(nets) -> list[tuple[str, str]]:
-    """Pares diferenciales por su nombre: USB_D+ / USB_D-, CAN_P / CAN_N, D_DP / D_DN."""
+    """Pares diferenciales por su nombre: USB_D+ / USB_D-, CAN_P / CAN_N, D_DP / D_DN, Net-(J1-D+)."""
     nets, out = set(nets), []
     for n in sorted(nets):
+        if any(c.isspace() for c in n):
+            continue
+        wrap = n.endswith(")") and n.startswith("Net-(")
+        core = n[:-1] if wrap else n
+        tail = ")" if wrap else ""
         for a, b in (("+", "-"), ("_P", "_N"), ("DP", "DN"), ("_DP", "_DM"), ("CANH", "CANL")):
-            if n.endswith(a) and n[: -len(a)] + b in nets and " " not in n:
-                out.append((n, n[: -len(a)] + b))
-                break
+            if not core.endswith(a):
+                continue
+            mate = core[: -len(a)] + b + tail
+            if mate not in nets:
+                continue
+            if a in ("+", "_P") and _NOT_DIFF.search(core[: -len(a)].rsplit("-", 1)[-1] if wrap else core[: -len(a)]):
+                continue
+            out.append((n, mate))
+            break
     return out
 
 
@@ -101,11 +130,18 @@ def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep
     script, python = engine.ensure_router(), engine.find_pcb_python()
     with tempfile.TemporaryDirectory(prefix="kicad-ai-placa-") as folder:
         copy = Path(folder) / board.name
+        pro = board.with_suffix(".kicad_pro")
+        try:
+            project = json.loads(pro.read_text(encoding="utf-8")) if pro.is_file() else {}
+        except (OSError, ValueError):
+            project = {}
+        try:
+            pair_gap = float(project["net_settings"]["classes"][0]["diff_pair_gap"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            pair_gap = 0.2
         pairs = pairs_of(n for p in Layout.read(board.read_text(encoding="utf-8")).parts.values() for n in p.nets())
         listing = Path(folder) / "pares.txt"
-        listing.write_text("".join(f"pair {a} {b} gap=0.2\n" for a, b in pairs), encoding="utf-8")
-        pro = board.with_suffix(".kicad_pro")
-        project = json.loads(pro.read_text(encoding="utf-8")) if pro.is_file() else {}
+        listing.write_text("".join(f"pair {a} {b} gap={pair_gap:g}\n" for a, b in pairs), encoding="utf-8")
         copy.with_suffix(".kicad_pro").write_text(json.dumps(project_with(project, copper)), encoding="utf-8")
         cmd = [python, str(script), str(copy), *(["--keep-existing"] if keep else []), "--no-refill", "--threads", str(threads),
                "--max-time", str(seconds), "--", f"--router.autorouter.max_threads={threads}", *([f"--pairs={listing}"] if pairs else [])]
@@ -115,8 +151,8 @@ def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep
             done = engine.run(cmd, seconds + 120)
             if done.returncode not in (0, 1):
                 raise RuntimeError("El enrutador falló: " + (done.stderr or done.stdout).strip()[-400:])
-            left = re.findall(r"\((\d+) unrouted", done.stdout + done.stderr)
-            left = int(left[-1]) if left else 0
+            found = re.findall(r"\((\d+) unrouted", done.stdout + done.stderr)
+            left = int(found[-1]) if found else (1 if done.returncode else 0)
             if best is None or left < best[1]:
                 best = Board.from_pcb_file(str(copy)), left
             if not left:
@@ -128,30 +164,41 @@ def copper_orders(routed: Board) -> list[dict]:
     """Las pistas y vías, red a red: primero la potencia, que es lo que manda."""
     nets: dict[str, dict] = {}
     for s in routed.segs:
-        nets.setdefault(s.net, {"tracks": [], "vias": []})["tracks"].append(
-            {"net": s.net, "layer": s.layer, "a": list(s.a), "b": list(s.b), "width": round(s.width_mm, 4)})
+        seg = {"net": s.net, "layer": s.layer, "a": list(s.a), "b": list(s.b), "width": round(s.width_mm, 4)}
+        if s.mid is not None:
+            seg["mid"] = list(s.mid)
+        nets.setdefault(s.net, {"tracks": [], "vias": []})["tracks"].append(seg)
     for v in routed.vias:
         nets.setdefault(v.net, {"tracks": [], "vias": []})["vias"].append(
             {"net": v.net, "x": v.x, "y": v.y, "size": v.size_mm, "drill": v.drill_mm})
     return [{"net": n, **nets[n]} for n in sorted(nets, key=lambda n: (-max((t["width"] for t in nets[n]["tracks"]), default=0), n))]
 
 
-def finish_orders(layout: Layout, routed: Board, copper: Copper, outline: BOX, clearance: float = 0.2) -> list[dict]:
+def finish_orders(layout: Layout, routed: Board, copper: Copper, outline: BOX | None, clearance: float = 0.2,
+                  edge_clearance: float = 1.0) -> list[dict]:
     """Vertidos de potencia, vías de masa y serigrafía. `layout` ya tiene las piezas en su sitio."""
+    if outline is None:
+        raise ValueError("La placa no tiene contorno (Edge.Cuts).")
     out = []
-    pours = [{"net": n, "layers": ["F.Cu", "B.Cu"], "width": w, "clearance": clearance + 0.05, "priority": 2 + k, "solid": True}
+    poly = layout.edge_polygon()
+    gap = clearance + 0.05
+    pours = [{"net": n, "layers": ["F.Cu", "B.Cu"], "width": w, "clearance": gap, "priority": 2 + k, "solid": True}
              for k, (n, w) in enumerate(sorted(copper.pours.items(), key=lambda p: p[1]))]
-    extra = power_vias(layout, routed, copper, outline, clearance + 0.05)
+    extra = power_vias(layout, routed, copper, outline, gap, edge_clearance=edge_clearance, poly=poly)
     if pours:
         out.append({"vias": extra, "zones": pours})
     ground = ground_of(layout)
-    vias = stitch(layout, routed, outline, ground, clearance + 0.05, taken=extra) if ground else []
+    vias = stitch(layout, routed, outline, ground, gap, taken=extra, edge_clearance=edge_clearance, poly=poly) if ground else []
     if vias:
         out.append({"vias": vias})
     at = {r: (p.x, p.y, p.rot) for r, p in layout.parts.items()}
     holes = [(v.x, v.y, v.size_mm) for v in routed.vias] + [(v["x"], v["y"], v["size"]) for v in extra + vias]
-    refs, names = labels(layout, at, outline, holes)
-    out.append({"refs": [{**{k: v for k, v in r.items() if k != "ref"}, "id": layout.parts[r["ref"]].id} for r in refs],
-                "texts": names})
+    missing: list[str] = []
+    refs, names = labels(layout, at, outline, holes, missing=missing)
+    silk_order: dict = {"refs": [{**{k: v for k, v in r.items() if k != "ref"}, "id": layout.parts[r["ref"]].id} for r in refs],
+                        "texts": names}
+    if missing:
+        silk_order["sin_referencia"] = missing
+    out.append(silk_order)
     out.append({"fill": True})
     return out

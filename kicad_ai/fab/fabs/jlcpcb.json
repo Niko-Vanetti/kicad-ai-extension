@@ -282,6 +282,8 @@
     }
   },
   "assembly": {
+    "extended_fee_usd": 3.07,
+    "extended_fee_note": "Por cada pieza extendida distinta en montaje Economic; las básicas y preferidas no lo pagan. https://jlcpcb.com/help/article/pcb-assembly-price",
     "bom_headers": [
       "Comment",
       "Designator",

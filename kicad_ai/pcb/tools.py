@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable
 
 from ..draw.link import EditorLink
+from . import shopping
 from .maker import STAGES, Maker
 
 
@@ -20,6 +22,26 @@ def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
           "de placas no está abierto, lo abre.")
     def _(args) -> Any:
         return maker.look()
+
+    @tool("pcb_shop",
+          "La compra, antes de la placa: busca en la tienda, con precio y existencias de ahora, la pieza más barata que cumple para "
+          "cada una del esquema, y le escribe su número, su MPN y la huella de esa pieza. Cuenta el precio de la tirada y el cargo de "
+          "montaje de cada pieza extendida. Las corrientes las elige solo: valor, tolerancia, potencia y tensión con margen, dieléctrico "
+          "y tamaño. De un integrado acepta su número exacto y de su marca. Lo que no se puede asegurar con los datos de la tienda "
+          "vuelve en por_elegir con candidatas: eliges tú con su datasheet y repites con picks. Da siempre volts de cada red de "
+          "alimentación con su valor máximo (batería llena, no nominal) y amps de las de potencia.",
+          {"volts": {"type": "object", "additionalProperties": {"type": "number"}, "description": "Voltios máximos por red: {'VBAT': 12.6, '+3V3': 3.3, 'SW': 12.6}"},
+           "amps": {"type": "object", "additionalProperties": {"type": "number"}, "description": "Amperios por red de potencia"},
+           "boards": {"type": "integer", "description": "Placas que se van a montar (5 por defecto)"},
+           "picks": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Lo que ya elegiste: {'J2': 'C165948'}"},
+           "searches": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Buscar otra cosa para una pieza: {'L1': '10uH 1040'}"},
+           "skip": {"type": "array", "items": {"type": "string"}, "description": "Piezas que no se compran en la tienda, como un módulo que se enchufa. Se quedan con su huella"},
+           "smallest": {"type": "string", "enum": ["0402", "0603", "0805"], "description": "Tamaño mínimo de resistencias y condensadores (0603)"},
+           "store": {"type": "string", "description": "Tienda (jlcpcb, que compra en LCSC)"},
+           "again": {"type": "boolean", "description": "Volver a mirar también lo que ya tenía número"}})
+    def _(args) -> Any:
+        return shopping.shop(link, max(1, int(args.get("boards") or 5)), args.get("volts"), args.get("amps"), args.get("picks"), args.get("searches"),
+                             args.get("skip") or (), bool(args.get("again")), str(args.get("smallest") or "0603"), str(args.get("store") or "jlcpcb"))
 
     @tool("pcb_make",
           "Hace la placa entera a la vista de la persona, a partir del esquema: trae las piezas, las coloca (cada bloque "
@@ -39,14 +61,20 @@ def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
                "required": ["title", "refs"]}},
            "keep": {"type": "array", "items": {"type": "string"}, "description": "Con again: piezas que se quedan donde están"},
            "again": {"type": "boolean"},
+           "unshopped": {"type": "boolean", "description": "Hacerla sin pasar por pcb_shop, con huellas habituales: solo si la persona lo pide o no hay internet"},
            "stages": {"type": "array", "items": {"type": "string", "enum": list(STAGES)},
                       "description": "Solo algunas etapas. Sin esto, todas"}})
     def _(args) -> Any:
         size = args.get("size")
-        if size is not None and (len(size) != 2 or min(size) < 5):
+        if size is not None and (len(size) != 2 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in size) or min(size) < 5):
             raise ValueError("size son dos medidas en mm: [ancho, alto].")
+        amps = args.get("amps")
+        if amps is not None:
+            for k, v in amps.items():
+                if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v <= 0:
+                    raise ValueError(f"La corriente de «{k}» tiene que ser un número positivo.")
         return maker.make(tuple(args.get("stages") or STAGES), {b["title"]: b["refs"] for b in args.get("blocks") or []},
-                          args.get("amps"), size, args.get("keep") or (), bool(args.get("again")))
+                          amps, size, args.get("keep") or (), bool(args.get("again")), bool(args.get("unshopped")))
 
     @tool("pcb_move",
           "Mueve o gira unas piezas de la placa abierta, a la vista, para corregir un detalle. Después hay que rutear otra "
@@ -55,7 +83,12 @@ def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
               "ref": {"type": "string"}, "x": {"type": "number", "description": "mm"}, "y": {"type": "number", "description": "mm; crece hacia abajo"},
               "rot": {"type": "number"}}, "required": ["ref"]}}}, ["moves"])
     def _(args) -> Any:
-        return maker.move(args["moves"])
+        moves = args["moves"]
+        for m in moves:
+            for key in ("x", "y", "rot"):
+                if key in m and (not isinstance(m[key], (int, float)) or isinstance(m[key], bool) or not math.isfinite(m[key])):
+                    raise ValueError(f"{key} de {m.get('ref')} tiene que ser un número válido.")
+        return maker.move(moves)
 
     @tool("pcb_check", "Pasa el DRC de KiCad a la placa tal como se ve ahora, sin guardarla, y devuelve una imagen de cómo queda.")
     def _(args) -> Any:

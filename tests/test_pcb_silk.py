@@ -99,6 +99,19 @@ class SilkTests(unittest.TestCase):
                               (100.0, 100.0, 140.0, 130.0))
         self.assertEqual([r["ref"] for r in refs], ["R1"])
 
+    def test_referencia_imposible_se_omite_y_trazo_minimo(self):
+        r1 = smd_2pin("R1", "10k", "A", "B")
+        # Contorno diminuto donde ni siquiera encogida cabe sin pisar los pads.
+        missing: list[str] = []
+        refs, _names = labels(layout_of(r1), {"R1": (10.0, 10.0, 0.0)}, (8.5, 9.0, 11.5, 11.0), missing=missing)
+        self.assertEqual(refs, [])
+        self.assertEqual(missing, ["R1"])
+
+        j1 = connector("J1", "PWR", ["MOTOR_PWM_1", "MOTOR_PWM_2"], mouth=(0, 1), drill=1.0)
+        _refs, names = labels(layout_of(j1), {"J1": (120.0, 125.0, 0.0)}, (100.0, 100.0, 140.0, 127.0))
+        self.assertEqual(len({n["text"] for n in names}), 2)
+        self.assertTrue(all(n["width"] >= 0.12 for n in names))
+
 
 if __name__ == "__main__":
     unittest.main()

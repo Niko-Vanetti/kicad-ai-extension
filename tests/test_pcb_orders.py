@@ -9,10 +9,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
+from unittest import mock
+
 from kicad_ai.pcb.copper import copper_for  # noqa: E402
-from kicad_ai.pcb.orders import finish_orders, pairs_of, place_orders  # noqa: E402
+from kicad_ai.pcb.orders import copper_orders, finish_orders, pairs_of, place_orders, route  # noqa: E402
 from kicad_ai.pcb.place import Plan  # noqa: E402
-from kicad_ai.sim.board import Seg, Via  # noqa: E402
+from kicad_ai.sim.board import Board, Seg, Via  # noqa: E402
 from pcb_boards import board_of, connector, layout_of, smd_2pin  # noqa: E402
 
 
@@ -25,6 +27,68 @@ class OrdersTests(unittest.TestCase):
             [("CANH", "CANL"), ("CAN_P", "CAN_N"), ("ETH_DP", "ETH_DN"),
              ("HS_DP", "HS_DM"), ("USB_D+", "USB_D-")],
         )
+        # Pares Net-(...) sin etiqueta y descarte de falsos positivos de potencia/control o con tab/salto.
+        mix = ["Net-(J1-D+)", "Net-(J1-D-)", "V+", "V-", "BAT+", "BAT-", "STEP_P", "STEP_N", "A\t+", "A\t-"]
+        self.assertEqual(pairs_of(mix), [("Net-(J1-D+)", "Net-(J1-D-)")])
+
+    def test_copper_orders_conserva_arcos_mid(self):
+        routed = Board(segs=[Seg(net="SIG", layer="F.Cu", a=(0.0, 0.0), b=(2.0, 2.0),
+                                 width_mm=0.25, length_mm=3.14, mid=(0.5, 1.5))])
+        [order] = copper_orders(routed)
+        self.assertEqual(order["tracks"][0]["mid"], [0.5, 1.5])
+
+    def test_place_orders_4_capas_y_sin_borrar_cobre(self):
+        layout = layout_of(smd_2pin("R1", "10k", "+5V", "GND", x=110.0, y=110.0))
+        plan = Plan(at={"R1": (110.0, 110.0, 0.0)}, outline=(100.0, 100.0, 130.0, 120.0), blocks={"B1": ["R1"]})
+        copper = copper_for(layout, {"+5V": 1.0})
+
+        cuatro = place_orders(layout, plan, copper, layers=("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"), fresh=True)
+        self.assertIn("In1.Cu", cuatro[-1]["zones"][0]["layers"])
+
+        sin_rutear = place_orders(layout, plan, copper, fresh=False, clear_copper=False)
+        self.assertNotIn("clear", sin_rutear[0])
+        self.assertFalse(any("zones" in o for o in sin_rutear))
+
+    def test_finish_orders_exige_contorno(self):
+        layout = layout_of(smd_2pin("R1", "10k", "+5V", "GND"))
+        with self.assertRaises(ValueError):
+            finish_orders(layout, board_of((0.0, 0.0, 10.0, 10.0)), copper_for(layout), None)
+
+    def test_route_usa_diff_pair_gap_y_no_miente_cero_si_falla(self):
+        import json
+        import tempfile
+        from types import SimpleNamespace
+
+        pcb = (
+            '(kicad_pcb (version 20240108)\n'
+            '  (gr_rect (start 0 0) (end 30 30) (layer "Edge.Cuts"))\n'
+            '  (footprint "Resistor_SMD:R_0603" (layer "F.Cu") (uuid "u1") (at 10 10 0)\n'
+            '    (property "Reference" "R1" (at 0 0 0) (layer "F.SilkS"))\n'
+            '    (pad "1" smd roundrect (at -0.8 0) (size 0.8 0.9) (net 1 "USB_D+"))\n'
+            '    (pad "2" smd roundrect (at 0.8 0) (size 0.8 0.9) (net 2 "USB_D-"))\n'
+            '  )\n)\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            bpath = Path(tmp) / "t.kicad_pcb"
+            bpath.write_text(pcb, encoding="utf-8")
+            bpath.with_suffix(".kicad_pro").write_text(
+                json.dumps({"net_settings": {"classes": [{"name": "Default", "diff_pair_gap": 0.35}]}}),
+                encoding="utf-8",
+            )
+            seen = {}
+
+            def fake_run(cmd, _timeout):
+                pair_arg = next(a for a in cmd if a.startswith("--pairs="))
+                seen["pairs"] = Path(pair_arg.split("=", 1)[1]).read_text(encoding="utf-8")
+                return SimpleNamespace(returncode=1, stdout="fallo sin resumen", stderr="")
+
+            with mock.patch("kicad_ai.pcb.orders.engine.ensure_router", return_value=Path("r.py")), \
+                    mock.patch("kicad_ai.pcb.orders.engine.find_pcb_python", return_value="python"), \
+                    mock.patch("kicad_ai.pcb.orders.engine.run", side_effect=fake_run), \
+                    mock.patch("kicad_ai.pcb.orders.Board.from_pcb_file", return_value=Board()):
+                _board, left = route(bpath, copper_for(layout_of()), tries=1)
+        self.assertIn("gap=0.35", seen["pairs"])
+        self.assertGreater(left, 0)
 
     def test_place_orders_devuelve_ordenes_bien_formadas(self):
         r1 = smd_2pin("R1", "10k", "+12V", "GND", x=105.0, y=105.0)

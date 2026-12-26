@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from ..sim.board import Board, width_for_amps
 from ..sim.stimulus import is_ground
 from .huellas import number
-from .model import BOX, Layout, is_rail, leaf, turn, turn_box
+from .model import BOX, Layout, is_rail, leaf, point_in_poly, poly_edge_dist, turn, turn_box
 
 OUNCE = 0.035
 RISE_C = 20.0               # lo que se deja calentar una pista de potencia
@@ -68,11 +68,12 @@ def currents(layout: Layout, known: dict[str, float] | None = None) -> tuple[dic
     return amps, guessed
 
 
-def copper_for(layout: Layout, known: dict[str, float] | None = None, ounce: float = OUNCE) -> Copper:
+def copper_for(layout: Layout, known: dict[str, float] | None = None, ounce: float = OUNCE,
+               inner: bool = False) -> Copper:
     amps, guessed = currents(layout, known)
     widths, pours = {}, {}
     for net, a in amps.items():
-        need = width_for_amps(a, ounce, False, RISE_C)
+        need = width_for_amps(a, ounce, inner, RISE_C)
         widths[net] = next((w for w in (0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.2, WIDEST) if w >= need), WIDEST)
         if need > WIDEST:
             pours[net] = round(min(need, 12.0), 1)
@@ -105,39 +106,46 @@ def _box_gap(px, py, b: BOX) -> float:
 class _Free:
     """¿Cabe aquí una vía de masa?"""
 
-    def __init__(self, layout: Layout, board: Board, outline: BOX, clearance: float) -> None:
+    def __init__(self, layout: Layout, board: Board, outline: BOX, clearance: float, net: str = "",
+                 edge_clearance: float = 1.0, poly: list[tuple[float, float]] | None = None) -> None:
         self.outline, self.clearance = outline, clearance
+        self.edge_clearance = max(1.0, edge_clearance)
+        self.poly = poly
         self.pads = []
         self.keep = []
+        same = (lambda n: n == net) if net else is_ground
         for p in layout.parts.values():
             for q in p.pads:
                 b = turn_box(q.box, p.rot)
-                self.pads.append(((b[0] + p.x, b[1] + p.y, b[2] + p.x, b[3] + p.y), 0.15 if is_ground(q.net) else max(0.2, clearance)))
+                self.pads.append(((b[0] + p.x, b[1] + p.y, b[2] + p.x, b[3] + p.y), 0.15 if same(q.net) else max(0.2, clearance)))
             if p.antenna:
                 b = turn_box(p.antenna, p.rot)
                 self.keep.append((b[0] + p.x, b[1] + p.y, b[2] + p.x, b[3] + p.y))
-        self.segs = [s for s in board.segs if not is_ground(s.net)]
+        self.segs = [s for s in board.segs if not same(s.net)]
         self.vias = [(v.x, v.y, v.size_mm) for v in board.vias]
 
     def ok(self, x: float, y: float, size: float) -> bool:
         r, o = size / 2, self.outline
-        if x - o[0] < 1 + r or o[2] - x < 1 + r or y - o[1] < 1 + r or o[3] - y < 1 + r:
+        edge = self.edge_clearance + r
+        if x - o[0] < edge or o[2] - x < edge or y - o[1] < edge or o[3] - y < edge:
+            return False
+        if self.poly is not None and (not point_in_poly(x, y, self.poly) or poly_edge_dist(x, y, self.poly) < edge):
             return False
         return all(_box_gap(x, y, b) >= r + gap for b, gap in self.pads) \
-            and all(_box_gap(x, y, b) >= r for b in self.keep) \
+            and all(_box_gap(x, y, b) >= r + self.clearance for b in self.keep) \
             and all(math.hypot(x - a, y - b) >= r + s / 2 + 0.25 for a, b, s in self.vias) \
             and all(_seg_gap(x, y, s.a, s.b) >= r + s.width_mm / 2 + self.clearance for s in self.segs)
 
 
-def power_vias(layout: Layout, board: Board, copper: Copper, outline: BOX, clearance: float = 0.25) -> list[dict]:
+def power_vias(layout: Layout, board: Board, copper: Copper, outline: BOX, clearance: float = 0.25,
+               edge_clearance: float = 1.0, poly: list[tuple[float, float]] | None = None) -> list[dict]:
     """Donde un vertido cambia de cara, las vías que piden sus amperios: el enrutador solo pone una."""
     out = []
     for net in copper.pours:
         want = math.ceil(copper.amps[net] / VIA_AMPS)
         size, drill = POWER_VIA
         mine = [v for v in board.vias if v.net == net]
-        free = _Free(layout, board, outline, clearance)
-        free.segs = [s for s in board.segs if s.net != net]
+        free = _Free(layout, board, outline, clearance, net=net, edge_clearance=edge_clearance, poly=poly)
         free.vias += [(v["x"], v["y"], v["size"]) for v in out]
         for v in mine:
             have = 1
@@ -154,9 +162,10 @@ def power_vias(layout: Layout, board: Board, copper: Copper, outline: BOX, clear
 
 
 def stitch(layout: Layout, board: Board, outline: BOX, net: str, clearance: float = 0.25,
-           taken: list[dict] = ()) -> list[dict]:
+           taken: list[dict] = (), edge_clearance: float = 1.0,
+           poly: list[tuple[float, float]] | None = None) -> list[dict]:
     """Une los dos planos de masa: una vía junto a cada pad de masa de superficie y una malla por toda la placa."""
-    free = _Free(layout, board, outline, clearance)
+    free = _Free(layout, board, outline, clearance, net=net, edge_clearance=edge_clearance, poly=poly)
     free.vias += [(v["x"], v["y"], v["size"]) for v in taken]
     out = []
 
