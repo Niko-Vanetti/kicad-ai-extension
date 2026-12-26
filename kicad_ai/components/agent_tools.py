@@ -13,12 +13,12 @@ from .community import CommunityIndex, SharePolicy, ShareQueue, offer_share
 from .datasheet import read_pdf_text
 from .families import FAMILIES, get_family
 from .kicad_link import MODELS_FILE, sim_fields, update_model
-from .library import LocalLibrary, rank_equivalents
-from .record import ComponentRecord, sha256_file
+from .library import LocalLibrary, default_root, rank_equivalents
+from .record import ComponentRecord, sha256_file, version_key
 from .runner import find_runner
 
 # Una sola cola por proceso: el chat pide subidas y la ventana las aprueba.
-SHARE_QUEUE = ShareQueue()
+SHARE_QUEUE = ShareQueue(lambda: default_root().parent / "por-compartir")
 SHARE_POLICY = SharePolicy()
 
 _FAMILY = {"type": "string", "enum": sorted(FAMILIES),
@@ -61,6 +61,28 @@ _PROPIO = {"type": "boolean",
                           "diseño interno) sin número de parte público: se queda solo en "
                           "el equipo. false (por defecto) para piezas de fabricante, que "
                           "se comparten con la base comunitaria."}
+
+
+_AGAIN = {"type": "string",
+          "description": "Solo si la pieza ya está en la base compartida y hay que hacerla de nuevo: qué "
+                         "está mal en la que hay"}
+
+
+def shared_already(index: CommunityIndex, mpn: str, whole: bool = False) -> dict | None:
+    """Lo que contestan las herramientas que crean, si otra persona ya hizo esa pieza. `whole`: solo
+    cuenta si trae también su símbolo y su huella. Sin red no se frena el trabajo."""
+    try:
+        found = [e for e in index.find_mpn(mpn) if e.get("validated")] if index.configured else []
+        if whole:
+            found = [e for e in found if index.fetch(e["id"]).cad]
+    except (OSError, ValueError, KeyError):
+        return None
+    if not found:
+        return None
+    return {"ok": False, "saved": False, "already_shared": [e["id"] for e in found],
+            "next": f"Esa pieza ya está hecha y comprobada en la base compartida. Tráela con "
+                    f"component_use_community(id=\"{found[0]['id']}\"). Hazla de nuevo solo si tiene un error: "
+                    "repite con rehacer y di cuál."}
 
 
 def _summary(rec: ComponentRecord, path: Path | None = None) -> dict:
@@ -114,6 +136,14 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
         return rec
 
     def _save_and_share(rec: ComponentRecord) -> dict:
+        try:                    # una corrección lleva una versión mayor que la que ya hay
+            there = [e for e in index.entries() if e["id"] == rec.id] if index.configured else []
+        except (OSError, ValueError):
+            there = []
+        before = library.get(rec.id)
+        known = [e["version"] for e in there] + ([before.version] if before and queue.knows(before) else [])
+        if known and (top := max(map(version_key, known))) >= version_key(rec.version):
+            rec.version = f"{top[0]}.{top[1]}.{top[2] + 1}"
         out = _dress(rec, _summary(rec, library.save(rec)))
         out["community"] = offer_share(rec, queue, policy, backend_factory)
         return out
@@ -205,12 +235,14 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
 
     @tool("component_get",
           "El modelo completo de una pieza, de este equipo o de la base compartida: valores, cuerpo "
-          "SPICE, pruebas y suposiciones. Para reutilizarlo en otra que funciona parecido.",
+          "SPICE, pruebas, suposiciones y, en board, el circuito que el datasheet pide alrededor, ya "
+          "calculado y con su página. Para reutilizarlo en otra que funciona parecido.",
           {"id": {"type": "string"}}, ["id"])
     def _(args):
         rec = _base(args["id"])
         return {"id": rec.id, "values": rec.values, "sources": rec.sources, "package": rec.package,
                 "pin_map": rec.kicad["pin_map"], "datasheet": rec.datasheet.get("url", ""),
+                **({"board": rec.cad["board"]} if (rec.cad or {}).get("board") else {}),
                 "model": rec.model, "derived_from": rec.derived_from}
 
     @tool("component_build",
@@ -227,9 +259,11 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
            "values": _VALUES, "sources": _SOURCES, "pin_map": _PIN_MAP, "links": _LINKS, **_CHIP,
            "datasheet_path": {"type": "string", "description": "PDF usado (para su huella)"},
            "datasheet_url": {"type": "string", "description": "Enlace oficial del datasheet"},
-           "propio": _PROPIO},
+           "propio": _PROPIO, "rehacer": _AGAIN},
           ["family", "mpn", "manufacturer", "values", "sources"])
     def _(args):
+        if not args.get("propio") and not args.get("rehacer") and (done := shared_already(index, args["mpn"])):
+            return done
         ds = {}
         if args.get("datasheet_url"):
             ds["url"] = args["datasheet_url"]
@@ -283,9 +317,11 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
            "mpn": {"type": "string"}, "manufacturer": {"type": "string"},
            "changes": _VALUES, "sources": _SOURCES, "pin_map": _PIN_MAP,
            "package": {"type": "string"},
-           "datasheet_url": {"type": "string"}, "propio": _PROPIO},
+           "datasheet_url": {"type": "string"}, "propio": _PROPIO, "rehacer": _AGAIN},
           ["base_id", "mpn", "manufacturer", "changes", "sources"])
     def _(args):
+        if not args.get("propio") and not args.get("rehacer") and (done := shared_already(index, args["mpn"])):
+            return done
         base = _base(args["base_id"])
         if base.family == chip.FAMILY:
             raise ValueError("Para un chip usa component_build con base_id")

@@ -865,6 +865,8 @@ def main() -> None:
             fichas.refresh()        # las que otros publicaron desde ayer
         except (OSError, ValueError):
             pass                    # sin red valen las que hay
+        from .components import sync
+        sync.keep_running()         # sube lo de aquí y trae lo corregido, cada media hora
 
     # Cuando el editor ya terminó de abrir: la primera búsqueda sale al momento.
     timer = threading.Timer(WARM_DELAY_S, warm)

@@ -12,7 +12,8 @@
   se comparten por defecto; las propias (origin="propio") nunca salen.
 - Backends de subida: GhCli (pull request con la sesión de GitHub que la
   persona ya tiene en este equipo: sale solo), GitHubBackend (lo mismo con un
-  token), LinkBackend (sin sesión: un enlace a GitHub con el archivo ya
+  token), RelayBackend (el servicio de subidas de la base: no hace falta
+  cuenta de GitHub), LinkBackend (sin sesión: un enlace a GitHub con el archivo ya
   escrito) y ExportBackend (guarda el archivo si no hay base configurada).
 
 La base vive en el repositorio público DEFAULT_REPO; KICAD_AI_COMMUNITY_INDEX
@@ -41,6 +42,7 @@ from .library import default_root, rank_equivalents, _norm_mpn
 from .record import ComponentRecord, validate_record_dict
 
 USER_AGENT = "kicad-ai-extension"
+INDEX_S = 900           # cada cuánto se vuelve a leer lo que hay en la base
 DEFAULT_REPO = "Niko-Vanetti/kicad-ai-components"
 DEFAULT_INDEX = f"https://raw.githubusercontent.com/{DEFAULT_REPO}/main"
 
@@ -68,13 +70,14 @@ class CommunityIndex:
         self.base = base.rstrip("/")
         self.cache = (cache_dir or default_root().parent) / "community-index.json"
         self._entries: list[dict] | None = None
+        self._read_at = 0.0
 
     @property
     def configured(self) -> bool:
         return bool(self.base)
 
     def entries(self, refresh: bool = False) -> list[dict]:
-        if self._entries is not None and not refresh:
+        if self._entries is not None and not refresh and time.monotonic() - self._read_at < INDEX_S:
             return self._entries
         if not self.configured:
             self._entries = []
@@ -87,7 +90,7 @@ class CommunityIndex:
             if not self.cache.exists():
                 raise
             data = json.loads(self.cache.read_text(encoding="utf-8"))  # sin red: la copia local
-        self._entries = list(data.get("parts", []))
+        self._entries, self._read_at = list(data.get("parts", [])), time.monotonic()
         return self._entries
 
     def find_mpn(self, mpn: str) -> list[dict]:
@@ -149,6 +152,10 @@ class ShareRequest:
         }
 
 
+class TryLater(RuntimeError):
+    """No hay red o el servicio está ocupado: la subida se queda esperando y sale sola más tarde."""
+
+
 class ShareBackend:
     name = "base"
     by_link = False      # True: nada sale hasta que la persona lo propone en GitHub
@@ -186,6 +193,75 @@ def upload_text(rec: ComponentRecord) -> str:
     rows = (f"{json.dumps(k)}: " + json.dumps(v, ensure_ascii=False, separators=(",", ":"))
             for k, v in data.items())
     return "{\n" + ",\n".join(rows) + "\n}\n"
+
+
+class RelayBackend(ShareBackend):
+    """El servicio de subidas de la base: abre el pull request con su propia clave, así que la
+    persona no necesita cuenta de GitHub. Solo recibe el archivo de la pieza."""
+
+    name = "servicio"
+
+    def __init__(self, url: str, opener: Callable | None = None):
+        if not url.startswith("https://"):
+            raise ValueError("El servicio de subidas se usa solo por https")
+        self.url = url.rstrip("/")
+        self._open = opener or (lambda req: urllib.request.urlopen(req, timeout=60))  # noqa: S310
+
+    def submit(self, rec: ComponentRecord) -> dict:
+        return self.send({repo_path(rec): rec.to_json().encode()})
+
+    def send(self, files: dict[str, bytes]) -> dict:
+        body = json.dumps({"files": {k: base64.b64encode(v).decode() for k, v in files.items()}})
+        req = urllib.request.Request(f"{self.url}/v1/piezas", method="POST", data=body.encode(),
+                                     headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
+        try:
+            with self._open(req) as resp:
+                return json.loads(resp.read(100_000))
+        except urllib.error.HTTPError as err:
+            try:
+                why = str(json.loads(err.read(10_000)).get("error") or "")
+            except (ValueError, AttributeError, OSError):
+                why = ""
+            if err.code == 429 or err.code >= 500:
+                raise TryLater(why or f"el servicio respondió {err.code}") from err
+            raise ValueError(why or f"el servicio respondió {err.code}") from err
+        except (OSError, ValueError) as err:
+            raise TryLater("no hay conexión con la base") from err
+
+
+class _Service:
+    """Dónde está el servicio de subidas. Lo dice `servicio.json` de la base, así que cambiarlo de
+    sitio no exige una versión nueva del programa."""
+
+    def __init__(self):
+        self._known: tuple[float, str, str] | None = None
+
+    def url(self) -> str:
+        if (fixed := os.environ.get("KICAD_AI_UPLOAD_URL")) is not None:
+            return fixed
+        base = os.environ.get("KICAD_AI_COMMUNITY_INDEX", DEFAULT_INDEX).rstrip("/")
+        if not base:
+            return ""
+        now = time.monotonic()
+        if self._known and self._known[1] == base and now < self._known[0]:
+            return self._known[2]
+        saved = default_root().parent / "servicio.json"
+        try:
+            data, wait = _get_json(f"{base}/servicio.json", 5), 3600
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_text(json.dumps(data), encoding="utf-8")
+        except (OSError, ValueError):       # sin red: el último que se supo
+            wait = 300
+            try:
+                data = json.loads(saved.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+        url = str(data.get("subidas") or "") if isinstance(data, dict) else ""
+        self._known = (now + wait, base, url if url.startswith("https://") else "")
+        return self._known[2]
+
+
+SERVICE = _Service()
 
 
 class LinkBackend(ShareBackend):
@@ -278,6 +354,7 @@ class GhCli(GitHubBackend):
 
     name = "gh"
     _ready: tuple[float, bool] | None = None
+    _keeps: dict[str, bool] = {}
 
     def __init__(self, repo: str, run: Callable | None = None):
         super().__init__(repo, "")
@@ -300,6 +377,19 @@ class GhCli(GitHubBackend):
                 ok = False
             cls._ready = (time.monotonic(), ok)
         return cls._ready[1]
+
+    @classmethod
+    def maintains(cls, repo: str) -> bool:
+        """Si esa sesión puede escribir en la base: lo suyo entra sin pasar por el servicio."""
+        if repo not in cls._keeps:
+            try:
+                done = cls._gh(["api", f"repos/{repo}", "--jq", ".permissions.push"])
+            except (OSError, subprocess.SubprocessError):
+                return False
+            if done.returncode:
+                return False
+            cls._keeps[repo] = done.stdout.strip() == "true"
+        return cls._keeps[repo]
 
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
         args = ["api", "--method", method, path.lstrip("/")]
@@ -326,10 +416,51 @@ def _pr_body(rec: ComponentRecord) -> str:
     return "\n".join(lines)
 
 
+OPEN = ("waiting_for_user", "ready", "retry")      # lo que todavía puede salir
+
+
 class ShareQueue:
-    def __init__(self):
-        self._lock = threading.Lock()
+    """Las subidas. Con `store` (una carpeta, o quien la dé) sobreviven al cierre del programa y las
+    ven todas sus ventanas: lo que no pudo salir sin red sale otro día."""
+
+    def __init__(self, store: Path | Callable[[], Path] | None = None):
+        self._lock = threading.RLock()
         self._items: dict[str, ShareRequest] = {}
+        self._store = store
+
+    def _folder(self) -> Path | None:
+        return self._store() if callable(self._store) else self._store
+
+    def _load(self) -> None:
+        folder = self._folder()
+        if folder is None:
+            return
+        found = {}
+        for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+            try:
+                d = json.loads(path.read_text(encoding="utf-8"))
+                found[d["id"]] = ShareRequest(d["id"], ComponentRecord.from_dict(d["record"]), d["created"],
+                                              d["status"], d["result"])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        self._items = found
+
+    def _keep(self, req: ShareRequest) -> None:
+        folder = self._folder()
+        if folder is None:
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{req.record.id.replace('/', '--')}.json"
+        part = path.with_suffix(f".{os.getpid()}.parte")
+        part.write_text(json.dumps({"id": req.id, "created": req.created, "status": req.status, "result": req.result,
+                                    "record": req.record.to_dict()}, ensure_ascii=False), encoding="utf-8")
+        part.replace(path)
+
+    def knows(self, rec: ComponentRecord) -> bool:
+        """Si esta versión ya se envió, se descartó o está esperando."""
+        with self._lock:
+            self._load()
+            return any(r.record.id == rec.id and r.record.version == rec.version for r in self._items.values())
 
     def request(self, rec: ComponentRecord) -> ShareRequest:
         if rec.origin == "propio":
@@ -343,26 +474,39 @@ class ShareQueue:
             raise ValueError("No se puede compartir: " + "; ".join(errors))
         req = ShareRequest(secrets.token_urlsafe(9), rec, time.time())
         with self._lock:
+            self._load()
             # Una corrección sustituye a la versión que todavía no se propuso.
-            for old in [r.id for r in self._items.values()
-                        if r.record.id == rec.id and r.status in ("waiting_for_user", "ready")]:
+            for old in [r.id for r in self._items.values() if r.record.id == rec.id
+                        and (r.status in OPEN or self._folder())]:
                 del self._items[old]
             self._items[req.id] = req
+            self._keep(req)
         return req
 
     def pending(self) -> list[dict]:
+        """Lo que se enseña: todo lo que está por salir y lo que acabó en la última semana."""
         with self._lock:
-            return [r.summary() for r in self._items.values()]
+            self._load()
+            return [r.summary() for r in self._items.values()
+                    if r.status in OPEN or time.time() - r.created < 7 * 86400]
 
     def decide(self, request_id: str, approve: bool, backend: ShareBackend | None) -> dict:
-        """Solo lo llama la ventana de la extensión cuando la persona pulsa
-        Subir o Descartar."""
+        """Lo llaman la ventana de la extensión, cuando la persona pulsa Subir o
+        Descartar, y la sincronización, si eligió compartir siempre."""
         with self._lock:
+            self._load()
             req = self._items.get(request_id)
-            if req is None or not (req.status == "waiting_for_user"
+            if req is None or not (req.status in ("waiting_for_user", "retry")
                                    or (req.status == "ready" and not approve)):
                 raise KeyError("Esa subida ya no está pendiente")
-            req.status = "approved" if approve else "rejected"
+            # Mientras sale, en el disco sigue por enviar: si el programa se cierra, no se pierde.
+            if not approve:
+                req.status = "rejected"
+                self._keep(req)
+            else:
+                req.status = "retry"
+                self._keep(req)
+                req.status = "approved"
         if not approve:
             return req.summary()
         if backend is None:
@@ -370,8 +514,12 @@ class ShareQueue:
         try:
             req.result = backend.submit(req.record)
             req.status = "ready" if backend.by_link else "sent"
+        except TryLater as exc:
+            req.status, req.result = "retry", {"error": str(exc)}
         except Exception as exc:  # el fallo se muestra en la ventana
             req.status, req.result = "failed", {"error": f"{type(exc).__name__}: {exc}"}
+        with self._lock:
+            self._keep(req)
         return req.summary()
 
 
@@ -427,6 +575,10 @@ def offer_share(rec: ComponentRecord, queue: ShareQueue, policy: SharePolicy,
     mode = policy.get()
     if mode == "auto":
         result = queue.decide(req.id, True, backend)
+        if result["status"] == "retry":
+            return {"shared": False, "status": "retry", "request_id": req.id,
+                    "tell_user": "El modelo ya funciona en este equipo. Ahora no pude subirlo a la base "
+                                 f"compartida ({result['result']['error']}); sale solo más tarde."}
         return {"shared": result["status"] == "sent", "status": result["status"],
                 "request_id": req.id, "result": result["result"],
                 "tell_user": "Como es una pieza de fabricante, la compartí con la base "
@@ -444,6 +596,10 @@ def backend_from_env() -> ShareBackend:
     token = os.environ.get("KICAD_AI_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if repo and token:
         return GitHubBackend(repo, token)
+    if repo and (url := SERVICE.url()):
+        if os.environ.get("KICAD_AI_GH", "1") != "0" and GhCli.signed_in() and GhCli.maintains(repo):
+            return GhCli(repo)
+        return RelayBackend(url)
     if repo and os.environ.get("KICAD_AI_GH", "1") != "0" and GhCli.signed_in():
         return GhCli(repo)
     return LinkBackend(repo) if repo else ExportBackend()

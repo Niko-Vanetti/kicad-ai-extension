@@ -326,6 +326,39 @@ def publish_link(data: dict) -> str:
     return f"https://github.com/{REPO}/new/main/{FOLDER}?{query}"
 
 
+def share(saved: str | Path, policy=None, backend_factory=None) -> dict:
+    """Envía una ficha propia a la base si la persona eligió compartir siempre y hay servicio de
+    subidas. Devuelve lo que hay que contarle; vacío si se queda el enlace de siempre."""
+    from ..components.community import RelayBackend, SharePolicy, TryLater, backend_from_env
+    path = Path(saved)
+    done = path.with_suffix(".enviada")
+    data = path.read_bytes()
+    if done.is_file() and done.read_text(encoding="utf-8") == _blob(data):
+        return {}
+    if (policy or SharePolicy()).get() != "auto":
+        return {}
+    backend = (backend_factory or (lambda: relay_for(backend_from_env())))()
+    if not isinstance(backend, RelayBackend):
+        return {}
+    try:
+        backend.send({f"{FOLDER}/{path.name}": data})
+    except TryLater as err:
+        return {"shared": "later", "publish": "", "tell_user": f"La ficha ya funciona en este equipo. {str(err).capitalize()}: "
+                "sale sola más tarde."}
+    except ValueError as err:
+        return {"shared": "no", "publish": "", "tell_user": f"La ficha ya funciona en este equipo. La base no la aceptó: {err}."}
+    done.write_text(_blob(data), encoding="utf-8")
+    return {"shared": "sent", "publish": "", "tell_user": "La ficha ya funciona en este equipo y la envié a la base "
+            "compartida, donde se vuelve a comprobar contra el PDF."}
+
+
+def relay_for(backend):
+    """Las fichas van siempre por el servicio, también las de quien mantiene la base de piezas."""
+    from ..components.community import SERVICE, RelayBackend
+    url = SERVICE.url()
+    return backend if isinstance(backend, RelayBackend) or not url else RelayBackend(url)
+
+
 def save(data: dict, pdf: str | Path) -> dict:
     """Guarda en este equipo una ficha recién leída, después de comprobarla contra su PDF."""
     from ..components.record import sha256_file

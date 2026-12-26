@@ -142,6 +142,12 @@ def _cad_problems(cad: dict, pin_map: dict) -> list[str]:
         return [f"cad: {err}"]
 
 
+def version_key(version: str) -> tuple[int, int, int]:
+    """«1.0.10» es posterior a «1.0.9»."""
+    major, minor, patch = (int(v) for v in str(version).split("."))
+    return major, minor, patch
+
+
 def validate_record_dict(d: dict) -> list[str]:
     """Reglas que también aplica la revisión automática de la base comunitaria."""
     from .families import FAMILIES
