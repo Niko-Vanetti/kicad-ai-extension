@@ -260,7 +260,48 @@ private:
 
         IO_RELEASER<PCB_IO> io( PCB_IO_MGR::FindPlugin( PCB_IO_MGR::KICAD_SEXP ) );
         io->SaveBoard( target.GetFullPath(), board() );
-        return { { "path", U( target.GetFullPath() ) }, { "source", U( source.GetFullPath() ) } };
+        return { { "path", U( target.GetFullPath() ) }, { "source", U( source.GetFullPath() ) },
+                 { "design", design() } };
+    }
+
+    /// Las medidas y clases de ahora, con los nombres del .kicad_pro: en el disco siguen las de la última vez que se guardó.
+    json design() const
+    {
+        const BOARD_DESIGN_SETTINGS&  set = board()->GetDesignSettings();
+        std::shared_ptr<NET_SETTINGS> nets = set.m_NetSettings;
+        json                          classes = json::array();
+        json                          patterns = json::array();
+
+        auto add = [&]( const std::shared_ptr<NETCLASS>& aClass )
+        {
+            classes.push_back( { { "name", U( aClass->GetName() ) },
+                                 { "clearance", pcbIUScale.IUTomm( aClass->GetClearance() ) },
+                                 { "track_width", pcbIUScale.IUTomm( aClass->GetTrackWidth() ) },
+                                 { "via_diameter", pcbIUScale.IUTomm( aClass->GetViaDiameter() ) },
+                                 { "via_drill", pcbIUScale.IUTomm( aClass->GetViaDrill() ) },
+                                 { "priority", aClass->GetPriority() } } );
+        };
+
+        add( nets->GetDefaultNetclass() );
+
+        for( const auto& [name, one] : nets->GetNetclasses() )
+            add( one );
+
+        for( const auto& [matcher, name] : nets->GetNetclassPatternAssignments() )
+            patterns.push_back( { { "netclass", U( name ) }, { "pattern", U( matcher->GetPattern() ) } } );
+
+        return { { "rules",
+                   { { "min_clearance", pcbIUScale.IUTomm( set.m_MinClearance ) },
+                     { "min_track_width", pcbIUScale.IUTomm( set.m_TrackMinWidth ) },
+                     { "min_via_annular_width", pcbIUScale.IUTomm( set.m_ViasMinAnnularWidth ) },
+                     { "min_via_diameter", pcbIUScale.IUTomm( set.m_ViasMinSize ) },
+                     { "min_through_hole_diameter", pcbIUScale.IUTomm( set.m_MinThroughDrill ) },
+                     { "min_hole_to_hole", pcbIUScale.IUTomm( set.m_HoleToHoleMin ) },
+                     { "min_hole_clearance", pcbIUScale.IUTomm( set.m_HoleClearance ) },
+                     { "min_copper_edge_clearance", pcbIUScale.IUTomm( set.m_CopperEdgeClearance ) },
+                     { "min_resolved_spokes", set.m_MinResolvedSpokes } } },
+                 { "classes", classes },
+                 { "patterns", patterns } };
     }
 
     json view( const json& aOrder )
@@ -395,12 +436,14 @@ private:
 
     PCB_LAYER_ID layer( const wxString& aName ) const
     {
-        const PCB_LAYER_ID id = board()->GetLayerID( aName );
+        // La placa enseña «F.Silkscreen»; en el archivo, y en las órdenes, es «F.SilkS».
+        for( PCB_LAYER_ID id : LSET::AllLayersMask() )
+        {
+            if( LSET::Name( id ) == aName && board()->IsLayerEnabled( id ) )
+                return id;
+        }
 
-        if( id == UNDEFINED_LAYER )
-            throw ORDER_ERROR{ wxString::Format( wxS( "La placa no tiene la capa %s." ), aName ) };
-
-        return id;
+        throw ORDER_ERROR{ wxString::Format( wxS( "La placa no tiene la capa %s." ), aName ) };
     }
 
     NETINFO_ITEM* net( const wxString& aName ) const
@@ -810,6 +853,7 @@ private:
         std::vector<ZONE*> all( board()->Zones().begin(), board()->Zones().end() );
 
         board()->IncrementTimeStamp();
+        board()->BuildConnectivity();   // sin ella no sabe qué trozo de cobre queda suelto
 
         if( filler.Fill( all ) )
         {

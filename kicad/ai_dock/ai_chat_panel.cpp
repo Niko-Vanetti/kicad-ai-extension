@@ -1373,6 +1373,10 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
 
               aEvent.SetString( wxString::FromUTF8( done.dump() ) );
               aEvent.SetInt( 1 );
+
+              // Lo hizo el chat del otro editor: aquí los problemas ya son otros.
+              if( order.is_object() && order.value( "op", "" ) == "finish" )
+                  CallAfter( [this]() { RefreshProblems(); } );
           },
           CHAT_ORDER_ID );
 }

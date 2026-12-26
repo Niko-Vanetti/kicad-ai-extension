@@ -7,6 +7,7 @@ Lo que ya estaba puesto dentro del contorno se respeta; lo nuevo se coloca alred
 
 from __future__ import annotations
 
+import json
 import tempfile
 import time
 from pathlib import Path
@@ -45,6 +46,8 @@ class Maker:
         for ext in (".kicad_pro", ".kicad_dru"):
             if source.with_suffix(ext).is_file():
                 copy.with_suffix(ext).write_bytes(source.with_suffix(ext).read_bytes())
+        if out.get("design"):
+            _keep_design(copy.with_suffix(".kicad_pro"), out["design"])
         self.source = source
         return copy
 
@@ -235,6 +238,17 @@ class Maker:
         except EditorError as err:
             out["esquema"] = str(err)
         return out
+
+
+def _keep_design(path: Path, design: dict) -> None:
+    """Pone en el proyecto de la copia las medidas que tiene ahora el editor, que pueden no estar guardadas."""
+    project = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    project.setdefault("board", {}).setdefault("design_settings", {}).setdefault("rules", {}).update(design["rules"])
+    nets = project["net_settings"] = project.get("net_settings") or {"meta": {"version": 5}}
+    had = {c.get("name"): c for c in nets.get("classes") or []}
+    nets["classes"] = [{**orders.BASE_CLASS, **had.get(c["name"], {}), **c} for c in design["classes"]]
+    nets["netclass_patterns"] = design["patterns"]
+    path.write_text(json.dumps(project), encoding="utf-8")
 
 
 def _box(o: BOX) -> dict:
