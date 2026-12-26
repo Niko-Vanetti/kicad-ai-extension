@@ -188,21 +188,31 @@ class Maker:
             if p.locked:
                 raise EditorError(f"{p.ref} está bloqueada por la persona: no se mueve.")
             out.append({"id": p.id, "x": m.get("x", p.x), "y": m.get("y", p.y), "rot": m.get("rot", p.rot)})
-        self._apply("mover", {"move": out, "what": "mover " + ", ".join(str(m["ref"]) for m in moves[:4])})
-        self.do("finish")
+        try:
+            self._apply("mover", {"move": out, "what": "mover " + ", ".join(str(m["ref"]) for m in moves[:4])})
+        finally:
+            self.do("finish")
         return {"movidas": [m["ref"] for m in moves], "next": "Las pistas no siguen a la pieza: rutea otra vez."}
 
     def undo(self, stage: str = "") -> int:
         """Deshace lo último que se hizo, entero, o desde una etapa: «rutear» quita pistas, relleno y letras."""
         if not self.steps:
-            return self.do("undo", SLOW, steps=1).get("undone", 0)
+            return self._undo(1)
+        if stage and not any(name == stage for name, _ in self.steps):
+            return 0
         count = 0
         while self.steps:
             name, n = self.steps.pop()
             count += n
             if stage and name == stage:
                 break
-        return self.do("undo", SLOW, steps=count).get("undone", 0)
+        return self._undo(count)
+
+    def _undo(self, steps: int) -> int:
+        try:
+            return self.do("undo", SLOW, steps=steps).get("undone", 0)
+        finally:
+            self.do("finish")
 
     def check(self, picture: bool = False) -> dict:
         self.link.progress("Pasando el DRC")

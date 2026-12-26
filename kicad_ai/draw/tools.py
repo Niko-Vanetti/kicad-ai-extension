@@ -618,6 +618,8 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
         out["faltan_etiquetas_hier"] = after["faltan_etiquetas_hier"]
     if placed:
         out["placed"] = placed
+    if sheet.guessed:
+        out["huellas_supuestas"] = dict(sheet.guessed)
     if notes:
         out["notes"] = notes
     if failed:
@@ -804,6 +806,8 @@ def register_draw_tools(tool: Callable, link: EditorLink,
                 out["sin_ordenar"] = f"La persona está trabajando en {', '.join(held)}: ordénala con compact cuando acabe."
             if tidied:
                 out["ordenadas"] = f"Ya apreté y limpié {', '.join(tidied)}: no muevas nada ahí a mano, salvo lo que salga en «arreglar»."
+            if sheet.guessed:
+                out["huellas_supuestas"] = dict(sheet.guessed)
             return out
         finally:
             link.do("finish")

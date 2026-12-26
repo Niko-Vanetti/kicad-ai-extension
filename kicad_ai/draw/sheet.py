@@ -9,6 +9,7 @@ import re
 import time
 from typing import Callable
 
+from ..pcb import huellas
 from . import names, spots, wiring
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped, EditorTimeout
 from .spots import grow as _grow, net_name, room, touch as _touch
@@ -58,6 +59,7 @@ class LiveSheet:
         self.state: dict = {}
         self.touched: Box | None = None     # por dónde se dibujó
         self.seen: Box | None = None        # lo que se está enseñando
+        self.guessed: dict[str, str] = {}   # ref -> huella supuesta por defecto
         self.refresh()
 
     def refresh(self) -> dict:
@@ -188,14 +190,25 @@ class LiveSheet:
 
     def _new(self, lib: str, x: float, y: float, order: dict) -> dict:
         """El símbolo, en su versión pequeña si la biblioteca la trae."""
+        done = None
         if small(lib) != lib:
             try:
-                return self.link.do("symbol", lib=small(lib), x=snap(x), y=snap(y), **order)
+                done = self.link.do("symbol", lib=small(lib), x=snap(x), y=snap(y), **order)
             except (EditorBusy, EditorStopped, EditorTimeout):
                 raise
             except EditorError:
                 pass
-        return self.link.do("symbol", lib=lib, x=snap(x), y=snap(y), **order)
+        if done is None:
+            done = self.link.do("symbol", lib=lib, x=snap(x), y=snap(y), **order)
+        given = str(order.get("footprint") or (order.get("fields") or {}).get("Footprint") or "").strip()
+        has_fp = str((done.get("fields") or {}).get("Footprint") or "").strip()
+        if not given and not has_fp and not done.get("power"):
+            fp = huellas.pick(done.get("lib") or lib, done.get("value") or order.get("value") or "",
+                              len(done.get("pins") or ()))
+            if fp:
+                done = self.link.do("edit", id=done["id"], footprint=fp)
+                self.guessed[done["ref"]] = fp
+        return done
 
     def place(self, lib: str, x: float, y: float, facing: Callable[[dict], float | None] | None = None,
               **options) -> tuple[dict, str]:
