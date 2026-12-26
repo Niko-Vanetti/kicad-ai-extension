@@ -56,7 +56,7 @@ plantilla con la que se creó.
 ## Licencia
 
 Al contribuir código aceptas publicarlo con la licencia del proyecto,
-GPL-3.0-or-later. Los modelos de componentes se publican con CC-BY-SA-4.0 en
+GPL-3.0-or-later. Los modelos de componentes se publican con CC-BY-NC-SA-4.0 en
 la base comunitaria. Ver `docs/licencias.md`.
 
 ## Conducta y seguridad

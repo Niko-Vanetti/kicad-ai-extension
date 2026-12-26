@@ -21,7 +21,7 @@ STATUSES = ("auto", "revisado", "medido")
 # comparte con la base comunitaria. propio: diseño del usuario (un
 # semiconductor nuevo, una pieza interna); nunca sale de su equipo.
 ORIGINS = ("fabricante", "propio")
-DATA_LICENSE = "CC-BY-SA-4.0"
+DATA_LICENSE = "CC-BY-NC-SA-4.0"
 
 
 def slug(text: str) -> str:

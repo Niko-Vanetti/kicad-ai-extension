@@ -23,7 +23,7 @@ otros repositorios.
 ## Hecho
 
 - `Niko-Vanetti/kicad-ai-components` creado (todavía privado) con
-  CC-BY-SA-4.0 para los datos, GPL-3.0-or-later para `tools/`, CODEOWNERS,
+  CC-BY-NC-SA-4.0 para los datos, GPL-3.0-or-later para `tools/`, CODEOWNERS,
   CI de validación y regeneración de `index.json`.
 - PR #4 con `LICENSE` (GPL-3.0-or-later) para la extensión.
 - La extensión apunta por defecto a esa base.

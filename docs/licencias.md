@@ -3,7 +3,7 @@
 | Qué | Licencia | Dónde |
 |---|---|---|
 | Código de la extensión | GPL-3.0-or-later | `LICENSE` de este repositorio |
-| Modelos de la base comunitaria | CC-BY-SA-4.0 con permiso adicional para diseños | `LICENSE` y `LICENCIA.md` de kicad-ai-components |
+| Modelos de la base comunitaria | CC-BY-NC-SA-4.0 con permiso adicional para diseños | `LICENSE` y `LICENCIA.md` de kicad-ai-components |
 | fastroute 0.2.0, que se descarga al rutear por primera vez | GPL-3.0 | [parisxmas/fastroute](https://github.com/parisxmas/fastroute) |
 | pypdfium2 5.16.0, que se descarga al mirar por primera vez una página de un datasheet | BSD-3-Clause y Apache-2.0 | [pypdfium2-team/pypdfium2](https://github.com/pypdfium2-team/pypdfium2) |
 | Tiempos y curvas de la animación de Trace PCB, tomados de TraceGlyph | MIT | [Eddym06/TraceAgent](https://github.com/Eddym06/TraceAgent) |
@@ -19,24 +19,28 @@ todos.
   y redistribuirlo, pero toda versión modificada que se distribuya tiene que
   publicarse con la misma licencia y su código fuente. Nadie puede cerrar una
   copia. Es la licencia de KiCad.
-- **CC-BY-SA-4.0** para los datos: cualquier copia o versión modificada de la
-  base que se publique sigue abierta, con la misma licencia y citando su
-  origen. Cubre también el derecho sobre bases de datos. Es la licencia de las
-  bibliotecas oficiales de KiCad. El permiso adicional deja claro que usar un
-  modelo en tus propios diseños no te obliga a nada, igual que hace KiCad.
+- **CC-BY-NC-SA-4.0** para los datos: nadie puede vender la base ni sus
+  modelos, y cualquier copia o versión modificada que se publique conserva la
+  misma licencia y cita su origen. Cubre también el derecho sobre bases de
+  datos. El permiso adicional deja usar los modelos en tus propios diseños sin
+  obligarte a nada, también para fabricar y vender tus placas.
+
+La prohibición de venta vale solo para la base. El código deriva de KiCad y la
+GPL no permite añadirle esa restricción.
 
 ## Alternativas que se descartaron
 
 | Licencia | Por qué no |
 |---|---|
 | AGPL-3.0 | Añade la obligación de publicar el código cuando el programa se ofrece como servicio en red. La extensión corre en el equipo del usuario y la base es un repositorio estático, así que no aporta nada y asusta a algunos contribuidores. Si algún día hay un servicio web propio, conviene revisarlo. |
-| ODbL | Está pensada para bases de datos, pero separa base y contenido con reglas difíciles de explicar, y la comunidad de KiCad ya conoce CC-BY-SA. |
+| CC-BY-SA-4.0 | Fue la primera licencia de la base. Deja vender los modelos, que es lo que se quiere evitar. |
+| ODbL | Está pensada para bases de datos, pero separa base y contenido con reglas difíciles de explicar. |
 | Apache-2.0, MIT, CC-BY-4.0, CC0 | Permiten copias cerradas, que es justo lo que se quiere evitar. |
 
 ## Lo que ninguna licencia puede hacer
 
 **Una licencia no puede obligar a nadie a enviar sus mejoras o sus modelos a
-este repositorio.** La GPL y CC-BY-SA solo obligan a mantener abiertas las
+este repositorio.** La GPL y CC-BY-NC-SA solo obligan a mantener abiertas las
 versiones que alguien distribuya o publique. Una persona puede modificar la
 extensión para uso propio sin publicar nada, y eso es legal.
 
@@ -64,7 +68,7 @@ copiar su código, no obliga a nada.
 ## Contribuciones
 
 Quien contribuye código lo publica con GPL-3.0-or-later; quien contribuye un
-modelo, con CC-BY-SA-4.0. No hace falta firmar nada aparte.
+modelo, con CC-BY-NC-SA-4.0. No hace falta firmar nada aparte.
 
 ## Modelos y datasheets de fabricantes
 
@@ -79,4 +83,4 @@ fabricante ni el PDF.
 - Licencia de las bibliotecas de KiCad: https://www.kicad.org/libraries/license/
 - Creative Commons sobre datos y bases de datos: https://wiki.creativecommons.org/wiki/Data
 - GPL-3.0: https://www.gnu.org/licenses/gpl-3.0.html
-- CC-BY-SA-4.0: https://creativecommons.org/licenses/by-sa/4.0/legalcode
+- CC-BY-NC-SA-4.0: https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode

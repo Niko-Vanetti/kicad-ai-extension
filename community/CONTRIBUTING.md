@@ -53,6 +53,6 @@ qué dice el datasheet (página) y qué da la simulación.
 ## Licencia
 
 Al enviar un registro aceptas publicarlo con la licencia de este
-repositorio: CC-BY-SA-4.0 con el permiso adicional para diseños
+repositorio: CC-BY-NC-SA-4.0 con el permiso adicional para diseños
 (`LICENCIA.md`). Los cambios en `tools/` se publican con GPL-3.0-or-later.
 Solo se aceptan piezas de fabricante con datasheet público.

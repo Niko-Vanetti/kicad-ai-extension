@@ -313,7 +313,7 @@ Para contribuir, lee `CONTRIBUTING.md`.
 El código es software libre con licencia GPL-3.0-or-later (`LICENSE`):
 puedes usarlo, estudiarlo, modificarlo y redistribuirlo, y toda versión
 modificada que distribuyas tiene que seguir abierta con la misma licencia.
-Los modelos de la base comunitaria usan CC-BY-SA-4.0. Más detalle en
+Los modelos de la base comunitaria usan CC-BY-NC-SA-4.0. Más detalle en
 `docs/licencias.md`.
 
 ## Seguridad del servidor local
