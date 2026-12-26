@@ -11,7 +11,7 @@ from unittest import mock
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
 
 from fakesheet import FakeEditor  # noqa: E402
-from kicad_ai.draw import compact, names, squeeze  # noqa: E402
+from kicad_ai.draw import compact, names, spots, squeeze  # noqa: E402
 from kicad_ai.draw.sheet import LiveSheet, SheetError  # noqa: E402
 from kicad_ai.draw.tools import draw_steps, tidiness_report  # noqa: E402
 
@@ -179,6 +179,48 @@ class SqueezeTests(unittest.TestCase):
         state["wires"] = [{"id": "a", "net": "", "a": pin, "b": [far, pin[1]]}, {"id": "b", "net": "", "a": [far, pin[1]], "b": [far, low]}]
         new = squeeze._tags(state)
         self.assertEqual(new["labels"][0]["at"][1], pin[1])
+        self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(state))
+
+    def test_no_label_is_glued_to_a_pin_a_corner_or_another_wire(self):
+        """Corrección de una persona: «las etiquetas no pueden ir pegadas nunca, siempre un cable corto»."""
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:R", "R1", 100, 60), put("Device:R", "R2", 100, 110),
+                  {"do": "connect", "from": "U1.OUT", "to": "R1.2"},
+                  {"do": "label", "pin": "U1.OUT", "text": "SALIDA"}, {"do": "label", "pin": "U1.VM", "text": "MOTOR", "kind": "hier"},
+                  {"do": "label", "pin": "U1.CFG", "text": "MODO"}, {"do": "label", "pin": "R2.1", "text": "MODO"})
+        for _again in range(2):
+            state = self.ed.state()
+            self.assertEqual([la["text"] for la in state["labels"] if spots.stuck(state, la)], [])
+            self.draw({"do": "compact"})
+
+    def test_glued_labels_get_their_own_wire(self):
+        self.draw(put("Test:Chip", "U1", 60, 80), put("Device:R", "R1", 100, 60))
+        state = {**self.ed.state(), "others": []}
+        pin = {s["ref"] + p["num"]: p["at"] for s in state["symbols"] for p in s["pins"]}
+        (x, y), (u, v) = pin["U14"], pin["R12"]
+        one = {"id": "l", "text": "SALIDA", "kind": "hier", "side": "right"}
+        wires = [{"id": "a", "net": "", "a": [x, y], "b": [u, y]}, {"id": "b", "net": "", "a": [u, y], "b": [u, v]}]
+        for at in ([x, y], [u, y], [x + 5.08, y], [u, y - 2.54]):       # pin, codo y en medio de los dos cables
+            with self.subTest(at=at):
+                before = {**state, "wires": wires, "labels": [{**one, "at": at, "box": list(spots.label_box(at, "SALIDA", "hier", "right"))}]}
+                self.assertTrue(spots.stuck(before, before["labels"][0]))
+                after = squeeze._tabs(before)
+                self.assertFalse(spots.stuck(after, after["labels"][0]))
+                self.assertEqual(LiveSheet.pins_joined(after), LiveSheet.pins_joined(before))
+                self.assertTrue(spots.Occupied(after, {"l", *(w["id"] for w in after["wires"])}).free(names.grow(after["labels"][0]["box"], -0.1)))
+
+    def test_a_name_never_sits_on_the_wire_of_another_net(self):
+        """El texto de una etiqueta apoyado en otro cable parece el nombre de ese cable."""
+        self.draw(put("Device:R", "R1", 60, 60), put("Device:R", "R2", 80, 60), {"do": "label", "pin": "R2.2", "text": "IO8_STR"})
+        state = {**self.ed.state(), "others": []}
+        x, y = next(p["at"] for s in state["symbols"] if s["ref"] == "R2" for p in s["pins"] if p["num"] == "2")
+        low, tip = y + 2.54, [x - 1.27, y + 2.54]
+        [la] = state["labels"]
+        state["labels"] = [{**la, "at": tip, "side": "left", "box": list(spots.label_box(tip, "IO8_STR", "local", "left"))}]
+        state["wires"] = [{"id": "a", "net": "", "a": [x, y], "b": [x, low]}, {"id": "b", "net": "", "a": [x, low], "b": tip},
+                          {"id": "c", "net": "", "a": [x - 20.32, low], "b": [x - 2.54, low]}]
+        self.assertTrue(spots.misread(state, state["labels"][0]))
+        new = squeeze._tabs(state)
+        self.assertFalse(any(f(new, la) for la in new["labels"] for f in (spots.misread, spots.stuck)))
         self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(state))
 
     def test_crossed_wires_count_and_joined_ones_do_not(self):

@@ -602,7 +602,14 @@ class LiveSheet:
                     if path:
                         self.draw([mm(c) for c in path])
                         return f"uní {text} con un cable: su nombre no cabía"
-        points, side = spot or ([at], spots.SIDES[out])
+        points, side = spot or ([at, (at[0] + out[0], at[1] + out[1])], spots.SIDES[out])
+        if spot is None and any(c != at for c in wiring.cluster_at(self.state, points[-1]).cells):
+            points = [at]       # ahí ya hay otra cosa
+        self._tag(points, side, text, kind)
+        return "" if spot else f"no había sitio limpio para {text}: revisa que se lea"
+
+    def _tag(self, points: list[Cell], side: str, text: str, kind: str) -> None:
+        """La etiqueta en la punta de su cable."""
         if len(points) > 1:
             self.draw([mm(c) for c in points])
         x, y = mm(points[-1])
@@ -611,7 +618,50 @@ class LiveSheet:
             self.link.ours[done["id"]] = (x, y)
         self.refresh()
         self._pause()
-        return "" if spot else f"no había sitio limpio para {text}: quedó pegada al pin"
+
+    def unstick(self) -> None:
+        """Da su cable corto a cada etiqueta pegada a un pin, a un codo o a otro cable, y aparta las que se leen
+        como si fueran de un cable ajeno, menos las de la persona."""
+        hand = set(self.state.get("hand", ()))
+        for la in [la for la in self.state["labels"] if la["id"] not in hand and (spots.stuck(self.state, la) or spots.misread(self.state, la))]:
+            found = self._own_wire(la)
+            if found is None:
+                continue        # sin sitio: se queda como estaba
+            gone, spot = found
+
+            def change(la=la, gone=gone, spot=spot) -> None:
+                self.link.do("delete", ids=gone)
+                self.refresh()
+                self._tag(*spot, la["text"], la["kind"])
+
+            try:
+                self.keeping_nets(change)
+            except Broken:
+                raise
+            except SheetError:
+                continue
+
+    def _own_wire(self, la: dict) -> tuple[list[str], spots.Spot] | None:
+        """Qué se borra y dónde va la etiqueta con su cable. No toca la hoja."""
+        at = cell(la["at"])
+        bare = {**self.state, "labels": [o for o in self.state["labels"] if o["id"] != la["id"]]}
+        net = wiring.cluster_at(bare, at)
+
+        def look(state: dict, start: Cell, net: wiring.Cluster, starts: set[Cell]) -> spots.Spot | None:
+            return spots.label_spot(state, start, spots.exits(state).get(start, (1, 0)), la["text"], la["kind"], net, starts)
+
+        if spots.stuck(self.state, la) and (spot := look(bare, at, net, {at})):
+            return [la["id"]], spot
+        tail = [w for w in net.wires if at in (cell(w["a"]), cell(w["b"]))]
+        starts, gone = spots.ends(bare, net), [la["id"]]
+        if len(tail) == 1 and at not in {cell(p["at"]) for _s, p in net.pins}:
+            # El rabillo que solo llevaba a ella sobra: se busca en el resto de la red.
+            bare["wires"] = [w for w in bare["wires"] if w["id"] != tail[0]["id"]]
+            at = next(c for c in (cell(tail[0]["a"]), cell(tail[0]["b"])) if c != at)
+            net, gone = wiring.cluster_at(bare, at), [*gone, tail[0]["id"]]
+            starts = spots.ends(bare, net)
+        spot = look(bare, at, net, starts)
+        return (gone, spot) if spot else None
 
     def power(self, name: str, pin: str) -> str:
         """Pone un símbolo de alimentación (GND, +5V, +3V3) y lo une al pin."""

@@ -560,6 +560,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
             notes.extend(f"Limpieza: {n}" for n in sheet.tidy(start))
             sheet.letter()
             sheet.polish()
+            sheet.unstick()
             sheet.letter()
             notes.extend(f"Bloques: {n}" for n in sheet.reframe())
         sheet.hold()
