@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include "ai_columns.h"
 #include "ai_dock.h"
 
 #include "ai_chat_panel.h"
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <tuple>
 #include <vector>
 
@@ -91,9 +93,8 @@ struct FRAME_INFO
     /// Alto en que se dejó al encogerlo; si cambió, la persona lo movió y manda lo suyo.
     int toolsFitted = 0;
 
-    /// Ventana principal: ancho que puso el programa al chat y el que eligió la persona.
-    int chatFitted = 0;
-    int chatWanted = 0;
+    /// Ventana principal: el orden y el ancho de sus columnas.
+    std::shared_ptr<COLUMNS> columns;
 
     /// La pestaña activa de la columna es Propiedades (y no la IA).
     bool propertiesTab = false;
@@ -265,58 +266,6 @@ void FitToolsPane( EDA_BASE_FRAME* aFrame, FRAME_INFO& aInfo )
 }
 
 
-/// En la ventana principal el chat ocupa lo que sobra al lado de los lanzadores.
-void FitManagerChat( EDA_BASE_FRAME* aFrame, FRAME_INFO& aInfo )
-{
-    wxAuiManager&  mgr = *aInfo.auiMgr;
-    wxAuiPaneInfo& chat = mgr.GetPane( ASSISTANT_PANE_NAME );
-    int            launcher = 0;
-
-    if( !chat.IsOk() || !chat.IsShown() )
-        return;
-
-    for( size_t i = 0; i < mgr.GetAllPanes().GetCount(); ++i )
-    {
-        const wxAuiPaneInfo& pane = mgr.GetAllPanes().Item( i );
-
-        if( pane.IsShown() && pane.dock_direction == wxAUI_DOCK_CENTER )
-            launcher = std::max( launcher, pane.rect.width );
-    }
-
-    const int width = chat.rect.width;
-
-    if( width <= 0 )
-        return;
-
-    if( aInfo.chatFitted && width != aInfo.chatFitted )
-        aInfo.chatWanted = width;       // la persona movió el separador
-
-    const int room = launcher + width;
-    const int least = aFrame->FromDIP( 300 );
-    const int target = aInfo.chatWanted
-                               ? std::clamp( aInfo.chatWanted, least, std::max( least, room - least ) )
-                               : ManagerChatWidth( room, aFrame->FromDIP( 530 ), least,
-                                                   aFrame->FromDIP( 1000 ) );
-
-    if( std::abs( target - width ) > aFrame->FromDIP( 2 ) )
-    {
-        const wxSize best = chat.best_size;
-        const wxSize min = chat.min_size;
-
-#if wxCHECK_VERSION( 3, 3, 1 )
-        chat.dock_size = target;
-#endif
-        chat.BestSize( target, best.y ).MinSize( target, min.y ).Fixed();
-        mgr.Update();
-        chat.Resizable();
-        mgr.Update();
-        chat.BestSize( best ).MinSize( min );
-    }
-
-    aInfo.chatFitted = chat.rect.width;
-}
-
-
 /**
  * En una ventana estrecha los laterales se comían el lienzo entero. Se ocultan primero los
  * de la izquierda (Propiedades, Jerarquía…) y después el asistente, y vuelven solos cuando
@@ -336,7 +285,9 @@ void FitSidePanes( EDA_BASE_FRAME* aFrame )
 
     if( info.editor == MANAGER_NAME )
     {
-        FitManagerChat( aFrame, info );
+        if( info.columns )
+            info.columns->Fit();
+
         return;
     }
 
@@ -966,12 +917,13 @@ void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
     AI_CHAT_PANEL* chat = new AI_CHAT_PANEL( aFrame, aFrame );
     aAuiMgr.AddPane( chat, MakePaneInfo( ASSISTANT_PANE_NAME, T( "Trace PCB" ) )
                                    .Left()
-                                   .Layer( 2 )      // más afuera que las carpetas: queda a la izquierda del todo
+                                   .Layer( 2 )
                                    .Floatable( false )
                                    .Movable( false )
                                    .MinSize( aFrame->FromDIP( wxSize( 300, 200 ) ) )
                                    .BestSize( aFrame->FromDIP( wxSize( 420, 600 ) ) )
                                    .Show( shown ) );
+    Frames()[aFrame].columns = std::make_shared<COLUMNS>( aFrame, aAuiMgr );
 
     aFrame->Bind( wxEVT_SIZE,
                   [aFrame]( wxSizeEvent& aEvent )
