@@ -1,0 +1,146 @@
+# KiCad AI - asistente de diseño electrónico para KiCad
+# Copyright (C) 2026 Niko Vanetti y colaboradores
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Lo decidido, en órdenes para el editor de placas (kicad/ai_dock/pcb/ai_pcb_drawer.cpp). Todo en milímetros."""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import shutil
+import tempfile
+from pathlib import Path
+
+from ..route import engine
+from ..sim.board import Board
+from ..sim.stimulus import is_ground
+from .copper import Copper, heavy_grounds, power_vias, stitch
+from .model import BOX, Layout
+from .place import Plan
+from .silk import labels
+
+CORNER = 2.0
+BASE_CLASS = {"bus_width": 12, "clearance": 0.2, "diff_pair_gap": 0.2, "diff_pair_width": 0.2, "diff_pair_via_gap": 0.25,
+              "line_style": 0, "microvia_diameter": 0.3, "microvia_drill": 0.1, "pcb_color": "rgba(0, 0, 0, 0.000)",
+              "schematic_color": "rgba(0, 0, 0, 0.000)", "track_width": 0.25, "via_diameter": 0.6, "via_drill": 0.3, "wire_width": 6}
+RULES = {"min_drill": 0.2, "min_via": 0.45, "hole_clearance": 0.19, "hole_to_hole": 0.25, "min_spokes": 1}
+
+
+def edge(box: BOX, radius: float = CORNER) -> list[dict]:
+    """El contorno, con las esquinas redondeadas."""
+    x0, y0, x1, y1 = box
+    r = min(radius, (x1 - x0) / 4, (y1 - y0) / 4)
+    k = r * (1 - math.sqrt(0.5))
+    return [{"a": [x0 + r, y0], "b": [x1 - r, y0]}, {"a": [x1 - r, y0], "mid": [x1 - k, y0 + k], "b": [x1, y0 + r]},
+            {"a": [x1, y0 + r], "b": [x1, y1 - r]}, {"a": [x1, y1 - r], "mid": [x1 - k, y1 - k], "b": [x1 - r, y1]},
+            {"a": [x1 - r, y1], "b": [x0 + r, y1]}, {"a": [x0 + r, y1], "mid": [x0 + k, y1 - k], "b": [x0, y1 - r]},
+            {"a": [x0, y1 - r], "b": [x0, y0 + r]}, {"a": [x0, y0 + r], "mid": [x0 + k, y0 + k], "b": [x0 + r, y0]}]
+
+
+def ground_of(layout: Layout) -> str:
+    count: dict[str, int] = {}
+    for p in layout.parts.values():
+        for q in p.pads:
+            if is_ground(q.net):
+                count[q.net] = count.get(q.net, 0) + 1
+    return max(count, key=count.get, default="")
+
+
+def place_orders(layout: Layout, plan: Plan, copper: Copper, layers: tuple[str, ...] = ("F.Cu", "B.Cu")) -> list[dict]:
+    ground, o = ground_of(layout), plan.outline
+    inner = [[o[0] + 0.4, o[1] + 0.4], [o[2] - 0.4, o[1] + 0.4], [o[2] - 0.4, o[3] - 0.4], [o[0] + 0.4, o[3] - 0.4]]
+    # Las piezas van bloque a bloque, para que se vea cómo se monta.
+    out = [{"clear": ["copper", "zones", "edge"], "edge": edge(o), "rules": RULES, "signal": list(layers), "classes": copper.classes()}]
+    for title, refs in plan.blocks.items():
+        out.append({"block": title, "move": [{"id": layout.parts[r].id, "x": plan.at[r][0], "y": plan.at[r][1], "rot": plan.at[r][2]}
+                                             for r in refs if r in plan.at]})
+    if ground:
+        out.append({"zones": [{"net": ground, "layers": list(layers), "poly": inner}], "solid": heavy_grounds(layout, copper)})
+    return out
+
+
+def project_with(project: dict, copper: Copper) -> dict:
+    """El .kicad_pro con las clases de red de esta placa."""
+    base = {**BASE_CLASS, "name": "Default", "priority": 2147483647}
+    had = ((project.get("net_settings") or {}).get("classes") or [base])[0]
+    base = {**base, **had}
+    classes, patterns = [base], []
+    for k, c in enumerate(copper.classes()):
+        classes.append({**base, "name": c["name"], "priority": k, "track_width": c["width"], "via_diameter": c["via"], "via_drill": c["drill"]})
+        patterns += [{"netclass": c["name"], "pattern": n} for n in c["nets"]]
+    return {**project, "net_settings": {**(project.get("net_settings") or {}), "classes": classes, "meta": {"version": 5},
+                                        "netclass_assignments": None, "netclass_patterns": patterns}}
+
+
+def pairs_of(nets) -> list[tuple[str, str]]:
+    """Pares diferenciales por su nombre: USB_D+ / USB_D-, CAN_P / CAN_N, D_DP / D_DN."""
+    nets, out = set(nets), []
+    for n in sorted(nets):
+        for a, b in (("+", "-"), ("_P", "_N"), ("DP", "DN"), ("_DP", "_DM"), ("CANH", "CANL")):
+            if n.endswith(a) and n[: -len(a)] + b in nets and " " not in n:
+                out.append((n, n[: -len(a)] + b))
+                break
+    return out
+
+
+def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep: bool = False, tries: int = 3) -> tuple[Board, int]:
+    """Rutea una copia de la placa. Devuelve cómo queda y cuántas conexiones no salieron (con varios hilos cada vez sale
+    algo distinto, así que si falta alguna se vuelve a intentar y se queda la mejor)."""
+    script, python = engine.ensure_router(), engine.find_pcb_python()
+    with tempfile.TemporaryDirectory(prefix="kicad-ai-placa-") as folder:
+        copy = Path(folder) / board.name
+        pairs = pairs_of(n for p in Layout.read(board.read_text(encoding="utf-8")).parts.values() for n in p.nets())
+        listing = Path(folder) / "pares.txt"
+        listing.write_text("".join(f"pair {a} {b} gap=0.2\n" for a, b in pairs), encoding="utf-8")
+        pro = board.with_suffix(".kicad_pro")
+        project = json.loads(pro.read_text(encoding="utf-8")) if pro.is_file() else {}
+        copy.with_suffix(".kicad_pro").write_text(json.dumps(project_with(project, copper)), encoding="utf-8")
+        cmd = [python, str(script), str(copy), *(["--keep-existing"] if keep else []), "--no-refill", "--threads", str(threads),
+               "--max-time", str(seconds), "--", f"--router.autorouter.max_threads={threads}", *([f"--pairs={listing}"] if pairs else [])]
+        best = None
+        for _ in range(tries):
+            shutil.copyfile(board, copy)
+            done = engine.run(cmd, seconds + 120)
+            if done.returncode not in (0, 1):
+                raise RuntimeError("El enrutador falló: " + (done.stderr or done.stdout).strip()[-400:])
+            left = re.findall(r"\((\d+) unrouted", done.stdout + done.stderr)
+            left = int(left[-1]) if left else 0
+            if best is None or left < best[1]:
+                best = Board.from_pcb_file(str(copy)), left
+            if not left:
+                break
+        return best
+
+
+def copper_orders(routed: Board) -> list[dict]:
+    """Las pistas y vías, red a red: primero la potencia, que es lo que manda."""
+    nets: dict[str, dict] = {}
+    for s in routed.segs:
+        nets.setdefault(s.net, {"tracks": [], "vias": []})["tracks"].append(
+            {"net": s.net, "layer": s.layer, "a": list(s.a), "b": list(s.b), "width": round(s.width_mm, 4)})
+    for v in routed.vias:
+        nets.setdefault(v.net, {"tracks": [], "vias": []})["vias"].append(
+            {"net": v.net, "x": v.x, "y": v.y, "size": v.size_mm, "drill": v.drill_mm})
+    return [{"net": n, **nets[n]} for n in sorted(nets, key=lambda n: (-max((t["width"] for t in nets[n]["tracks"]), default=0), n))]
+
+
+def finish_orders(layout: Layout, routed: Board, copper: Copper, outline: BOX, clearance: float = 0.2) -> list[dict]:
+    """Vertidos de potencia, vías de masa y serigrafía. `layout` ya tiene las piezas en su sitio."""
+    out = []
+    pours = [{"net": n, "layers": ["F.Cu", "B.Cu"], "width": w, "clearance": clearance + 0.05, "priority": 2 + k, "solid": True}
+             for k, (n, w) in enumerate(sorted(copper.pours.items(), key=lambda p: p[1]))]
+    extra = power_vias(layout, routed, copper, outline, clearance + 0.05)
+    if pours:
+        out.append({"vias": extra, "zones": pours})
+    ground = ground_of(layout)
+    vias = stitch(layout, routed, outline, ground, clearance + 0.05, taken=extra) if ground else []
+    if vias:
+        out.append({"vias": vias})
+    at = {r: (p.x, p.y, p.rot) for r, p in layout.parts.items()}
+    holes = [(v.x, v.y, v.size_mm) for v in routed.vias] + [(v["x"], v["y"], v["size"]) for v in extra + vias]
+    refs, names = labels(layout, at, outline, holes)
+    out.append({"refs": [{**{k: v for k, v in r.items() if k != "ref"}, "id": layout.parts[r["ref"]].id} for r in refs],
+                "texts": names})
+    out.append({"fill": True})
+    return out
