@@ -25,6 +25,7 @@ from typing import Callable
 
 from .circuit import GROUND_NAMES, Circuit, current_saves, spice_node
 from .controls import Level
+from .esc import Esc, EscError
 from .engine import SimResult, SimulationError
 from .live import SEND_S, LiveSim
 from .motor import NAMES, Motor, MotorError
@@ -40,6 +41,7 @@ EDGE_S = 1e-6               # un punto justo antes y otro justo después de cada
 # Precisión de mesa, no de laboratorio: con la de fábrica, un MOSFET con PWM va doce veces más lento.
 PRECISION = ".options method=gear reltol=0.01 abstol=1e-7 vntol=1e-4 chgtol=1e-12 trtol=20"
 PWM_HZ = 125.0              # un PWM más rápido se ve a esta frecuencia, con el mismo ciclo
+SERVO_HZ = 500.0            # salvo el que puede ser la orden de un ESC: ahí cuenta lo que dura el pulso
 CABLE_OHM = 0.02            # un cable corto con sus dos contactos
 AIR_LOG = 40
 KEEP = 4000                 # puntos que se guardan para enseñar una sonda recién puesta
@@ -57,7 +59,7 @@ class RealError(PanelSimError):
 
 @dataclass
 class End:
-    """Un extremo de un cable: el pin de un conector de una placa, o el cable k de un motor."""
+    """Un extremo de un cable: el pin de un conector de una placa, el cable k de un motor o un borne de un ESC."""
 
     board: str = ""
     ref: str = ""
@@ -68,7 +70,7 @@ class End:
         if isinstance(data, str):       # «Carro:J3.1», o «M1.2» para el cable de un motor
             m = re.fullmatch(r"(?:(.+):)?([^:.]+)\.([^.]+)", data.strip())
             if not m:
-                raise RealError(f"«{data}» no es un extremo: escribe Placa:J3.1, o M1.1 para un motor.")
+                raise RealError(f"«{data}» no es un extremo: escribe Placa:J3.1, M1.1 para un motor o E1.A1 para un ESC.")
             return cls(m[1] or "", m[2], m[3])
         return cls(str(data.get("board") or ""), str(data.get("ref") or ""), str(data.get("pin") or ""))
 
@@ -83,7 +85,7 @@ def scene_file(project: str | Path) -> Path:
 
 
 def load_scene(project: str | Path) -> dict:
-    """{boards: [{name, label, path, at, turn}], motors: [...], wires: [{from, to}]}. Una placa nueva del proyecto sale sola."""
+    """{boards: [{name, label, path, at, turn}], motors: [...], escs: [...], wires: [{from, to}]}. Una placa nueva del proyecto sale sola."""
     from .. import proyectos
     try:
         data = json.loads(scene_file(project).read_text(encoding="utf-8"))
@@ -92,10 +94,11 @@ def load_scene(project: str | Path) -> dict:
     data = data if isinstance(data, dict) else {}
     saved = {b.get("name"): b for b in data.get("boards") or [] if isinstance(b, dict)}
     boards = [{**saved.get(p.stem, {}), "name": p.stem, "label": proyectos.label(p), "path": str(p)} for p in proyectos.boards(project)]
-    rest = {k: v for k, v in data.items() if k not in ("boards", "motors", "wires", "things")}
+    rest = {k: v for k, v in data.items() if k not in ("boards", "motors", "escs", "wires", "things")}
     home = scene_file(project).parent
     things = [{**t, "file": str(home / t["file"])} for t in data.get("things") or [] if isinstance(t, dict) and t.get("file")]
-    return {**rest, "things": things, "boards": boards, "motors": list(data.get("motors") or []), "wires": list(data.get("wires") or [])}
+    return {**rest, "things": things, "boards": boards, "motors": list(data.get("motors") or []),
+            "escs": list(data.get("escs") or []), "wires": list(data.get("wires") or [])}
 
 
 def save_scene(project: str | Path, scene: dict) -> Path:
@@ -125,6 +128,17 @@ def motors_of(scene: dict) -> list[Motor]:
                             else f"«{ref}» no sirve de nombre para un motor: usa algo como M1.")
         seen.add(ref.lower())
         out.append(Motor(ref, **{k: data[k] for k in fields if data.get(k) not in (None, "")}))
+    return out
+
+
+def escs_of(scene: dict) -> list[Esc]:
+    out, seen = [], {m.ref.lower() for m in motors_of(scene)}
+    for data in scene.get("escs") or []:
+        ref = str(data.get("ref") or f"E{len(out) + 1}")
+        if not re.fullmatch(r"[A-Za-z]\w*", ref) or ref.lower() in seen:
+            raise RealError(f"«{ref}» no sirve de nombre para un ESC: usa algo como E1, sin repetir.")
+        seen.add(ref.lower())
+        out.append(Esc(ref, **{k: data[k] for k in ("outputs", "amps", "name") if data.get(k) not in (None, "")}))
     return out
 
 
@@ -200,9 +214,10 @@ class RealSim(LiveSim):
     """La mesa en marcha. Manda lo mismo que la simulación viva y, además, `real_state` con motores, LED y radio."""
 
     def __init__(self, boards: list[Board], motors: list[Motor], wires: list[tuple[End, End]],
-                 emit: Callable[[dict], None], title: str = "") -> None:
+                 emit: Callable[[dict], None], title: str = "", escs: list[Esc] | None = None) -> None:
         self.boards = {b.tag: b for b in boards}
         self.motors = motors
+        self.escs = escs or []
         self.wires = wires
         self.outer = Circuit(title or "mesa")
         self.warnings: list[str] = []
@@ -220,6 +235,7 @@ class RealSim(LiveSim):
         self._seen = deque(maxlen=KEEP)
         self.step = min([STEP_S] + [b.sim.step for b in boards if not b.sim.mcu])
         self.controls = {}
+        self._place_escs()
         self._place_motors()
         self._place_wires()
 
@@ -245,8 +261,29 @@ class RealSim(LiveSim):
     def _motor(self, end: End) -> Motor | None:
         return None if end.board else next((m for m in self.motors if m.ref.lower() == end.ref.lower()), None)
 
+    def _esc(self, end: End) -> Esc | None:
+        return None if end.board else next((e for e in self.escs if e.ref.lower() == end.ref.lower()), None)
+
+    def _place_escs(self) -> None:
+        joined: dict[str, dict[str, list[tuple[Motor, int]]]] = {e.ref: {} for e in self.escs}
+        for pair in self.wires:
+            for one, other in (pair, pair[::-1]):
+                esc, motor = self._esc(one), self._motor(other)
+                if esc and motor and other.pin.isdigit():
+                    joined[esc.ref].setdefault(one.pin.upper(), []).append((motor, int(other.pin)))
+        for esc in self.escs:
+            self.warnings += esc.attach(joined[esc.ref])
+            self.controls.update(esc.add_to(self.outer))
+        for board in self.boards.values() if self.escs else ():
+            if board.sim.mcu and hasattr(board.sim.mcu[1], "pwm_exact"):
+                board.sim.mcu[1].pwm_exact = SERVO_HZ
+
     def _place_motors(self) -> None:
         for motor in self.motors:
+            if motor.driven:                    # ya está puesto, con su ESC
+                for k in range(3):
+                    self.outer.add(f"R{motor.ref}_cable{k + 1}", [f"{motor.ref}_cable{k + 1}".lower(), "0"], "100Meg")
+                continue
             motor.slow_pwm = bool(self._chips())
             nets = [f"{motor.ref}_cable{k + 1}".lower() for k in range(motor.terminals)]
             for net in nets:                    # un cable suelto no deja el cálculo colgado
@@ -254,10 +291,14 @@ class RealSim(LiveSim):
             self.controls.update(motor.add_to(self.outer, nets))
 
     def _end(self, end: End) -> str:
-        motor = self._motor(end)
+        motor, esc = self._motor(end), self._esc(end)
+        if esc:
+            if end.pin.upper() not in esc.pins:
+                raise RealError(f"{esc.ref} no tiene {end.pin}. Tiene: {', '.join(esc.pins)}.")
+            return esc.node(end.pin)
         if motor is None:
             if not end.board:
-                raise RealError(f"No hay ningún motor {end.ref} en la mesa.")
+                raise RealError(f"No hay ningún motor ni ESC {end.ref} en la mesa.")
             return self._net(end)
         if end.pin not in [str(k + 1) for k in range(motor.terminals)]:
             raise RealError(f"{motor.ref} es {NAMES[motor.kind]}: tiene {motor.terminals} cables, del 1 al {motor.terminals}.")
@@ -285,6 +326,29 @@ class RealSim(LiveSim):
             if loose:
                 self.warnings.append(f"A {motor.ref} le falta conectar {'el cable' if len(loose) == 1 else 'los cables'} "
                                      f"{' y '.join(loose)}.")
+            elif motor.kind == "bldc" and not motor.driven and self._straight(motor):
+                self.warnings.append(f"{motor.ref} es brushless y va directo a la alimentación: así no gira. Ponle un ESC: "
+                                     "sus tres cables a A, B y C del ESC, y el ESC a la batería y a la señal del micro.")
+        for esc in self.escs:
+            here = {end.pin.upper() for wire in self.wires for end in wire if self._esc(end) is esc}
+            loose = [pin for pin in ("BAT", "GND") if pin not in here]
+            loose += [f"S{c.number}" for c in esc.channels if c.motor and f"S{c.number}" not in here]
+            if loose:
+                self.warnings.append(f"A {esc.ref} le falta conectar {' y '.join(loose)}.")
+
+    def _straight(self, motor: Motor) -> bool:
+        """¿Dos de sus cables van a la alimentación o a tierra de una placa?"""
+        fixed = 0
+        for a, b in self.wires:
+            end = a if self._motor(b) is motor else b if self._motor(a) is motor else None
+            if end is None or not end.board:
+                continue
+            node = self._net(end)
+            tag, _, net = node.partition(".")
+            parts = self.boards[tag[1:]].sim.ready.session.circuit.parts if net else []
+            fixed += node == "0" or any(p.ref[0].upper() == "V" and net in [n.lower() for n in p.nodes]
+                                        and "external" not in p.rest.lower() for p in parts)
+        return fixed >= 2
 
     def _deck(self) -> tuple[str, str, str | None]:
         out, options = [f"* {self.outer.title}"], [".save all", PRECISION]
@@ -309,6 +373,10 @@ class RealSim(LiveSim):
         return [b.sim.mcu[1] for b in self.boards.values() if b.sim.mcu and hasattr(b.sim.mcu[1], "next_edge")]
 
     def route(self, name: str) -> Callable[[float], float]:
+        for esc in self.escs:
+            for channel in esc.channels:
+                if name == esc.gas_source(channel):
+                    return lambda t: channel.gas
         if name.endswith("_seguida"):
             chips = self._chips()
             return lambda t: 0.0 if any(c.pwm_slowed for c in chips) else 1.0
@@ -350,6 +418,8 @@ class RealSim(LiveSim):
             sim = board.sim
             if sim.mcu and not sim._mcu_burned():
                 sim.mcu[0].step(t, shared[tag], sim.mcu[1])
+        for esc in self.escs:
+            esc.step(t, shared[""])
         self._radio(t)
         self._pace(t, shared)
 
@@ -421,7 +491,7 @@ class RealSim(LiveSim):
                    "nets": [n for n, _u in names.values()], "warnings": self.warnings,
                    "boards": [{"name": b.name, "program": b.program, "assumed": b.sim.ready.assumed,
                                "note": getattr(b.sim.mcu[1], "note", "") if b.sim.mcu else ""} for b in self.boards.values()],
-                   "motors": [m.to_dict() for m in self.motors], "damage": self._damage()})
+                   "motors": [m.to_dict() for m in self.motors], "escs": [e.to_dict() for e in self.escs], "damage": self._damage()})
         self._state()
 
     def _damage(self) -> list[dict]:
@@ -449,6 +519,7 @@ class RealSim(LiveSim):
         return {"type": "real_state", "t": self.now,
                 "motors": [{"ref": m.ref, "angle": round(self._turned[m.ref], 1), "state": self._condition(m),
                             **{k: float(f"{v:.4g}") for k, v in (self._readings.get(m.ref) or {}).items()}} for m in self.motors],
+                "escs": [e.info() for e in self.escs],
                 "leds": [{"board": self.boards[tag].name, "ref": ref, "amps": float(f"{amps:.3g}")}
                          for name, amps in self._levels.items() for tag, ref in [name.split("|")]],
                 "relays": [{"board": b.name, "ref": r, "on": on} for b in self.boards.values() for r, on in b.sim.pulled.items()],
@@ -548,6 +619,11 @@ def _feed_once(readies: dict[str, Ready], wires: list[tuple[End, End]]) -> list[
     return done
 
 
+def _uses_dshot(folder: Path | None) -> bool:
+    files = [f for f in folder.rglob("*") if f.suffix in (".ino", ".c", ".cpp", ".h", ".hpp")][:200] if folder else []
+    return any("dshot" in f.read_text(encoding="utf-8", errors="replace").lower() for f in files)
+
+
 def build(project: str, emit: Callable[[dict], None], scene: dict | None = None, kicad_cli: str | None = None,
           say: Callable[[str], None] = lambda text: None) -> tuple[RealSim, list[Path]]:
     """La mesa del proyecto lista para `run()`, y las carpetas de trabajo que hay que borrar al terminar."""
@@ -557,8 +633,8 @@ def build(project: str, emit: Callable[[dict], None], scene: dict | None = None,
     scene = scene or load_scene(project)
     wires = [(End.of(w["from"]), End.of(w["to"])) for w in scene["wires"]]
     try:
-        motors = motors_of(scene)
-    except MotorError as err:
+        motors, escs = motors_of(scene), escs_of(scene)
+    except (MotorError, EscError) as err:
         raise RealError(str(err)) from err
     readies: dict[str, Ready] = {}
     empty: list[str] = []
@@ -587,7 +663,7 @@ def build(project: str, emit: Callable[[dict], None], scene: dict | None = None,
                 folders.append(program.folder)
                 programs.append(program.mcu)
             boards.append(make_board(name, f"b{i + 1}", ready, program and program[:2], about))
-        sim = RealSim(boards, motors, wires, emit, proyectos.title(project))
+        sim = RealSim(boards, motors, wires, emit, proyectos.title(project), escs)
     except BaseException:
         import shutil
         for mcu in programs:
@@ -595,5 +671,8 @@ def build(project: str, emit: Callable[[dict], None], scene: dict | None = None,
         for folder in folders:
             shutil.rmtree(folder, ignore_errors=True)
         raise
-    sim.warnings += powered + [f"{name} no está en la mesa: su esquema todavía no tiene piezas." for name in empty]
+    sim.warnings += powered
+    if escs:
+        sim.warnings += [f"El programa de {name} usa DShot, que aquí no se simula: con PWM de 1000 a 2000 µs sí mueve el ESC."
+                         for name in readies if _uses_dshot(code_folder(paths[name]))]
     return sim, folders

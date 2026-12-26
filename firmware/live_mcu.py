@@ -163,6 +163,7 @@ class LiveMcu:
         self.trips = 0                    # viajes de ida y vuelta al programa (medición)
         self.pwm_slowed = False           # True si hizo falta
         self.pwm_limit = 0.0              # Hz; un PWM más rápido se ve a esta frecuencia con el mismo ciclo
+        self.pwm_exact = 0.0              # Hz; hasta aquí no se toca: es la orden de un servo o de un ESC
         self._sent: list[Packet] = []
         self._heard: tuple[bool, bytes] | None = None
         self._qemu = False
@@ -555,7 +556,7 @@ class LiveMcu:
             freq, duty = float(args[1]), float(args[2])
             hpoint = float(args[3]) if len(args) > 3 else 0.0
             phase = float(args[4]) if len(args) > 4 else 0.0
-            if self.pwm_limit and freq > self.pwm_limit:
+            if self.pwm_limit and freq > max(self.pwm_limit, self.pwm_exact):
                 freq = self.pwm_limit
                 self.pwm_slowed = True
             if freq <= 0:

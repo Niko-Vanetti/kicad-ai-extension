@@ -54,6 +54,7 @@ class Motor:
     load: float = 1.0
     name: str = ""
     nets: list[str] = field(default_factory=list)
+    driven: int = 0                 # por un ESC: 1, o -1 si gira al revés por tener dos fases cambiadas
     slow_pwm: bool = False          # la mesa enseña el PWM más lento de lo que es: ver `_brushed`
 
     def __post_init__(self) -> None:
@@ -111,10 +112,22 @@ class Motor:
             raise MotorError(f"{self.ref}: un motor {NAMES[self.kind]} lleva {self.terminals} cables y hay "
                              f"{len(nets)} conectados.")
         self.nets = nets
+        return self._shaft(circuit, self._brushed(circuit, nets) if self.kind == "dc" else self._brushless(circuit, nets))
+
+    def driven_from(self, circuit: Circuit, plus: str, minus: str) -> dict[str, Level]:
+        """Un brushless con su ESC: visto desde la batería es un motor de escobillas (ver esc.py). El diodo es el de los
+        MOSFET: al soltar el acelerador gira por inercia, sin devolver corriente."""
+        a = self.node("libre")
+        circuit.directives.append(f".model {self.node('d')} D(IS=1e-9 N=0.05 RS=1m)")
+        circuit.add(f"D{self.ref}_l", [plus, a], self.node("d"), owner=self.ref)
+        circuit.add(f"R{self.ref}_l", [a, minus], "1Meg", owner=self.ref)
+        self.slow_pwm = False
+        return self._shaft(circuit, self._brushed(circuit, [a, minus]))
+
+    def _shaft(self, circuit: Circuit, push: str) -> dict[str, Level]:
         ref, w = self.ref, self.node("w")
         load, lock = self.node("carga"), self.node("freno")
         circuit.directives.append(f".ic v({w})=0")      # empieza parado
-        push = self._brushed(circuit, nets) if self.kind == "dc" else self._brushless(circuit, nets)
         circuit.add(f"C{ref}_w", [w, "0"], f"{self.farads:.6g} ic=0", owner=ref)
         circuit.add(f"R{ref}_w", [w, "0"], "1e6", owner=ref)
         # El par del motor empuja; el roce seco, el que crece con la velocidad y el freno se oponen.
@@ -173,6 +186,9 @@ class Motor:
     def read(self, values: dict[str, float]) -> dict:
         """rpm, amperios y voltios de un punto calculado."""
         speed = values.get(f"v({self.node('w')})", 0.0)
+        if self.driven:
+            return {"rpm": speed * self.rpm * self.driven, "amps": values.get(f"i(v{self.ref}_i)".lower(), 0.0),
+                    "volts": values.get(f"v({self.node('libre')})", 0.0)}
         coil = [values.get(f"i(v{self.ref}_i{k})".lower(), 0.0) for k in (("",) if self.kind == "dc" else (1, 2, 3))]
         volts = [values.get(f"v({n.lower()})", 0.0) for n in self.nets]
         return {"rpm": speed * self.rpm,

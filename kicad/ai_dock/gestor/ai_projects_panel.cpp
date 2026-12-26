@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <utility>
 
 namespace AI_DOCK
@@ -65,6 +66,13 @@ std::string Text( const json& aFrom, const char* aKey )
 {
     auto it = aFrom.find( aKey );
     return it != aFrom.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+
+/// Con qué nombre se recuerda si una carpeta o una hoja está desplegada.
+std::string foldKey( const PROJECT_ROW& aRow )
+{
+    return aRow.kind == PROJECT_ROW::KIND::SHEET ? "gestor.hoja." + aRow.path + "|" + aRow.id : "gestor.placa." + aRow.path;
 }
 
 
@@ -387,6 +395,7 @@ public:
 
     std::function<void()>                                OnSelection;
     std::function<void( const PROJECT_ROW& )>            OnPick;
+    std::function<void( const PROJECT_ROW& )>            OnFold;    ///< contraer o desplegar
     std::function<void( const PROJECT_ROW* )>            OnMenu;
     std::function<void( const std::string& )>            OnDrop;       ///< en qué proyecto se meten los elegidos
     std::function<void()>                                OnDelete;
@@ -426,7 +435,6 @@ private:
         case KIND::PART:    return FromDIP( 28 );
         case KIND::SHEET:
         case KIND::BOARD:   return FromDIP( 26 );
-        case KIND::SECTION: return FromDIP( 24 );
         case KIND::BLOCK:   return FromDIP( 40 );
         default:            return FromDIP( 28 );
         }
@@ -434,13 +442,19 @@ private:
 
     static bool live( const PROJECT_ROW& aRow )
     {
-        return aRow.kind != KIND::NOTE && aRow.kind != KIND::TITLE && aRow.kind != KIND::SECTION;
+        return aRow.kind != KIND::NOTE && aRow.kind != KIND::TITLE;
     }
 
     /// Dónde está la casilla para elegir varios.
     bool overCheck( int aRow, int aX ) const
     {
         return aRow >= 0 && m_rows[aRow].kind == KIND::PROJECT && aX < FromDIP( 30 );
+    }
+
+    /// La flecha que contrae las hojas de dentro.
+    bool overArrow( int aRow, int aX ) const
+    {
+        return aRow >= 0 && m_rows[aRow].kids && aX < FromDIP( 46 + 16 * std::min( m_rows[aRow].depth, 5 ) );
     }
 
     int rowAt( int aY ) const
@@ -671,7 +685,7 @@ private:
                           || overCheck( at, pos.x ) ) )
                 select( at, !aEvent.ShiftDown(), aEvent.ShiftDown() );
             else
-                later( OnPick, at );
+                later( overArrow( at, pos.x ) ? OnFold : OnPick, at );
         }
         else if( aEvent.LeftDClick() && row.kind == KIND::BLOCK )
         {
@@ -727,6 +741,12 @@ private:
                 reveal( at );
                 Refresh();
             }
+        }
+        else if( ( key == WXK_LEFT || key == WXK_RIGHT ) && m_hover >= 0
+                 && ( m_rows[m_hover].kids || m_rows[m_hover].kind == KIND::PART )
+                 && m_rows[m_hover].open == ( key == WXK_LEFT ) )
+        {
+            later( OnFold, m_hover );
         }
         else if( key == WXK_SPACE && m_hover >= 0 && m_rows[m_hover].kind == KIND::PROJECT )
         {
@@ -900,16 +920,15 @@ private:
                 break;
             }
 
-            case KIND::SECTION:
-                text( row.text, theme.SmallFont(), theme.Muted(), FromDIP( 48 ), right - FromDIP( 48 ),
-                      middle + FromDIP( 2 ) );
-                break;
-
             case KIND::SHEET:
             case KIND::BOARD:
             {
                 const int x = FromDIP( 48 + 16 * std::min( row.depth, 5 ) );
                 const int left = x + FromDIP( 22 );
+
+                if( row.kids )
+                    chevron( x - FromDIP( 15 ), middle, row.open );
+
                 picture( row.kind == KIND::BOARD ? BITMAPS::icon_pcbnew_24 : BITMAPS::icon_eeschema_24, x,
                          middle, FromDIP( 16 ) );
                 text( row.text, theme.Font(), theme.Text(), left, right - left, middle );
@@ -1111,6 +1130,7 @@ PROJECTS_PANEL::PROJECTS_PANEL( KICAD_MANAGER_FRAME* aFrame ) :
 
     m_list->OnSelection = [this]() { updateBar(); };
     m_list->OnPick = [this]( const PROJECT_ROW& aRow ) { activate( aRow ); };
+    m_list->OnFold = [this]( const PROJECT_ROW& aRow ) { toggle( aRow ); };
     m_list->OnSort = [this]( int aColumn )
     {
         // Otra columna empieza por donde se suele mirar: los nombres de la A a la Z y lo último, primero.
@@ -1715,25 +1735,33 @@ void PROJECTS_PANEL::rowsProject( std::vector<PROJECT_ROW>& aRows )
 
     auto add = [&]( const json& aPart, const char* aKey, KIND aKind )
     {
-        for( const json& f : aPart.value( aKey, json::array() ) )
+        const json files = aPart.value( aKey, json::array() );
+        int        closed = INT_MAX;        // lo que cuelga de una hoja contraída no sale
+
+        for( size_t k = 0; k < files.size(); ++k )
         {
+            const json& f = files[k];
+            const int   depth = f.value( "depth", 0 );
+
+            if( depth > closed )
+                continue;
+
+            closed = INT_MAX;
             PROJECT_ROW row;
             row.kind = aKind;
             row.path = Text( aPart, "path" );
             row.id = Text( f, "file" );
             row.text = Text( f, "name" );
-            row.depth = f.value( "depth", 0 );
+            row.depth = depth;
+            row.kids = k + 1 < files.size() && files[k + 1].value( "depth", 0 ) > depth;
+            row.open = !row.kids || RememberedOpen( foldKey( row ), true );
+
+            if( !row.open )
+                closed = depth;
+
             row.loose = f.value( "loose", false );
             aRows.push_back( row );
         }
-    };
-
-    auto section = [&]( const wxString& aTitle )
-    {
-        PROJECT_ROW row;
-        row.kind = KIND::SECTION;
-        row.text = U( aTitle );
-        aRows.push_back( row );
     };
 
     if( !m_files.is_object() )
@@ -1745,7 +1773,7 @@ void PROJECTS_PANEL::rowsProject( std::vector<PROJECT_ROW>& aRows )
         row.kind = KIND::PART;
         row.path = Text( part, "path" );
         row.text = Text( part, "name" );
-        row.open = RememberedOpen( "gestor.placa." + row.path, true );
+        row.open = RememberedOpen( foldKey( row ), true );
         row.current = parts.size() == 1;
         row.detail = parts.size() > 1 && Same( row.path, m_lastOpen ) ? U( T( "abierta" ) ) : std::string();
         aRows.push_back( row );
@@ -1753,17 +1781,16 @@ void PROJECTS_PANEL::rowsProject( std::vector<PROJECT_ROW>& aRows )
         if( !row.open )
             continue;
 
-        section( T( "PCB" ) );
+        // Los iconos ya dicen qué es cada cosa: la PCB arriba y los esquemáticos debajo.
         add( part, "boards", KIND::BOARD );
 
         if( part.value( "boards", json::array() ).empty() )
-            note( T( "Todavía no tiene." ) );
+            note( T( "Todavía no tiene PCB." ) );
 
-        section( T( "ESQUEMÁTICOS" ) );
         add( part, "sheets", KIND::SHEET );
 
         if( part.value( "sheets", json::array() ).empty() )
-            note( T( "Todavía no tiene." ) );
+            note( T( "Todavía no tiene esquemáticos." ) );
     }
 }
 
@@ -1845,7 +1872,7 @@ void PROJECTS_PANEL::activate( const PROJECT_ROW& aRow )
 
 void PROJECTS_PANEL::toggle( const PROJECT_ROW& aRow )
 {
-    RememberOpen( "gestor.placa." + aRow.path, !aRow.open );
+    RememberOpen( foldKey( aRow ), !aRow.open );
     rebuild();
 }
 

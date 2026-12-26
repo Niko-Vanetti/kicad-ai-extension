@@ -38,7 +38,7 @@ def _slot(path: Path) -> tuple[Path, Path]:
     """El .glb y el .json de este archivo tal como está ahora; los de antes se borran."""
     info = path.stat()
     who = hashlib.sha1(str(path.resolve()).lower().encode()).hexdigest()[:16]
-    now = f"{who}-2-{info.st_mtime_ns:x}-{info.st_size:x}"
+    now = f"{who}-4-{info.st_mtime_ns:x}-{info.st_size:x}"
     folder = cache_folder()
     for old in folder.glob(f"{who}-*"):
         if not old.name.startswith(now):
@@ -71,7 +71,10 @@ def _drawn(glb: Path) -> set[str]:
 
 
 # ---- las piezas ----
-def _kind(ref: str, lib_id: str) -> str:
+_RADIO = re.compile(r"(?i)nrf24|nrf5[23]|esp32|esp8266|esp-\d\d|lora|rfm\d|sx12\d\d|cc1101|hc-?12|xbee|si44\d\d")
+
+
+def _kind(ref: str, lib_id: str, value: str = "") -> str:
     prefix = re.match(r"[A-Za-z]*", ref)[0].upper()
     if "LED" in lib_id.upper() and prefix in ("D", "LED", "LD"):
         return "led"
@@ -79,7 +82,7 @@ def _kind(ref: str, lib_id: str) -> str:
         return "switch"
     if prefix in ("J", "P", "X", "CN", "CON", "CONN", "TB", "BT", "USB") or re.match(r"(Connector|TerminalBlock)", lib_id):
         return "connector"
-    return ""
+    return "radio" if _RADIO.search(f"{value} {lib_id}") else ""
 
 
 def _colour(words: str) -> str:
@@ -90,6 +93,16 @@ def _place(fp, x: float, y: float) -> tuple[float, float]:
     """De la huella a la hoja: KiCad gira al revés que las agujas, con la Y hacia abajo."""
     a = math.radians(fp.rotation)
     return fp.x + x * math.cos(a) + y * math.sin(a), fp.y - x * math.sin(a) + y * math.cos(a)
+
+
+def _mouth(fp) -> list[int] | None:
+    """Hacia qué lado de la hoja se enchufa un conector tumbado: [dx, dy]. None si se enchufa por arriba."""
+    if not re.search(r"TerminalBlock|Horizontal|USB|JST.*_S\d+B|Barrel", fp.lib_id):
+        return None
+    # Las huellas de KiCad miran hacia abajo; las tiras de pines tumbadas y los jack, de lado.
+    x, y = (1, 0) if "PinHeader" in fp.lib_id else (-1, 0) if re.search("PinSocket|Barrel", fp.lib_id) else (0, 1)
+    x, y = _place(fp, x, -y if fp.bottom else y)
+    return [round(x - fp.x, 3), round(y - fp.y, 3)]
 
 
 def _outline(node, fp) -> list[float]:
@@ -121,12 +134,14 @@ def parts_of(text: str) -> list[dict]:
         fp = _footprint(node)
         if fp is None:
             continue
-        kind = _kind(fp.ref, fp.lib_id)
+        kind = _kind(fp.ref, fp.lib_id, fp.value)
         part = {"ref": fp.ref, "value": fp.value, "kind": kind, "x": fp.x, "y": fp.y, "turn": fp.rotation,
                 "bottom": fp.bottom, "dnp": fp.dnp, "box": [round(v, 3) for v in _outline(node, fp)], "pads": []}
+        if kind == "connector":
+            part["mouth"] = _mouth(fp)
         if kind == "led":
             part["color"] = _colour(" ".join([fp.value, *map(str, fp.fields.values()), fp.lib_id])) or "red"
-        for pad in _children(node, "pad") if kind else ():
+        for pad in _children(node, "pad") if kind in ("connector", "led", "switch") else ():
             at, net, func = _child(pad, "at"), _child(pad, "net"), _child(pad, "pinfunction")
             if not at or not pad[1] or any(p["n"] == pad[1] for p in part["pads"]):
                 continue

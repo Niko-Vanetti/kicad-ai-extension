@@ -1,8 +1,8 @@
 """Modelo de comportamiento del módulo para ngspice.
 
-No se modela el interior del módulo (ni motores ni carga mecánica, eso no
-es circuitería). Se modela lo que nuestra placa ve en cada pin, con los
-números del datasheet:
+No se modela el interior del módulo; los motores que van en sus bornes son
+de la simulación real (sim/real.py). Se modela lo que nuestra placa ve en
+cada pin, con los números del datasheet:
 
 - power_in: condensador de entrada con su ESR, consumo en reposo con su
   umbral de arranque (UVLO) y la potencia que piden sus salidas reguladas.

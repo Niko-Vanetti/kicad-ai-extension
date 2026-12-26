@@ -217,7 +217,7 @@ AN2606 de ST lo confirma para cada una.
 ## Simulación real: varias placas a la vez
 
 `real.py` pone en un solo cálculo todas las placas de un proyecto, cada una en su subcircuito, con los motores y los
-cables que las unen (`motor.py`) y la radio entre sus ESP32 (`radios.py`, `firmware/simhost`: ESP-NOW y nRF24L01+).
+cables que las unen (`motor.py`), los ESC de los brushless (`esc.py`) y la radio entre sus ESP32 (`radios.py`, `firmware/simhost`: ESP-NOW y nRF24L01+).
 La escena se guarda junto al proyecto (`.real.json`) y el panel la lleva con la orden `real`.
 
 - El cálculo da pasos de hasta 1 ms y se detiene en cada flanco de los programas (`_limit_step`). Así va a la velocidad

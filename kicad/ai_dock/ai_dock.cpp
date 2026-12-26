@@ -54,6 +54,13 @@ TOOL_ACTION AI_ACTIONS::showTools( TOOL_ACTION_ARGS()
         .ToolbarState( TOOLBAR_STATE::TOGGLE ) );
 
 
+TOOL_ACTION AI_ACTIONS::realSimulation( TOOL_ACTION_ARGS()
+        .Name( "kicadai.Bench.realSimulation" )
+        .Scope( AS_GLOBAL )
+        .FriendlyName( "Simulación real" )
+        .Tooltip( "Probar juntas las placas del proyecto, en 3D, con sus motores y cables" ) );
+
+
 // ------------------------------------------------------------ registro de editores
 
 namespace
@@ -958,8 +965,8 @@ void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
 
     AI_CHAT_PANEL* chat = new AI_CHAT_PANEL( aFrame, aFrame );
     aAuiMgr.AddPane( chat, MakePaneInfo( ASSISTANT_PANE_NAME, T( "Trace PCB" ) )
-                                   .Right()
-                                   .Layer( 1 )
+                                   .Left()
+                                   .Layer( 2 )      // más afuera que las carpetas: queda a la izquierda del todo
                                    .Floatable( false )
                                    .Movable( false )
                                    .MinSize( aFrame->FromDIP( wxSize( 300, 200 ) ) )
