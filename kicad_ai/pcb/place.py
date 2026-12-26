@@ -182,7 +182,7 @@ class Table:
             + sum(self._below(it) for it in self.items if it.rim is None) + self._size()
 
     def clear(self) -> bool:
-        return all(self._clash(it) == 0 and self._below(it) < 0.5 for it in self.items)
+        return all(self._clash(it) == 0 and self._below(it) < 0.5 for it in self.items if not it.fixed)
 
     # ---- probar movimientos
     def anneal(self, rounds: int, hot: float, cold: float, seed: int = 1, reach: float = 12.0) -> float:
@@ -336,10 +336,9 @@ def ties_of(parts: list[Part], rules: list[dict] = ()) -> list[Tie]:
             out.append(Tie((cap.ref, ground), (chip.ref, k), near * 0.35))
     by = {p.ref: p for p in parts}
     for rule in rules:
-        if rule.get("kind") == "near" and rule.get("a") and rule.get("b"):
+        if rule.get("kind") == "near" and rule.get("ref") and rule.get("to"):
             ends = []
-            for side in (rule["a"], rule["b"]):
-                ref, _, pad = str(side).partition(".")
+            for ref, pad in ((rule["ref"], str(rule.get("pad") or "")), (rule["to"], str(rule.get("to_pad") or ""))):
                 part = by.get(ref)
                 k = next((i for i, p in enumerate(part.pads) if p.n == pad), 0) if part and part.pads else None
                 ends.append((ref, k) if k is not None else None)
@@ -499,12 +498,47 @@ def _exits(block: Block, parts: dict[str, Part], outside: set[str]) -> list[tupl
     return out
 
 
+def slot_in(layout: Layout, keep: set[str], size: BOX, rules: list[dict] = (), effort: float = 1.0) -> Plan:
+    """Unas pocas piezas nuevas en una placa ya colocada: cada una junto a lo que se une, sin mover lo demás."""
+    everyone = [p for p in layout.parts.values() if not p.bottom]
+    weights = {n: weight_of(n, everyone) for p in everyone for n in p.nets()}
+    x0, y0 = size[0], size[1]
+    items, new = [], []
+    for p in everyone:
+        if p.ref in keep or p.locked:
+            items.append(Item(p.ref, turn_box(p.court, p.rot), [(q.net, *turn(q.x, q.y, p.rot)) for q in p.pads], gap=0.3, fixed=True,
+                              x=p.x - x0, y=p.y - y0, away=[turn_box(p.away, p.rot)] if p.away else []))
+        else:
+            items.append(_item(p, weights))
+            new.append((items[-1], p))
+    w, h = size[2] - x0, size[3] - y0
+    best = None
+    for seed in range(1, 5):
+        rnd = random.Random(seed)
+        for it, _p in new:
+            it.x, it.y, it.rot = rnd.uniform(0, w), rnd.uniform(0, h), rnd.choice(it.turns)
+        table = Table(items, weights, ties_of(everyone, rules), frame=(0.0, 0.0, w, h))
+        for it, _p in new:
+            table._settle(it, rnd)
+        table.net_cost = {n: table._net(n) for n in table.on}
+        table.anneal(int(effort * 2500 * max(len(new), 1)), 40.0, 0.2, seed, reach=max(w, h) / 2)
+        clear = table.clear()
+        cost = (not clear, table.total())
+        if best is None or cost < best[0]:
+            best = cost, {p.ref: (round(it.x + x0, 4), round(it.y + y0, 4), (it.rot + (base_turn(p) if p.mouth else 0)) % 360)
+                          for it, p in new}
+    return Plan(best[1], size, {"Piezas nuevas": [p.ref for _it, p in new]}, not best[0][0])
+
+
 def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules: list[dict] = (), effort: float = 1.0,
-               ratio: float = 1.35, center: tuple[float, float] = (148.5, 105.0), say=lambda text: None) -> Plan:
-    holes = sorted((p for p in layout.parts.values() if p.hole and not p.locked), key=lambda p: p.ref)[:4]
-    corner = {p.ref for p in holes}
-    parts = {r: p for r, p in layout.parts.items() if not p.locked and r not in corner}
-    groups = {t: left for t, refs in groups_of(layout, named).items() if (left := [r for r in refs if r not in corner])}
+               ratio: float = 1.35, center: tuple[float, float] = (148.5, 105.0), say=lambda text: None,
+               keep: set[str] = frozenset(), size: BOX | None = None) -> Plan:
+    """keep: piezas que se quedan donde están (las puso la persona). size: el contorno, si ya está decidido."""
+    stay = {r for r, p in layout.parts.items() if p.locked or r in keep}
+    holes = sorted((p for p in layout.parts.values() if p.hole and p.ref not in stay), key=lambda p: p.ref)[:4]
+    out = stay | {p.ref for p in holes}
+    parts = {r: p for r, p in layout.parts.items() if r not in out}
+    groups = {t: left for t, refs in groups_of(layout, named).items() if (left := [r for r in refs if r not in out])}
     done: dict[tuple, Block] = {}
     blocks: list[tuple[str, Block, tuple]] = []
     for title, refs in groups.items():
@@ -535,25 +569,37 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
         for ref in b.at:
             for n in parts[ref].nets():
                 where[n].add(k)
+    for r in stay:
+        for n in layout.parts[r].nets():
+            where[n].add(r)
     outside = {n for n, ks in where.items() if len(ks) > 1 and not is_ground(n)}
     weights = {n: 0.35 if is_rail(n) else 1.0 for n in outside}
     items = [Item(b.title, b.box, _exits(b, parts, outside), rim=b.rim, gap=BLOCK_GAP, away=b.away) for b in pieces]
     screws = [Item(p.ref, p.court, [], gap=0.5, fixed=True) for p in holes]
     area += 0.6 * sum((s.box[2] - s.box[0] + 1) * (s.box[3] - s.box[1] + 1) for s in screws)
+    corner = (size[0], size[1]) if size else (0.0, 0.0)
+    if stay and not size:
+        raise ValueError("Con piezas ya colocadas hace falta el contorno de la placa.")
+    for r in sorted(stay):                          # lo que ya está puesto no se mueve: lo demás se reparte alrededor
+        p = layout.parts[r]
+        box = turn_box(p.court, p.rot)
+        pads = [(q.net, *turn(q.x, q.y, p.rot)) for q in p.pads if q.net in outside]
+        screws.append(Item(r, box, pads, gap=0.4, fixed=True, x=p.x - corner[0], y=p.y - corner[1],
+                           away=[turn_box(p.away, p.rot)] if p.away else []))
     say("Repartiendo los bloques en la placa")
     best = None
     grow, tries = 1.12, 0
     while tries < 14:
         found = None
-        for shape in (ratio, 1 / ratio, 1.1):
-            w = math.ceil(math.sqrt(area * grow * shape))
-            h = math.ceil(area * grow / w)
+        for shape in ((0,) if size else (ratio, 1 / ratio, 1.1)):
+            w = size[2] - size[0] if size else math.ceil(math.sqrt(area * grow * shape))
+            h = size[3] - size[1] if size else math.ceil(area * grow / w)
             frame = (0.0, 0.0, float(w), float(h))
-            for seed in range(1, 3):
+            for seed in range(1, 6 if size else 3):
                 rnd = random.Random(seed * 7 + tries)
                 for it in items:
                     it.x, it.y, it.rot = rnd.uniform(0, w), rnd.uniform(0, h), rnd.choice(it.turns)
-                for k, s in enumerate(screws):              # los taladros, a las esquinas
+                for k, s in enumerate(screws[:len(holes)]):              # los taladros, a las esquinas
                     s.x = (w - RIM - s.box[2]) if k % 2 else RIM - s.box[0]
                     s.y = (h - RIM - s.box[3]) if k in (1, 2) else RIM - s.box[1]
                 table = Table(items + screws, weights, frame=frame)
@@ -566,6 +612,9 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
                     if found is None or cost < found[0]:
                         found = cost, frame, {it.name: (it.x, it.y, it.rot) for it in items + screws}
         tries += 1
+        if size:                                    # el contorno es el que es
+            best = found
+            break
         if found:
             best = found
             if grow <= 0.8:
@@ -575,6 +624,7 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
             break
         else:
             grow += 0.12
+    fits = best is not None
     if best is None:
         best = 0, frame, {it.name: (it.x, it.y, it.rot) for it in items + screws}
     _, frame, spots = best
@@ -584,10 +634,10 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
         for ref, (px, py, pr) in b.at.items():
             qx, qy = turn(px, py, r)
             at[ref] = (x + qx, y + qy, (pr + r) % 360)
-    at.update({s.name: spots[s.name] for s in screws})
-    if screws:
-        groups = {**groups, "Fijación": [s.name for s in screws]}
-    dx = round((center[0] - frame[2] / 2) / 0.5) * 0.5
-    dy = round((center[1] - frame[3] / 2) / 0.5) * 0.5
+    at.update({s.name: spots[s.name] for s in screws[:len(holes)]})
+    if holes:
+        groups = {**groups, "Fijación": [p.ref for p in holes]}
+    dx = corner[0] if size else round((center[0] - frame[2] / 2) / 0.5) * 0.5
+    dy = corner[1] if size else round((center[1] - frame[3] / 2) / 0.5) * 0.5
     at = {r: (round(x + dx, 4), round(y + dy, 4), a) for r, (x, y, a) in at.items()}
-    return Plan(at, (dx, dy, dx + frame[2], dy + frame[3]), groups, boxes=boxes)
+    return Plan(at, (dx, dy, dx + frame[2], dy + frame[3]), groups, fits, boxes)

@@ -47,11 +47,22 @@ def ground_of(layout: Layout) -> str:
     return max(count, key=count.get, default="")
 
 
-def place_orders(layout: Layout, plan: Plan, copper: Copper, layers: tuple[str, ...] = ("F.Cu", "B.Cu")) -> list[dict]:
+def clearance_of(board: Path) -> float:
+    """La separación entre cobres que pide el proyecto."""
+    try:
+        project = json.loads(board.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+        return max(0.15, float(project["net_settings"]["classes"][0]["clearance"]))
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return 0.2
+
+
+def place_orders(layout: Layout, plan: Plan, copper: Copper, layers: tuple[str, ...] = ("F.Cu", "B.Cu"), fresh: bool = True) -> list[dict]:
+    """fresh: la placa se hace desde cero, con su contorno. Si no, el contorno de la persona se queda."""
     ground, o = ground_of(layout), plan.outline
     inner = [[o[0] + 0.4, o[1] + 0.4], [o[2] - 0.4, o[1] + 0.4], [o[2] - 0.4, o[3] - 0.4], [o[0] + 0.4, o[3] - 0.4]]
     # Las piezas van bloque a bloque, para que se vea cómo se monta.
-    out = [{"clear": ["copper", "zones", "edge"], "edge": edge(o), "rules": RULES, "signal": list(layers), "classes": copper.classes()}]
+    shape = {"clear": ["copper", "zones", "edge"], "edge": edge(o)} if fresh else {"clear": ["copper", "zones"]}
+    out = [{**shape, "rules": RULES, "signal": list(layers), "classes": copper.classes()}]
     for title, refs in plan.blocks.items():
         out.append({"block": title, "move": [{"id": layout.parts[r].id, "x": plan.at[r][0], "y": plan.at[r][1], "rot": plan.at[r][2]}
                                              for r in refs if r in plan.at]})

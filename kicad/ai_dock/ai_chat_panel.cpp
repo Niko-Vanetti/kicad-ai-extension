@@ -16,6 +16,8 @@
 
 #include <eda_draw_frame.h>
 #include <kiplatform/secrets.h>
+#include <kiway.h>
+#include <kiway_player.h>
 #include <paths.h>
 #include <project.h>
 
@@ -1358,6 +1360,79 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
               aEvent.SetString( wxString::FromUTF8( done.value( "error", "" ) ) );
           },
           CHAT_REUSE_ID );
+
+    Bind( wxEVT_MENU,
+          [this]( wxCommandEvent& aEvent )
+          {
+              const nlohmann::json order =
+                      nlohmann::json::parse( std::string( aEvent.GetString().ToUTF8() ), nullptr, false );
+              const nlohmann::json done =
+                      m_drawer && order.is_object()
+                              ? m_drawer( order )
+                              : nlohmann::json( { { "ok", false }, { "error", "Este editor no se puede dibujar." } } );
+
+              aEvent.SetString( wxString::FromUTF8( done.dump() ) );
+              aEvent.SetInt( 1 );
+          },
+          CHAT_ORDER_ID );
+}
+
+
+nlohmann::json AI_CHAT_PANEL::otherEditor( const wxString& aEditor, const nlohmann::json& aOrder )
+{
+    auto fail = []( const char* aText ) -> nlohmann::json
+    {
+        return { { "ok", false }, { "error", aText } };
+    };
+
+    const bool board = aEditor == wxS( "pcbnew" );
+
+    if( !m_frame || ( !board && aEditor != wxS( "eeschema" ) ) )
+        return fail( "Ese editor no existe." );
+
+    const std::string op = aOrder.value( "op", "" );
+    KIWAY_PLAYER*     player = m_frame->Kiway().Player( board ? FRAME_PCB_EDITOR : FRAME_SCH, false );
+
+    if( !player || !player->IsShown() )
+    {
+        if( op == "finish" || op == "rest" )
+            return { { "ok", true } };
+
+        if( op == "snapshot" )      // leer una copia no es motivo para abrir una ventana
+            return fail( "Ese editor no está abierto." );
+
+        wxFileName file( m_frame->Prj().GetProjectFullName() );
+
+        if( !file.IsOk() || !file.FileExists() )
+            return fail( "Abre el proyecto desde la ventana principal de KiCad para trabajar en los dos editores." );
+
+        file.SetExt( board ? wxS( "kicad_pcb" ) : wxS( "kicad_sch" ) );
+        player = m_frame->Kiway().Player( board ? FRAME_PCB_EDITOR : FRAME_SCH, true );
+
+        if( !player
+            || !player->OpenProjectFiles( std::vector<wxString>( 1, file.GetFullPath() ),
+                                          file.FileExists() ? 0 : KICTL_CREATE ) )
+        {
+            return fail( board ? "KiCad no pudo abrir la placa." : "KiCad no pudo abrir el esquema." );
+        }
+
+        player->Show( true );
+        player->Raise();
+    }
+
+    // Cada editor es una biblioteca aparte con su propio panel: se le habla con un evento.
+    wxWindow* chat = wxWindow::FindWindowByName( CHAT_WINDOW_NAME, player );
+
+    if( !chat )
+        return fail( "El otro editor está abierto, pero sin su panel de Trace PCB." );
+
+    wxCommandEvent handOver( wxEVT_MENU, CHAT_ORDER_ID );
+    handOver.SetString( wxString::FromUTF8( aOrder.dump() ) );
+    chat->GetEventHandler()->ProcessEvent( handOver );
+
+    const nlohmann::json done =
+            nlohmann::json::parse( std::string( handOver.GetString().ToUTF8() ), nullptr, false );
+    return handOver.GetInt() == 1 && done.is_object() ? done : fail( "El otro editor no contestó." );
 }
 
 
@@ -2337,7 +2412,14 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
 void AI_CHAT_PANEL::onCanvasOrder( const nlohmann::json& aEvent )
 {
     // Cambiar de proyecto puede abrir ventanas de KiCad: se hace fuera de la lectura del motor.
-    if( m_manager && !m_inOrder )
+    std::string target;
+
+    if( auto it = aEvent.find( "order" ); it != aEvent.end() && it->is_object() )
+        target = it->value( "editor", "" );
+
+    const bool other = !m_manager && !target.empty() && m_editor != wxString::FromUTF8( target );
+
+    if( ( m_manager || other ) && !m_inOrder )
     {
         CallAfter(
                 [this, aEvent]()
@@ -2365,6 +2447,10 @@ void AI_CHAT_PANEL::onCanvasOrder( const nlohmann::json& aEvent )
 
             OnShowSimulation( probes );
             result = { { "ok", true } };
+        }
+        else if( other )
+        {
+            result = otherEditor( wxString::FromUTF8( target ), *it );
         }
         else
         {

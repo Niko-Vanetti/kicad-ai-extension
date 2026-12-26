@@ -49,6 +49,9 @@ constexpr int         CHAT_TASK_ID = 29341;
 /// quedó en el cursor; si no, GetString() dice por qué.
 constexpr int         CHAT_REUSE_ID = 29342;
 
+/// Y para una orden del chat del otro editor: GetString() la lleva en JSON y vuelve con el resultado.
+constexpr int         CHAT_ORDER_ID = 29343;
+
 
 /// Un mensaje de la conversación.
 struct CHAT_MESSAGE
@@ -326,6 +329,9 @@ private:
 
     /// La IA pide un cambio en el lienzo: se hace y se le contesta.
     void onCanvasOrder( const nlohmann::json& aEvent );
+
+    /// La orden es para el otro editor del proyecto (la placa o el esquema): lo abre y se la pasa.
+    nlohmann::json otherEditor( const wxString& aEditor, const nlohmann::json& aOrder );
     void setBusy( bool aBusy );
     void updateChip();
 
