@@ -371,7 +371,12 @@ vez, cada una con su programa. No necesita Trace Agent ni ningún otro programa.
 Los lanzadores van en tarjetas por tipo de trabajo, que se pliegan al pulsar el título y se quedan como
 la persona las dejó.
 
-El chat va a la izquierda del todo. La persona escribe qué quiere
+La ventana tiene tres columnas: Trace PCB, los proyectos y los lanzadores. Cada una se arrastra por la rayita de arriba
+y salta en cuanto pasa la mitad de su vecina; el separador cambia el ancho. Con el clic derecho en la rayita también se
+mueven o vuelven a su sitio de fábrica. Todo queda en `kicad_ai_columnas.txt`, junto a los ajustes de KiCad
+(`ai_columns.cpp`). En una ventana más pequeña se encogen sin olvidar lo elegido.
+
+De fábrica el chat va a la izquierda del todo. La persona escribe qué quiere
 construir y no toca «Nuevo proyecto»: Trace PCB elige el nombre, crea el proyecto con su esquema y
 su placa, lo abre, abre el editor de esquemas y le pasa el encargo entero al chat de allí, que es
 quien tiene manos para dibujar.

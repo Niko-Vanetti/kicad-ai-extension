@@ -1055,9 +1055,22 @@ void TestProjects()
     CHECK( SafeProjectName( ".." ).empty() );
     CHECK( SafeProjectName( " / " ).empty() );
 
-    CHECK( ManagerChatWidth( 1500, 500, 300, 900 ) == 900 );
-    CHECK( ManagerChatWidth( 1100, 500, 300, 900 ) == 600 );
-    CHECK( ManagerChatWidth( 600, 500, 300, 900 ) == 300 );
+    // Las columnas: el chat toma lo que sobra, o lo que eligió la persona mientras quepa.
+    CHECK( FitColumns( 1700, true, 0, 250 ).chat == 920 && FitColumns( 1700, true, 420, 300 ).chat == 420 );
+    CHECK( FitColumns( 900, true, 700, 300 ).chat == 360 && FitColumns( 500, true, 700, 900 ).projects == 250 );
+    CHECK( FitColumns( 900, false, 0, 600 ).projects == 600 );
+
+    COLUMN_LAYOUT layout;
+    CHECK( layout.SideOf( COLUMN::CHAT ).left && layout.SideOf( COLUMN::CHAT ).layer == 2 );
+    CHECK( layout.SideOf( COLUMN::PROJECTS ).layer == 1 );
+    layout.Move( COLUMN::CHAT, 2 );
+    CHECK( layout.Text() == "orden=PLC chat=0 proyectos=0\n" );
+    CHECK( !layout.SideOf( COLUMN::CHAT ).left && layout.SideOf( COLUMN::PROJECTS ).left );
+    layout.Move( COLUMN::LAUNCHER, 0 );
+    layout.chat = 380;
+    CHECK( layout.Text() == "orden=LPC chat=380 proyectos=0\n" );
+    CHECK( COLUMN_LAYOUT::Parse( layout.Text() ).Text() == layout.Text() );
+    CHECK( COLUMN_LAYOUT::Parse( "orden=CCL chat=-4 proyectos=x basura" ).Text() == COLUMN_LAYOUT().Text() );
 }
 
 
