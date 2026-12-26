@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from . import KINDS, download, find, load, save
+from ..components.agent_tools import shared_already
+from ..components.community import CommunityIndex
+from . import KINDS, download, find, load, save, share
 
 _SOURCE = {"type": "object", "required": ["page", "quote"], "properties": {
     "page": {"type": "integer", "description": "Página del PDF, contando desde 1"},
@@ -36,6 +38,8 @@ def register_ficha_tools(tool) -> None:
     def _(args):
         from .hojas import obtain
         got = obtain(args.get("part") or "", args.get("url") or "")
+        if args.get("part") and (done := shared_already(CommunityIndex(), args["part"])):
+            got["note"] = " ".join(filter(None, (got["note"], "Ojo: " + done["next"])))
         return {"path": str(got["path"]), "url": got["url"],
                 **({"note": got["note"]} if got["note"] else {})}
 
@@ -64,4 +68,5 @@ def register_ficha_tools(tool) -> None:
         data = {k: args[k] for k in ("id", "name", "maker", "kind", "parts", "rails", "note")
                 if args.get(k)}
         data["datasheet"] = {"url": args["datasheet_url"]}
-        return save(data, download(args["datasheet_url"]))
+        out = save(data, download(args["datasheet_url"]))
+        return {**out, **share(out["saved"])}

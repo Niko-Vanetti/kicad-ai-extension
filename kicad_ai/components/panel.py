@@ -193,8 +193,12 @@ def _share_outcome(status: str, result: dict) -> dict:
                          if paste else "Se abre con el modelo ya escrito. ")
                         + "Entra con tu cuenta y pulsa «Commit changes» y «Propose changes»."}
     if status == "sent" and result.get("pull_request"):
-        return {"state": "sent", "note": "Quedó como propuesta en la base comunitaria; "
-                                         "alguien la revisa antes de aceptarla."}
+        return {"state": "sent", "note": "Quedó propuesta en la base comunitaria. Allí se vuelve a "
+                                         "comprobar antes de que la reciban los demás."}
+    if status == "sent" and result.get("status") == "present":
+        return {"state": "sent", "note": "La base comunitaria ya la tenía."}
+    if status == "retry":
+        return {"state": "retry", "note": "Sale sola más tarde: " + str(result.get("error", ""))}
     if status == "sent" and result.get("saved"):
         return {"state": "saved", "saved": str(result["saved"]),
                 "note": "No hay una base comunitaria configurada, así que lo guardé en "

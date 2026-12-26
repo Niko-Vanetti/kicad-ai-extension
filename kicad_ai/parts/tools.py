@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..components import coverage
+from ..components.agent_tools import _AGAIN, shared_already
 from . import board, easyeda, shelf
 from .footprint import picture
 from .symbol import TYPES, clean_pins
@@ -215,11 +216,15 @@ def register_part_tools(tool: Callable, link=None, project: Callable[[], str] | 
            "package": {"type": "string"}, "pins": _PINS, "footprint": _FOOTPRINT,
            "measures": _MEASURES, "body": _BODY, "board": _BOARD,
            "datasheet_path": {"type": "string", "description": "El PDF descargado: con él se comprueba cada cita"},
-           "datasheet_url": {"type": "string", "description": "Enlace oficial del PDF"}},
+           "datasheet_url": {"type": "string", "description": "Enlace oficial del PDF"},
+           "rehacer": _AGAIN},
           ["mpn", "description", "pins", "footprint", "measures", "body", "board", "datasheet_path",
            "datasheet_url"])
     def _(args):
+        from ..components.community import CommunityIndex
         from ..modules.kicad_libs import LibIndex
+        if not args.get("rehacer") and (done := shared_already(CommunityIndex(), args["mpn"], whole=True)):
+            return done
         cad = {k: args[k] for k in ("description", "prefix", "package", "pins", "footprint", "measures",
                                     "body") if args.get(k)}
         pdf = args.get("datasheet_path")

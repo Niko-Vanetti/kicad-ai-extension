@@ -16,7 +16,7 @@ Pídeselo a la IA («haz la ficha del ESP32-C6») o pulsa el aviso «No sé cuá
 algunos chips» en Problemas. La IA baja el PDF del fabricante, copia la cita de cada número y la
 guarda. Desde ese momento funciona en tu equipo, marcada como sin validar.
 
-Para compartirla, la IA te da un enlace de GitHub con el archivo ya escrito. Lo revisas y pulsas
+Si elegiste «Subir siempre» en Componentes, se envía sola, sin cuenta de GitHub. Si no, la IA te da un enlace de GitHub con el archivo ya escrito. Lo revisas y pulsas
 **Propose new file**. Se publica con tu cuenta y no hace falta ningún token.
 
 ## Qué impide que entre un dato falso

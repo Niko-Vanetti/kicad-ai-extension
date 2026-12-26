@@ -92,8 +92,27 @@ El simulador de la extensión puede usar estos modelos igual: `SpiceRunner` en
 - Si en el equipo hay una sesión de GitHub abierta con su programa oficial
   (`gh auth login`), la extensión abre el PR con ella; la clave nunca sale de
   `gh`. También vale un token en `KICAD_AI_GITHUB_TOKEN`.
-- Sin sesión, la ventana Componentes ofrece «Abrir en GitHub»: la página de la
-  base con el archivo ya escrito, para proponerlo con tu cuenta.
+- **Sin cuenta de GitHub también se comparte.** La extensión envía la pieza al
+  servicio de subidas de la base, que abre el PR con su propia clave. Su
+  dirección está en `servicio.json` de la base. Solo recibe el archivo de la
+  pieza; el código está en `servidor/` de ese repositorio.
+- Si el servicio no está activo, la ventana Componentes ofrece «Abrir en
+  GitHub»: la página de la base con el archivo ya escrito.
+
+## Sincronización
+
+Al rato de abrir KiCad y cada media hora (`components/sync.py`):
+
+- **Sale** lo que se creó en este equipo y la base no tiene, si la persona
+  eligió «Subir siempre». Lo que no pudo subir sin red se guarda en
+  `~/.kicad-ai/por-compartir` y sale después, aunque se cierre KiCad.
+- **Entra** la versión corregida de las piezas que este equipo ya usa. La
+  anterior queda al lado, con la extensión `.anterior`.
+
+La IA mira la base antes de crear: si la pieza ya está, `part_make`,
+`component_build` y `component_derive` no la repiten y dicen cómo traerla. Para
+corregir una que está mal, la IA repite con `rehacer` y el motivo; sale con una
+versión mayor y la revisa una persona.
 
 ## Variables de entorno
 
@@ -103,5 +122,7 @@ El simulador de la extensión puede usar estos modelos igual: `SpiceRunner` en
 | `KICAD_AI_NGSPICE` | Ruta del ejecutable de ngspice si no está en el PATH |
 | `KICAD_AI_COMMUNITY_INDEX` | Dirección https (o carpeta) de la base; vacía la desactiva. Por defecto la de kicad-ai-components |
 | `KICAD_AI_COMMUNITY_REPO` | Repositorio `dueño/nombre` donde abrir los PR. Por defecto `Niko-Vanetti/kicad-ai-components` |
+| `KICAD_AI_UPLOAD_URL` | Dirección https del servicio de subidas, en vez de la de `servicio.json`; vacía lo desactiva |
+| `KICAD_AI_NO_UPDATES` | `1` para no sincronizar ni bajar fichas |
 | `KICAD_AI_GITHUB_TOKEN` | Token del usuario para abrir el PR |
 | `KICAD_AI_GH` | `0` para no usar la sesión de `gh` |

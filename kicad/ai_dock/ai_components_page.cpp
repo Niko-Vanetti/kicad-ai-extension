@@ -685,6 +685,7 @@ void COMPONENTS_PAGE::showShares( const nlohmann::json& aEvent )
                                   : outcome == "sent"          ? T( "Propuesto a la base" )
                                   : outcome == "saved"         ? T( "Guardado en tu equipo" )
                                   : status == "rejected"       ? T( "Descartado" )
+                                  : status == "retry"          ? T( "Sale sola más tarde" )
                                   : status == "failed"         ? T( "Falló" )
                                                                : T( "Subiendo…" );
         const wxColour colour = status == "waiting_for_user" ? theme.Warn()
