@@ -312,12 +312,16 @@ En el panel de jerarquía, la hoja donde está la IA cambia su ícono por la mar
 
 ### Los proyectos, en la ventana principal
 
-A la izquierda salen todos los proyectos de la persona, no los archivos del que está abierto: los de la
-carpeta de proyectos de KiCad, los de Documentos, los que abrió hace poco y los de las carpetas que añada.
+A la izquierda salen las carpetas que la persona ha puesto en la lista, no los archivos del proyecto abierto. De
+entrada está la de proyectos de KiCad; las demás se añaden con «Añadir una carpeta», y al abrir un proyecto de otro
+sitio se añade la suya. Nada más aparece por su cuenta. La barra de iconos de la izquierda no está: todo sigue en los menús.
 
-- Cada proyecto es una caja con su nombre. Al pulsarla se abre y queda solo ese, con lo suyo; «‹ Proyectos» vuelve.
+- Una carpeta con varios proyectos se abre y enseña lo que tiene; la que es de uno solo lleva una «S» en el icono y abre
+  ese proyecto. Se recuerda en qué carpeta se estaba. «Quitar de la lista» no toca el disco.
+
+- Al pulsar un proyecto se abre y queda solo ese, con lo suyo; la flecha de arriba vuelve a su carpeta.
 - La lista de proyectos es como la vista «Detalles» del Explorador: una línea por proyecto, con icono pequeño y columnas
-  (Nombre, Modificado y, si hay ancho, Carpetas y Ubicación). Pulsar una cabecera ordena por ella.
+  (Nombre, Modificado y, si hay ancho, Proyectos y Ubicación). Pulsar una cabecera ordena por ella.
 - Un proyecto se ve por carpetas, por ejemplo «Dron» y «Control». Cada una tiene su PCB y sus esquemáticos, y no comparte
   nada con las demás: ni redes, ni referencias, ni revisión. «Nueva carpeta» la crea dentro. El nombre de una carpeta es
   el que la persona quiera y no cambia sus archivos.

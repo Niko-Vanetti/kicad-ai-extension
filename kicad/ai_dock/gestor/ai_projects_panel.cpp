@@ -74,6 +74,33 @@ bool Same( const std::string& aOne, const std::string& aOther )
 }
 
 
+/// La carpeta escrita siempre igual, sin barra al final.
+wxString Folder( const std::string& aPath )
+{
+    return wxFileName::DirName( W( aPath ) ).GetPath();
+}
+
+
+wxString Comparable( const wxString& aPath )
+{
+    return wxFileName::IsCaseSensitive() ? aPath : aPath.Lower();
+}
+
+
+/// Si aFolder es esa carpeta o está dentro.
+bool Inside( const std::string& aFolder, const std::string& aOf )
+{
+    const wxString folder = Comparable( Folder( aFolder ) ), of = Comparable( Folder( aOf ) );
+    return !of.IsEmpty() && ( folder == of || folder.StartsWith( of + wxFILE_SEP_PATH ) );
+}
+
+
+bool IsProject( const std::string& aPath )
+{
+    return W( aPath ).EndsWith( wxS( ".kicad_pro" ) );
+}
+
+
 /// Sin mayúsculas ni tildes, para buscar.
 wxString Bare( const std::string& aText )
 {
@@ -246,7 +273,8 @@ public:
     {
         m_rows = std::move( aRows );
         m_head = std::any_of( m_rows.begin(), m_rows.end(),
-                              []( const PROJECT_ROW& aRow ) { return aRow.kind == KIND::PROJECT; } );
+                              []( const PROJECT_ROW& aRow )
+                              { return aRow.kind == KIND::PROJECT || aRow.kind == KIND::FOLDER; } );
         m_scroll.SetTop( head() );
         m_hover = -1;
         m_target = -1;
@@ -392,6 +420,7 @@ private:
     {
         switch( aRow.kind )
         {
+        case KIND::FOLDER:
         case KIND::PROJECT: return FromDIP( 26 );
         case KIND::TITLE:   return FromDIP( 32 );
         case KIND::PART:    return FromDIP( 28 );
@@ -524,7 +553,7 @@ private:
 
         if( m_dragging )
         {
-            const int target = alive && !m_selected.count( m_rows[at].Key() ) ? at : -1;
+            const int target = alive && m_rows[at].kind == KIND::PROJECT && !m_selected.count( m_rows[at].Key() ) ? at : -1;
 
             if( target != m_target )
             {
@@ -586,7 +615,7 @@ private:
             {
                 const PROJECT_ROW& row = m_rows[at];
                 SetToolTip( W( row.kind == KIND::BLOCK ? row.text
-                               : row.kind == KIND::PROJECT ? row.path : row.id ) );
+                               : row.kind == KIND::PROJECT || row.kind == KIND::FOLDER ? row.path : row.id ) );
             }
 
             SetCursor( alive ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
@@ -676,7 +705,7 @@ private:
         {
             CallAfter( [this]() { OnRename(); } );
         }
-        else if( key == WXK_ESCAPE )
+        else if( key == WXK_ESCAPE || key == WXK_BACK )
         {
             if( m_selected.empty() && OnBack )
                 CallAfter( [this]() { OnBack(); } );
@@ -801,12 +830,28 @@ private:
                 break;
             }
 
+            case KIND::FOLDER:
             case KIND::PROJECT:
             {
                 // La casilla sale en el sitio del icono: solo estorba mientras no se eligen varios.
-                if( !hover && m_selected.empty() )
+                if( row.kind == KIND::FOLDER || ( !hover && m_selected.empty() ) )
                 {
                     picture( BITMAPS::small_folder, FromDIP( 8 ), middle, FromDIP( 16 ) );
+
+                    // La «S»: dentro hay un solo proyecto.
+                    if( row.kind == KIND::PROJECT )
+                    {
+                        const double d = FromDIP( 11 ), x = FromDIP( 16 ), top2 = middle - FromDIP( 1 );
+                        wxFont       tiny = theme.BoldFont();
+                        tiny.SetPixelSize( wxSize( 0, FromDIP( 9 ) ) );
+                        gc->SetPen( wxPen( theme.Bg0(), FromDIP( 1 ) ) );
+                        gc->SetBrush( wxBrush( theme.Accent() ) );
+                        gc->DrawEllipse( x, top2, d, d );
+                        gc->SetFont( tiny, theme.OnAccent() );
+                        double w = 0, tall = 0;
+                        gc->GetTextExtent( wxS( "S" ), &w, &tall );
+                        gc->DrawText( wxS( "S" ), x + ( d - w ) / 2, top2 + ( d - tall ) / 2 );
+                    }
                 }
                 else
                 {
@@ -890,7 +935,7 @@ private:
 
         if( m_head )
         {
-            static const char* titles[] = { "Nombre", "Modificado", "Carpetas", "Ubicación" };
+            static const char* titles[] = { "Nombre", "Modificado", "Proyectos", "Ubicación" };
             const auto         at = columns();
             const double       middle = head() / 2.0;
             gc->SetPen( *wxTRANSPARENT_PEN );
@@ -994,8 +1039,26 @@ PROJECTS_PANEL::PROJECTS_PANEL( KICAD_MANAGER_FRAME* aFrame ) :
     head->Add( more, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 2 ) );
     top->Add( head, 0, wxEXPAND | wxALL, FromDIP( 6 ) );
 
+    // Dentro de una carpeta: cuál es y cómo se vuelve.
+    wxBoxSizer* path = new wxBoxSizer( wxHORIZONTAL );
+    m_up = new FLAT_BUTTON( this, wxID_ANY, T( "‹" ), FLAT_BUTTON::KIND::GHOST );
+    m_up->SetFont( THEME::Get().BoldFont().Scaled( 1.6f ) );
+    m_up->SetSquare( FromDIP( 28 ) );
+    m_up->SetToolTip( T( "Volver" ) );
+    path->Add( m_up, 0, wxALIGN_CENTER_VERTICAL );
+    m_here = new wxStaticText( this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END );
+    m_here->SetFont( THEME::Get().BoldFont() );
+    m_here->SetForegroundColour( THEME::Get().Text() );
+    m_here->SetMinSize( wxSize( FromDIP( 40 ), -1 ) );
+    path->Add( m_here, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 4 ) );
+    top->Add( path, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 6 ) );
+
     m_list = new PROJECT_LIST( this );
     top->Add( m_list, 1, wxEXPAND );
+
+    m_place = new FLAT_BUTTON( this, wxID_ANY, T( "Añadir una carpeta" ), FLAT_BUTTON::KIND::SECONDARY );
+    m_place->SetToolTip( T( "Una carpeta con proyectos, o la de uno solo. No mueve ningún archivo" ) );
+    top->Add( m_place, 0, wxEXPAND | wxALL, FromDIP( 8 ) );
 
     m_add = new FLAT_BUTTON( this, wxID_ANY, T( "Nueva carpeta" ), FLAT_BUTTON::KIND::SECONDARY );
     m_add->SetToolTip( T( "Otra parte de este proyecto, con su PCB y sus esquemáticos: por ejemplo, el control de un dron" ) );
@@ -1028,6 +1091,8 @@ PROJECTS_PANEL::PROJECTS_PANEL( KICAD_MANAGER_FRAME* aFrame ) :
     SetSizer( top );
 
     m_new->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { create(); } );
+    m_up->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { m_list->OnBack(); } );
+    m_place->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { addFolder(); } );
     more->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { moreMenu(); } );
     m_barJoin->Bind( wxEVT_BUTTON,
                      [this]( wxCommandEvent& )
@@ -1055,7 +1120,13 @@ PROJECTS_PANEL::PROJECTS_PANEL( KICAD_MANAGER_FRAME* aFrame ) :
         rebuild();
     };
     m_sort = PROJECT_LIST::DATE;
-    m_list->OnBack = [this]() { go( m_view == VIEW::BLOCKS ? VIEW::PROJECT : VIEW::HOME ); };
+    m_list->OnBack = [this]()
+    {
+        if( m_view != VIEW::HOME )
+            go( m_view == VIEW::BLOCKS ? VIEW::PROJECT : VIEW::HOME );
+        else if( !m_dir.empty() )
+            enter( listed( m_dir ) ? std::string() : U( wxPathOnly( Folder( m_dir ) ) ) );
+    };
     m_back->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { m_list->OnBack(); } );
     m_bring->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { go( VIEW::BLOCKS ); } );
     m_list->OnMenu = [this]( const PROJECT_ROW* aRow ) { contextMenu( aRow ); };
@@ -1144,7 +1215,7 @@ void PROJECTS_PANEL::onIdle( wxIdleEvent& aEvent )
     }
 
     // El proyecto pudo abrirlo un menú o la IA. El que KiCad reabre al arrancar no cuenta: ahí se
-    // enseñan todos.
+    // enseña la carpeta en la que se estaba.
     if( std::string now = openProject(); now != m_lastOpen )
     {
         m_lastOpen = now;
@@ -1167,8 +1238,9 @@ void PROJECTS_PANEL::onIdle( wxIdleEvent& aEvent )
         else
             rebuild();
 
-        if( m_loaded && !now.empty() && !find( now ) )
-            refresh();
+        // Si es de fuera de la lista, se añade su carpeta.
+        if( m_loaded && !now.empty() )
+            ask( { { "action", "opened" }, { "paths", { now } } }, [this]( const json& aEvent ) { take( aEvent ); } );
     }
 }
 
@@ -1180,8 +1252,15 @@ void PROJECTS_PANEL::go( VIEW aView )
     m_found = nlohmann::json();
     ++m_searchTurn;
 
-    m_back->SetLabel( aView == VIEW::BLOCKS ? T( "‹" ) : T( "‹  Proyectos" ) );
+    m_back->SetLabel( aView == VIEW::BLOCKS ? T( "‹" )
+                      : m_dir.empty()       ? T( "‹  Carpetas" )
+                                            : T( "‹  " ) + wxFileName( Folder( m_dir ) ).GetFullName() );
     m_back->Show( aView != VIEW::HOME );
+    m_up->Show( aView == VIEW::HOME && !m_dir.empty() );
+    m_here->Show( aView == VIEW::HOME && !m_dir.empty() );
+    m_here->SetLabel( wxFileName( Folder( m_dir ) ).GetFullName() );
+    m_here->SetToolTip( W( m_dir ) );
+    m_place->Show( aView == VIEW::HOME && m_dir.empty() );
     m_search->Show( aView != VIEW::PROJECT );
     m_new->Show( aView == VIEW::HOME );
     m_gap->Show( aView == VIEW::PROJECT );
@@ -1322,6 +1401,9 @@ void PROJECTS_PANEL::take( const json& aEvent )
     if( list == aEvent.end() || !list->is_array() )
         return;
 
+    const bool first = !m_loaded;
+    m_places = aEvent.value( "places", std::vector<std::string>() );
+    m_root = Text( aEvent, "root" );
     m_projects.clear();
 
     for( const json& p : *list )
@@ -1335,7 +1417,43 @@ void PROJECTS_PANEL::take( const json& aEvent )
     m_loaded = true;
     m_listedAt = wxGetUTCTimeMillis();
     m_note.clear();
+
+    // Al arrancar se sigue en la carpeta de la última vez; la primera, en la de KiCad.
+    std::string at = first ? Text( aEvent, "last" ) : m_dir;
+
+    if( first && at.empty() && m_places.size() == 1 && !IsProject( m_places[0] ) )
+        at = m_places[0];
+
+    if( !wxFileName::DirExists( W( at ) )
+            || std::none_of( m_places.begin(), m_places.end(), [&]( const std::string& p ) { return Inside( at, p ); } ) )
+    {
+        at.clear();
+    }
+
+    if( at != m_dir )
+    {
+        m_dir = at;
+
+        if( m_view != VIEW::BLOCKS )
+            go( m_view );
+    }
+
     rebuild();
+}
+
+
+bool PROJECTS_PANEL::listed( const std::string& aPath ) const
+{
+    return std::any_of( m_places.begin(), m_places.end(),
+                        [&]( const std::string& p ) { return Comparable( Folder( p ) ) == Comparable( Folder( aPath ) ); } );
+}
+
+
+void PROJECTS_PANEL::enter( const std::string& aFolder )
+{
+    m_dir = aFolder;
+    go( VIEW::HOME );
+    ask( { { "action", "enter" }, { "paths", { aFolder } } }, [this]( const json& aEvent ) { take( aEvent ); } );
 }
 
 
@@ -1419,6 +1537,9 @@ void PROJECTS_PANEL::rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& 
         row.path = aProject.path;
         row.current = &aProject == current;
 
+        row.changed = aProject.changed;
+        row.listed = listed( aProject.folder ) || listed( aProject.path );
+
         // Si la carpeta se llama igual que el proyecto, dice más la de encima.
         wxFileName folder = wxFileName::DirName( W( aProject.folder ) );
 
@@ -1426,7 +1547,6 @@ void PROJECTS_PANEL::rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& 
             folder.RemoveLastDir();
 
         row.detail = U( FullDate( aProject.changed ) );
-        row.count = std::to_string( aProject.boards.size() );
         row.place = U( folder.GetDirCount() ? folder.GetDirs().Last() : folder.GetVolume() );
 
         aRows.push_back( row );
@@ -1439,19 +1559,34 @@ void PROJECTS_PANEL::rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& 
         aRows.push_back( row );
     };
 
+    auto addFolderRow = [&]( const std::string& aPath, const std::vector<const PROJECT*>& aInside )
+    {
+        PROJECT_ROW      row;
+        const wxFileName folder( Folder( aPath ) );
+        row.kind = KIND::FOLDER;
+        row.path = aPath;
+        row.text = U( folder.GetFullName().IsEmpty() ? W( aPath ) : folder.GetFullName() );
+        row.place = U( wxFileName( folder.GetPath() ).GetFullName() );
+        row.count = std::to_string( aInside.size() );
+        row.listed = listed( aPath );
+
+        for( const PROJECT* project : aInside )
+            row.changed = std::max( row.changed, project->changed );
+
+        row.detail = U( FullDate( row.changed ) );
+        aRows.push_back( row );
+    };
+
     auto sort = [&]()
     {
-        std::map<std::string, double> changed;
-
-        for( const PROJECT& project : m_projects )
-            changed[project.path] = project.changed;
+        auto many = []( const PROJECT_ROW& r ) { return r.kind == KIND::FOLDER ? std::atoi( r.count.c_str() ) : 1; };
 
         auto less = [&]( const PROJECT_ROW& a, const PROJECT_ROW& b )
         {
             switch( m_sort )
             {
-            case PROJECT_LIST::DATE:    return changed[a.path] < changed[b.path];
-            case PROJECT_LIST::FOLDERS: return std::stoi( a.count ) < std::stoi( b.count );
+            case PROJECT_LIST::DATE:    return a.changed < b.changed;
+            case PROJECT_LIST::FOLDERS: return many( a ) < many( b );
             case PROJECT_LIST::PLACE:   return W( a.place ).CmpNoCase( W( b.place ) ) < 0;
             default:                    return wxCmpNaturalGeneric( W( a.text ).Lower(), W( b.text ).Lower() ) < 0;
             }
@@ -1460,14 +1595,29 @@ void PROJECTS_PANEL::rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& 
         std::stable_sort( aRows.begin() + before, aRows.end(),
                           [&]( const PROJECT_ROW& a, const PROJECT_ROW& b )
                           {
+                              // Las carpetas, antes que los proyectos sueltos.
+                              if( a.kind != b.kind )
+                                  return a.kind == KIND::FOLDER;
+
                               return m_down ? less( b, a ) : less( a, b );
                           } );
     };
+
+    auto within = [&]( const PROJECT& aProject, const std::string& aPlace )
+    { return IsProject( aPlace ) ? Same( aProject.path, aPlace ) : Inside( aProject.folder, aPlace ); };
 
     if( !aTyped.IsEmpty() )
     {
         for( const PROJECT& project : m_projects )
         {
+            // Dentro de una carpeta se busca en ella; en la lista, en todas.
+            if( !m_dir.empty() ? !within( project, m_dir )
+                               : std::none_of( m_places.begin(), m_places.end(),
+                                               [&]( const std::string& p ) { return within( project, p ); } ) )
+            {
+                continue;
+            }
+
             std::string all = project.name;
 
             for( const std::string& board : project.boards )
@@ -1485,13 +1635,56 @@ void PROJECTS_PANEL::rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& 
         return;
     }
 
+    // Una carpeta con un solo proyecto es ese proyecto; con más, se entra en ella.
+    std::map<std::string, std::vector<const PROJECT*>> groups;
+
     for( const PROJECT& project : m_projects )
-        addProject( project );
+    {
+        if( m_dir.empty() )
+        {
+            for( const std::string& place : m_places )
+            {
+                if( within( project, place ) )
+                    groups[place].push_back( &project );
+            }
+        }
+        else if( within( project, m_dir ) )
+        {
+            const wxString home = Folder( m_dir ), folder = Folder( project.folder );
+
+            if( folder.length() == home.length() )
+                addProject( project );
+            else
+                groups[U( home + wxFILE_SEP_PATH
+                          + folder.Mid( home.length() ).AfterFirst( wxFILE_SEP_PATH ).BeforeFirst( wxFILE_SEP_PATH ) )]
+                        .push_back( &project );
+        }
+    }
+
+    if( m_dir.empty() )
+    {
+        for( const std::string& place : m_places )
+            groups.try_emplace( place );
+    }
+
+    for( const auto& [folder, inside] : groups )
+    {
+        // La de proyectos de KiCad es siempre una carpeta, aunque hoy tenga uno.
+        if( inside.size() == 1 && ( !m_dir.empty() || IsProject( folder ) || Same( inside[0]->folder, folder ) )
+                && !Same( folder, m_root ) )
+        {
+            addProject( *inside[0] );
+        }
+        else if( !IsProject( folder ) )
+        {
+            addFolderRow( folder, inside );
+        }
+    }
 
     sort();
 
-    if( m_loaded && m_projects.empty() )
-        note( T( "Todavía no hay proyectos." ) );
+    if( m_loaded && aRows.size() == before )
+        note( m_dir.empty() ? T( "Añade una carpeta con tus proyectos." ) : T( "Esta carpeta todavía no tiene proyectos." ) );
 }
 
 
@@ -1635,6 +1828,7 @@ void PROJECTS_PANEL::activate( const PROJECT_ROW& aRow )
     switch( aRow.kind )
     {
     case KIND::PART:    toggle( aRow );                         break;
+    case KIND::FOLDER:  enter( aRow.path );                     break;
     case KIND::PROJECT: openPath( aRow.path );                  break;
     case KIND::BLOCK:   reuse( aRow, openProject().empty() );   break;
 
@@ -1675,7 +1869,8 @@ void PROJECTS_PANEL::create()
 
     m_note.clear();
 
-    if( hands( { { "op", "project_create" }, { "name", U( dlg.GetValue() ) } } ) )
+    // En la carpeta que se está viendo.
+    if( hands( { { "op", "project_create" }, { "name", U( dlg.GetValue() ) }, { "folder", m_dir } } ) )
         refresh();
 }
 
@@ -1914,13 +2109,20 @@ void PROJECTS_PANEL::trash( const json& aPlan )
 
 void PROJECTS_PANEL::addFolder()
 {
-    wxDirDialog dlg( m_frame, T( "Carpeta donde también hay proyectos" ), wxEmptyString,
+    wxDirDialog dlg( m_frame, T( "Carpeta con proyectos, o la de uno solo" ), wxEmptyString,
                      wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST );
 
     if( dlg.ShowModal() != wxID_OK )
         return;
 
-    ask( { { "action", "add_folder" }, { "paths", { U( dlg.GetPath() ) } } },
+    listFolder( U( dlg.GetPath() ), true );
+}
+
+
+/// Pone o quita una carpeta de la lista; en el disco no cambia nada.
+void PROJECTS_PANEL::listFolder( const std::string& aPath, bool aListed )
+{
+    ask( { { "action", aListed ? "add_folder" : "drop_folder" }, { "paths", { aPath } } },
          [this]( const json& aEvent ) { take( aEvent ); } );
 }
 
@@ -2039,6 +2241,21 @@ void PROJECTS_PANEL::contextMenu( const PROJECT_ROW* aRow )
         return;
     }
 
+    if( row.kind == KIND::FOLDER )
+    {
+        menu.Add( T( "Abrir" ), [this, row]() { activate( row ); } );
+        menu.Add( T( "Ver en Windows" ), [row]() { wxLaunchDefaultApplication( W( row.path ) ); } );
+        menu.Line();
+
+        if( row.listed )
+            menu.Add( T( "Quitar de la lista" ), [this, row]() { listFolder( row.path, false ); } );
+        else
+            menu.Add( T( "Ponerla en la lista de carpetas" ), [this, row]() { listFolder( row.path, true ); } );
+
+        menu.Show( this );
+        return;
+    }
+
     if( row.kind == KIND::SHEET || row.kind == KIND::BOARD )
     {
         menu.Add( T( "Abrir" ), [this, row]() { activate( row ); } );
@@ -2068,6 +2285,18 @@ void PROJECTS_PANEL::contextMenu( const PROJECT_ROW* aRow )
         menu.Add( T( "Duplicar…" ), [this, path]() { duplicate( path ); } );
         menu.Add( T( "Abrir la carpeta" ),
                   [path]() { wxLaunchDefaultApplication( wxPathOnly( W( path ) ) ); } );
+
+        // Se guardó por su carpeta o, si estaba suelto entre otras cosas, por su archivo.
+        for( const std::string& place : m_places )
+        {
+            if( row.kind == KIND::PROJECT && m_dir.empty() && !Same( place, m_root )
+                    && ( Same( place, path ) || Comparable( Folder( place ) ) == Comparable( wxPathOnly( W( path ) ) ) ) )
+            {
+                menu.Add( T( "Quitar de la lista" ), [this, place]() { listFolder( place, false ); } );
+                break;
+            }
+        }
+
         menu.Line();
     }
 
@@ -2104,7 +2333,7 @@ void PROJECTS_PANEL::moreMenu()
     }
 
     ACTIONS_MENU menu;
-    menu.Add( T( "Buscar también en una carpeta…" ), [this]() { addFolder(); } );
+    menu.Add( T( "Añadir una carpeta…" ), [this]() { addFolder(); } );
     menu.Add( T( "Volver a buscar" ), [this]() { refresh(); } );
     menu.Line();
     menu.Add( T( "Elegir todos" ), [this]() { m_list->SelectAll(); }, !m_projects.empty() );

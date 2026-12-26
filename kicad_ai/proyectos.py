@@ -52,7 +52,7 @@ def _read() -> dict:
         data = {}
     data = data if isinstance(data, dict) else {}
     return {"root": str(data.get("root") or ""), "known": list(data.get("known") or []),
-            "folders": list(data.get("folders") or [])}
+            "folders": list(data.get("folders") or []), "no_root": bool(data.get("no_root")), "last": str(data.get("last") or "")}
 
 
 def _write(data: dict) -> None:
@@ -73,15 +73,16 @@ def _hidden(name: str) -> bool:
 
 
 def _where(data: dict) -> list[Path]:
-    """Dónde se busca: la carpeta de proyectos de KiCad, los documentos y lo que añadió la persona."""
-    out = [Path(f) for f in (data["root"], *data["folders"]) if f]
-    root = Path(data["root"]) if data["root"] else None
-    if root and root.name == "projects" and len(root.parents) > 3 and root.parents[1].name.lower() == "kicad":
-        out.append(root.parents[2])         # Documentos/KiCad/10.0/projects
-    return out
+    """Las carpetas de la lista: la de proyectos de KiCad y las que va añadiendo la persona. Un proyecto suelto en
+    una carpeta de todo, como Documentos, va por su archivo."""
+    root = [] if data["no_root"] else [data["root"]]
+    return list({key(f): Path(f) for f in (*root, *data["folders"]) if f and os.path.exists(f)}.values())
 
 
 def _find(folder: Path, depth: int = DEPTH) -> Iterator[Path]:
+    if folder.suffix == ".kicad_pro" and folder.is_file():
+        yield folder
+        return
     try:
         entries = list(os.scandir(folder))
     except OSError:
@@ -108,12 +109,13 @@ def _changed(pro: Path) -> float:
 
 
 def listing(root: str = "", recent: Iterable[str] = ()) -> dict:
-    """{projects: [{path, name, folder, changed, board, boards: [ruta de cada placa]}]}, lo último primero."""
+    """{places, last, projects: [{path, name, folder, changed, board, boards: [ruta de cada placa]}]}, lo último primero.
+    `places` son las carpetas de la lista y `last`, en la que se estaba. Los de `recent` salen aunque no estén en ninguna."""
     with _lock:
         data = _read()
         data["root"] = root or data["root"]
         found: dict[str, Path] = {}
-        for path in [*recent, *data["known"]]:
+        for path in recent:
             if os.path.isfile(path):
                 found.setdefault(key(path), Path(path))
         for folder in _where(data):
@@ -134,7 +136,7 @@ def listing(root: str = "", recent: Iterable[str] = ()) -> dict:
         projects.append({"path": str(p), "name": name, "folder": str(p.parent), "changed": max(map(_changed, every)),
                          "board": any(map(_has_board, every)), "boards": [str(b) for b in every]})
     projects.sort(key=lambda p: -p["changed"])
-    return {"folders": data["folders"], "projects": projects}
+    return {"places": [str(p) for p in _where(data)], "root": data["root"], "last": data["last"], "projects": projects}
 
 
 def _has_board(pro: Path) -> bool:
@@ -145,18 +147,38 @@ def _has_board(pro: Path) -> bool:
 
 
 def organize(action: str, paths: Iterable[str] = ()) -> None:
-    """add_folder y drop_folder: dónde más se buscan proyectos."""
+    """add_folder y drop_folder, qué carpetas salen en la lista; enter, en cuál se está; opened, que se abrió un proyecto:
+    si no está en ninguna, se añade la suya."""
     paths = list(paths)
     with _lock:
         data = _read()
-        if action == "add_folder":
-            data["folders"] = list(dict.fromkeys([*data["folders"], *paths]))
+        if action == "opened":
+            paths = [_home_of(first) for first in {head(p) for p in paths if os.path.isfile(p)}
+                     if not any(key(w) == key(first) or w in first.parents for w in _where(data))]
+        if action in ("add_folder", "opened"):
+            if data["root"] and key(data["root"]) in map(key, paths):
+                data["no_root"] = False
+            here = set(map(key, _where(data)))
+            data["folders"] += [p for p in dict.fromkeys(paths) if key(p) not in here]
         elif action == "drop_folder":
             gone = {key(p) for p in paths}
             data["folders"] = [f for f in data["folders"] if key(f) not in gone]
+            data["no_root"] = data["no_root"] or bool(data["root"]) and key(data["root"]) in gone
+        elif action == "enter":
+            data["last"] = paths[0] if paths else ""
         else:
             raise ProjectError(f"Acción desconocida: {action}")
         _write(data)
+
+
+def _shared(folder: Path) -> bool:
+    """Una carpeta de todo, que no se puede tomar por la de un proyecto."""
+    return folder == Path.home() or folder.parent == folder or folder.name.lower() in (
+        "documents", "documentos", "desktop", "escritorio", "downloads", "descargas")
+
+
+def _home_of(pro: Path) -> str:
+    return str(pro if _shared(pro.parent) else pro.parent)
 
 
 # ---- las placas de un proyecto ----
@@ -342,9 +364,8 @@ def _alone(pro: Path, mates: Iterable[Path] = ()) -> bool:
     """La carpeta es solo de este proyecto (y de `mates`) y se puede tratar entera."""
     ours = {key(pro), *map(key, mates)}
     home = pro.parent
-    if home == Path.home() or home.parent == home or key(home) in map(key, _where(_read())):
-        return False
-    if (home / ".git").exists() or home.name.lower() in ("documents", "documentos", "desktop", "escritorio", "downloads", "descargas"):
+    root = _read()["root"]
+    if _shared(home) or root and key(home) == key(root) or (home / ".git").exists():
         return False
     return all(key(p) in ours for p in _find(home, 6))
 

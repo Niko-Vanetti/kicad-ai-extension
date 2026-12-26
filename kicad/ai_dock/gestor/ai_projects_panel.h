@@ -6,7 +6,8 @@
 
 /**
  * @file ai_projects_panel.h
- * Los proyectos de la persona, a la izquierda de la ventana principal. Al pulsar uno se abre y queda
+ * Los proyectos de la persona, a la izquierda de la ventana principal, por las carpetas que ha ido añadiendo.
+ * Una con muchos proyectos se abre y enseña los suyos; la que es uno solo lleva una «S». Al pulsar uno se abre y queda
  * solo él, con sus placas: cada una con su PCB y sus esquemáticos, sin mezclarse. También se renombran,
  * duplican, juntan y borran, y desde un proyecto se trae un bloque de otro. Los busca el motor
  * (kicad_ai/proyectos.py). Se compila dentro del ejecutable kicad.
@@ -48,6 +49,7 @@ struct PROJECT_ROW
 {
     enum class KIND
     {
+        FOLDER,     ///< una carpeta del disco con varios proyectos dentro
         PROJECT,
         TITLE,      ///< el proyecto en el que se está
         PART,       ///< una de sus carpetas: una placa con sus esquemáticos debajo
@@ -61,10 +63,12 @@ struct PROJECT_ROW
     KIND        kind = KIND::NOTE;
     std::string text;
     std::string detail;    ///< a la derecha; en un proyecto, cuándo cambió
-    std::string count;     ///< cuántas carpetas tiene el proyecto
+    std::string count;     ///< cuántos proyectos hay en esa carpeta
     std::string place;     ///< en qué carpeta del disco está
     std::string path;      ///< el proyecto; en un bloque, el suyo
     std::string id;        ///< el bloque o el archivo
+    double      changed = 0;        ///< lo mismo que detail, para ordenar
+    bool        listed = false;     ///< la añadió la persona a la lista
     bool        open = false;       ///< desplegado
     int         depth = 0;          ///< cuánto cuelga una hoja
     bool        loose = false;      ///< una hoja que no cuelga del esquema del proyecto
@@ -114,7 +118,7 @@ private:
 
     enum class VIEW
     {
-        HOME,       ///< todos los proyectos
+        HOME,       ///< las carpetas de la lista o, en m_dir, lo que hay en una
         PROJECT,    ///< el abierto, con sus archivos
         BLOCKS      ///< los bloques de los demás, para traer uno
     };
@@ -137,6 +141,9 @@ private:
     void trash( const nlohmann::json& aPlan );
     void join( const std::string& aInto, const std::vector<std::string>& aPaths );
     void addFolder();
+    void listFolder( const std::string& aPath, bool aListed );
+    void enter( const std::string& aFolder );
+    bool listed( const std::string& aPath ) const;
     void showFiles( bool aShow );
     bool filesShown() const;
     void reuse( const PROJECT_ROW& aBlock, bool aNewProject );
@@ -159,6 +166,12 @@ private:
     nlohmann::json                        m_files;       ///< las placas del proyecto abierto, con sus hojas
     std::string                           m_filesStamp;
     nlohmann::json                        m_found;       ///< bloques que casan con lo que se busca
+    std::vector<std::string>              m_places;      ///< las carpetas de la lista
+    std::string                           m_root;        ///< la de proyectos de KiCad
+    std::string                           m_dir;         ///< en cuál se está; vacío, en la lista
+    FLAT_BUTTON*                          m_up;
+    wxStaticText*                         m_here;
+    FLAT_BUTTON*                          m_place;       ///< añadir una carpeta a la lista
     FLAT_BUTTON*                          m_back;
     wxSizerItem*                          m_gap;
     FLAT_BUTTON*                          m_new;

@@ -118,6 +118,32 @@ def test_every_project_is_listed(two):
     assert {p["name"] for p in P.listing()["projects"]} == {"viejo", "nuevo"}
 
 
+def test_the_list_only_has_the_folders_you_chose(two, tmp_path):
+    """Solo sale lo de las carpetas de la lista; al abrir un proyecto de fuera se añade la suya, y se puede quitar."""
+    root = str(tmp_path / "proyectos")
+    dron = project(tmp_path / "otra", "Dron", {"Dron.kicad_sch": sch()})
+    names = lambda: {p["name"] for p in P.listing()["projects"]}  # noqa: E731
+    assert P.listing()["places"] == [root] and "Dron" not in names()
+    P.organize("opened", [dron, two[0]])
+    assert P.listing()["places"] == [root, str(Path(dron).parent)] and "Dron" in names()
+    P.organize("enter", [root])
+    P.organize("drop_folder", [str(Path(dron).parent), root])
+    assert P.listing(root) == {"places": [], "root": root, "last": root, "projects": []}
+    assert {p["name"] for p in P.listing(root, [dron])["projects"]} == {"Dron"}     # el abierto se conoce aunque no salga
+    P.organize("add_folder", [root])
+    assert P.listing()["places"] == [root] and names() == {"viejo", "nuevo"}
+
+
+def test_a_loose_project_does_not_bring_all_your_documents(two, tmp_path):
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+    (folder / "suelto.kicad_pro").write_text("{}", encoding="utf-8")
+    project(folder, "otro", {"otro.kicad_sch": sch()})
+    P.organize("opened", [str(folder / "suelto.kicad_pro")])
+    assert P.listing()["places"][1:] == [str(folder / "suelto.kicad_pro")]
+    assert {p["name"] for p in P.listing()["projects"]} == {"viejo", "nuevo", "suelto"}
+
+
 def test_two_boards_are_one_project(two):
     """El carro y su control: un solo proyecto en la lista, cada placa con sus esquemas y sin mover archivos."""
     P.join(two[0], [two[1]])

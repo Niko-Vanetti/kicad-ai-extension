@@ -92,16 +92,27 @@ def load_scene(project: str | Path) -> dict:
     data = data if isinstance(data, dict) else {}
     saved = {b.get("name"): b for b in data.get("boards") or [] if isinstance(b, dict)}
     boards = [{**saved.get(p.stem, {}), "name": p.stem, "label": proyectos.label(p), "path": str(p)} for p in proyectos.boards(project)]
-    rest = {k: v for k, v in data.items() if k not in ("boards", "motors", "wires")}
-    return {**rest, "boards": boards, "motors": list(data.get("motors") or []), "wires": list(data.get("wires") or [])}
+    rest = {k: v for k, v in data.items() if k not in ("boards", "motors", "wires", "things")}
+    home = scene_file(project).parent
+    things = [{**t, "file": str(home / t["file"])} for t in data.get("things") or [] if isinstance(t, dict) and t.get("file")]
+    return {**rest, "things": things, "boards": boards, "motors": list(data.get("motors") or []), "wires": list(data.get("wires") or [])}
 
 
 def save_scene(project: str | Path, scene: dict) -> Path:
     boards = [{k: v for k, v in b.items() if k not in ("path", "label")} for b in scene.get("boards") or []]
     file = scene_file(project)
-    file.write_text(json.dumps({**scene, "boards": boards}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8",
+    # Una carcasa que está con el proyecto se guarda por su sitio en él, para poder mover la carpeta.
+    things = [{**t, "file": _within(t.get("file") or "", file.parent)} for t in scene.get("things") or []]
+    file.write_text(json.dumps({**scene, "boards": boards, "things": things}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8",
                     newline="\n")
     return file
+
+
+def _within(file: str, home: Path) -> str:
+    try:
+        return Path(file).resolve().relative_to(home.resolve()).as_posix()
+    except ValueError:
+        return file
 
 
 def motors_of(scene: dict) -> list[Motor]:

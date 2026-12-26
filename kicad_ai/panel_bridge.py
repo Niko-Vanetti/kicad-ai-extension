@@ -54,7 +54,8 @@ sondas pedidas en "probes" (o las del banco si no viene); si no, las redes con n
 sim_state, sim_data y sim_serial sin parar y termina con {"type": "done"}; pause, resume, step,
 speed (value), set (control, change), probes y stop contestan "ok". Solo hay una a la vez.
 "real" lleva la simulación real, con todas las placas del proyecto a la vez (ver kicad_ai/sim/real.py): "scene" devuelve la
-mesa guardada y "save" (scene) la guarda; las demás son las de "sim_live", y manda además real_state con motores, LED y radio.
+mesa guardada, "save" (scene) la guarda y "view" manda el modelo 3D y las piezas de cada placa (real_board) y de cada
+módulo o carcasa (real_thing), y termina con {"type": "done"}; las demás son las de "sim_live", y manda además real_state con motores, LED y radio.
 "components" busca piezas en las bibliotecas que ya tiene el usuario y
 "component" da la ficha de una (ver kicad_ai/components/panel.py); las dos
 corren en otro hilo. "shares", "share_decide" y "share_policy" llevan la cola
@@ -417,12 +418,35 @@ class PanelBridge:
         elif action == "save":
             real.save_scene(project, dict(request.get("scene") or {}))
             self._reply(rid, {"type": "ok"})
+        elif action == "view":
+            threading.Thread(target=self._bench_view, args=(rid, project, request), name="kicad-ai-mesa", daemon=True).start()
         elif action == "start":
             self._start_live(rid, lambda say: real.build(
                 project, lambda event: self._reply(rid, _plain(event)), request.get("scene") or None,
                 request.get("kicad_cli") or None, say))
         else:
             self._sim_live(rid, request)
+
+    def _bench_view(self, rid, project: str, request: dict) -> None:
+        """Lo que hay que dibujar de cada placa y de cada módulo, según está listo. Con `only`, solo esas placas."""
+        from .sim import bench_view, real
+        cli, only = request.get("kicad_cli") or None, request.get("only")
+        try:
+            scene = request.get("scene") or real.load_scene(project)
+            jobs = [("real_board", b["name"], lambda b=b: bench_view.board_view(b["path"], cli)) for b in scene.get("boards") or []]
+            jobs += [("real_thing", t["name"], lambda t=t: {"glb": bench_view.thing_model(t["file"], cli)})
+                     for t in scene.get("things") or []]
+            for kind, name, make in jobs:
+                if only and name not in only:
+                    continue
+                try:
+                    self._reply(rid, _plain({"type": kind, "name": name, **make()}))
+                except Exception as exc:        # una placa que falla no deja sin ver las demás
+                    self._reply(rid, {"type": kind, "name": name, "glb": "", "parts": [], "note": _message(exc)})
+        except Exception as exc:
+            self._reply(rid, {"type": "error", "text": _message(exc)})
+        finally:
+            self._reply(rid, {"type": "done"})
 
     def _start_live(self, rid, make: Callable[[Callable[[str], None]], tuple]) -> None:
         """Prepara con `make` (la simulación y sus carpetas de trabajo) y corre, en su hilo, hasta que se pare."""
