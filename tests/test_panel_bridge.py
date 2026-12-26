@@ -104,7 +104,7 @@ class PanelBridgeTests(unittest.TestCase):
         bridge.wait(5)
         self.assertEqual(got, [{"ok": True, "undone": 1}])
         self.assertEqual([e["type"] for e in events], ["canvas", "text", "done"])
-        self.assertEqual({k: v for k, v in events[0]["order"].items() if k != "fresh"}, {"op": "undo", "steps": 1})
+        self.assertEqual({k: v for k, v in events[0]["order"].items() if k != "fresh"}, {"op": "undo", "editor": "eeschema", "steps": 1})
         self.assertGreaterEqual(events[0]["order"]["fresh"], 0)     # la primera orden de la respuesta lo dice
 
     def _stopped_chat(self, session, wait):

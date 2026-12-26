@@ -1,0 +1,159 @@
+"""Órdenes al editor de placas: pares diferenciales, place_orders y finish_orders."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+
+from unittest import mock
+
+from kicad_ai.pcb.copper import copper_for  # noqa: E402
+from kicad_ai.pcb.orders import copper_orders, finish_orders, pairs_of, place_orders, route  # noqa: E402
+from kicad_ai.pcb.place import Plan  # noqa: E402
+from kicad_ai.sim.board import Board, Seg, Via  # noqa: E402
+from pcb_boards import board_of, connector, layout_of, smd_2pin  # noqa: E402
+
+
+class OrdersTests(unittest.TestCase):
+    def test_pairs_of_reconoce_pares_diferenciales(self):
+        nets = ["USB_D+", "USB_D-", "CAN_P", "CAN_N", "ETH_DP", "ETH_DN",
+                "HS_DP", "HS_DM", "CANH", "CANL", "SDA", "SCL", "SOLO+", "A +", "A -"]
+        self.assertEqual(
+            pairs_of(nets),
+            [("CANH", "CANL"), ("CAN_P", "CAN_N"), ("ETH_DP", "ETH_DN"),
+             ("HS_DP", "HS_DM"), ("USB_D+", "USB_D-")],
+        )
+        # Pares Net-(...) sin etiqueta y descarte de falsos positivos de potencia/control o con tab/salto.
+        mix = ["Net-(J1-D+)", "Net-(J1-D-)", "V+", "V-", "BAT+", "BAT-", "STEP_P", "STEP_N", "A\t+", "A\t-"]
+        self.assertEqual(pairs_of(mix), [("Net-(J1-D+)", "Net-(J1-D-)")])
+
+    def test_copper_orders_conserva_arcos_mid(self):
+        routed = Board(segs=[Seg(net="SIG", layer="F.Cu", a=(0.0, 0.0), b=(2.0, 2.0),
+                                 width_mm=0.25, length_mm=3.14, mid=(0.5, 1.5))])
+        [order] = copper_orders(routed)
+        self.assertEqual(order["tracks"][0]["mid"], [0.5, 1.5])
+
+    def test_place_orders_4_capas_y_sin_borrar_cobre(self):
+        layout = layout_of(smd_2pin("R1", "10k", "+5V", "GND", x=110.0, y=110.0))
+        plan = Plan(at={"R1": (110.0, 110.0, 0.0)}, outline=(100.0, 100.0, 130.0, 120.0), blocks={"B1": ["R1"]})
+        copper = copper_for(layout, {"+5V": 1.0})
+
+        cuatro = place_orders(layout, plan, copper, layers=("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"), fresh=True)
+        self.assertIn("In1.Cu", cuatro[-1]["zones"][0]["layers"])
+
+        sin_rutear = place_orders(layout, plan, copper, fresh=False, clear_copper=False)
+        self.assertNotIn("clear", sin_rutear[0])
+        self.assertFalse(any("zones" in o for o in sin_rutear))
+
+    def test_finish_orders_exige_contorno(self):
+        layout = layout_of(smd_2pin("R1", "10k", "+5V", "GND"))
+        with self.assertRaises(ValueError):
+            finish_orders(layout, board_of((0.0, 0.0, 10.0, 10.0)), copper_for(layout), None)
+
+    def test_route_usa_diff_pair_gap_y_no_miente_cero_si_falla(self):
+        import json
+        import tempfile
+        from types import SimpleNamespace
+
+        pcb = (
+            '(kicad_pcb (version 20240108)\n'
+            '  (gr_rect (start 0 0) (end 30 30) (layer "Edge.Cuts"))\n'
+            '  (footprint "Resistor_SMD:R_0603" (layer "F.Cu") (uuid "u1") (at 10 10 0)\n'
+            '    (property "Reference" "R1" (at 0 0 0) (layer "F.SilkS"))\n'
+            '    (pad "1" smd roundrect (at -0.8 0) (size 0.8 0.9) (net 1 "USB_D+"))\n'
+            '    (pad "2" smd roundrect (at 0.8 0) (size 0.8 0.9) (net 2 "USB_D-"))\n'
+            '  )\n)\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            bpath = Path(tmp) / "t.kicad_pcb"
+            bpath.write_text(pcb, encoding="utf-8")
+            bpath.with_suffix(".kicad_pro").write_text(
+                json.dumps({"net_settings": {"classes": [{"name": "Default", "diff_pair_gap": 0.35}]}}),
+                encoding="utf-8",
+            )
+            seen = {}
+
+            def fake_run(cmd, _timeout):
+                pair_arg = next(a for a in cmd if a.startswith("--pairs="))
+                seen["pairs"] = Path(pair_arg.split("=", 1)[1]).read_text(encoding="utf-8")
+                return SimpleNamespace(returncode=1, stdout="fallo sin resumen", stderr="")
+
+            with mock.patch("kicad_ai.pcb.orders.engine.ensure_router", return_value=Path("r.py")), \
+                    mock.patch("kicad_ai.pcb.orders.engine.find_pcb_python", return_value="python"), \
+                    mock.patch("kicad_ai.pcb.orders.engine.run", side_effect=fake_run), \
+                    mock.patch("kicad_ai.pcb.orders.Board.from_pcb_file", return_value=Board()):
+                _board, left = route(bpath, copper_for(layout_of()), tries=1)
+        self.assertIn("gap=0.35", seen["pairs"])
+        self.assertGreater(left, 0)
+
+    def test_place_orders_devuelve_ordenes_bien_formadas(self):
+        r1 = smd_2pin("R1", "10k", "+12V", "GND", x=105.0, y=105.0)
+        r2 = smd_2pin("R2", "1k", "SIG", "GND", x=115.0, y=105.0)
+        layout = layout_of(r1, r2)
+        outline = (100.0, 100.0, 130.0, 120.0)
+        plan = Plan(
+            at={"R1": (108.0, 108.0, 0.0), "R2": (118.0, 108.0, 90.0)},
+            outline=outline,
+            blocks={"Potencia": ["R1"], "Señal": ["R2"]},
+            clear=True,
+        )
+        copper = copper_for(layout, {"+12V": 2.0})
+
+        orders = place_orders(layout, plan, copper, fresh=True)
+        head = orders[0]
+        self.assertEqual(head["clear"], ["copper", "zones", "edge"])
+        self.assertEqual(len(head["edge"]), 8)
+        self.assertIn("rules", head)
+        self.assertEqual(head["signal"], ["F.Cu", "B.Cu"])
+        self.assertIn("classes", head)
+
+        blocks = [o for o in orders if "block" in o]
+        self.assertEqual([b["block"] for b in blocks], ["Potencia", "Señal"])
+        self.assertEqual(blocks[0]["move"], [{"id": r1.id, "x": 108.0, "y": 108.0, "rot": 0.0}])
+        self.assertEqual(blocks[1]["move"], [{"id": r2.id, "x": 118.0, "y": 108.0, "rot": 90.0}])
+
+        zone_order = orders[-1]
+        self.assertEqual(zone_order["zones"][0]["net"], "GND")
+        self.assertEqual(zone_order["zones"][0]["layers"], ["F.Cu", "B.Cu"])
+        self.assertEqual(len(zone_order["zones"][0]["poly"]), 4)
+        self.assertIn("solid", zone_order)
+
+        conserva = place_orders(layout, plan, copper, fresh=False)
+        self.assertEqual(conserva[0]["clear"], ["copper", "zones"])
+        self.assertNotIn("edge", conserva[0])
+
+    def test_finish_orders_devuelve_ordenes_bien_formadas(self):
+        r1 = smd_2pin("R1", "0R", "+12V", "GND", x=108.0, y=108.0)
+        j1 = connector("J1", "PWR", ["+12V", "GND"], mouth=(0, 1), x=118.0, y=120.0)
+        layout = layout_of(r1, j1)
+        outline = (100.0, 100.0, 130.0, 122.0)
+        routed = board_of(
+            outline,
+            segs=[Seg(net="+12V", layer="F.Cu", a=(108.0, 108.0), b=(118.0, 120.0), width_mm=0.8, length_mm=15.0)],
+            vias=[Via(net="+12V", x=114.0, y=114.0, drill_mm=0.4, size_mm=0.8)],
+        )
+        copper = copper_for(layout, {"+12V": 6.0})
+        self.assertIn("+12V", copper.pours)
+
+        orders = finish_orders(layout, routed, copper, outline, clearance=0.2)
+        self.assertEqual(orders[-1], {"fill": True})
+
+        pour_order = next(o for o in orders if "zones" in o)
+        self.assertEqual(pour_order["zones"][0]["net"], "+12V")
+        self.assertTrue(pour_order["zones"][0]["solid"])
+        self.assertIn("vias", pour_order)
+
+        silk_order = next(o for o in orders if "refs" in o)
+        self.assertEqual({r["id"] for r in silk_order["refs"]}, {r1.id, j1.id})
+        for r in silk_order["refs"]:
+            self.assertTrue({"id", "x", "y", "size", "width", "rot"} <= set(r))
+        self.assertIn("texts", silk_order)
+        self.assertEqual(len(silk_order["texts"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

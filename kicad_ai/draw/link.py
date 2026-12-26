@@ -152,10 +152,11 @@ class EditorLink:
         self._check()
         return box[0]
 
-    def do(self, op: str, timeout: float = 20.0, **args) -> dict:
-        """Hace una orden. Si la persona está usando el editor, espera a que termine."""
-        order = {"op": op, **args}
-        if self._turn_at is not None:
+    def do(self, op: str, timeout: float = 20.0, editor: str = "eeschema", **args) -> dict:
+        """Hace una orden en el editor de esquemas o en el de placas («pcbnew»), sea cual sea el del chat.
+        Si la persona está usando el editor, espera a que termine."""
+        order = {"op": op, "editor": editor, **args}
+        if self._turn_at is not None and editor == "eeschema":
             order["fresh"] = round(time.monotonic() - self._turn_at, 1)
             self._turn_at = None
         end = time.monotonic() + BUSY_S

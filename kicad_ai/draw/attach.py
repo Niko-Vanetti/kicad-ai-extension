@@ -386,6 +386,9 @@ def attach(sheet: LiveSheet, pin: str, parts: list[dict], to: str, closer: bool 
             return {"refs": [], "note": ""}
     except Exception:
         if made:
+            for g in got:
+                if g["id"] in made:
+                    sheet.guessed.pop(g["ref"], None)
             sheet.link.do("delete", ids=sorted(made))
         sheet.refresh()
         raise

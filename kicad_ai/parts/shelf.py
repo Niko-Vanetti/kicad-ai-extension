@@ -180,6 +180,27 @@ def make(mpn: str, cad: dict, libs, datasheet: str = "", fields: dict | None = N
             "pads": pads, "body": body, "notes": notes}
 
 
+def keep_footprint(mpn: str, got: dict, description: str = "") -> str:
+    """Guarda la huella que publica la tienda para una pieza (easyeda.fetch), con su 3D si lo tiene."""
+    name = safe_name(mpn)
+    pads = got["pads"]
+    xs, ys = [p["x"] for p in pads], [p["y"] for p in pads]
+    body = got.get("body") or {"w": max(max(xs) - min(xs), 0.5), "l": max(max(ys) - min(ys), 0.5)}
+    footprints_dir().mkdir(parents=True, exist_ok=True)
+    models_dir().mkdir(parents=True, exist_ok=True)
+    model, offset, turn = "", (0, 0, 0), (0, 0, 0)
+    if got.get("model"):
+        try:
+            model = easyeda.fetch_step(got["model"]["uuid"], models_dir() / f"{name}.step").as_posix()
+            offset, turn = got["model"]["offset"], got["model"]["rotate"]
+        except ValueError:
+            pass                                # sin 3D la huella sirve igual
+    text = footprint_text(name, pads, body, description[:200], model, offset, turn)
+    sexpr.parse(text)
+    (footprints_dir() / f"{name}.kicad_mod").write_text(text, encoding="utf-8", newline="\n")
+    return f"{NICK}:{name}"
+
+
 def _exists(model: str, libs) -> bool:
     from ..modules.kicad_libs import expand
     path = Path(expand(model, libs.vars))

@@ -85,8 +85,8 @@ def register_module_tools(tool, bridge) -> None:
         lib = write_project_models(args["project_dir"], load_records(args["project_dir"]))
         return {"ok": True, "sheet": res.to_dict(), "warnings": warnings, "notes": p.notes,
                 "models_file": Path(lib).name,
-                "next": "Abre el esquema, revisa la hoja nueva y pasa los cambios a la PCB "
-                        "(Herramientas > Actualizar PCB desde el esquema, F8). Luego usa "
+                "next": "Revisa la hoja nueva y trae las piezas a la placa con pcb_make (stages=[\"piezas\"]) "
+                        "o, sin esa herramienta, con F8 en el editor de placas. Luego usa "
                         "module_place_on_pcb."}
 
     @tool("module_place_on_pcb",

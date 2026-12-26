@@ -93,7 +93,7 @@ class ShowTests(unittest.TestCase):
         self.link.attach(self.send)
         out = run("sim_show", {"probes": ["SALIDA", "OUT"]})
         self.assertEqual((out["started"], out["no_existen"]), (True, ["OUT"]))
-        self.assertEqual(self.orders[-1], {"op": "simulate", "probes": ["SALIDA"]})
+        self.assertEqual(self.orders[-1], {"op": "simulate", "editor": "eeschema", "probes": ["SALIDA"]})
         out = run("sim_show", {"probes": ["i(r1)", "i(U1|salida)", "i(U1)", "i(U9)", "i(U1|OTRA)"]})
         self.assertEqual(self.orders[-1]["probes"], ["i(R1)", "i(U1|/SALIDA)"])
         self.assertEqual(out["no_existen"], ["i(U1)", "i(U9)", "i(U1|OTRA)"])

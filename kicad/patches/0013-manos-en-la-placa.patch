@@ -1,0 +1,45 @@
+diff --git a/include/undo_owner.h b/include/undo_owner.h
+--- a/include/undo_owner.h
++++ b/include/undo_owner.h
+@@ -26,6 +26,9 @@
+ 
+ /// Así empieza la descripción de todo lo que confirma Trace PCB.
+ inline const wxString PREFIX = wxS( "Trace: " );
++
++/// En el GetInt() de la orden de deshacer: la pide Trace PCB para lo suyo. Vuelve a 0 si deshizo algo.
++constexpr int ASSISTANT = 29344;
+ 
+ using COMMANDS = std::vector<PICKED_ITEMS_LIST*>;
+ 
+diff --git a/pcbnew/CMakeLists.txt b/pcbnew/CMakeLists.txt
+--- a/pcbnew/CMakeLists.txt
++++ b/pcbnew/CMakeLists.txt
+@@ -840,7 +840,7 @@
+     DSN
+     )
+ 
+-target_sources( pcbnew_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/ai_pcb_probe.cpp )
++target_sources( pcbnew_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/ai_pcb_probe.cpp ${CMAKE_SOURCE_DIR}/ai_dock/pcb/ai_pcb_drawer.cpp )
+ 
+ target_link_libraries( pcbnew_kiface_objects
+     PRIVATE
+diff --git a/pcbnew/undo_redo.cpp b/pcbnew/undo_redo.cpp
+--- a/pcbnew/undo_redo.cpp
++++ b/pcbnew/undo_redo.cpp
+@@ -252,8 +252,14 @@
+     // Inform tools that undo command was issued
+     m_toolManager->ProcessEvent( { TC_MESSAGE, TA_UNDO_REDO_PRE, AS_GLOBAL } );
+ 
+-    // KiCad AI: solo lo de la persona, aunque Trace PCB haya hecho algo después
+-    PICKED_ITEMS_LIST* list = takePersonStep( this, m_undoList.m_CommandsList );
++    // KiCad AI: solo lo de la persona, aunque Trace PCB haya hecho algo después. Y al revés: Trace PCB, solo lo suyo
++    const bool         assistant = aEvent.GetInt() == UNDO_OWNER::ASSISTANT;
++    bool               clash = false;
++    PICKED_ITEMS_LIST* list = assistant ? UNDO_OWNER::Take( m_undoList.m_CommandsList, true, nullptr, clash )
++                                        : takePersonStep( this, m_undoList.m_CommandsList );
++
++    if( assistant && list )
++        aEvent.SetInt( 0 );
+ 
+     if( !list )
+     {

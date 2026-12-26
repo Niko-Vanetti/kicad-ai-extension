@@ -214,6 +214,12 @@ public:
         if( op == "snapshot" )
             return snapshot( S( aOrder, "dir" ) );
 
+        if( op == "parts" )
+            return parts();
+
+        if( op == "assign" )
+            return assign( aOrder );
+
         if( op == "rest" )
         {
             m_frame->SetAssistantSheet( KIID_PATH() );
@@ -735,6 +741,92 @@ private:
                  { "pins", pins },
                  { "body", Box( aSheet->GetBodyBoundingBox() ) },
                  { "box", Box( aSheet->GetBoundingBox() ) } };
+    }
+
+    /// Todas las piezas del proyecto, de todas las hojas, con la red de cada patilla.
+    json parts() const
+    {
+        std::map<std::string, json> found;
+
+        for( SCH_SHEET_PATH& path : m_frame->Schematic().Hierarchy() )
+        {
+            for( SCH_ITEM* item : path.LastScreen()->Items().OfType( SCH_SYMBOL_T ) )
+            {
+                SCH_SYMBOL*       symbol = static_cast<SCH_SYMBOL*>( item );
+                const std::string ref = U( symbol->GetRef( &path ) );
+
+                if( symbol->IsPower() || ref.empty() || ref[0] == '#' || symbol->GetExcludedFromBoard( &path )
+                    || symbol->GetDNP( &path ) )
+                {
+                    continue;
+                }
+
+                json& one = found[ref];
+
+                if( one.is_null() )
+                {
+                    json fields = json::object();
+
+                    for( const SCH_FIELD& field : symbol->GetFields() )
+                    {
+                        if( !field.GetText().IsEmpty() )
+                            fields[U( field.GetName() )] = U( field.GetText() );
+                    }
+
+                    one = { { "ref", ref },
+                            { "lib", U( symbol->GetLibId().Format().wx_str() ) },
+                            { "value", U( symbol->GetValue( true, &path, false ) ) },
+                            { "footprint", U( symbol->GetFootprintFieldText( true, &path, false ) ) },
+                            { "fields", fields },
+                            { "nets", json::array() } };
+                }
+
+                for( SCH_PIN* pin : symbol->GetPins( &path ) )
+                {
+                    SCH_CONNECTION* conn = pin->Connection( &path );
+                    one["nets"].push_back( { U( pin->GetNumber() ), conn ? U( conn->Name() ) : "" } );
+                }
+            }
+        }
+
+        json out = json::array();
+
+        for( const auto& [ref, one] : found )
+            out.push_back( one );
+
+        return { { "parts", out } };
+    }
+
+    /// Escribe huella y campos en las piezas, estén en la hoja que estén. Solo cambia texto que no se ve.
+    json assign( const json& aOrder )
+    {
+        const json        wanted = aOrder.value( "parts", json::object() );
+        SCH_COMMIT        commit( m_frame->GetToolManager() );
+        std::set<KIID>    done;
+        json              set = json::array();
+
+        for( SCH_SHEET_PATH& path : m_frame->Schematic().Hierarchy() )
+        {
+            for( SCH_ITEM* item : path.LastScreen()->Items().OfType( SCH_SYMBOL_T ) )
+            {
+                SCH_SYMBOL*       symbol = static_cast<SCH_SYMBOL*>( item );
+                const std::string ref = U( symbol->GetRef( &path ) );
+
+                // Una hoja repetida comparte el símbolo: con una vez basta.
+                if( !wanted.contains( ref ) || !done.insert( symbol->m_Uuid ).second )
+                    continue;
+
+                commit.Modify( symbol, path.LastScreen() );
+                setFields( symbol, wanted[ref] );
+                set.push_back( ref );
+            }
+        }
+
+        if( !commit.Empty() )
+            commit.Push( wxS( "Trace: poner huellas y números de compra" ) );
+
+        m_frame->GetCanvas()->Refresh();
+        return { { "set", set } };
     }
 
     /// Copia de lo que se ve, con lo no guardado, para simular o revisar sin tocar el archivo.

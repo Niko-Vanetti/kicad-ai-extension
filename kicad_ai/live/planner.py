@@ -202,7 +202,7 @@ def schematic_request(rec: Recommendation) -> dict[str, Any]:
         "steps": [
             "Añadir el símbolo en la misma hoja jerárquica que " + (a.near_ref or "el circuito")
             + ", unido a " + " y ".join(n for n in (a.net, a.to_net) if n) + ".",
-            "Guardar el esquemático y pulsar F8 (Actualizar PCB desde el esquemático) en el editor de PCB.",
+            "Traer la pieza a la placa con pcb_make (stages=[\"piezas\"]) o, sin esa herramienta, con F8 en el editor de placas.",
             "La IA ve llegar la huella nueva y la coloca en el punto marcado, en un solo paso; para deshacerlo, pídeselo a Trace PCB.",
         ],
     }
