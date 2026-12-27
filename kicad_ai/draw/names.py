@@ -16,6 +16,7 @@ from .wiring import Box
 
 SMALL = spots.LETTERS          # mm de letra
 LETTER = 0.93                   # ancho de una letra respecto a su altura
+TIGHT = 0.3                     # lo que se pueden acercar más si no hay otro hueco
 GAP = 0.5                       # aire entre la pieza y sus letras
 Names = dict[str, tuple[float, float, str]]     # campo -> x, y, lado desde el que se escribe
 
@@ -76,6 +77,8 @@ def _options(s: dict, size: float) -> Iterator[Names]:
             yield beside(s, "left", size, far + 3)
         elif not far:
             yield {"Reference": (x, top, "center"), "Value": (x, low, "center")}
+            # Entre dos cables a una patilla de distancia: una letra arriba y otra abajo, muy justas.
+            yield {"Reference": (x, top + TIGHT, "center"), "Value": (x, low - TIGHT, "center")}
             for dx in (-1.27, 1.27):        # corridas, si a un lado hay una patilla o una masa
                 yield {"Reference": (x + dx, low, "center"), "Value": (x + dx, low + line, "center")}
                 yield {"Reference": (x + dx, top - line, "center"), "Value": (x + dx, top, "center")}

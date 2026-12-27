@@ -62,6 +62,8 @@
 #include <wx/filename.h>
 #include <wx/toplevel.h>
 
+#include "../ai_work_guard.h"
+
 namespace AI_DOCK
 {
 
@@ -149,7 +151,8 @@ public:
 class PCB_HANDS
 {
 public:
-    explicit PCB_HANDS( PCB_EDIT_FRAME* aFrame ) : m_frame( aFrame ), m_looked( std::make_shared<wxLongLong>( 0 ) )
+    explicit PCB_HANDS( PCB_EDIT_FRAME* aFrame ) : m_frame( aFrame ), m_looked( std::make_shared<wxLongLong>( 0 ) ),
+            m_work( std::make_shared<WORK_AREA>() )
     {
         // Quien se mueve por la placa la está mirando: la vista no se le quita.
         auto look = [looked = m_looked]( wxMouseEvent& aEvent )
@@ -160,6 +163,56 @@ public:
 
         for( const wxEventTypeTag<wxMouseEvent>& type : { wxEVT_MOUSEWHEEL, wxEVT_MIDDLE_DOWN, wxEVT_LEFT_DOWN } )
             m_frame->GetCanvas()->Bind( type, look );
+
+        // Lo que está haciendo la IA no se toca. Va el último: así decide antes que los demás.
+        GuardWork( m_frame->GetCanvas(),
+                   [frame = m_frame, work = m_work]( const wxPoint& aAt ) -> std::optional<wxRect>
+                   {
+                       const KIGFX::VIEW* view = frame->GetCanvas()->GetView();
+                       const auto box = work->At( KiROUND( view->ToWorld( VECTOR2D( aAt.x, aAt.y ) ) ) );
+
+                       if( !box || !frame->ToolStackIsEmpty() )
+                           return std::nullopt;
+
+                       const VECTOR2I a = KiROUND( view->ToScreen( VECTOR2D( box->GetOrigin() ) ) );
+                       const VECTOR2I b = KiROUND( view->ToScreen( VECTOR2D( box->GetEnd() ) ) );
+
+                       // La placa puede verse por detrás, con la izquierda a la derecha.
+                       return wxRect( wxPoint( std::min( a.x, b.x ), std::min( a.y, b.y ) ),
+                                      wxPoint( std::max( a.x, b.x ), std::max( a.y, b.y ) ) );
+                   } );
+    }
+
+    /// Apunta dónde acaba de trabajar la IA: las piezas que movió y las pistas que puso.
+    void Worked( const json& aOrder )
+    {
+        const std::string op = aOrder.value( "op", "" );
+
+        if( op == "finish" )
+            m_work->Done();
+        else if( op == "rest" )
+            m_work->Clear();
+
+        if( op != "apply" )
+            return;
+
+        std::set<KIID> moved;
+
+        for( const json& one : List( aOrder, "move" ) )
+            moved.insert( KIID( S( one, "id" ) ) );
+
+        for( const FOOTPRINT* footprint : board()->Footprints() )
+        {
+            if( moved.count( footprint->m_Uuid ) )
+                m_work->Add( footprint->GetBoundingBox( false ) );
+        }
+
+        for( const json& one : List( aOrder, "tracks" ) )
+        {
+            BOX2I box( Spot( one.at( "a" ) ) );
+            box.Merge( Spot( one.at( "b" ) ) );
+            m_work->Add( box.Inflate( Iu( 0.5 ) ) );
+        }
     }
 
     json Do( const json& aOrder )
@@ -1058,6 +1111,7 @@ private:
 
     PCB_EDIT_FRAME*             m_frame;
     std::shared_ptr<wxLongLong> m_looked; ///< la última vez que la persona movió la vista
+    std::shared_ptr<WORK_AREA>  m_work;   ///< lo que está tocando la IA
     std::vector<KIID>           m_lit;
 };
 
@@ -1076,6 +1130,7 @@ DRAWER MakePcbDrawer( EDA_BASE_FRAME* aFrame )
         try
         {
             json out = hands->Do( aOrder );
+            hands->Worked( aOrder );
             out["ok"] = true;
             return out;
         }

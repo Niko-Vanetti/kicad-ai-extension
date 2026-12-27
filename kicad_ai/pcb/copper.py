@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import math
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 
-from ..sim.board import Board, width_for_amps
+from ..route.steps import seg_key
+from ..sim.board import Board, Seg, width_for_amps
 from ..sim.stimulus import is_ground
 from .huellas import number
 from .model import BOX, Layout, is_rail, leaf, point_in_poly, poly_edge_dist, turn, turn_box
@@ -123,6 +125,7 @@ class _Free:
                 self.keep.append((b[0] + p.x, b[1] + p.y, b[2] + p.x, b[3] + p.y))
         self.segs = [s for s in board.segs if not same(s.net)]
         self.vias = [(v.x, v.y, v.size_mm) for v in board.vias]
+        self.voids = layout.voids()                 # recortes y muescas
 
     def ok(self, x: float, y: float, size: float) -> bool:
         r, o = size / 2, self.outline
@@ -133,18 +136,64 @@ class _Free:
             return False
         return all(_box_gap(x, y, b) >= r + gap for b, gap in self.pads) \
             and all(_box_gap(x, y, b) >= r + self.clearance for b in self.keep) \
+            and all(_box_gap(x, y, b) >= edge for b in self.voids) \
             and all(math.hypot(x - a, y - b) >= r + s / 2 + 0.25 for a, b, s in self.vias) \
             and all(_seg_gap(x, y, s.a, s.b) >= r + s.width_mm / 2 + self.clearance for s in self.segs)
 
 
+def bevel(board: Board, clearance: float, had: Board | None = None) -> None:
+    """Las esquinas de 90° que dejó el enrutador, cortadas a 45° donde el corte respeta las demás redes."""
+    old = {seg_key(s) for s in had.segs} if had else set()
+    at: dict[tuple, list[tuple[Seg, str]]] = defaultdict(list)
+
+    def key(s: Seg, end: str) -> tuple:
+        x, y = getattr(s, end)
+        return s.net, s.layer, round(x, 3), round(y, 3)
+
+    for s in board.segs:
+        for end in "ab":
+            at[key(s, end)].append((s, end))
+    vias = {(v.net, round(v.x, 3), round(v.y, 3)) for v in board.vias}
+    for (net, layer, x, y), two in sorted(at.items()):
+        if len(two) != 2 or two[0][0] is two[1][0] or (net, x, y) in vias or any(s.mid is not None or seg_key(s) in old for s, _e in two):
+            continue
+        spot, wide = getattr(two[0][0], two[0][1]), max(s.width_mm for s, _e in two)
+        if any(p.net == net and max(abs(p.x - x), abs(p.y - y)) <= min(p.size) / 2 for p in board.pads):
+            continue                    # dentro de su pad no se ve ni estorba
+        ways, sizes = [], []
+        for s, end in two:
+            tip = s.b if end == "a" else s.a
+            sizes.append(math.dist(tip, spot))
+            ways.append(((tip[0] - spot[0]) / (sizes[-1] or 1), (tip[1] - spot[1]) / (sizes[-1] or 1)))
+        cut = min(0.6, min(sizes) / 2)
+        if cut < 0.03 or abs(ways[0][0] * ways[1][0] + ways[0][1] * ways[1][1]) > 0.05:
+            continue
+        a, b = (tuple(round(v + cut * w, 4) for v, w in zip(spot, way)) for way in ways)
+        line = [(a[0] + (b[0] - a[0]) * k / 4, a[1] + (b[1] - a[1]) * k / 4) for k in range(5)]
+        room = wide / 2 + clearance - 0.001
+        if any(o.net != net and o.layer == layer and min([_seg_gap(*q, o.a, o.b) for q in line] + [_seg_gap(*q, a, b) for q in (o.a, o.b)])
+               < room + o.width_mm / 2 for o in board.segs) \
+                or any(v.net != net and _seg_gap(v.x, v.y, a, b) < room + v.size_mm / 2 for v in board.vias) \
+                or any(p.net != net and (layer in p.layers or len(p.layers) > 1) and any(
+                    _box_gap(*q, (p.x - max(p.size) / 2, p.y - max(p.size) / 2, p.x + max(p.size) / 2, p.y + max(p.size) / 2)) < room for q in line)
+                    for p in board.pads):
+            continue
+        for (s, end), new in zip(two, (a, b)):
+            setattr(s, end, new)
+            s.length_mm = math.dist(s.a, s.b)
+        board.segs.append(Seg(net, layer, a, b, wide, math.dist(a, b)))
+
+
 def power_vias(layout: Layout, board: Board, copper: Copper, outline: BOX, clearance: float = 0.25,
-               edge_clearance: float = 1.0, poly: list[tuple[float, float]] | None = None) -> list[dict]:
-    """Donde un vertido cambia de cara, las vías que piden sus amperios: el enrutador solo pone una."""
+               edge_clearance: float = 1.0, poly: list[tuple[float, float]] | None = None, had: Board | None = None) -> list[dict]:
+    """Donde un vertido cambia de cara, las vías que piden sus amperios: el enrutador solo pone una.
+    had: lo que ya había en la placa, que se queda como estaba."""
+    old = {(v.x, v.y) for v in had.vias} if had else set()
     out = []
     for net in copper.pours:
         want = math.ceil(copper.amps[net] / VIA_AMPS)
         size, drill = POWER_VIA
-        mine = [v for v in board.vias if v.net == net]
+        mine = [v for v in board.vias if v.net == net and (v.x, v.y) not in old]
         free = _Free(layout, board, outline, clearance, net=net, edge_clearance=edge_clearance, poly=poly)
         free.vias += [(v["x"], v["y"], v["size"]) for v in out]
         for v in mine:
@@ -163,8 +212,9 @@ def power_vias(layout: Layout, board: Board, copper: Copper, outline: BOX, clear
 
 def stitch(layout: Layout, board: Board, outline: BOX, net: str, clearance: float = 0.25,
            taken: list[dict] = (), edge_clearance: float = 1.0,
-           poly: list[tuple[float, float]] | None = None) -> list[dict]:
-    """Une los dos planos de masa: una vía junto a cada pad de masa de superficie y una malla por toda la placa."""
+           poly: list[tuple[float, float]] | None = None, only: set[str] | None = None) -> list[dict]:
+    """Une los dos planos de masa: una vía junto a cada pad de masa de superficie y una malla por toda la placa.
+    only: solo junto a esas piezas, sin malla."""
     free = _Free(layout, board, outline, clearance, net=net, edge_clearance=edge_clearance, poly=poly)
     free.vias += [(v["x"], v["y"], v["size"]) for v in taken]
     out = []
@@ -179,6 +229,8 @@ def stitch(layout: Layout, board: Board, outline: BOX, net: str, clearance: floa
 
     grounds = [(v.x, v.y) for v in board.vias if v.net == net]
     for p in sorted(layout.parts.values(), key=lambda p: p.ref):
+        if only is not None and p.ref not in only:
+            continue
         for q in p.pads:
             if q.net != net or q.drill:
                 continue
@@ -197,6 +249,8 @@ def stitch(layout: Layout, board: Board, outline: BOX, net: str, clearance: floa
                 if have >= want:
                     break
                 have += put(*spot, size, drill)
+    if only is not None:
+        return out
     nx, ny = max(1, round((outline[2] - outline[0]) / STITCH_MM)), max(1, round((outline[3] - outline[1]) / STITCH_MM))
     for i in range(nx + 1):
         for j in range(ny + 1):

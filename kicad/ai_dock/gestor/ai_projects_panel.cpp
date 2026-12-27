@@ -8,6 +8,7 @@
 
 #include "ai_dock.h"
 #include "ai_dock_widgets.h"
+#include "ai_update_note.h"
 
 #include <bitmaps.h>
 #include <dialogs/dialog_text_entry.h>
@@ -1041,6 +1042,10 @@ PROJECTS_PANEL::PROJECTS_PANEL( KICAD_MANAGER_FRAME* aFrame ) :
     wxBoxSizer* top = new wxBoxSizer( wxVERTICAL );
     wxBoxSizer* head = new wxBoxSizer( wxHORIZONTAL );
 
+    m_update = new UPDATE_NOTE( this, [this]( json aOrder, DONE aDone ) { request( std::move( aOrder ), std::move( aDone ) ); },
+                                [this]() { m_frame->Close(); } );
+    top->Add( m_update, 0, wxEXPAND );
+
     m_back = new FLAT_BUTTON( this, wxID_ANY, T( "‹  Proyectos" ), FLAT_BUTTON::KIND::GHOST );
     m_back->SetToolTip( T( "Volver a todos los proyectos" ) );
     head->Add( m_back, 0, wxALIGN_CENTER_VERTICAL );
@@ -1232,6 +1237,7 @@ void PROJECTS_PANEL::onIdle( wxIdleEvent& aEvent )
     {
         m_asked = true;
         refresh();
+        m_update->Look();
     }
 
     // El proyecto pudo abrirlo un menú o la IA. El que KiCad reabre al arrancar no cuenta: ahí se
@@ -1391,6 +1397,19 @@ void PROJECTS_PANEL::ask( json aRequest, DONE aDone )
     aRequest["cmd"] = "projects";
     aRequest["root"] = U( PATHS::GetDefaultUserProjectsPath() );
     aRequest["recent"] = recent;
+    request( std::move( aRequest ),
+             [this, aDone]( const json& aEvent )
+             {
+                 if( Text( aEvent, "type" ) == "error" )
+                     say( W( Text( aEvent, "text" ) ) );
+                 else if( aDone )
+                     aDone( aEvent );
+             } );
+}
+
+
+void PROJECTS_PANEL::request( json aRequest, DONE aDone )
+{
     ++m_waiting;
     m_rest.Stop();
 
@@ -1399,11 +1418,7 @@ void PROJECTS_PANEL::ask( json aRequest, DONE aDone )
                        {
                            m_waiting = std::max( 0, m_waiting - 1 );
                            m_rest.StartOnce( REST_MS );
-
-                           if( Text( aEvent, "type" ) == "error" )
-                               say( W( Text( aEvent, "text" ) ) );
-                           else if( aDone )
-                               aDone( aEvent );
+                           aDone( aEvent );
                        } );
 }
 
@@ -2366,6 +2381,8 @@ void PROJECTS_PANEL::moreMenu()
     menu.Add( T( "Elegir todos" ), [this]() { m_list->SelectAll(); }, !m_projects.empty() );
     menu.Add( T( "Archivos del proyecto abierto" ), [this]() { showFiles( !filesShown() ); }, true,
               filesShown() ? 1 : 0 );
+    menu.Line();
+    menu.Add( T( "Buscar actualizaciones" ), [this]() { m_update->Look( true ); } );
     menu.Show( this );
 }
 

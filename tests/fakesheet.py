@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import atexit
 import copy
 import math
+import os
+import shutil
+import tempfile
 
 from kicad_ai.draw.link import EditorLink
 from kicad_ai.draw import names as lettering
 from kicad_ai.draw.spots import label_box
+
+if "KICAD_AI_HOME" not in os.environ:       # lo que la IA apunta de estas hojas no va a los datos de nadie
+    os.environ["KICAD_AI_HOME"] = tempfile.mkdtemp(prefix="kicad_ai_draw_")
+    atexit.register(shutil.rmtree, os.environ["KICAD_AI_HOME"], ignore_errors=True)
 
 # cuerpo (x0, y0, x1, y1) y pines {número: (nombre, x, y)} en rotación 0
 LIBS = {
@@ -33,6 +41,7 @@ LIBS = {
     "Simulation_SPICE:VSIN": ((-2.54, -2.54, 2.54, 2.54),
                               {"1": ("", 0, -5.08), "2": ("", 0, 5.08)}, "V"),
     "Connector:Screw_Terminal_01x02": ((-1.27, -3.81, 1.27, 1.27), {"1": ("Pin_1", -5.08, 0), "2": ("Pin_2", -5.08, 2.54)}, "J"),
+    "Connector:TestPoint": ((-0.76, -4.06, 0.76, -2.54), {"1": ("1", 0, 0)}, "TP"),
     "power:GND": ((-1.27, 0, 1.27, 2.54), {"1": ("", 0, 0)}, "#PWR"),
     "power:+5V": ((-1.27, -2.54, 1.27, 0), {"1": ("", 0, 0)}, "#PWR"),
 }
@@ -121,7 +130,7 @@ class FakeEditor:
             for _ in range(steps):
                 self.items, self.wires, self.labels, self.others, self.page = self.past.pop()
             return {"ok": True, "undone": steps}
-        if op in ("symbol", "edit", "wire", "label", "delete", "block", "page"):
+        if op in ("symbol", "edit", "wire", "label", "delete", "block", "page", "nc"):
             self.past.append(copy.deepcopy(self._bags()))
         if op == "page":
             self.page = {"A4": [297, 210], "A3": [420, 297], "A2": [594, 420], "A1": [841, 594],
@@ -157,7 +166,9 @@ class FakeEditor:
             item["fields"].update(o.get("fields") or {})
             item["ref"] = o.get("new_ref") or item["ref"]
             return {"ok": True, **self._symbol(item)}
-        if op == "wire":
+        if op == "nc":
+            self.items[o["id"]].setdefault("nc", []).append(o["num"])
+        elif op == "wire":
             for a, b in zip(o["points"], o["points"][1:]):
                 self.wires[self._id()] = {"a": list(a), "b": list(b)}
         elif op == "label":
@@ -167,8 +178,8 @@ class FakeEditor:
                                                              o.get("side", "right")))}
             return {"ok": True, "id": key}
         elif op == "block":
-            for kind, box in (("frame", [o["x0"], o["y0"], o["x1"], o["y1"]]),
-                              ("text", [o["x0"] + 1.5, o["y0"] + 1.5, o["x0"] + 1.5 + 1.7 * len(o["text"]), o["y0"] + 3.5])):
+            for kind, box in [("frame", [o["x0"], o["y0"], o["x1"], o["y1"]]),
+                              ("text", [o["x0"] + 1.5, o["y0"] + 1.5, o["x0"] + 1.5 + 1.7 * len(o["text"]), o["y0"] + 3.5])][:2 if o["text"] else 1]:
                 self.others.append({"id": self._id(), "kind": kind, "box": box,
                                     "text": o["text"] if kind == "text" else ""})
         elif op == "delete":
@@ -194,7 +205,7 @@ class FakeEditor:
         for num, (name, x, y) in pins.items():
             px, py = _turn(x, y, i["rot"])
             py = -py if i.get("flip") else py
-            placed.append({"num": num, "name": name or num, "net": "",
+            placed.append({"num": num, "name": name or num, "net": "", "nc": num in i.get("nc", ()),
                            "at": [round(i["x"] + px, 4), round(i["y"] + py, 4)]})
         out = self._bare(i, cs, placed)
         if put := i.get("names"):

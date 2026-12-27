@@ -21,6 +21,8 @@ add_library( ai_dock STATIC
     ai_modules_page.cpp
     ai_engine.cpp
     ai_problem_list.cpp
+    ai_update_note.cpp
+    ai_work_guard.cpp
     ai_canvas_link.cpp
     )
 

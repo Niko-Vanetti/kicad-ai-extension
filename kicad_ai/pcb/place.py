@@ -15,11 +15,12 @@ from __future__ import annotations
 import math
 import random
 import re
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..sim.stimulus import is_ground
-from .model import BOX, Layout, Part, is_rail, turn, turn_box
+from .model import BOX, Layout, Part, Track, is_rail, turn, turn_box
 from .silk import named_pads
 
 GRID = 0.25
@@ -28,6 +29,8 @@ CHIP_GAP = 0.6              # alrededor de un integrado, para poder sacar sus pi
 RIM = 0.6                   # del borde de la placa a la pieza más cercana
 BLOCK_GAP = 1.2
 NAME_ROOM = 1.3
+TREAD = 0.2                 # de un pad a una pista de otra red
+_MOUTH = {0: (1, 1), 90: (0, 1), 180: (1, -1), 270: (0, -1)}    # giro → (eje, sentido) hacia el que mira la boca
 SIDES = {(0, 1): 0, (1, 0): 90, (0, -1): 180, (-1, 0): 270}     # cuánto hay que girar para que lo que mira ahí mire abajo
 
 
@@ -46,6 +49,7 @@ class Item:
     y: float = 0.0
     rot: int = 0
     turns: tuple[int, ...] = (0, 90, 180, 270)
+    feet: list[tuple[str, BOX, str]] = field(default_factory=list)      # sus pads: (red, caja, capa; sin capa, taladrado)
     boxes: dict = field(default_factory=dict)
     spots: dict = field(default_factory=dict)
 
@@ -54,6 +58,7 @@ class Item:
             self.boxes[r] = turn_box(self.box, r)
             self.spots[r] = [(n, *turn(x, y, r)) for n, x, y in self.pads]
         self.aways = {r: [turn_box(b, r) for b in self.away] for r in self.boxes}
+        self.steps = {r: [(n, turn_box(b, r), face) for n, b, face in self.feet] for r in self.boxes}
 
     @property
     def at(self) -> BOX:
@@ -74,8 +79,22 @@ class Table:
     """Las piezas de un tablero y lo que cuesta tenerlas así. Mover una solo rehace lo suyo."""
 
     def __init__(self, items: list[Item], weights: dict[str, float], ties: list[Tie] = (), frame: BOX | None = None,
-                 squeeze: float = 0.0, rim_y: bool = False) -> None:
+                 squeeze: float = 0.0, rim_y: bool = False, voids: list[BOX] = (), tracks: list[Track] = ()) -> None:
+        """voids: lo que no es placa dentro del marco. tracks: cobre que ya hay; un pad de otra red mejor no lo pisa."""
         self.items = items
+        self.voids = voids
+        self.rows = defaultdict(list)               # los mismos, por franjas de 4 mm
+        for v in voids:
+            for j in range(int((v[1] - RIM) // 4), int((v[3] + RIM) // 4) + 1):
+                self.rows[j].append(v)
+        # Dónde empieza a faltar placa yendo hacia cada lado: (línea por el sentido, desde, hasta)
+        self.ends = {r: sorted((way * (v[k] if way > 0 else v[k + 2]), v[1 - k], v[3 - k]) for v in voids)
+                     for r, (k, way) in _MOUTH.items()} if voids else {}
+        self.near = defaultdict(list)               # cuadrículas de 5 mm
+        for t in tracks:
+            for i in range(int((min(t.a[0], t.b[0]) - 1) // 5), int((max(t.a[0], t.b[0]) + 1) // 5) + 1):
+                for j in range(int((min(t.a[1], t.b[1]) - 1) // 5), int((max(t.a[1], t.b[1]) + 1) // 5) + 1):
+                    self.near[i, j].append(t)
         self.by = {it.name: it for it in items}
         self.frame, self.squeeze, self.rim_y = frame, squeeze, rim_y
         self.weights = weights
@@ -128,10 +147,13 @@ class Table:
             if o is it:
                 continue
             g = max(it.gap, o.gap)
-            a0, b0, a1, b1 = o.at
-            w, h = min(x1, a1) - max(x0, a0) + g, min(y1, b1) - max(y0, b0) + g
-            if w > 0.001 and h > 0.001:
-                cost += 12 + 6 * min(w, h) + 0.8 * w * h
+            b, x, y = o.boxes[o.rot], o.x, o.y
+            if b[0] + x < x1 + g and b[2] + x > x0 - g and b[1] + y < y1 + g and b[3] + y > y0 - g:     # casi siempre está lejos
+                w, h = min(x1, b[2] + x) - max(x0, b[0] + x) + g, min(y1, b[3] + y) - max(y0, b[1] + y) + g
+                if w > 0.001 and h > 0.001:
+                    cost += 12 + 6 * min(w, h) + 0.8 * w * h
+            if not (it.away or o.away):
+                continue
             for one, other in ((it, o), (o, it)):
                 if one.away:
                     p = other.at
@@ -145,7 +167,42 @@ class Table:
             for over in self._outside(it, (x0, y0, x1, y1), f):
                 if over > 0.001:
                     cost += 15 + 12 * over
+        if self.voids:
+            x0, y0, x1, y1 = self._inner(it)
+            for a0, b0, a1, b1 in {v for j in range(int(y0 // 4), int(y1 // 4) + 1) for v in self.rows.get(j, ())}:
+                if b1 < y0 - RIM or b0 > y1 + RIM or a1 < x0 - RIM or a0 > x1 + RIM:
+                    continue
+                w, h = min(x1, a1) - max(x0, a0) + RIM, min(y1, b1) - max(y0, b0) + RIM
+                if w > 0.001 and h > 0.001:
+                    cost += 15 + 12 * min(w, h) + 0.8 * w * h
         return cost
+
+    def _inner(self, it: Item) -> BOX:
+        """Lo que tiene que caer sobre la placa: de una pieza de borde, sin lo que asoma por su boca."""
+        b = list(it.at)
+        if it.rim is not None:
+            k, way = _MOUTH[it.rot]
+            line = (it.y if k else it.x) + way * (it.rim - RIM - 0.01)
+            side = k + 2 if way > 0 else k
+            b[side] = min(b[side], line) if way > 0 else max(b[side], line)
+        return tuple(b)
+
+    def _tread(self, it: Item) -> float:
+        """Lo que estorba pisar pistas de otra red. No impide ponerla: esas pistas se rehacen."""
+        if not self.near or it.fixed:
+            return 0.0
+        return 4.0 * len(self.trodden(it))
+
+    def trodden(self, it: Item) -> set[tuple]:
+        out = set()
+        for net, b, face in it.steps[it.rot]:
+            b = b[0] + it.x, b[1] + it.y, b[2] + it.x, b[3] + it.y
+            for i in range(int(b[0] // 5), int(b[2] // 5) + 1):
+                for j in range(int(b[1] // 5), int(b[3] // 5) + 1):
+                    for t in self.near.get((i, j), ()):
+                        if t.net != net and (not face or not t.layer or t.layer == face) and t.hits(b, TREAD):
+                            out.add((t.id, t.a, t.b))
+        return out
 
     def _outside(self, it: Item, at: BOX, f: BOX):
         sides = [f[0] + RIM - at[0], f[1] + RIM - at[1], at[2] + RIM - f[2], at[3] + RIM - f[3]]
@@ -186,11 +243,12 @@ class Table:
 
     def own(self, it: Item) -> float:
         return sum(self.net_cost[n] for n in self.nets_of[it.name]) + sum(map(self._tie, self.ties[it.name])) \
-            + self._clash(it) + self._below(it)
+            + self._clash(it) + self._below(it) + self._tread(it)
 
     def total(self) -> float:
         return sum(self.net_cost.values()) + sum(map(self._tie, self.tie_list)) + sum(map(self._clash, self.items)) / 2 \
-            + sum(self._below(it) for it in self.items if it.rim is None) + self._rim_align() + self._size()
+            + sum(self._below(it) for it in self.items if it.rim is None) + self._rim_align() + self._size() \
+            + (sum(map(self._tread, self.items)) if self.near else 0)
 
     def clear(self) -> bool:
         return all(self._clash(it) == 0 and self._below(it) < 0.5 for it in self.items if not it.fixed)
@@ -265,6 +323,10 @@ class Table:
         if it.rim is None or not self.frame:
             return
         f = self.frame
+        if self.voids and (line := self._brink(it)) is not None:
+            k, way = _MOUTH[it.rot]
+            setattr(it, "y" if k else "x", line - way * it.rim)
+            return
         if it.rot == 0:
             it.y = f[3] - it.rim
         elif it.rot == 90:
@@ -273,6 +335,25 @@ class Table:
             it.y = f[1] + it.rim
         else:
             it.x = f[0] + it.rim
+
+    def _brink(self, it: Item) -> float | None:
+        """El borde de verdad más cercano al que mira su boca: en una L, también el de la muesca."""
+        k, way = _MOUTH[it.rot]
+        at, f = it.at, self.frame
+        a, b = max(at[1 - k], f[1 - k]), min(at[3 - k], f[3 - k])
+        ends = [e for e in self.ends[it.rot] if e[1] < b and e[2] > a] + [(way * (f[k + 2] if way > 0 else f[k]), a, b)]
+        here = way * (it.y if k else it.x) + it.rim
+        for line in sorted({e[0] for e in ends}, key=lambda v: abs(v - here)):
+            covered, last = 0.0, a
+            low = bisect_left(ends, (line - 0.01,))
+            for _, x0, x1 in sorted(ends[low:bisect_right(ends, (line + 1.0, math.inf))], key=lambda e: e[1]):
+                covered += max(0.0, min(b, x1) - max(last, x0))
+                last = max(last, min(b, x1))
+            if covered >= 0.95 * (b - a) > 0:
+                deep, mid = way * line - way * 1.2, (a + b) / 2             # y que antes de esa línea haya placa
+                if f[k] < deep < f[k + 2] and not any(v[k] < deep < v[k + 2] and v[1 - k] < mid < v[3 - k] for v in self.voids):
+                    return way * line
+        return None
 
 
 # ---------------------------------------------------------------- los bloques
@@ -322,24 +403,34 @@ def _farads(value: str) -> float:
     return number(value, "F") or 1e-7
 
 
-def ties_of(parts: list[Part], rules: list[dict] = ()) -> list[Tie]:
-    """Cada condensador, con la patilla que desacopla; y lo que el datasheet pide cerca."""
+def ties_of(parts: list[Part], rules: list[dict] = (), fixed: set[str] = frozenset(), home: dict[str, str] | None = None) -> list[Tie]:
+    """Cada condensador, con la patilla que desacopla; y lo que el datasheet pide cerca.
+
+    fixed: los que ya están puestos, que son de la patilla que tienen al lado. home: el bloque de cada pieza."""
+    home = home or {}
     out = []
     chips = [p for p in parts
              if (len(p.pads) >= 5 and re.match(r"(U|IC|Q|M)\d", p.ref))
              or (len(p.pads) >= 3 and re.match(r"(U|IC|VR|REG)\d", p.ref)
                  and any(is_ground(q.net) for q in p.pads) and any(is_rail(q.net) for q in p.pads))]
     load = Counter()
-    caps = sorted((p for p in parts if re.match(r"C\d", p.ref) and len(p.pads) == 2), key=lambda p: (_farads(p.value), p.ref))
+    caps = sorted((p for p in parts if re.match(r"C\d", p.ref) and len(p.pads) == 2), key=lambda p: (p.ref not in fixed, _farads(p.value), p.ref))
     for cap in caps:
         ground = next((k for k, p in enumerate(cap.pads) if is_ground(p.net)), None)
         if ground is None or not cap.pads[1 - ground].net:
             continue
         net = cap.pads[1 - ground].net
-        pins = [(c, k) for c in chips for k, p in enumerate(c.pads) if p.net == net]
+        pins = [(c, k) for c in chips for k, p in enumerate(c.pads) if p.net == net] \
+            or [(c, k) for c in parts if re.match(r"L\d", c.ref) for k, p in enumerate(c.pads) if p.net == net]    # el de salida, a su bobina
         if not pins:
             continue
-        chip, pin = min(pins, key=lambda cp: (load[cp[0].ref, cp[0].pads[cp[1]].n], cp[0].ref, cp[1]))
+        if cap.ref in fixed:
+            at = cap.spot(cap.pads[1 - ground])
+            chip, pin = min(pins, key=lambda cp: (math.dist(at, cp[0].spot(cp[0].pads[cp[1]])) if cp[0].ref in fixed else math.inf,
+                                                  cp[0].ref, cp[1]))
+        else:
+            chip, pin = min(pins, key=lambda cp: (home.get(cp[0].ref) != home.get(cap.ref), load[cp[0].ref, cp[0].pads[cp[1]].n],
+                                                  cp[0].ref, cp[1]))
         load[chip.ref, chip.pads[pin].n] += 1
         near = 3.2 if _farads(cap.value) <= 1.1e-6 else 1.6
         out.append(Tie((cap.ref, 1 - ground), (chip.ref, pin), near))
@@ -499,21 +590,66 @@ class Plan:
     outline: BOX
     blocks: dict[str, list[str]]
     clear: bool = True
-    boxes: dict[str, BOX] = field(default_factory=dict)
+    need: tuple[float, float] | None = None         # si no cabe, unas medidas en las que sí
 
 
-def _exits(block: Block, parts: dict[str, Part], outside: set[str]) -> list[tuple[str, float, float]]:
+def _exits(block: Block, parts: dict[str, Part], outside: set[str] | None) -> list[tuple[str, float, float]]:
     out = []
     for ref, (x, y, r) in block.at.items():
         for p in parts[ref].pads:
-            if p.net in outside:
+            if outside is None or p.net in outside:
                 px, py = turn(p.x, p.y, r)
                 out.append((p.net, x + px, y + py))
     return out
 
 
-def slot_in(layout: Layout, keep: set[str], size: BOX, rules: list[dict] = (), effort: float = 1.0) -> Plan:
-    """Unas pocas piezas nuevas en una placa ya colocada: cada una junto a lo que se une, sin mover lo demás."""
+def _voids(layout: Layout, size: BOX | None) -> list[BOX]:
+    """Lo que no es placa, contado desde la esquina, si el contorno es el que ya tiene."""
+    o = layout.outline
+    if not o or not size or max(abs(a - b) for a, b in zip(o, size)) > 0.01:
+        return []
+    return [(v[0] - o[0], v[1] - o[1], v[2] - o[0], v[3] - o[1]) for v in layout.voids()]
+
+
+def _feet(part: Part, rot: int) -> list[tuple[str, BOX, str]]:
+    return [(q.net, turn_box(q.box, rot), "" if q.drill or "*.Cu" in q.layers else "B.Cu" if part.bottom else "F.Cu") for q in part.pads
+            if not q.layers or any(v.endswith(".Cu") for v in q.layers)]        # una abertura de pasta no es cobre
+
+
+def trodden(layout: Layout, at: dict[str, tuple[float, float, float]], tracks: list[Track]) -> list[str]:
+    """Las pistas que quedan debajo de los pads de las piezas nuevas, o de una que se movió a mano: hay que quitarlas."""
+    out = set()
+    for ref, p in layout.parts.items():
+        x, y, rot = at.get(ref, (p.x, p.y, p.rot))
+        for net, b, face in _feet(p, rot):
+            box = b[0] + x, b[1] + y, b[2] + x, b[3] + y
+            if ref not in at:                       # en las que ya estaban, solo lo que cruza el pad por el medio
+                w, h = (b[2] - b[0]) / 4, (b[3] - b[1]) / 4
+                box = box[0] + w, box[1] + h, box[2] - w, box[3] - h
+            out |= {t.id for t in tracks if t.net != net and not t.locked and (not face or not t.layer or t.layer == face)
+                    and t.hits(box, TREAD if ref in at else 0)}
+    return sorted(out)
+
+
+def _nearest(it: Item, x: float, y: float, free, reach: float) -> bool:
+    """Lo pone en el sitio libre más cercano a (x, y), hasta `reach` mm."""
+    n = int(reach / 0.5)
+    spots = sorted((math.hypot(i, j), i, j) for i in range(-n, n + 1) for j in range(-n, n + 1))
+    for d, i, j in spots:
+        if d > n:
+            break
+        it.x, it.y = x + i * 0.5, y + j * 0.5
+        if free(it):
+            return True
+    it.x, it.y = x, y
+    return False
+
+
+def slot_in(layout: Layout, keep: set[str], size: BOX, rules: list[dict] = (), effort: float = 1.0,
+            named: dict[str, list[str]] | None = None, tracks: list[Track] = ()) -> Plan:
+    """Unas pocas piezas nuevas en una placa ya colocada: cada una junto a lo que se une, sin mover lo demás.
+
+    tracks: el cobre que se queda; se evita poner un pad encima."""
     new_tht = any(q.drill > 0 for p in layout.parts.values() if p.ref not in keep and not p.locked and not p.bottom for q in p.pads)
     everyone = [p for p in layout.parts.values()
                 if not p.bottom or new_tht or any(q.drill > 0 for q in p.pads)]
@@ -526,18 +662,27 @@ def slot_in(layout: Layout, keep: set[str], size: BOX, rules: list[dict] = (), e
                               x=p.x - x0, y=p.y - y0, away=[turn_box(p.away, p.rot)] if p.away else []))
         else:
             items.append(_item(p, weights))
+            items[-1].feet = _feet(p, base_turn(p) if p.mouth else 0)
+            items[-1].__post_init__()
             new.append((items[-1], p))
     w, h = size[2] - x0, size[3] - y0
+    voids = _voids(layout, size)
+    tracks = [Track(t.id, t.net, (t.a[0] - x0, t.a[1] - y0), (t.b[0] - x0, t.b[1] - y0), t.half, t.layer) for t in tracks]
+    home = {r: p.sheet for r, p in layout.parts.items()} | {r: t for t, refs in (named or {}).items() for r in refs}
+    ties = ties_of(everyone, rules, {it.name for it in items if it.fixed}, home)
+    _hole_spots([it for it, p in new if p.hole], items, w, h, voids, [it for it, p in zip(items, everyone) if it.fixed and p.hole])
     best = None
     for seed in range(1, 5):
         rnd = random.Random(seed)
-        for it, _p in new:
+        free = [it for it, _p in new if not it.fixed]
+        for it in free:
             it.x, it.y, it.rot = rnd.uniform(0, w), rnd.uniform(0, h), rnd.choice(it.turns)
-        table = Table(items, weights, ties_of(everyone, rules), frame=(0.0, 0.0, w, h))
-        for it, _p in new:
+        table = Table(items, weights, ties, frame=(0.0, 0.0, w, h), voids=voids, tracks=tracks)
+        for it in free:
             table._settle(it, rnd)
         table.net_cost = {n: table._net(n) for n in table.on}
         table.anneal(int(effort * 2500 * max(len(new), 1)), 40.0, 0.2, seed, reach=max(w, h) / 2)
+        _tidy(table)
         clear = table.clear()
         cost = (not clear, table.total())
         if best is None or cost < best[0]:
@@ -546,21 +691,69 @@ def slot_in(layout: Layout, keep: set[str], size: BOX, rules: list[dict] = (), e
     return Plan(best[1], size, {"Piezas nuevas": [p.ref for _it, p in new]}, not best[0][0])
 
 
+def _hole_spots(holes: list[Item], items: list[Item], w: float, h: float, voids: list[BOX], had: list[Item]) -> None:
+    """Un taladro nuevo va a la esquina que no tiene, o a mitad del lado largo; si está ocupada, lo más cerca que se pueda."""
+    for s in holes:
+        table = Table([it for it in items if it is s or it.fixed], {}, frame=(0.0, 0.0, w, h), voids=voids)
+        corners = [(x, y) for y in (RIM - s.box[1], h - RIM - s.box[3]) for x in (RIM - s.box[0], w - RIM - s.box[2])]
+        corners += [(x, y) for x in ((w - s.box[0] - s.box[2]) / 2,) for y in (RIM - s.box[1], h - RIM - s.box[3])] if w >= h else \
+            [(x, y) for y in ((h - s.box[1] - s.box[3]) / 2,) for x in (RIM - s.box[0], w - RIM - s.box[2])]
+        corners.sort(key=lambda c: any(math.dist(c, (o.x, o.y)) < min(w, h) / 3 for o in had))
+        s.fixed = any(_nearest(s, *c, lambda it: table._clash(it) == 0, min(w, h) / 4) for c in corners)
+        if s.fixed:
+            had.append(s)
+
+
+def _piece_by_piece(at: dict, parts: dict[str, Part], stay: list[Part], screws: list[Item], ties: list[Tie], frame: BOX,
+                    voids: list[BOX], effort: float) -> bool:
+    """Los bloques enteros no caben: se parte de cómo quedaron y cada pieza busca su sitio. Deja en `at` lo que sale."""
+    everyone = [*parts.values(), *stay]
+    weights = {n: weight_of(n, everyone) for p in everyone for n in p.nets()}
+    items = [_item(p, weights) for p in parts.values()]
+    start = {}
+    for it, p in zip(items, parts.values()):
+        x, y, r = at[p.ref]
+        start[p.ref] = x, y, int(r - (base_turn(p) if p.mouth else 0)) % 360
+    w, h = frame[2], frame[3]
+    best = None
+    for seed in (1, 2, 3):
+        for it in items:
+            it.x, it.y, it.rot = start[it.name]
+        table = Table(items + screws, weights, ties, frame=frame, voids=voids)
+        table.anneal(int(effort * min(1600 * len(items), 120000)), 30.0, 0.2, seed, reach=max(w, h) / 3)
+        _tidy(table)
+        cost = (not table.clear(), table.total())
+        if best is None or cost < best[0]:
+            best = cost, {it.name: (it.x, it.y, (it.rot + (base_turn(p) if p.mouth else 0)) % 360) for it, p in zip(items, parts.values())}
+        if not best[0][0] or sum(map(table._clash, items)) > 150:       # ya caben, o falta mucho sitio
+            break
+    at.update(best[1])
+    return not best[0][0]
+
+
 def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules: list[dict] = (), effort: float = 1.0,
                ratio: float = 1.35, center: tuple[float, float] = (148.5, 105.0), say=lambda text: None,
-               keep: set[str] = frozenset(), size: BOX | None = None) -> Plan:
-    """keep: piezas que se quedan donde están (las puso la persona). size: el contorno, si ya está decidido."""
+               keep: set[str] = frozenset(), size: BOX | None = None, done: dict[tuple, Block] | None = None) -> Plan:
+    """keep: piezas que se quedan donde están (las puso la persona). size: el contorno, si ya está decidido.
+    done: los bloques ya montados."""
     stay = {r for r, p in layout.parts.items() if p.locked or r in keep}
     holes = sorted((p for p in layout.parts.values() if p.hole and p.ref not in stay), key=lambda p: p.ref)
     out = stay | {p.ref for p in holes}
     parts = {r: p for r, p in layout.parts.items() if r not in out}
-    groups = {t: left for t, refs in groups_of(layout, named).items() if (left := [r for r in refs if r not in out])}
+    whole = groups_of(Layout({r: replace(p, locked=False) for r, p in layout.parts.items()}, layout.tree), named)
+    groups = {t: left for t, refs in whole.items() if (left := [r for r in refs if r not in out])}
+    ties = [t for refs in whole.values() for t in ties_of([layout.parts[r] for r in refs], rules, stay)]
     if not parts and not holes:
-        return Plan({}, size or (0.0, 0.0, 0.0, 0.0), groups, True, {})
-    done: dict[tuple, Block] = {}
+        return Plan({}, size or (0.0, 0.0, 0.0, 0.0), groups)
+    done = {} if done is None else done
     blocks: list[tuple[str, Block, tuple]] = []
+    single = set()
     for title, refs in groups.items():
         mine = _order([parts[r] for r in refs])
+        if stay and max(whole[title], key=lambda r: (len(layout.parts[r].pads), r)) in stay:
+            single |= set(refs)                             # su chip ya está puesto: cada una se arrima a él
+            blocks += [(p.ref, lay_block(p.ref, [p]), (p.ref,)) for p in mine]
+            continue
         key = _twin_key(mine)
         if key in done:                                     # el mismo circuito otra vez: el mismo dibujo
             block = Block(title, {p.ref: v for p, v in zip(mine, done[key].at.values())}, done[key].box, done[key].rim, done[key].away)
@@ -592,7 +785,10 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
             where[n].add(r)
     outside = {n for n, ks in where.items() if len(ks) > 1 and not is_ground(n)}
     weights = {n: 0.35 if is_rail(n) else 1.0 for n in outside}
-    items = [Item(b.title, b.box, _exits(b, parts, outside), rim=b.rim, gap=BLOCK_GAP, away=b.away) for b in pieces]
+    # De las que van sueltas, todos los pads, que por su número se atan al chip.
+    items = [Item(b.title, b.box, _exits(b, parts, None if b.title in single else outside), rim=b.rim, away=b.away,
+                  gap=BLOCK_GAP if b.title not in single else CHIP_GAP if len(parts[b.title].pads) >= 5 else GAP) for b in pieces]
+    loose = [t for t in ties if {t.a[0], t.b[0]} <= single | stay]
     screws = [Item(p.ref, p.court, [], gap=0.5, fixed=True) for p in holes]
     area += 0.6 * sum((s.box[2] - s.box[0] + 1) * (s.box[3] - s.box[1] + 1) for s in screws)
     corner = (size[0], size[1]) if size else (0.0, 0.0)
@@ -601,9 +797,10 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
     for r in sorted(stay):                          # lo que ya está puesto no se mueve: lo demás se reparte alrededor
         p = layout.parts[r]
         box = turn_box(p.court, p.rot)
-        pads = [(q.net, *turn(q.x, q.y, p.rot)) for q in p.pads if q.net in outside]
+        pads = [(q.net, *turn(q.x, q.y, p.rot)) for q in p.pads]
         screws.append(Item(r, box, pads, gap=0.4, fixed=True, x=p.x - corner[0], y=p.y - corner[1],
                            away=[turn_box(p.away, p.rot)] if p.away else []))
+    voids = _voids(layout, size)
     say("Repartiendo los bloques en la placa")
     def _place_holes(w: float, h: float) -> None:
         n_extra = max(0, len(holes) - 4)
@@ -617,6 +814,9 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
                 total = (n_extra + 1) // 2 + 1
                 s.x = w * slot / total - (s.box[0] + s.box[2]) / 2
                 s.y = (h - RIM - s.box[3]) if j % 2 else RIM - s.box[1]
+            if voids:
+                on = Table([s], {}, frame=(0.0, 0.0, w, h), voids=voids)
+                _nearest(s, s.x, s.y, lambda it: on._clash(it) == 0, max(w, h))
 
     def _holes_clear() -> bool:
         fixed_stay = screws[len(holes):]
@@ -632,7 +832,7 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
                         return False
         return True
 
-    best = None
+    best = worst = None
     grow, tries = 1.12, 0
     area = max(area, 1.0)
     while tries < 14:
@@ -646,16 +846,18 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
                 for it in items:
                     it.x, it.y, it.rot = rnd.uniform(0, w), rnd.uniform(0, h), rnd.choice(it.turns)
                 _place_holes(w, h)
-                table = Table(items + screws, weights, frame=frame)
+                table = Table(items + screws, weights, loose, frame=frame, voids=voids)
                 for it in items:
                     table._settle(it, rnd)
                 table.net_cost = {n: table._net(n) for n in table.on}
                 if items:
                     table.anneal(int(effort * 1400 * len(items)), 60.0, 0.4, seed, reach=max(w, h) / 2)
+                cost, spots = table.total(), {it.name: (it.x, it.y, it.rot) for it in items + screws}
                 if table.clear() and _holes_clear():
-                    cost = table.total()
                     if found is None or cost < found[0]:
-                        found = cost, frame, {it.name: (it.x, it.y, it.rot) for it in items + screws}
+                        found = cost, frame, spots
+                elif worst is None or cost < worst[0]:
+                    worst = cost, frame, spots
         tries += 1
         if size:                                    # el contorno es el que es
             best = found
@@ -671,18 +873,29 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
             grow += 0.12
     fits = best is not None
     if best is None:
-        best = 0, frame, {it.name: (it.x, it.y, it.rot) for it in items + screws}
+        best = worst
     _, frame, spots = best
-    at, boxes = {}, {}
+    at = {}
     for b in pieces:
         x, y, r = spots[b.title]
         for ref, (px, py, pr) in b.at.items():
             qx, qy = turn(px, py, r)
             at[ref] = (x + qx, y + qy, (pr + r) % 360)
-    at.update({s.name: spots[s.name] for s in screws[:len(holes)]})
+    for s in screws[:len(holes)]:
+        at[s.name] = s.x, s.y, s.rot = spots[s.name]
+    need = None
+    if not fits and size and parts and _holes_clear():
+        say("Los bloques enteros no caben: colocando pieza a pieza")
+        fits = _piece_by_piece(at, parts, [layout.parts[r] for r in sorted(stay)], screws, ties, frame, voids, effort)
+    if not fits and size and not stay:
+        say("No cabe: buscando la medida que hace falta")
+        free = plan_board(layout, named, rules, effort, frame[2] / frame[3], center, keep=keep, done=done)
+        if free.clear:                              # tumbada o de pie, como se pidió
+            a, b = free.outline[2] - free.outline[0], free.outline[3] - free.outline[1]
+            need = (min(a, b), max(a, b)) if frame[2] < frame[3] else (max(a, b), min(a, b))
     if holes:
         groups = {**groups, "Fijación": [p.ref for p in holes]}
     dx = corner[0] if size else round((center[0] - frame[2] / 2) / 0.5) * 0.5
     dy = corner[1] if size else round((center[1] - frame[3] / 2) / 0.5) * 0.5
     at = {r: (round(x + dx, 4), round(y + dy, 4), a) for r, (x, y, a) in at.items()}
-    return Plan(at, (dx, dy, dx + frame[2], dy + frame[3]), groups, fits, boxes)
+    return Plan(at, (dx, dy, dx + frame[2], dy + frame[3]), groups, fits, need)

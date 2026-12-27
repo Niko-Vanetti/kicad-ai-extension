@@ -304,6 +304,16 @@ size_t CHAT_VIEW::Add( const CHAT_MESSAGE& aMessage )
 }
 
 
+void CHAT_VIEW::Restore( std::vector<CHAT_MESSAGE> aOlder )
+{
+    m_messages.insert( m_messages.begin(), std::make_move_iterator( aOlder.begin() ),
+                       std::make_move_iterator( aOlder.end() ) );
+    clearSelection();
+    m_copied = -1;
+    changed();
+}
+
+
 void CHAT_VIEW::ShowEnd()
 {
     m_follow = true;
@@ -1307,13 +1317,11 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
                              { "settings", std::string( PATHS::GetUserSettingsPath().ToUTF8() ) } },
                 [this]( const nlohmann::json& aEvent )
                 {
-                    wxString path = wxString::FromUTF8( aEvent.value( "path", "" ) );
-
-                    if( !path.IsEmpty() )
+                    if( const std::string state = aEvent.value( "state", "" ); state == "new" || state == "ready" )
                         m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
-                                       T( "Actualización de KiCad AI descargada y verificada. "
-                                          "Cierra KiCad antes de extraerla en una carpeta nueva. " )
-                                               + path } );
+                                       wxString::Format( T( "Hay una versión nueva de KiCad AI, la %s. Actualízala "
+                                                            "desde la ventana principal de KiCad." ),
+                                                         wxString::FromUTF8( aEvent.value( "version", "" ) ) ) } );
                 } );
     }
 
@@ -1330,6 +1338,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     if( aManager )
     {
         m_drawer = MakeDrawer( MANAGER_NAME, aManager );
+        m_boardTimer.Start( 1000 );
         return;
     }
 
@@ -2245,8 +2254,109 @@ void AI_CHAT_PANEL::stopAnswer()
 }
 
 
+/// La ventana principal guarda la suya en kicad_ai/chats.py con este nombre.
+static bool HasManagerChat()
+{
+    wxString home;
+
+    if( !wxGetEnv( wxS( "KICAD_AI_HOME" ), &home ) || home.IsEmpty() )
+        home = wxFileName::GetHomeDir() + wxS( "/.kicad-ai" );
+
+    return wxFileName::FileExists( home + wxS( "/chats/gestor.jsonl" ) );
+}
+
+
+void AI_CHAT_PANEL::loadChat()
+{
+    const wxString project = m_manager ? wxString( wxS( "gestor" ) ) : projectFile();   // una sola para todos los proyectos
+
+    if( m_chatLoaded && project == m_chatProject )
+        return;
+
+    // Un dibujo que se guarda por primera vez sigue con lo que ya se habló.
+    if( m_chatLoaded && !m_chatProject.IsEmpty() )
+        m_view->ClearMessages();
+
+    m_chatLoaded = true;
+    m_chatProject = project;
+
+    // En la ventana principal el motor no se arranca si no hay nada que traer.
+    const bool idle = m_manager && !m_busy && !m_engine->IsRunning();
+
+    if( idle && !HasManagerChat() )
+        return;
+
+    m_engine->Request( { { "cmd", "chat" }, { "window", m_manager ? "manager" : "editor" },
+                         { "project", std::string( project.ToUTF8() ) } },
+            [this, project, idle]( const nlohmann::json& aEvent )
+            {
+                // Solo se encendió para esto: hasta que se escriba, no ocupa memoria.
+                if( idle )
+                {
+                    CallAfter(
+                            [this]()
+                            {
+                                if( !m_busy && m_providers.empty() )
+                                    m_engine->Stop();
+                            } );
+                }
+
+                if( Str( aEvent, "type" ) != "chat" || project != m_chatProject )
+                    return;
+
+                std::vector<CHAT_MESSAGE> older;
+
+                for( const nlohmann::json& row : aEvent.value( "rows", nlohmann::json::array() ) )
+                {
+                    const std::string role = Str( row, "role" );
+                    CHAT_MESSAGE      msg{ role == "user"   ? CHAT_MESSAGE::ROLE::USER
+                                           : role == "ai"   ? CHAT_MESSAGE::ROLE::ASSISTANT
+                                           : role == "tool" ? CHAT_MESSAGE::ROLE::TOOL
+                                                            : CHAT_MESSAGE::ROLE::NOTICE,
+                                           WStr( row, "text" ) };
+
+                    if( msg.role == CHAT_MESSAGE::ROLE::TOOL )
+                    {
+                        msg.activity = Str( row, "activity" );
+                        msg.detail = WStr( row, "detail" );
+                        msg.summary = WStr( row, "summary" );
+                        const std::string how = Str( row, "outcome" );
+                        const auto        ok = row.find( "ok" );
+
+                        if( ok == row.end() || !ok->is_boolean() || how == "missing" )
+                            msg.state = CHAT_MESSAGE::STATE::MISSING;
+                        else if( row.value( "fixed", false ) )
+                            msg.state = CHAT_MESSAGE::STATE::DONE;
+                        else if( how == "retry" )
+                            msg.state = CHAT_MESSAGE::STATE::RETRY;
+                        else if( !ok->get<bool>() )
+                            msg.state = CHAT_MESSAGE::STATE::FAILED;
+                    }
+
+                    older.push_back( std::move( msg ) );
+                }
+
+                if( older.empty() )
+                    return;
+
+                if( aEvent.value( "cut", false ) )
+                {
+                    older.push_back( { CHAT_MESSAGE::ROLE::NOTICE,
+                                       T( "KiCad se cerró antes de que terminara esta respuesta. Escribe «sigue» "
+                                          "y continúo desde ahí." ) } );
+                }
+
+                if( m_hasAnswer )
+                    m_answer += older.size();
+
+                m_view->Restore( std::move( older ) );
+            } );
+}
+
+
 void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
 {
+    loadChat();     // antes que el mensaje nuevo, o saldría dos veces
     m_answering = true;
     m_stopped = false;
     m_failed = false;
@@ -2272,6 +2382,7 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
                          { "text", std::string( aText.ToUTF8() ) },
                          { "board_path", std::string( boardPath().ToUTF8() ) },
                          { "schematic_path", std::string( schematic.GetFullPath().ToUTF8() ) },
+                         { "project", std::string( projectFile().ToUTF8() ) },
                          { "layout", m_sheets ? "hojas" : "bloques" },
                          { "canvas", static_cast<bool>( m_drawer ) } },
             [this]( const nlohmann::json& aEvent )
@@ -2477,8 +2588,7 @@ void AI_CHAT_PANEL::onNewChat( wxCommandEvent& )
     m_view->ClearMessages();
     m_input->Clear();
 
-    if( m_engine->IsRunning() )
-        m_engine->Request( { { "cmd", "reset" } }, nullptr );
+    m_engine->Request( { { "cmd", "reset" }, { "project", std::string( projectFile().ToUTF8() ) } }, nullptr );
 }
 
 
@@ -2882,7 +2992,12 @@ void AI_CHAT_PANEL::AttachCanvas( EDA_DRAW_FRAME* aFrame, const wxString& aEdito
 
     // Primera revisión cuando el editor ya terminó de abrir, y después cada vez
     // que se guarda la placa.
-    CallAfter( [this]() { RefreshProblems(); } );
+    CallAfter(
+            [this]()
+            {
+                loadChat();
+                RefreshProblems();
+            } );
     m_boardTimer.Start( 3000 );
 }
 
@@ -3065,6 +3180,9 @@ void AI_CHAT_PANEL::showProblems()
 
 void AI_CHAT_PANEL::onBoardTimer( wxTimerEvent& )
 {
+    if( !m_busy )
+        loadChat();
+
     if( m_checking )
         return;
 

@@ -6,6 +6,7 @@
 - una patilla lateral a masa lleva su propio símbolo, acostado y pegado a ella;
 - la resistencia de una patilla lateral va acostada en su misma línea;
 - las de dos patillas seguidas a la misma masa van gemelas, una sobre otra, con una sola masa en medio;
+- los puntos de prueba de patillas vecinas van en fila, a la misma altura y cada uno en su columna;
 - una pieza en serie va en la fila de lo que alimenta, sin cables que se crucen;
 - dos patillas del mismo chip que se unirían rodeándolo llevan el mismo nombre."""
 
@@ -15,7 +16,7 @@ import re
 
 from . import names, spots, squeeze as sq, wiring
 from .sheet import LiveSheet
-from .wiring import Cell, cell, mm
+from .wiring import GRID, Cell, cell, mm
 
 _CONNECTOR = re.compile(r"^(J|P|CN|CON|TB|X)\d")       # ahí la masa va siempre abajo
 LABEL = 14              # lo que cuesta cada nombre puesto en lugar de un cable
@@ -234,6 +235,163 @@ def twins(state: dict) -> dict:
                     new = sq._letters(new, False)
                     if _same(new, state) and (value := sq.mess(new)) < best[0] - 0.5:
                         best = value, new
+            if best[1]:
+                state = best[1]
+    return state
+
+
+def elbows(state: dict) -> dict:
+    """Una patilla que cae directa en un codo: su cable sale primero recto una celda, y el nudo se corre con él.
+    En un diodo en paralelo con su carga, por debajo de la patilla de la carga."""
+    for s in [s for s in state["symbols"] if not s["power"] and len(s["pins"]) == 2]:
+        for p in s["pins"]:
+            c, out = cell(p["at"]), wiring.outward(p["at"], s["body"])
+            net = wiring.cluster_at(state, c)
+            touching = [w for w in net.wires if c in (cell(w["a"]), cell(w["b"]))]
+            if len(touching) != 1:
+                continue
+            far = next(e for e in (cell(touching[0]["a"]), cell(touching[0]["b"])) if e != c)
+            if (far[0] - c[0]) * out[0] + (far[1] - c[1]) * out[1] or far == c:
+                continue                        # ya sale recto
+            for n in (1, 2):
+                path = [c, _step(c, out, n), _step(far, out, n), far]
+                rest = {**state, "wires": [w for w in state["wires"] if w not in net.wires]}
+                wires = sq._runs(rest, [*(w for w in net.wires if w is not touching[0]), *(_wire("e", a, b) for a, b in zip(path, path[1:]))],
+                                 f"e{s['id']}{p['num']}")
+                new = sq._letters(sq._joints({**rest, "wires": [*rest["wires"], *wires]}), False)
+                if _same(new, state) and sq.mess(new) < sq.mess(state):
+                    state = new
+                    break
+    return state
+
+
+def _joined(bare: dict, ends: set[Cell]) -> dict | None:
+    """Une esos puntos con cables, empezando por cualquiera. None si alguno no llega."""
+    first = min(ends)
+    left, drawn, exits = ends - {first}, [], spots.exits(bare)
+    while left:
+        tree = wiring.cluster_at(bare, first)
+        left -= tree.cells
+        if left:
+            if not (path := wiring.find_path(bare, spots.ends(bare, tree), left, exits)):
+                return None
+            bare = sq._with_path(bare, path, drawn)
+    return bare
+
+
+def plumb(state: dict, force: bool = False) -> dict:
+    """La resistencia que cuelga de su alimentación, en la misma columna que lo que tiene enfrente (un pulsador,
+    un transistor): su cable baja recto en vez de hacer un escalón. Con `force`, aunque de momento se vea peor: falta apretar lo demás."""
+    for ref in [s["id"] for s in state["symbols"] if not s["power"] and names.two_pins(s) and names.upright(s)]:
+        s = next(o for o in state["symbols"] if o["id"] == ref)
+        for near, away in (s["pins"], s["pins"][::-1]):
+            c, tail = cell(near["at"]), wiring.cluster_at(state, cell(away["at"]))
+            net, out = wiring.cluster_at(state, c), wiring.outward(near["at"], s["body"])
+            if tail.labels or any(not o["power"] and o["id"] != ref for o, _p in tail.pins) or not any(o["power"] for o, _p in tail.pins) \
+                    or any(o["power"] for o, _p in net.pins):
+                continue
+            cols = {cell(p["at"])[0] - c[0] for o, p in net.pins if o["id"] != ref and not o["power"]
+                    and wiring.outward(p["at"], o["body"]) == (0, -out[1]) and (cell(p["at"])[1] - c[1]) * out[1] > 0}
+            ids = {ref, *(o["id"] for o, _p in tail.pins), *(w["id"] for w in tail.wires)}
+            gone = {w["id"] for w in net.wires}
+            for dx in sorted((d for d in cols if 0 < abs(d) <= 6), key=abs):
+                by = round(dx * wiring.GRID, 4), 0.0
+                part = sq._shift({**state, "wires": [w for w in state["wires"] if w["id"] not in gone]}, ids, by)
+                seen = spots.Occupied(part, ids)
+                if not all(seen.free(names.grow(o["body"], 0.4)) for o in part["symbols"] if o["id"] in ids):
+                    continue
+                ends = {cell(p["at"]) for o in part["symbols"] for p in o["pins"] if (o["id"], p["num"]) in {(q["id"], r["num"]) for q, r in net.pins}} \
+                    | {cell(la["at"]) for la in net.labels}
+                if (new := _joined(sq._joints(part), ends)) is None:
+                    continue
+                new = sq._letters(new, False)
+                if _same(new, state) and (force or sq.mess(new) < sq.mess(state) - 0.5):
+                    return plumb(new, force) if not force else new
+    return state
+
+
+def flush(state: dict) -> dict:
+    """Dos ramales que salen del mismo cable a uno y otro lado casi a la misma altura: a la misma, sin escalón."""
+    ends = [(w, cell(w["a"]), cell(w["b"])) for w in state["wires"]]
+    pins = {cell(p["at"]) for s in state["symbols"] for p in s["pins"]} | {cell(la["at"]) for la in state["labels"]}
+    for w, a, b in ends:
+        if a[1] != b[1] or a[0] == b[0]:
+            continue
+        for trunk, far in ((a, b), (b, a)):         # el ramal va del cable común a una esquina
+            legs = [(v, c, d) if c == far else (v, d, c) for v, c, d in ends if v is not w and far in (c, d)]
+            if len(legs) != 1 or legs[0][2][0] != far[0] or far in pins or trunk in pins:
+                continue
+            leg, _far, tip = legs[0]
+            side = 1 if far[0] > trunk[0] else -1
+            for o, c, d in ends:
+                if o is w or c[1] != d[1] or c[0] == d[0] or not 0 < abs(c[1] - trunk[1]) <= 2 or trunk[0] not in (c[0], d[0]) \
+                        or min(c[0], d[0]) * side >= trunk[0] * side and max(c[0], d[0]) * side >= trunk[0] * side:
+                    continue
+                row = c[1]
+                if (tip[1] - row) * (tip[1] - far[1]) <= 0 or wiring.cluster_at(state, trunk).cells != wiring.cluster_at(state, (trunk[0], row)).cells:
+                    continue
+                moved = [_wire("f", (trunk[0], row), (far[0], row)), _wire("f", (far[0], row), tip)]
+                bare = sq._joints({**state, "wires": [v for v in state["wires"] if v["id"] not in (w["id"], leg["id"])]})
+                seen = spots.Occupied({**bare, "wires": []})
+                if not all(seen.free(spots.line(v["a"], v["b"], 0.1)) for v in moved[:1]):
+                    continue
+                then = sq._dead(sq._joints({**bare, "wires": [*bare["wires"], *moved]}))
+                if _same(then, state) and sq.mess(then) < sq.mess(state) - 0.1:
+                    return flush(then)
+    return state
+
+
+def lone(s: dict) -> bool:
+    """Un punto de prueba o parecido: una sola patilla, de pie."""
+    return not s["power"] and len(s["pins"]) == 1 and wiring.outward(s["pins"][0]["at"], s["body"])[0] == 0
+
+
+def posts(state: dict) -> dict:
+    """Los puntos de prueba de patillas laterales vecinas, en fila: a la misma altura, el más cercano al chip
+    es el de la patilla más próxima a la fila, y entre columnas caben sus nombres."""
+    def held(chip: dict, p: dict) -> tuple | None:
+        net = wiring.cluster_at(state, cell(p["at"]))
+        mates = [s for s, _q in net.pins if s["id"] != chip["id"]]
+        return (mates[0], net) if len(net.pins) == 2 and mates and lone(mates[0]) and not net.labels else None
+
+    for chip in [s for s in state["symbols"] if len(s["pins"]) > 3]:
+        runs: dict[tuple, list] = {}
+        for p in chip["pins"]:
+            out = wiring.outward(p["at"], chip["body"])[0]
+            if out and (got := held(chip, p)):
+                part, net = got
+                down = wiring.outward(part["pins"][0]["at"], part["body"])[1]       # hacia dónde baja su cable
+                if (p["at"][1] - part["pins"][0]["at"][1]) * down > -0.1 - 4 * GRID:
+                    runs.setdefault((out, down, part["lib"]), []).append((cell(p["at"]), part, net))
+        for (out, down, _lib), run in runs.items():
+            run.sort(key=lambda r: r[0][1] * down)
+            if len(run) < 2 or max(abs(a[0][1] - b[0][1]) for a, b in zip(run, run[1:])) > 8:
+                continue
+            gone = {i["id"] for _c, part, net in run for i in (part, *net.wires)}
+            rest = sq._joints({**state, "symbols": [s for s in state["symbols"] if s["id"] not in gone],
+                               "wires": [w for w in state["wires"] if w["id"] not in gone]})
+            best = sq.mess(state), None
+            for up in (1, 2, 3, 4):
+                row, new, x = run[0][0][1] - up * down, rest, run[0][0][0]
+                for at, part, _net in run:
+                    for x in range(x + 2 * out, x + 20 * out, out):
+                        there = _put({**part, "texts": []}, 0, (x, row))
+                        wires = [_wire("p", at, (x, at[1])), _wire("p", (x, at[1]), (x, row))]
+                        seen = spots.Occupied(new, {chip["id"]})
+                        if not seen.free(names.grow(there["body"], 0.4)) or not all(seen.free(spots.line(w["a"], w["b"], 0.2)) for w in wires):
+                            continue
+                        then = sq._joints({**new, "symbols": [*new["symbols"], there], "wires": [*new["wires"], *wires]})
+                        found = names.best(then, there)
+                        if found and not found[2] and all(way == "center" for _x, _y, way in found[0].values()):
+                            there["texts"] = [list(b) for b in names.boxes(there, found[0], found[1])]
+                            there["put"] = found[0], found[1], tuple(there["at"])
+                            new = then
+                            break
+                    else:
+                        new = None
+                        break
+                if new and _same(new, state) and (value := sq.mess(new)) < best[0] - 0.5:
+                    best = value, new
             if best[1]:
                 state = best[1]
     return state

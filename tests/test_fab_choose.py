@@ -171,5 +171,23 @@ class ShopTests(unittest.TestCase):
             shopping.shop(self.link, picks={"R9": "C1"})
 
 
+
+class ShopDownTests(unittest.TestCase):
+    def ask(self, *codes):
+        import io
+        import urllib.error
+        from kicad_ai.fab import stock
+        answers = [urllib.error.HTTPError("https://x", code, "", {}, None) if code != 200 else io.BytesIO(b'{"ok": 1}') for code in codes]
+        with mock.patch.object(stock.urllib.request, "urlopen", side_effect=answers), mock.patch.object(stock.time, "sleep"):
+            return stock._http_json("https://x")
+
+    def test_a_passing_failure_is_retried(self):
+        self.assertEqual(self.ask(500, 503, 200), {"ok": 1})
+
+    def test_a_lasting_one_is_told_plainly(self):
+        with self.assertRaisesRegex(OSError, "no responde ahora"):
+            self.ask(500, 500, 500)
+
+
 if __name__ == "__main__":
     unittest.main()

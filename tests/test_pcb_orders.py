@@ -31,6 +31,33 @@ class OrdersTests(unittest.TestCase):
         mix = ["Net-(J1-D+)", "Net-(J1-D-)", "V+", "V-", "BAT+", "BAT-", "STEP_P", "STEP_N", "A\t+", "A\t-"]
         self.assertEqual(pairs_of(mix), [("Net-(J1-D+)", "Net-(J1-D-)")])
 
+    def test_las_esquinas_de_90_se_cortan_si_hay_sitio(self):
+        from kicad_ai.pcb.copper import bevel
+
+        def corner(*more):
+            board = Board(segs=[Seg("SIG", "F.Cu", (0.0, 0.0), (5.0, 0.0), 0.25, 5.0), Seg("SIG", "F.Cu", (5.0, 5.0), (5.0, 0.0), 0.25, 5.0), *more])
+            bevel(board, 0.2)
+            return [s for s in board.segs if s.net == "SIG"]
+        segs = corner()
+        self.assertEqual(len(segs), 3)
+        self.assertEqual({segs[2].a, segs[2].b}, {(4.4, 0.0), (5.0, 0.6)})
+        self.assertEqual({segs[0].b, segs[1].b}, {(4.4, 0.0), (5.0, 0.6)})
+        self.assertEqual(len(corner(Seg("OTRA", "F.Cu", (4.55, 0.45), (3.0, 3.0), 0.2, 3.0))), 2)     # el corte la rozaría
+        self.assertEqual(len(corner(Seg("SIG", "F.Cu", (5.0, 0.0), (9.0, 0.0), 0.25, 4.0))), 3)        # un cruce no es una esquina
+
+    def test_rutear_de_cero_quita_antes_las_pistas_viejas(self):
+        import tempfile
+        from unittest import mock
+        from kicad_ai.pcb import orders
+        for keep, flag in ((False, "--clear"), (True, "--keep-existing")):
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(orders.engine, "ensure_router", return_value="r"), \
+                    mock.patch.object(orders.engine, "find_pcb_python", return_value="p"), \
+                    mock.patch.object(orders.engine, "run", return_value=mock.Mock(returncode=0, stdout="", stderr="")) as run:
+                board = Path(folder) / "a.kicad_pcb"
+                board.write_text("(kicad_pcb)", encoding="utf-8")
+                orders.route(board, orders.Copper({}, {}, {}), keep=keep)
+            self.assertIn(flag, run.call_args.args[0])
+
     def test_copper_orders_conserva_arcos_mid(self):
         routed = Board(segs=[Seg(net="SIG", layer="F.Cu", a=(0.0, 0.0), b=(2.0, 2.0),
                                  width_mm=0.25, length_mm=3.14, mid=(0.5, 1.5))])

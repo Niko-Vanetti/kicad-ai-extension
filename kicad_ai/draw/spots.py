@@ -147,6 +147,9 @@ def _add(c: Cell, d: Cell, n: int) -> Cell:
     return c[0] + d[0] * n, c[1] + d[1] * n
 
 
+_BACK = {side: (-d[0], -d[1]) for d, side in SIDES.items()}
+
+
 def _new_labels(pin: Cell, out: Cell) -> Iterator[tuple[float, Spot]]:
     """Un pin sin cable: un tramo recto hacia fuera, o con un codo si recto no cabe."""
     if out[1] == 0:
@@ -154,12 +157,13 @@ def _new_labels(pin: Cell, out: Cell) -> Iterator[tuple[float, Spot]]:
             yield n, ([pin, _add(pin, out, n)], SIDES[out])
         turns: tuple[Cell, ...] = ((0, -1), (0, 1))
     else:
-        # En horizontal se lee mejor que girado.
-        for n in range(2, 13):
-            tip = [pin, _add(pin, out, n)]
-            yield n, (tip, "right")
-            yield n + 1, (tip, "left")
-            yield n + 5, (tip, SIDES[out])
+        # En horizontal se lee mejor que girado, y siempre al final de su propio cable, nunca en el codo.
+        for n in range(1, 13):
+            knee, tight = _add(pin, out, n), 6 * (n == 1)       # el codo a un paso de la patilla, solo si no hay más sitio
+            for m in (1, 2):
+                yield n + m + tight, ([pin, knee, _add(knee, (1, 0), m)], "right")
+                yield n + m + 1 + tight, ([pin, knee, _add(knee, (-1, 0), m)], "left")
+            yield n + 6 + tight, ([pin, knee], SIDES[out])
         turns = ((1, 0), (-1, 0))
     for n in range(2, 9):
         for turn in turns:
@@ -169,24 +173,54 @@ def _new_labels(pin: Cell, out: Cell) -> Iterator[tuple[float, Spot]]:
 
 
 def _wired_labels(near: Cell, net: wiring.Cluster, ends: set[Cell], kind: str) -> Iterator[tuple[float, Spot]]:
-    """Una red que ya tiene cable: el nombre se apoya en un tramo horizontal o en un rabillo."""
+    """Una red que ya tiene cable: el nombre sigue a una punta suelta o lleva su propio cable corto."""
     flat = {c for w in net.wires if cell(w["a"])[1] == cell(w["b"])[1]
             for c in wiring.between(cell(w["a"]), cell(w["b"]))}
     tips = [cell(w[k]) for w in net.wires for k in "ab"]
     pins = {cell(p["at"]) for _s, p in net.pins}
     for c in sorted(ends):
         far = (abs(c[0] - near[0]) + abs(c[1] - near[1])) / 2
-        if kind == "local" and c in flat:
-            loose = tips.count(c) == 1 and c not in pins
-            for side, d, more in (("right", 1, 0.0), ("left", -1, 0.5)):
-                # Sobre su propio cable, o a continuación de un cable que acaba ahí.
-                if (c[0] + d, c[1]) in flat or (loose and (c[0] - d, c[1]) in flat):
-                    yield far + more, ([c], side)
+        if c in flat and tips.count(c) == 1 and c not in pins:
+            for side, d in (("right", 1), ("left", -1)):
+                if (c[0] - d, c[1]) in flat and (c[0] + d, c[1]) not in flat:
+                    yield far, ([c], side)
         for d in DIRS:
-            for n in range(2, 9):
-                tip = [c, _add(c, d, n)]
-                for side in ([SIDES[d]] if d[1] == 0 else ["right", "left"]):
-                    yield far + n + BEND, (tip, side)
+            for n in range(1, 9):
+                tip = _add(c, d, n)
+                if d[1] == 0:
+                    yield far + n + BEND, ([c, tip], SIDES[d])
+                else:
+                    for turn in ((1, 0), (-1, 0)):
+                        yield far + n + 1 + 2 * BEND, ([c, tip, _add(tip, turn, 1)], SIDES[turn])
+
+
+def reading(la: dict, box: Box) -> Box:
+    """Lo que abarca la vista al leer un nombre, su renglón incluido: sobre un cable ajeno parecería el de ese cable."""
+    side, (x, y) = la.get("side", "right"), la["at"]
+    if side in ("up", "down"):
+        return box[0], box[1], max(box[2], x + 0.3), box[3]
+    return box[0], box[1], box[2], max(box[3], y + 0.3)
+
+
+def misread(state: dict, la: dict) -> bool:
+    """Si el nombre queda encima de un cable que no es el suyo."""
+    box, at = grow(reading(la, la["box"]), -0.15), cell(la["at"])
+    return any(touch(box, line(w["a"], w["b"], 0.0)) and not wiring.on_segment(at, cell(w["a"]), cell(w["b"])) for w in state["wires"])
+
+
+def stuck(state: dict, la: dict) -> bool:
+    """Si la etiqueta va pegada a un pin, a un codo, a un nudo o encima de un cable: solo vale en la punta de
+    un cable suyo que le llega recto por detrás."""
+    c, back = cell(la["at"]), _BACK[la.get("side", "right")]
+    ways = []
+    for w in state["wires"]:
+        a, b = cell(w["a"]), cell(w["b"])
+        if c in (a, b):
+            far = b if c == a else a
+            ways.append(((far[0] > c[0]) - (far[0] < c[0]), (far[1] > c[1]) - (far[1] < c[1])))
+        elif wiring.on_segment(c, a, b):
+            return True
+    return ways != [back]
 
 
 def label_spot(state: dict, pin: Cell, out: Cell, text: str, kind: str,
@@ -202,7 +236,8 @@ def label_spot(state: dict, pin: Cell, out: Cell, text: str, kind: str,
         if any(c in walls.hard or c in walls.across or (net.wires and c in net.cells)
                or walls.soft.get(c) == wiring.TEXT for c in cells if len(points) > 1):
             continue
-        box = label_box(mm(points[-1]), text, kind, side)
+        at = mm(points[-1])
+        box = reading({"at": at, "side": side}, label_box(at, text, kind, side))
         if not seen.free(box):
             continue
         cost += EXIT * seen.blocks(box, net.cells)

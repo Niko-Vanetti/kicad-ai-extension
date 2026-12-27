@@ -21,7 +21,7 @@ from kicad_ai.agent import ChatController  # noqa: E402
 from kicad_ai.tools import build_tools  # noqa: E402
 from providers import get_catalog  # noqa: E402
 from providers.anthropic_api import AnthropicSession  # noqa: E402
-from providers.base import ToolSpec, run_tool, validate_input  # noqa: E402
+from providers.base import ProviderError, ToolSpec, run_tool, validate_input  # noqa: E402
 from providers.openai_compat import OpenAICompatSession  # noqa: E402
 
 
@@ -139,6 +139,19 @@ class ProviderTests(unittest.TestCase):
         events = list(session.send("¿qué redes hay?"))
         self.assertEqual([e["type"] for e in events], ["tool_call", "tool_result", "round", "text", "done"])
         self.assertEqual(sent[1]["messages"][-1]["role"], "tool")
+
+    def test_an_empty_answer_is_asked_again_and_never_ends_in_silence(self):
+        empty = {"choices": [{"message": {"role": "assistant"}, "finish_reason": "malformed_function_call"}]}
+        good = {"choices": [{"message": {"role": "assistant", "content": "Listo"}}]}
+        for replies, ends in (([empty, good], "Listo"), ([empty] * 9, None)):
+            left = iter(replies)
+            session = OpenAICompatSession("sistema", self.specs, self.execute, base_url="https://example.invalid/v1",
+                                          model="m", api_key="k", transport=lambda *_a: next(left))
+            if ends:
+                self.assertEqual([e.get("text") for e in session.send("hola")], [ends, None])
+            else:
+                with self.assertRaisesRegex(ProviderError, "vacío.*malformed"):
+                    list(session.send("hola"))
 
     def test_catalog(self):
         ids = {p["id"] for p in get_catalog()}

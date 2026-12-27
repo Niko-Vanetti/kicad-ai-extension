@@ -39,6 +39,7 @@
 #include <sch_junction.h>
 #include <sch_label.h>
 #include <sch_line.h>
+#include <sch_no_connect.h>
 #include <sch_pin.h>
 #include <sch_screen.h>
 #include <sch_shape.h>
@@ -58,6 +59,8 @@
 #include <wx/dialog.h>
 #include <wx/filename.h>
 #include <wx/toplevel.h>
+
+#include "../ai_work_guard.h"
 
 namespace AI_DOCK
 {
@@ -152,7 +155,8 @@ class SCH_HANDS
 public:
     explicit SCH_HANDS( SCH_EDIT_FRAME* aFrame ) :
             m_frame( aFrame ),
-            m_person( std::make_shared<PERSON>() )
+            m_person( std::make_shared<PERSON>() ),
+            m_work( std::make_shared<WORK>() )
     {
         // Dónde trabaja la persona: su último clic o tecla en el dibujo. El manejador guarda su
         // propia copia, porque puede vivir más que esta clase.
@@ -190,6 +194,68 @@ public:
 
         canvas->Bind( wxEVT_KEY_DOWN, [note]( wxKeyEvent& e ) { note( e ); } );
         canvas->Bind( wxEVT_CHAR_HOOK, [note]( wxKeyEvent& e ) { note( e ); } );
+
+        // Lo que está haciendo la IA no se toca. Va el último: así decide antes que los demás.
+        GuardWork( canvas,
+                   [frame = m_frame, work = m_work]( const wxPoint& aAt ) -> std::optional<wxRect>
+                   {
+                       // Con algo cogido o un cable a medias, el clic es para soltarlo.
+                       for( const EDA_ITEM* item : frame->GetCurrentSelection() )
+                       {
+                           if( item->GetEditFlags() & ( IS_NEW | IS_MOVING | IS_PASTED ) )
+                               return std::nullopt;
+                       }
+
+                       const KIGFX::VIEW* view = frame->GetCanvas()->GetView();
+                       const auto box = work->area.At( KiROUND( view->ToWorld( VECTOR2D( aAt.x, aAt.y ) ) ) );
+
+                       if( !box || work->sheet != frame->GetCurrentSheet().Path()
+                           || SCH_LINE_WIRE_BUS_TOOL::IsDrawingLineWireOrBus( frame->GetCurrentSelection() ) )
+                       {
+                           return std::nullopt;
+                       }
+
+                       const VECTOR2I from = KiROUND( view->ToScreen( VECTOR2D( box->GetOrigin() ) ) );
+                       const VECTOR2I to = KiROUND( view->ToScreen( VECTOR2D( box->GetEnd() ) ) );
+                       return wxRect( wxPoint( from.x, from.y ), wxPoint( to.x, to.y ) );
+                   } );
+    }
+
+    /// Apunta dónde acaba de trabajar la IA: la pieza que tocó y las que une su cable.
+    void Worked( const json& aOrder, const json& aDone )
+    {
+        const std::string op = aOrder.value( "op", "" );
+
+        if( op == "finish" )
+            m_work->area.Done();
+        else if( op == "rest" )
+            m_work->area.Clear();
+
+        if( op != "symbol" && op != "edit" && op != "wire" && op != "label" )
+            return;
+
+        if( m_work->sheet != m_path.Path() )
+        {
+            m_work->area.Clear();
+            m_work->sheet = m_path.Path();
+        }
+
+        if( SCH_ITEM* item = Has( aDone, "id" ) ? find( KIID( S( aDone, "id" ) ) ) : nullptr )
+            m_work->area.Add( around( item->GetBoundingBox() ) );
+
+        if( op != "wire" )
+            return;
+
+        for( const VECTOR2I& p : pointsOf( aOrder ) )
+        {
+            m_work->area.Add( around( BOX2I( p ) ) );
+
+            for( SCH_ITEM* item : screen()->Items().OfType( SCH_SYMBOL_T ) )
+            {
+                if( const BOX2I box = around( static_cast<SCH_SYMBOL*>( item )->GetBodyAndPinsBoundingBox() ); box.Contains( p ) )
+                    m_work->area.Add( box );
+            }
+        }
     }
 
     json Do( const json& aOrder )
@@ -267,6 +333,9 @@ public:
         if( op == "reuse" )
             return reuse( S( aOrder, "file" ) );
 
+        if( op == "nc" )
+            return addNoConnect( aOrder );
+
         if( op == "edit" )
             return edit( aOrder );
 
@@ -298,6 +367,19 @@ private:
         wxLongLong when = 0;
         wxLongLong looked = 0; ///< la última vez que movió la vista
     };
+
+    /// Dónde trabaja la IA, en qué hoja.
+    struct WORK
+    {
+        KIID_PATH sheet;
+        WORK_AREA area;
+    };
+
+    static BOX2I around( BOX2I aBox )
+    {
+        aBox.Normalize();
+        return aBox.Inflate( schIUScale.mmToIU( 1.5 ) );
+    }
 
     static constexpr int ACTIVE_MS = 20000; ///< sin tocar el dibujo este rato, ya no trabaja en él
 
@@ -540,6 +622,7 @@ private:
             pins.push_back( { { "num", U( pin->GetNumber() ) },
                               { "name", U( pin->GetShownName() ) },
                               { "at", Point( pin->GetPosition() ) },
+                              { "nc", isFree( pin ) || crossAt( pin->GetPosition() ) != nullptr },
                               { "net", conn ? U( conn->Name() ) : "" } } );
         }
 
@@ -1250,6 +1333,70 @@ private:
         return describe( placed );
     }
 
+    /// Las que el símbolo ya da por sin conexión, muchas escondidas, no necesitan X.
+    static bool isFree( const SCH_PIN* aPin )
+    {
+        return aPin->GetType() == ELECTRICAL_PINTYPE::PT_NC;
+    }
+
+    /// La X de «sin conectar» que hay justo ahí.
+    SCH_ITEM* crossAt( const VECTOR2I& aPoint ) const
+    {
+        for( SCH_ITEM* item : screen()->Items().Overlapping( SCH_NO_CONNECT_T, aPoint ) )
+        {
+            if( item->GetPosition() == aPoint && !item->HasFlag( STRUCT_DELETED ) )
+                return item;
+        }
+
+        return nullptr;
+    }
+
+    /// Donde se une algo, la X ya no vale.
+    void uncross( SCH_COMMIT& aCommit, const std::vector<VECTOR2I>& aPoints )
+    {
+        for( const VECTOR2I& p : aPoints )
+        {
+            if( SCH_ITEM* cross = crossAt( p ) )
+            {
+                cross->SetFlags( STRUCT_DELETED );
+                aCommit.Remove( cross, screen() );
+            }
+        }
+    }
+
+    /// Marca con una X una patilla que no se usa.
+    json addNoConnect( const json& aOrder )
+    {
+        SCH_ITEM*      item = target( aOrder );
+        const wxString num = S( aOrder, "num" );
+        SCH_PIN*       pin = nullptr;
+
+        if( item->Type() == SCH_SYMBOL_T )
+        {
+            for( SCH_PIN* one : static_cast<SCH_SYMBOL*>( item )->GetPins( &m_path ) )
+            {
+                if( one->GetNumber() == num )
+                    pin = one;
+            }
+        }
+
+        if( !pin )
+            throw ORDER_ERROR{ wxS( "Esa patilla no existe." ) };
+
+        if( !isFree( pin ) && !crossAt( pin->GetPosition() ) )
+        {
+            SCH_NO_CONNECT* cross = new SCH_NO_CONNECT( pin->GetPosition() );
+            cross->SetParent( screen() );
+            SCH_COMMIT commit( m_frame->GetToolManager() );
+            m_frame->AddToScreen( cross, screen() );
+            commit.Added( cross, screen() );
+            push( commit, wxS( "sin conectar" ) );
+        }
+
+        light( item );
+        return json::object();
+    }
+
     json addWire( const json& aOrder )
     {
         const std::vector<VECTOR2I> points = pointsOf( aOrder );
@@ -1282,6 +1429,7 @@ private:
         }
 
         joinAt( commit, ends );
+        uncross( commit, points );
 
         // El último tramo queda iluminado; al recalcular, KiCad puede unirlo con otro.
         const KIID last = lines.back()->m_Uuid;
@@ -1341,26 +1489,36 @@ private:
         SCH_COMMIT commit( m_frame->GetToolManager() );
         m_frame->AddToScreen( label, screen() );
         commit.Added( label, screen() );
+        uncross( commit, { pos } );
         push( commit, wxS( "etiqueta " ) + text );
         light( label );
         return { { "id", U( label->m_Uuid.AsString() ) }, { "box", Box( label->GetBoundingBox() ) } };
     }
 
-    /// Marco punteado con su título: un bloque por función.
+    /// Marco punteado con su título: un bloque por función. Sin título, uno de los circuitos de dentro.
     json addBlock( const json& aOrder )
     {
         const wxString title = S( aOrder, "text" );
         const VECTOR2I from = Iu( N( aOrder, "x0" ), N( aOrder, "y0" ) );
         const VECTOR2I to = Iu( N( aOrder, "x1" ), N( aOrder, "y1" ) );
 
-        if( title.IsEmpty() || from.x >= to.x || from.y >= to.y )
-            throw ORDER_ERROR{ wxS( "El bloque necesita un título y un tamaño." ) };
+        if( from.x >= to.x || from.y >= to.y )
+            throw ORDER_ERROR{ wxS( "El bloque necesita un tamaño." ) };
 
         SCH_SHAPE* frame = new SCH_SHAPE( SHAPE_T::RECTANGLE, LAYER_NOTES );
         frame->SetParent( screen() );
         frame->SetPosition( from );
         frame->SetEnd( to );
         frame->SetStroke( STROKE_PARAMS( schIUScale.mmToIU( 0.15 ), LINE_STYLE::DASH ) );
+
+        if( title.IsEmpty() )
+        {
+            SCH_COMMIT commit( m_frame->GetToolManager() );
+            m_frame->AddToScreen( frame, screen() );
+            commit.Added( frame, screen() );
+            push( commit, wxS( "cuadro" ) );
+            return { { "ids", json::array( { U( frame->m_Uuid.AsString() ) } ) } };
+        }
 
         SCH_TEXT* text = new SCH_TEXT( from + Iu( 1.5, 1.5 ), title );
         text->SetParent( screen() );
@@ -1802,10 +1960,34 @@ private:
         SCH_SYMBOL* symbol = static_cast<SCH_SYMBOL*>( item );
         const bool  moved = Has( aOrder, "x" ) || Has( aOrder, "rot" ) || Has( aOrder, "mirror" );
 
+        // Las X de sus patillas van con ella.
+        std::vector<std::pair<wxString, SCH_ITEM*>> crosses;
+
+        for( SCH_PIN* pin : moved ? symbol->GetPins( &m_path ) : std::vector<SCH_PIN*>() )
+        {
+            if( SCH_ITEM* cross = crossAt( pin->GetPosition() ) )
+            {
+                commit.Modify( cross, screen() );
+                crosses.emplace_back( pin->GetNumber(), cross );
+            }
+        }
+
         if( Has( aOrder, "x" ) && Has( aOrder, "y" ) )
             symbol->SetPosition( Iu( N( aOrder, "x" ), N( aOrder, "y" ) ) );
 
         turn( symbol, aOrder );
+
+        for( const auto& [num, cross] : crosses )
+        {
+            for( SCH_PIN* pin : symbol->GetPins( &m_path ) )
+            {
+                if( pin->GetNumber() == num )
+                    cross->SetPosition( pin->GetPosition() );
+            }
+
+            screen()->Update( cross );
+        }
+
         setFields( symbol, aOrder );
 
         if( Has( aOrder, "new_ref" ) )
@@ -1813,7 +1995,10 @@ private:
 
         if( moved )
         {
-            symbol->AutoplaceFields( screen(), AUTOPLACE_AUTO );
+            // Al trasladarla, sus letras van con ella; solo al girarla hay que buscarles otro sitio.
+            if( Has( aOrder, "rot" ) || Has( aOrder, "mirror" ) )
+                symbol->AutoplaceFields( screen(), AUTOPLACE_AUTO );
+
             joinAt( commit, symbol->GetConnectionPoints() );
         }
 
@@ -1862,6 +2047,16 @@ private:
                     for( SCH_SYMBOL* symbol : found )
                         add( symbol );
                 }
+            }
+        }
+
+        // Con la pieza se van las X de sus patillas.
+        for( SCH_ITEM* item : std::vector<SCH_ITEM*>( items ) )
+        {
+            if( item->Type() == SCH_SYMBOL_T )
+            {
+                for( const VECTOR2I& p : item->GetConnectionPoints() )
+                    add( crossAt( p ) );
             }
         }
 
@@ -1954,6 +2149,7 @@ private:
 
     SCH_EDIT_FRAME*         m_frame;
     std::shared_ptr<PERSON> m_person;
+    std::shared_ptr<WORK>   m_work;
     KIID_PATH               m_sheet;          ///< la hoja de la IA; vacía, la que se ve
     wxString                m_reused;         ///< el bloque que la persona está colocando
     SCH_SHEET_PATH          m_path;           ///< esa hoja, buscada en cada orden
@@ -1975,6 +2171,7 @@ DRAWER MakeSchDrawer( EDA_BASE_FRAME* aFrame )
         try
         {
             json out = hands->Do( aOrder );
+            hands->Worked( aOrder, out );
             out["ok"] = true;
             return out;
         }

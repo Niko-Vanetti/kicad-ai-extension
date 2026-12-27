@@ -2586,6 +2586,44 @@ inline COLUMN_WIDTHS FitColumns( int aRoom, bool aChatShown, int aChat, int aPro
 }
 
 
+/// A dónde llevar el ratón para sacarlo de una caja: al lado más cercano que quepa en el lienzo o, si la
+/// caja lo llena, al borde más cercano del lienzo.
+inline std::pair<int, int> PushOut( int aX, int aY, int aLeft, int aTop, int aRight, int aBottom, int aWidth,
+                                    int aHeight, int aMargin )
+{
+    const std::array<std::pair<int, int>, 4> ways = { { { aRight + aMargin, aY },
+                                                        { aLeft - aMargin, aY },
+                                                        { aX, aBottom + aMargin },
+                                                        { aX, aTop - aMargin } } };
+    const std::array<std::pair<int, int>, 4> edges = { { { aWidth - 2, aY }, { 1, aY }, { aX, aHeight - 2 }, { aX, 1 } } };
+
+    auto nearest = [&]( const auto& aSpots, bool aInside )
+    {
+        std::pair<int, int> best{ -1, -1 };
+        int                 least = 0;
+
+        for( const auto& [x, y] : aSpots )
+        {
+            const int length = std::abs( x - aX ) + std::abs( y - aY );
+
+            if( aInside && ( x < 1 || y < 1 || x > aWidth - 2 || y > aHeight - 2 ) )
+                continue;
+
+            if( best.first < 0 || length < least )
+            {
+                best = { x, y };
+                least = length;
+            }
+        }
+
+        return best;
+    };
+
+    const std::pair<int, int> out = nearest( ways, true );
+    return out.first >= 0 ? out : nearest( edges, false );
+}
+
+
 } // namespace AI_DOCK
 
 #endif // AI_DOCK_LOGIC_H

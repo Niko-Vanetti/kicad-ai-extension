@@ -13,6 +13,7 @@ Peticiones (entrada):
     {"id": 4, "cmd": "send", "text": "Revisa la placa", "board_path": "proyecto.kicad_pcb",
      "schematic_path": "proyecto.kicad_sch"}
     {"id": 5, "cmd": "reset"}
+    {"id": 22, "cmd": "chat", "project": "proyecto.kicad_pro"}   (lo hablado en ese proyecto, ver kicad_ai/chats.py)
     {"id": 20, "cmd": "stop"}                            (para la respuesta en marcha)
     {"id": 21, "cmd": "interrupt"}   (la corta sin dejar un paso a medias, para enviar otro mensaje)
     {"id": 6, "cmd": "problems", "board_path": "proyecto.kicad_pcb"}
@@ -149,16 +150,11 @@ class PanelBridge:
             if cmd == "hello":
                 self._hello(rid)
             elif cmd == "update":
-                def check_update():
-                    from pathlib import Path
-                    from .updater import check
-                    try:
-                        path = check(Path(request["settings"]))
-                    except Exception as exc:
-                        print(f"KiCad AI update: {exc}", file=sys.stderr)
-                        path = None
-                    self._reply(rid, {"type": "update", "path": str(path or "")})
-                threading.Thread(target=check_update, daemon=True).start()
+                from .updater import handle
+                if request.get("action") in ("get", "state", "cancel", "skip"):
+                    self._reply(rid, handle(request))
+                else:                           # consultar y lanzar el ayudante tardan
+                    threading.Thread(target=lambda: self._reply(rid, handle(request)), daemon=True).start()
             elif cmd == "configure":
                 self._configure(rid, request)
             elif cmd == "models":
@@ -195,9 +191,16 @@ class PanelBridge:
                 self._projects(rid, request)
             elif cmd in ("components", "component", "shares", "share_decide", "share_policy"):
                 self._components(rid, cmd, request)
+            elif cmd == "chat":
+                if self.busy():
+                    raise RuntimeError("Espera a que termine la respuesta anterior.")
+                self._set_project(request)
+                chat = getattr(self.controller(), "chat", None)
+                self._reply(rid, {"type": "chat", **(chat.view() if chat else {"rows": [], "cut": False})})
             elif cmd == "reset":
                 if self.busy():
                     raise RuntimeError("Espera a que termine la respuesta anterior.")
+                self._set_project(request)
                 self.controller().reset()
                 self._reply(rid, {"type": "ok"})
             else:
@@ -205,6 +208,10 @@ class PanelBridge:
         except Exception as exc:  # el panel siempre recibe una respuesta
             self._reply(rid, _error(exc))
         return True
+
+    def _set_project(self, request: dict) -> None:
+        if (use := getattr(self.controller(), "set_project", None)) is not None:
+            use(str(request.get("project") or ""))
 
     def _hello(self, rid) -> None:
         from providers import get_catalog
@@ -262,18 +269,24 @@ class PanelBridge:
             raise RuntimeError("Espera a que termine la respuesta anterior.")
         self.controller().set_open_files(str(request.get("board_path") or ""),
                                          str(request.get("schematic_path") or ""))
+        self._set_project(request)
         if request.get("layout") and hasattr(self.controller(), "set_layout"):
             self.controller().set_layout(str(request["layout"]))
         editor = getattr(self.controller(), "editor", None)
         turn = object()
         self._turn, self._turn_id = turn, rid
         log = ChatLog(text, str(request.get("schematic_path") or request.get("board_path") or ""))
+        chat = getattr(self.controller(), "chat", None)
+        if chat is not None:
+            self.controller().said(text)
 
         def say(event: dict) -> None:
             with self._turn_lock:               # tras «stop» no sale nada más de esta respuesta
                 if self._turn is turn:
                     self._reply(rid, event)
                     log.add(event)
+                    if chat is not None:
+                        chat.add(event)
 
         if editor is not None:
             editor.new_turn()
@@ -292,6 +305,9 @@ class PanelBridge:
                     if event.get("type") == "done":
                         continue
                     say(_plain(event))
+                if editor is not None and editor.ready and editor.dirty:
+                    from .draw.arrange import settle
+                    settle(editor)          # nadie tiene que pedir que el dibujo quede ordenado
             except Exception as exc:
                 say({**_error(exc), **self._retire_model(exc)})
             finally:
@@ -299,6 +315,8 @@ class PanelBridge:
                     if self._turn is turn:      # libre antes del «done»: el panel puede enviar ya el siguiente
                         self._turn = None
                         log.add({"type": "done"})
+                        if chat is not None:
+                            chat.add({"type": "done"})
                         self._reply(rid, {"type": "done"})
 
         self._worker = threading.Thread(target=run, name="kicad-ai-chat", daemon=True)
@@ -327,6 +345,8 @@ class PanelBridge:
             if self._turn is None or not self.busy():
                 return
             self._turn, self._worker = None, None
+            if (chat := getattr(self.controller(), "chat", None)) is not None:
+                chat.add({"type": "done"})
             self._reply(self._turn_id, {"type": "done"})
         if stop := getattr(self.controller(), "stop", None):
             stop(*note)

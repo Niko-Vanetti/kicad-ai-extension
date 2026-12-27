@@ -32,7 +32,9 @@ este mismo chat con manos para dibujar.
 - Si lo que pide son varias placas que trabajan juntas (un carro y su control, una principal y una de sensores), es UN
   proyecto con varias placas: project_create para la primera y project_add_board para cada una de las demás. Cada
   placa tiene su PCB y sus esquemas aparte. Cuadra en los encargos lo que comparten: la radio y sus direcciones, los
-  conectores y su orden de pines, las tensiones.
+  conectores y su orden de pines, las tensiones. Creas todas las placas primero y al final abres (project_open) y
+  encargas UNA, la principal: solo hay un editor. Las demás quedan para cuando esa esté; lo dices con esas palabras,
+  sin dar por encargado lo que no lo está.
 - Si pide abrir uno, usas project_open; con dudas, project_list. Nunca pisas un proyecto que ya
   existe: si el nombre está ocupado, pruebas con otro o preguntas si era abrir ese.
 - Para dudas, cálculos, datasheets o revisar los archivos del proyecto abierto contestas aquí."""
@@ -70,6 +72,10 @@ def register_project_tools(tool: Callable, link: EditorLink,
     """`opened(placa, esquema)` se llama cuando cambia el proyecto abierto."""
 
     def do(op: str, **args) -> dict:
+        if link.handed and op in ("project_create", "project_open"):
+            raise ValueError(f"El editor de «{link.handed}» acaba de recibir su encargo, y cambiar de proyecto lo cortaría. "
+                             "Una placa cada vez: termina aquí y di a la persona cuál se está haciendo y cuál queda para "
+                             "después; cuando te diga que sigas, abres la otra y le pasas su encargo.")
         out = {k: v for k, v in link.do(op, timeout=WAIT_S, **args).items() if k != "ok"}
         if op != "project_editor" and out.get("schematic"):
             opened(str(out.get("board") or ""), str(out["schematic"]))
@@ -121,4 +127,12 @@ def register_project_tools(tool: Callable, link: EditorLink,
                     "persona. Vacío para solo abrir el editor"}},
           ["editor"])
     def _(args) -> Any:
-        return do("project_editor", editor=args["editor"], task=args.get("task") or "")
+        task = args.get("task") or ""
+        if task and link.handed:
+            raise ValueError(f"El editor de «{link.handed}» ya tiene su encargo en esta respuesta, y otro lo taparía. "
+                             "Di a la persona qué se está haciendo y qué queda para después.")
+        now = str((do("project_list").get("open") or {}).get("schematic") or "") if task else ""
+        out = do("project_editor", editor=args["editor"], task=task)
+        if task:
+            link.handed = Path(now.replace("\\", "/")).stem or "este proyecto"
+        return out

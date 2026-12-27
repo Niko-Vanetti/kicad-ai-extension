@@ -14,7 +14,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from . import spots, tree, wiring
+from . import cells, spots, tree, wiring
 from .attach import attach, in_order
 from .compact import by_hand, compact, far, tidy, tidy_all
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped
@@ -22,7 +22,7 @@ from .sheet import PAGES, LiveSheet, SheetError
 from .spots import grow as _grow, room, touch as _touch
 from .wiring import Cell, cell
 
-_ACTIONS = ("open", "page", "place", "attach", "power", "connect", "label", "set", "move", "disconnect", "delete", "block", "compact", "letters", "clear")
+_ACTIONS = ("open", "page", "place", "attach", "power", "connect", "label", "set", "move", "disconnect", "nc", "delete", "block", "compact", "letters", "clear")
 
 
 def _mm(box) -> list[float]:
@@ -78,6 +78,8 @@ def describe(state: dict) -> dict:
             alone = tuple(p["at"]) not in wired and count[tuple(p["at"])] == 1
             if not alone and mates[p["net"]] < 2:       # con cable, pero sin llegar a nada
                 alone = _leads_nowhere(state, p["at"])
+            if p.get("nc"):
+                continue
             if alone:
                 loose.append(name)
             elif not s["power"]:
@@ -336,6 +338,8 @@ def say(step: dict) -> str:
         return f"Moviendo {ref}"
     if do == "disconnect":
         return "Soltando " + ", ".join(step.get("pins") or [])
+    if do == "nc":
+        return "Marcando sin conectar " + ", ".join(step.get("pins") or [])
     if do == "delete":
         return "Quitando " + ", ".join(step.get("refs") or [])
     if do == "block":
@@ -474,6 +478,8 @@ def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> d
         note = f"quedaron sin unir: {', '.join(left)}" if left else ""
     elif do == "disconnect":
         note = sheet.disconnect(*_need(step, "pins"))
+    elif do == "nc":
+        note = sheet.unused(*_need(step, "pins"))
     elif do == "delete":
         note = sheet.delete(*_need(step, "refs"))
     elif do == "block":
@@ -539,6 +545,10 @@ def _first_tidy(link: EditorLink, state: dict, steps: list[dict]) -> None:
     raise SheetError("Antes de poner más piezas, deja limpio lo dibujado. " + ". ".join(what))
 
 
+# Tras estos pasos cambia lo que ocupa un bloque: al acabar hay que volver a alinear los de esa hoja.
+_CHANGES = {"place", "attach", "delete", "block", "move", "compact", "connect", "disconnect", "label", "power"}
+
+
 def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None) -> dict:
     sheet = LiveSheet(link) if pause_s is None else LiveSheet(link, pause_s)
     start = sheet.state
@@ -560,8 +570,10 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
             notes.extend(f"Limpieza: {n}" for n in sheet.tidy(start))
             sheet.letter()
             sheet.polish()
+            sheet.unstick()
             sheet.letter()
             notes.extend(f"Bloques: {n}" for n in sheet.reframe())
+            cells.draw(sheet)
         sheet.hold()
 
     here = enter(0)
@@ -594,6 +606,8 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                 _hands_off(sheet, step)
                 _placed_by_hand(sheet, step)
                 out = run_step(sheet, step, here)
+                if step.get("do") in _CHANGES:
+                    link.dirty.add(sheet.state["sheet"])
                 if "ref" in out and sheet.crowded() and (grown := sheet.grow_page()):
                     notes.append(grown)
                 done += 1
@@ -711,7 +725,7 @@ _STEP = {"type": "object", "properties": {
     "name": {"type": "string", "description": "power: GND, +5V, +3V3, VCC..."},
     "text": {"type": "string", "description": "label: nombre de la red"},
     "kind": {"type": "string", "enum": ["local", "global", "hier"]},
-    "pins": {"type": "array", "items": {"type": "string"}, "description": "disconnect: pines a soltar"},
+    "pins": {"type": "array", "items": {"type": "string"}, "description": "disconnect: pines a soltar. nc: pines que no se usan, para marcarlos con la X"},
     "refs": {"type": "array", "items": {"type": "string"}, "description": "delete y block: piezas"},
     "force": {"type": "boolean", "description": "move, attach y compact: también lo que la persona colocó a mano. Solo si ella lo pidió"},
     "size": {"type": "string", "enum": [p[0] for p in PAGES], "description": "page: tamaño de la hoja"},
@@ -815,7 +829,7 @@ def register_draw_tools(tool: Callable, link: EditorLink,
     @tool("sch_draw",
           "Dibuja en el esquema abierto, a la vista de la persona, un paso tras otro: pone piezas, "
           "las une con cables (el recorrido lo busca la herramienta), pone alimentación y "
-          "etiquetas, cambia valores, mueve, suelta y borra; «open» entra en la hoja de un cuadro y lo que sigue se dibuja ahí; «page» cambia el tamaño de la hoja; «block» enmarca unas piezas con su título; «compact» junta lo que cuelga de cada pin (desacoplos, divisores, filtros, pull-ups) sin tocar conexiones y ajusta los marcos; «letters» limpia las letras de un dibujo que ya estaba (ninguna debajo de un cable, GND sin letrero) "
+          "etiquetas, cambia valores, mueve, suelta y borra; «open» entra en la hoja de un cuadro y lo que sigue se dibuja ahí; «page» cambia el tamaño de la hoja; «nc» marca con una X las patillas que no se usan y que el datasheet deja al aire (SBU de un USB-C, NC): si no, el ERC da error; «block» enmarca unas piezas con su título; «compact» junta lo que cuelga de cada pin (desacoplos, divisores, filtros, pull-ups) sin tocar conexiones y ajusta los marcos; «letters» limpia las letras de un dibujo que ya estaba (ninguna debajo de un cable, GND sin letrero) "
           "sin mover piezas: úsalo al arreglar un esquema que no acabas de dibujar tú; «clear» vacía la hoja entera, para "
           "empezar de cero cuando la persona lo pide. Lo que la persona colocó a mano se respeta. Tus pasos los deshace sch_undo; Ctrl+Z solo deshace lo de la persona. No "
           "guarda el archivo. Colocación: entrada a la izquierda y salida a la derecha; "
@@ -834,7 +848,10 @@ def register_draw_tools(tool: Callable, link: EditorLink,
           "abajo, sin cruzarse; ningún nombre queda encima de una pieza o de otro cable. Lo que "
           "está al lado va con cable (connect), no con dos etiquetas; las etiquetas son para "
           "unir bloques distintos. Un solo power por línea: los demás pines de esa línea se "
-          "unen con connect. GND, +3V3 y +5V van siempre con power, nunca con label. Reparte "
+          "unen con connect. Pero un circuito que se repite (cada pulsador, cada LED, cada canal) va suelto de sus "
+          "gemelos: cada uno con sus propios símbolos de alimentación y de masa, sin riel común, todos dibujados "
+          "igual y a la misma altura; dentro del marco, el programa pone a cada uno su cuadro discontinuo. "
+          "GND, +3V3 y +5V van siempre con power, nunca con label. Reparte "
           "los bloques por toda la hoja, a 25 mm o más unos de otros, lejos del cajetín (la "
           "esquina de abajo a la derecha, 110x35 mm), y al acabar cada uno ponle su marco con "
           "block: un bloque por función. Una "
@@ -863,13 +880,17 @@ def register_draw_tools(tool: Callable, link: EditorLink,
 
     @tool("sch_check", "Pasa el ERC de KiCad al esquema tal como se ve ahora, sin guardarlo.")
     def _(args) -> Any:
+        from .arrange import settle
+        ordered = settle(link)
         with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:
             copy = copy_open(link, tmp)
             found = erc(copy)
             from ..parts.board import missing
             from ..sim.panel import components_of
             lost = missing(components_of(copy, None))
-        out = {"violations": found, "count": len(found)}
+        out: dict[str, Any] = {"violations": found, "count": len(found)}
+        if ordered:
+            out["ordenadas"] = f"Junté y alineé los bloques de {', '.join(ordered)}: las piezas cambiaron de sitio."
         state = LiveSheet(link).state
         if left := unfinished(link, state):
             out["dibujo_sin_acabar"] = {k: v[:20] for k, v in left.items()}

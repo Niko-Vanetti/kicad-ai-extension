@@ -78,6 +78,12 @@ class Cluster:
     wires: list[dict] = field(default_factory=list)
     pins: list[tuple[dict, dict]] = field(default_factory=list)     # (pieza, pin)
     labels: list[dict] = field(default_factory=list)
+    ports: list[tuple[dict, dict]] = field(default_factory=list)    # (cuadro de hoja, su pin)
+
+
+def ports(state: dict) -> list[tuple[dict, dict]]:
+    """Los pines de los cuadros de hoja: por ahí la red sigue en otra hoja."""
+    return [(o, p) for o in state.get("others", ()) if o.get("kind") == "sheet" for p in o.get("pins") or ()]
 
 
 _seen: list = [None, None, None, None, None]      # el último dibujo mirado: sus listas y lo ya calculado
@@ -122,6 +128,7 @@ def cluster_at(state: dict, start: Cell) -> Cluster:
         left = rest
     out.pins = [(s, p) for s, p, c in pins if c in out.cells]
     out.labels = [la for la in state["labels"] if cell(la["at"]) in out.cells]
+    out.ports = [(o, p) for o, p in ports(state) if cell(p["at"]) in out.cells]
     return out
 
 

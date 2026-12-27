@@ -171,7 +171,7 @@ def _split(sheet: LiveSheet, boxes: list[dict], notes: list[str]) -> dict[str, l
     own = {b["id"] for b in boxes if b.get("rows")}             # los conectores se quedan fuera
     state = {**sheet.state, "symbols": [s for s in sheet.state["symbols"] if s["id"] not in own]}
     items = [*state["symbols"], *state["labels"], *state["junctions"], *state.get("extras", []),
-             *(o for o in state["others"] if o["kind"] != "sheet")]
+             *(o for o in state["others"] if o["kind"] != "sheet"), *state.get("cells", [])]
     owner: dict[str, str] = {}
     for b in boxes:
         if not b["block"]:
@@ -424,6 +424,15 @@ def _put_plug(sheet: LiveSheet, one: dict, x0: float, y0: float) -> None:
             to = round(x + (P if left else -P), 4), round(y + P, 4)
             sheet.link.do("wire", points=[(x, y), (to[0], y), to])
             gnd = sheet.link.do("symbol", lib=f"power:{rail}", x=to[0], y=to[1])
+            sheet.link.ours[gnd["id"]] = tuple(gnd["at"])
+        elif rail and spots.is_ground(rail):        # entre otros pines: acostada en la punta de su cable
+            x, y = p["at"]
+            to = round(x + (P if left else -P), 4), y
+            sheet.link.do("wire", points=[(x, y), to])
+            gnd = sheet.link.do("symbol", lib=f"power:{rail}", x=to[0], y=to[1])
+            for rot in (90, 270):
+                if gnd["pins"] and wiring.outward(gnd["pins"][0]["at"], gnd["body"]) != ((-1, 0) if left else (1, 0)):
+                    gnd = sheet.link.do("edit", id=gnd["id"], rot=rot)
             sheet.link.ours[gnd["id"]] = tuple(gnd["at"])
 
 

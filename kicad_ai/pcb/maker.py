@@ -8,15 +8,18 @@ Lo que ya estaba puesto dentro del contorno se respeta; lo nuevo se coloca alred
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 import time
 from pathlib import Path
 
 from ..draw.link import EditorError, EditorLink, EditorStopped
+from ..sim.board import Board
 from . import huellas, orders, shopping
 from .copper import copper_for
-from .model import BOX, Layout, leaf
-from .place import Plan, groups_of, plan_board, slot_in
+from .model import BOX, Layout, Part, leaf, turn, turn_box
+from .place import Plan, groups_of, plan_board, slot_in, trodden
+from .silk import _moved, old_names
 
 EDITOR = "pcbnew"
 PAUSE_BLOCK, PAUSE_NET = 0.35, 0.06     # s, para que se vea cómo se hace
@@ -30,6 +33,7 @@ class Maker:
         self.steps: list[tuple[str, int]] = []      # lo hecho, por etapas, para poder deshacerlo
         self.start = 0                              # dónde empieza lo del último pcb_make
         self.unfilled = False
+        self.kept: set[str] | None = None           # si se respetan las pistas que había, las piezas nuevas
 
     def do(self, op: str, timeout: float = 60.0, **args) -> dict:
         return self.link.do(op, timeout, editor=EDITOR, **args)
@@ -97,36 +101,47 @@ class Maker:
               blocks: dict[str, list[str]] | None, clear_copper: bool = True) -> Plan:
         outline = layout.outline
         parts = layout.parts
-        inside = {r for r, p in parts.items() if outline and layout.contains(p.x, p.y, margin=3.0)}
-        lying = _piled(layout)          # recién traídas: unas encima de otras, aunque caigan dentro
         stay = {r for r in keep if r in parts} | {r for r, p in parts.items() if p.locked}
         if not again:
-            stay |= inside - lying
+            stay |= _placed(layout)
         new = [r for r in parts if r not in stay]
+        # Al añadir piezas a una placa hecha, las pistas se quedan: solo sobran las que caen bajo un pad.
+        tracks = layout.tracks() if stay and not again else []
+        self.kept = set(new) if tracks else None
         if not new:
+            if clear_copper and (drop := trodden(layout, {}, tracks)):
+                self._apply("colocar", {"drop": drop, "what": "quitar pistas pisadas"})
             return Plan({}, outline, {})
         named = blocks or self.frames(layout)
         rules = self.rules()
-        known = outline if outline and (stay or not size) else None
+        resize = bool(size) and (again or not stay or not outline)      # si no, el contorno de la persona se queda
+        known = None if resize else outline
         if size and not stay:
             known = (148.5 - size[0] / 2, 105 - size[1] / 2, 148.5 + size[0] / 2, 105 + size[1] / 2)
         if stay and not known:
             xs = [parts[r] for r in stay]
             cx = (min(p.x for p in xs) + max(p.x for p in xs)) / 2
             cy = (min(p.y for p in xs) + max(p.y for p in xs)) / 2
-            if size:
+            if size and outline:            # el nuevo contorno sale de la misma esquina, corrido lo justo para que quepa lo que se queda
+                boxes = [_on_board(p) for p in xs]
+                x0 = max(min(outline[0], min(b[0] for b in boxes)), max(b[2] for b in boxes) - size[0])
+                y0 = max(min(outline[1], min(b[1] for b in boxes)), max(b[3] for b in boxes) - size[1])
+                known = (x0, y0, x0 + size[0], y0 + size[1])
+            elif size:
                 known = (cx - size[0] / 2, cy - size[1] / 2, cx + size[0] / 2, cy + size[1] / 2)
             else:
                 known = (min(p.x for p in xs) - 30, min(p.y for p in xs) - 30, max(p.x for p in xs) + 30, max(p.y for p in xs) + 30)
-        fresh = not stay
         if stay and len(new) <= 15:
             self.link.progress("Buscando sitio a las piezas nuevas")
-            plan = slot_in(layout, stay, known, rules)
+            plan = slot_in(layout, stay, known, rules, named=named, tracks=tracks)
         else:
             plan = plan_board(layout, named, rules, say=self.link.progress, keep=stay, size=known)
+        if not plan.clear:                  # amontonadas no sirven: se queda todo como estaba
+            return plan
         self.do("view", **_box(plan.outline))
         for order in orders.place_orders(layout, plan, copper, layers=layout.copper_layers(),
-                                         fresh=fresh or not outline, clear_copper=clear_copper):
+                                         fresh=resize or not outline, clear_copper=clear_copper and self.kept is None,
+                                         drop=trodden(layout, plan.at, tracks) + old_names(layout, plan.at)):
             title = order.get("block")
             if title:
                 self.link.progress(f"Colocando {title}")
@@ -141,15 +156,20 @@ class Maker:
         with tempfile.TemporaryDirectory(prefix="kicad-ai-placa-") as folder:
             board = self.copy(folder)
             layout = Layout.read(board.read_text(encoding="utf-8"))
-            routed, left = orders.route(board, copper)
+            if layout.outline and orders.ground_of(layout) and not orders.zone_nets(layout):       # se colocó sin rutear
+                self._apply("rutear", {**orders.ground_order(layout, copper, layout.outline, layout.copper_layers()), "what": "plano de masa"})
+                board = self.copy(folder)
+            had = Board.from_pcb_file(str(board)) if self.kept is not None else None
+            routed, left = orders.route(board, copper, keep=had is not None)
         # Con las mismas medidas con que se buscó el camino, aunque la placa se colocara otro día.
-        self._apply("rutear", {"clear": ["copper"], "rules": orders.RULES, "classes": copper.classes(), "what": "quitar pistas"})
-        for order in orders.copper_orders(routed):
+        self._apply("rutear", {**({} if had else {"clear": ["copper"]}), "rules": orders.RULES, "classes": copper.classes(),
+                               "what": "preparar las pistas" if had else "quitar pistas"})
+        for order in orders.copper_orders(routed, had):
             name = leaf(order.pop("net")) or "red"
             self.link.progress(f"Trazando {name}")
             self._apply("rutear", {**order, "what": f"trazar {name}"})
             time.sleep(PAUSE_NET * self.pause)
-        self.routed, self.layout = routed, layout
+        self.routed, self.layout, self.had = routed, layout, had
         return left
 
     def finish(self, copper) -> list[str]:
@@ -159,7 +179,7 @@ class Maker:
             raise EditorError("La placa no tiene contorno (Edge.Cuts).")
         missing: list[str] = []
         for order in orders.finish_orders(self.layout, self.routed, copper, outline,
-                                          orders.clearance_of(self.source), orders.edge_clearance_of(self.source)):
+                                          orders.clearance_of(self.source), orders.edge_clearance_of(self.source), only=self.kept, had=self.had):
             if order.get("sin_referencia"):
                 missing.extend(order.pop("sin_referencia"))
             order["what"] = "acabar la placa"
@@ -169,7 +189,7 @@ class Maker:
 
     def make(self, stages=STAGES, blocks=None, amps=None, size=None, keep=(), again=False, unshopped=False) -> dict:
         out: dict = {}
-        self.start = len(self.steps)
+        self.start, self.kept = len(self.steps), None
         try:
             if "piezas" in stages:
                 if not unshopped and (left := shopping.pending(self.link.do("parts", SLOW)["parts"])):
@@ -187,16 +207,25 @@ class Maker:
                 plan = self.place(layout, copper, list(keep), size, again, blocks, clear_copper="rutear" in stages)
                 out["bloques"] = plan.blocks
                 if not plan.clear:
-                    out["no_cabe"] = "No todo cabe sin tocarse en ese contorno: agranda la placa (size) o quita piezas."
+                    curvo = not size and len(layout.voids()) > 20
+                    room = f" Caben en {plan.need[0]:g} x {plan.need[1]:g} mm." if plan.need else ""
+                    out["no_cabe"] = ("No todo cabe sin tocarse en ese contorno, así que no moví nada: agranda la placa (size) "
+                                      "o quita piezas." + room
+                                      + (" Lo que va en el borde necesita un tramo recto, y ese contorno tiene pocos." if curvo else ""))
+                    return out
+                if size and (o := plan.outline) and max(abs(o[2] - o[0] - size[0]), abs(o[3] - o[1] - size[1])) > 0.1:
+                    out["contorno"] = "La placa ya tiene contorno y no lo cambié: con again se hace otra vez a la medida de size."
+                if self.kept is not None and "rutear" in stages:
+                    out["pistas"] = "Se quedaron las que había. Para trazarlas todas otra vez: stages rutear y acabar."
             if "rutear" in stages:
                 out["sin_unir"] = self.route(copper)
             if "acabar" in stages:
                 if "rutear" not in stages:          # la persona pudo tocarla: se lee otra vez
                     with tempfile.TemporaryDirectory(prefix="kicad-ai-placa-") as folder:
                         board = self.copy(folder)
-                        from ..sim.board import Board
                         self.layout = Layout.read(board.read_text(encoding="utf-8"))
                         self.routed = Board.from_pcb_file(str(board))
+                        self.had = self.routed if self.kept is not None else None
                 if missing := self.finish(copper):
                     out["sin_referencia"] = missing
                 if self.unfilled:
@@ -206,6 +235,8 @@ class Maker:
         finally:
             self.do("finish")
         out.update(self.check(picture=True))
+        if out.get("sin_unir") and not out["abiertas"]:
+            out["sin_unir"] = 0             # el enrutador no cuenta lo que une el relleno; KiCad sí
         return out
 
     def move(self, moves: list[dict]) -> dict:
@@ -277,11 +308,11 @@ class Maker:
         state = self.do("state")
         layout = self.read()
         o = layout.outline
-        lying = _piled(layout)
+        placed = _placed(layout)
         out = {"archivo": Path(state["file"]).name, "piezas": len(layout.parts), "tramos": state["tracks"], "zonas": state["zones"],
                "sin_unir": state["unconnected"], "placa_mm": [round(o[2] - o[0], 1), round(o[3] - o[1], 1)] if o else None,
                "bloques": groups_of(layout, self.frames(layout)),
-               "sin_colocar": sorted(r for r, p in layout.parts.items() if r in lying or not o or not layout.contains(p.x, p.y, margin=3.0)),
+               "sin_colocar": sorted(r for r in layout.parts if r not in placed),
                "en": {r: [round(p.x, 2), round(p.y, 2), p.rot] for r, p in layout.parts.items()}}
         copper = copper_for(layout)
         out["corrientes_supuestas_A"] = {leaf(n): round(a, 2) for n, a in copper.amps.items()}
@@ -312,9 +343,33 @@ def _box(o: BOX) -> dict:
     return {"x0": o[0], "y0": o[1], "x1": o[2], "y1": o[3]}
 
 
+def _on_board(p: Part) -> BOX:
+    """Lo que tiene que quedar dentro del contorno: de lo que va en el borde, solo hasta el borde."""
+    b = list(turn_box(p.court, p.rot))
+    if p.mouth:
+        m = turn(*p.mouth, p.rot)
+        k = 0 if abs(m[0]) > abs(m[1]) else 1
+        side = k + 2 if m[k] > 0 else k
+        b[side] = m[k] * p.lip
+    return b[0] + p.x, b[1] + p.y, b[2] + p.x, b[3] + p.y
+
+
+def _placed(layout: Layout) -> set[str]:
+    """Las piezas que ya tienen su sitio: dentro del contorno y sin amontonar."""
+    if not layout.outline:
+        return set()
+    on = {r for r, p in layout.parts.items()
+          if layout.contains(p.x, p.y, margin=3.0) or p.pads and all(layout.contains(*p.spot(q)) for q in p.pads)}
+    return on - _piled(layout)
+
+
 def _piled(layout: Layout) -> set[str]:
-    """Piezas del mismo lado montadas unas sobre otras por el centro: así las deja KiCad al traerlas."""
-    from .model import turn_box
+    """Piezas del mismo lado montadas unas sobre otras: así las deja KiCad al traerlas. Un condensador dentro de un zócalo
+    también cae sobre él, pero en otro sitio y sin que se toquen los pads."""
+    def touch(p: Part, q: Part) -> bool:
+        pads = [[_moved(turn_box(k.box, r.rot), r.x, r.y) for k in r.pads] for r in (p, q)]
+        return any(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3] for a in pads[0] for b in pads[1])
+
     boxes = []
     for r, p in layout.parts.items():
         b = turn_box(p.court, p.rot)
@@ -327,7 +382,8 @@ def _piled(layout: Layout) -> set[str]:
                 continue
             w, h = min(a[4], b[4]) - max(a[2], b[2]), min(a[5], b[5]) - max(a[3], b[3])
             ba = (b[4] - b[2]) * (b[5] - b[3])
-            if w > 0 and h > 0 and w * h > 0.5 * min(aa, ba):
+            p, q = layout.parts[a[0]], layout.parts[b[0]]
+            if w > 0 and h > 0 and w * h > 0.5 * min(aa, ba) and (math.dist((p.x, p.y), (q.x, q.y)) < 0.5 or touch(p, q)):
                 out |= {a[0], b[0]}
     return out
 

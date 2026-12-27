@@ -9,6 +9,7 @@ from typing import Iterator
 
 from providers import ProviderError, Session, create_session
 
+from . import chats
 from .activity import Narrator
 from .draw.link import EditorLink, EditorStopped
 from .kicad_bridge import KiCadBridge, NoBoard
@@ -237,8 +238,12 @@ class ChatController:
         self._told = ""                             # el modo que ya sabe esta conversación
         self.editor.layout = lambda: self.layout
         self._session: Session | None = None
+        self.chat = chats.Chat(chats.MANAGER if manager else "")
+        self._manager = manager
+        self._fresh = True          # la IA todavía no sabe nada de esta conversación
         self._lock = threading.Lock()
         self._turn: threading.Thread | None = None      # quien está contestando
+        self._past = ""             # lo hablado antes, para contárselo con el próximo mensaje
         self._note = ""             # cómo acabó la respuesta anterior, si no acabó sola
         self._in_round = False      # hay herramientas trabajando
         self._interrupt = False     # cortar en cuanto acaben
@@ -250,6 +255,18 @@ class ChatController:
         """La placa y el esquema abiertos en KiCad. Solo cuentan si ya están guardados."""
         self._open_files = {name: path for name, path in (("Placa", board), ("Esquema", schematic))
                             if path and os.path.isfile(path)}
+
+    def set_project(self, project: str) -> None:
+        """El proyecto de la ventana. Al cambiar, la conversación es la suya."""
+        if self._manager or not project or project == self.chat.project:
+            return
+        if not self.chat.project and self.chat.entries():
+            self.chat.adopt(project)        # se habló antes de guardarlo por primera vez
+            return
+        self.chat, self._fresh, self._note = chats.Chat(project), True, ""
+        if self._session is not None:
+            self._session.reset()
+            self._told = ""
 
     def set_layout(self, layout: str) -> None:
         """El modo elegido en el chat; vale desde el siguiente mensaje."""
@@ -263,7 +280,7 @@ class ChatController:
                                  api_key=api_key or None, model=model or None)
         with self._lock:
             old, self._session = self._session, session
-            self._told = ""
+            self._told, self._fresh = "", True      # otra IA: se le cuenta lo hablado
             self.provider_id = provider_id
         if old is not None:
             old.close()
@@ -282,6 +299,8 @@ class ChatController:
                 text, self._told = f"{text}\n\n{LAYOUTS[self.layout]}", self.layout
             if self._note:
                 text, self._note = f"{self._note}\n\n{text}", ""
+            if self._past:
+                text, self._past = f"{self._past}\n\n{text}", ""
             self._in_round = self._interrupt = False
             for event in self._session.send(text):
                 if self._turn is not me:        # la persona paró: no se sigue ni se cobra más
@@ -304,6 +323,13 @@ class ChatController:
                 if self._turn is me:
                     self._turn = None
                     self._lock.release()
+
+    def said(self, text: str) -> None:
+        """Apunta lo que escribió la persona, y antes prepara lo que la IA no sabe todavía."""
+        if self._session is not None:
+            self._past, self._fresh = self.chat.recall(self._fresh), False
+        self.chat.said(text)
+        self.chat.caught_up()
 
     def interrupt(self) -> bool:
         """La persona quiere decir algo ya. True: la respuesta acaba sola en cuanto terminen las
@@ -379,7 +405,8 @@ class ChatController:
         return self._bridge
 
     def reset(self) -> None:
-        self._note = ""
+        self._note = self._past = ""
+        self.chat.new()
         if self._session is not None:
             self._session.reset()
             self._told = ""
