@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from kicad_ai.pcb.model import BOX, turn_box  # noqa: E402
-from kicad_ai.pcb.place import RIM, Item, Table, plan_board, slot_in, ties_of  # noqa: E402
+from kicad_ai.pcb.place import RIM, Item, Table, cells_of, lay_block, plan_board, slot_in, ties_of  # noqa: E402
 from pcb_boards import chip, connector, layout_of, mounting_hole, pad, radio_module, smd_2pin  # noqa: E402
 
 
@@ -51,6 +51,45 @@ class PlaceTests(unittest.TestCase):
         for i, ra in enumerate(refs):
             for rb in refs[i + 1:]:
                 self.assertFalse(_overlaps(boxes[ra], boxes[rb]), (ra, rb, boxes[ra], boxes[rb]))
+
+    def _keys(self, count: int = 6):
+        parts = [chip("U1", "MCU", ["+3V3", "GND", *(f"BTN{k}" for k in range(count))])]
+        for k in range(count):
+            parts += [smd_2pin(f"SW{k + 1}", ["KEY", "BORRAR", "MODO"][k % 3], "GND", f"SW_{k}", lib="Button:SW"),
+                      smd_2pin(f"R{k + 1}", "1k", f"SW_{k}", f"BTN{k}"), smd_2pin(f"R{k + 11}", "10k", "+3V3", f"BTN{k}"),
+                      smd_2pin(f"C{k + 1}", "100nF", f"BTN{k}", "GND")]
+        return layout_of(*parts)
+
+    def test_los_pulsadores_repetidos_salen_con_el_mismo_dibujo_y_en_filas(self):
+        layout = self._keys()
+        found = cells_of(list(layout.parts.values()))
+        self.assertEqual([len(c) for c in found], [6])
+        plan = plan_board(layout, effort=0.4)
+        self.assertTrue(plan.clear)
+
+        def seen(k: int) -> list:
+            x, y, rot = plan.at[f"SW{k}"]
+            return [rot] + [tuple(round(v, 2) for v in (plan.at[r][0] - x, plan.at[r][1] - y, plan.at[r][2]))
+                            for r in (f"R{k}", f"R{k + 10}", f"C{k}")]
+
+        self.assertEqual([seen(k) for k in range(2, 7)], [seen(1)] * 5)
+        spots = [plan.at[f"SW{k}"] for k in range(1, 7)]
+        self.assertLess(len({round(s[0], 2) for s in spots}) * len({round(s[1], 2) for s in spots}), 7)     # una rejilla sin huecos
+
+    def test_lo_que_el_datasheet_pide_cerca_no_se_monta_en_el_integrado(self):
+        parts = [chip("U1", "MCU", ["S1", "+3V3", "GND", "S2", "S3", "S4", "S5", "S6"]),
+                 *(smd_2pin(f"C{k}", "100nF", "+3V3", "GND") for k in range(1, 5))]
+        layout = layout_of(*parts)
+        rules = [{"kind": "near", "ref": f"C{k}", "to": "U1", "to_pad": "2"} for k in range(1, 5)]
+        at = lay_block("U1", parts, rules, 0.4).at
+        boxes = {r: _moved(layout.parts[r].court, *v) for r, v in at.items()}
+        for a in boxes:
+            for b in boxes:
+                self.assertFalse(a < b and _overlaps(boxes[a], boxes[b]), (a, b))
+
+    def test_no_son_repetidos_si_comparten_piezas(self):
+        layout = layout_of(smd_2pin("SW1", "A", "GND", "X"), smd_2pin("SW2", "B", "GND", "Y"), smd_2pin("R1", "1k", "X", "Y"))
+        self.assertEqual(cells_of(list(layout.parts.values())), [])
 
     def test_desacoplo_queda_junto_a_su_pin(self):
         layout = layout_of(

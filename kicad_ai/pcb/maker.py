@@ -202,6 +202,8 @@ class Maker:
             layout = self.read()
             if not layout.parts:
                 raise EditorError("La placa no tiene piezas: dibuja antes el esquema.")
+            from ..fab.service import refresh_rules
+            refresh_rules(str(self.source))
             copper = copper_for(layout, amps)
             if "colocar" in stages:
                 plan = self.place(layout, copper, list(keep), size, again, blocks, clear_copper="rutear" in stages)

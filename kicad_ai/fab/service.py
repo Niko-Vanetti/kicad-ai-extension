@@ -72,6 +72,24 @@ def setup(board_path: str, fab_id: str, opts: FabOptions, write_rules: bool = Tr
     return out
 
 
+def refresh_rules(board_path: str) -> bool:
+    """Pone al día el bloque de reglas de la fábrica, si el proyecto ya lo tenía: pudo escribirlo una versión anterior."""
+    bp = Path(board_path)
+    path = bp.with_suffix(".kicad_dru")
+    try:
+        old = path.read_text(encoding="utf-8")
+        if drc_rules.BEGIN not in old:
+            return False
+        _, fab, opts = current(board_path)
+        new = drc_rules.merge_into(old, drc_rules.render_rules(fab, opts))
+        if new == old:
+            return False
+        path.write_text(new, encoding="utf-8")
+    except (OSError, ValueError, KeyError):
+        return False
+    return True
+
+
 def current(board_path: str):
     project = FabProject(board_path)
     return project, load_fab(project.fab_id), project.options
