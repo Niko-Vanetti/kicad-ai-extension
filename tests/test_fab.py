@@ -197,6 +197,22 @@ class DrcRulesTests(unittest.TestCase):
         self.assertIn("track_width (min 0.1mm)", again)
         self.assertTrue(drc_rules.check_balanced(again))
 
+    def test_las_reglas_de_una_version_anterior_se_ponen_al_dia(self):
+        with tempfile.TemporaryDirectory() as d:
+            board = Path(d) / "placa.kicad_pcb"
+            board.write_text("(kicad_pcb)", encoding="utf-8")
+            rules = board.with_suffix(".kicad_dru")
+            self.assertFalse(service.refresh_rules(str(board)))
+            rules.write_text("(version 1)\n(rule mia (constraint clearance (min 0.3mm)))\n", encoding="utf-8")
+            self.assertFalse(service.refresh_rules(str(board)))         # sin bloque nuestro no se escribe nada
+            service.setup(str(board), "jlcpcb", FabOptions())
+            good = rules.read_text(encoding="utf-8")
+            rules.write_text(good.replace("A.Parent != B.Parent", "A.Parent == A.Parent"), encoding="utf-8")
+            self.assertTrue(service.refresh_rules(str(board)))
+            self.assertEqual(rules.read_text(encoding="utf-8"), good)
+            self.assertIn("(rule mia", good)
+            self.assertFalse(service.refresh_rules(str(board)))
+
     def test_write_file(self):
         with tempfile.TemporaryDirectory() as d:
             res = drc_rules.write_rules(d, "placa", load_fab(), FabOptions())

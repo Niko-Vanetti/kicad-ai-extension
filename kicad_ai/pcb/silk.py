@@ -154,10 +154,11 @@ def _function_spot(p: Part, at, word: str, free) -> tuple[float, float, float, f
     box = [p.body, *(q.box for q in p.pads)]
     top = min([b[1] for b in box] + [min(y0, y1) - w / 2 for _, y0, _, y1, w in p.silk])
     for size in SIZES:
-        dx, dy = turn((p.body[0] + p.body[2]) / 2, top - size * TALL / 2 - 0.18, rot)
-        spot = x + dx, y + dy, size, 90 if round(rot / 90) % 2 else 0
-        if free(text_box(word, size, *spot[:2], spot[3])):
-            return spot
+        for run in (0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2):                # una vía en medio se esquiva corriéndolo un poco
+            dx, dy = turn((p.body[0] + p.body[2]) / 2 + run, top - size * TALL / 2 - 0.18, rot)
+            spot = x + dx, y + dy, size, 90 if round(rot / 90) % 2 else 0
+            if free(text_box(word, size, *spot[:2], spot[3])):
+                return spot
     box = [_moved(turn_box(b, rot), x, y) for b in box]
     return _near(word, (min(b[0] for b in box), min(b[1] for b in box), max(b[2] for b in box), max(b[3] for b in box)), free)
 

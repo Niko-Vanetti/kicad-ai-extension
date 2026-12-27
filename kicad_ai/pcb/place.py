@@ -86,6 +86,7 @@ class Table:
                  squeeze: float = 0.0, rim_y: bool = False, voids: list[BOX] = (), tracks: list[Track] = ()) -> None:
         """voids: lo que no es placa dentro del marco. tracks: cobre que ya hay; un pad de otra red mejor no lo pisa."""
         self.items = items
+        self.stern = 1.0                            # cuánto pesa chocar frente a lo demás
         self.voids = voids
         self.rows = defaultdict(list)               # los mismos, por franjas de 4 mm
         for v in voids:
@@ -179,7 +180,7 @@ class Table:
                 w, h = min(x1, a1) - max(x0, a0) + RIM, min(y1, b1) - max(y0, b0) + RIM
                 if w > 0.001 and h > 0.001:
                     cost += 15 + 12 * min(w, h) + 0.8 * w * h
-        return cost
+        return cost * self.stern
 
     def _inner(self, it: Item) -> BOX:
         """Lo que tiene que caer sobre la placa: de una pieza de borde, sin lo que asoma por su boca."""
@@ -621,12 +622,17 @@ def _lay_block(title: str, parts: list[Part], rules: list[dict], effort: float, 
         rounds = int(effort * (1500 + 1100 * len(items)))
         if len(items) > 1:
             table.anneal(rounds, 25.0, 0.15, seed)
-        cost = table.total() + (0 if table.clear() else 500)
+            if not table.clear():                   # algo tira de una pieza más de lo que le pesa montarse en otra
+                table.stern = 8.0
+                table.anneal(rounds, 8.0, 0.15, seed)
+        cost = (not table.clear(), table.total())
         if best is None or cost < best[0]:
             best = cost, {it.name: (it.x, it.y, it.rot) for it in items}
     for it in items:
         it.x, it.y, it.rot = best[1][it.name]
-    _tidy(Table(items, weights, ties_of(parts, rules), squeeze=0.9, rim_y=edge))
+    table = Table(items, weights, ties_of(parts, rules), squeeze=0.9, rim_y=edge)
+    table.stern = 8.0
+    _tidy(table)
     boxes = [it.at for it in items]
     rims = [it.y + it.rim for it in items if it.rim is not None]
     at = {p.ref: (it.x, it.y, (it.rot + (base_turn(p) if p.mouth else 0)) % 360) for it, p in zip(items, parts)}

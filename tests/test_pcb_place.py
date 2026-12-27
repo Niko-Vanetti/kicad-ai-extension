@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from kicad_ai.pcb.model import BOX, turn_box  # noqa: E402
-from kicad_ai.pcb.place import RIM, Item, Table, cells_of, plan_board, slot_in, ties_of  # noqa: E402
+from kicad_ai.pcb.place import RIM, Item, Table, cells_of, lay_block, plan_board, slot_in, ties_of  # noqa: E402
 from pcb_boards import chip, connector, layout_of, mounting_hole, pad, radio_module, smd_2pin  # noqa: E402
 
 
@@ -75,6 +75,17 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual([seen(k) for k in range(2, 7)], [seen(1)] * 5)
         spots = [plan.at[f"SW{k}"] for k in range(1, 7)]
         self.assertLess(len({round(s[0], 2) for s in spots}) * len({round(s[1], 2) for s in spots}), 7)     # una rejilla sin huecos
+
+    def test_lo_que_el_datasheet_pide_cerca_no_se_monta_en_el_integrado(self):
+        parts = [chip("U1", "MCU", ["S1", "+3V3", "GND", "S2", "S3", "S4", "S5", "S6"]),
+                 *(smd_2pin(f"C{k}", "100nF", "+3V3", "GND") for k in range(1, 5))]
+        layout = layout_of(*parts)
+        rules = [{"kind": "near", "ref": f"C{k}", "to": "U1", "to_pad": "2"} for k in range(1, 5)]
+        at = lay_block("U1", parts, rules, 0.4).at
+        boxes = {r: _moved(layout.parts[r].court, *v) for r, v in at.items()}
+        for a in boxes:
+            for b in boxes:
+                self.assertFalse(a < b and _overlaps(boxes[a], boxes[b]), (a, b))
 
     def test_no_son_repetidos_si_comparten_piezas(self):
         layout = layout_of(smd_2pin("SW1", "A", "GND", "X"), smd_2pin("SW2", "B", "GND", "Y"), smd_2pin("R1", "1k", "X", "Y"))
