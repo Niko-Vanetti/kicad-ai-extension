@@ -143,19 +143,30 @@ versión ya existe. Después sube `VERSION` para la siguiente.
 
 ## Actualizaciones de KiCad AI
 
-Las distribuciones de CI incluyen su versión (`v1.0.0`) en `kicad_ai/release.txt`.
-Al crear el panel, si la comprobación de actualizaciones de KiCad está
-activada en la configuración guardada, el motor consulta la última versión
-estable de GitHub una vez por día UTC y versión instalada. Para desactivar
-solo esta consulta, inicia KiCad con `KICAD_AI_NO_UPDATES=1`.
+Al publicar una versión, quien tenga una anterior ve un aviso en la ventana principal con el botón
+**Actualizar**. Se descarga mientras sigue trabajando, y con **Reiniciar y actualizar** KiCad se
+cierra, la versión nueva ocupa el lugar de la instalada y se vuelve a abrir. Los proyectos y los
+ajustes no se tocan. Si la nueva no arranca, vuelve la anterior.
 
-En Windows y Linux x64 se descarga el paquete en `ai-updates` dentro de la
-carpeta de configuración de KiCad. El chat avisa cuando coinciden el tamaño
-y el SHA-256 publicados por GitHub. Esta comprobación de integridad depende
-de GitHub y no constituye una firma independiente. Cierra KiCad, extrae el
-paquete en una carpeta nueva y conserva la anterior hasta comprobar el
-funcionamiento. El motor nunca ejecuta el archivo ni sustituye la instalación.
-Si se interrumpe la descarga, se vuelve a intentar al abrir el panel otro día.
+- Las distribuciones de CI llevan su versión (`v1.0.0`) en `kicad_ai/release.txt`; una copia
+  compilada a mano no la lleva y no se actualiza.
+- Se consulta la última versión estable de GitHub cada 6 horas como mucho, si la comprobación de
+  actualizaciones de KiCad está activada. A mano: menú **···** → **Buscar actualizaciones**.
+- El paquete se acepta si coinciden el tamaño y el SHA-256 que publica GitHub. Es una comprobación
+  de integridad, no una firma independiente.
+- La 1.0.0 todavía no lleva este botón: descarga el paquete y avisa, y hay que extraerlo a mano
+  esa vez.
+- Para no consultar nunca, inicia KiCad con `KICAD_AI_NO_UPDATES=1`.
+
+## Mientras la IA dibuja
+
+Se puede seguir trabajando en otra parte de la hoja o en otra hoja. Si el clic cae en la pieza o el
+bloque donde la IA está trabajando en ese momento, sale un aviso animado («¡Eh! ¡Que estoy trabajando
+aquí!») que aparta el cursor, y ese clic no llega al dibujo. A los pocos segundos de acabar ahí, la
+zona queda libre. Está en `ai_dock/ai_work_guard.cpp`.
+
+Al terminar, la IA aprieta los bloques que dibujó, quita los marcos vacíos y los alinea. Lo que colocó
+la persona y los bloques de antes no se mueven.
 
 ## Sondas en el lienzo
 

@@ -22,6 +22,7 @@ class FakeWindow:
     """La ventana principal: contesta a las órdenes como ai_project_hands.cpp."""
 
     def __init__(self, controller, folder):
+        self.open = None
         self.controller, self.folder, self.orders = controller, Path(folder), []
         controller.editor.attach(self.order)
 
@@ -104,6 +105,18 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.window.orders[-1],
                          {"op": "project_editor", "editor": "schematic", "task": "Un ESP32"})
         self.assertEqual(out, {"task": "started"})
+
+    def test_one_board_at_a_time(self):
+        self.chat.execute_tool("project_create", {"name": "Carro"})
+        self.chat.execute_tool("project_add_board", {"name": "Control"})
+        self.chat.execute_tool("project_editor", {"editor": "schematic", "task": "El control"})
+        sent = len(self.window.orders)
+        for name, args in (("project_open", {"project": "Carro"}), ("project_editor", {"editor": "schematic", "task": "El carro"})):
+            with self.assertRaisesRegex(ValueError, "encargo"):
+                self.chat.execute_tool(name, args)
+        self.assertFalse([o for o in self.window.orders[sent:] if o["op"] != "project_list"])
+        self.chat.editor.new_turn()
+        self.chat.execute_tool("project_editor", {"editor": "schematic", "task": "El carro"})
 
     def test_se_cuenta_lo_que_hace(self):
         self.assertEqual(describe("project_create", {"name": "Sensor"}),

@@ -1307,13 +1307,11 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
                              { "settings", std::string( PATHS::GetUserSettingsPath().ToUTF8() ) } },
                 [this]( const nlohmann::json& aEvent )
                 {
-                    wxString path = wxString::FromUTF8( aEvent.value( "path", "" ) );
-
-                    if( !path.IsEmpty() )
+                    if( const std::string state = aEvent.value( "state", "" ); state == "new" || state == "ready" )
                         m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
-                                       T( "Actualización de KiCad AI descargada y verificada. "
-                                          "Cierra KiCad antes de extraerla en una carpeta nueva. " )
-                                               + path } );
+                                       wxString::Format( T( "Hay una versión nueva de KiCad AI, la %s. Actualízala "
+                                                            "desde la ventana principal de KiCad." ),
+                                                         wxString::FromUTF8( aEvent.value( "version", "" ) ) ) } );
                 } );
     }
 

@@ -29,8 +29,9 @@ y PCB, con el asistente a la izquierda y las herramientas e instrumentos abajo.
 Las sondas de tensión y las puntas del multímetro ya se vinculan al lienzo.
 El circuito de CI prepara distribuciones de Windows y Linux y publica una
 versión cuando ambas compilaciones del mismo commit terminan correctamente.
-El panel comprueba y descarga la distribución verificada según la preferencia
-de actualizaciones de KiCad. La instalación del archivo descargado es manual.
+La ventana principal avisa de cada versión nueva, la descarga verificada y la
+instala al reiniciar, con vuelta atrás si no arranca. En Linux falta probar el
+reemplazo en un equipo real; de la 1.0.0 se pasa extrayendo el paquete a mano.
 
 La selección del proveedor predeterminado y la estructura jerárquica siguen
 siendo decisiones de Niko. Los modos de vista sobre el esquema y macOS carecen

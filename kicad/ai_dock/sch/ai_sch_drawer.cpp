@@ -59,6 +59,8 @@
 #include <wx/filename.h>
 #include <wx/toplevel.h>
 
+#include "../ai_work_guard.h"
+
 namespace AI_DOCK
 {
 
@@ -152,7 +154,8 @@ class SCH_HANDS
 public:
     explicit SCH_HANDS( SCH_EDIT_FRAME* aFrame ) :
             m_frame( aFrame ),
-            m_person( std::make_shared<PERSON>() )
+            m_person( std::make_shared<PERSON>() ),
+            m_work( std::make_shared<WORK>() )
     {
         // Dónde trabaja la persona: su último clic o tecla en el dibujo. El manejador guarda su
         // propia copia, porque puede vivir más que esta clase.
@@ -190,6 +193,68 @@ public:
 
         canvas->Bind( wxEVT_KEY_DOWN, [note]( wxKeyEvent& e ) { note( e ); } );
         canvas->Bind( wxEVT_CHAR_HOOK, [note]( wxKeyEvent& e ) { note( e ); } );
+
+        // Lo que está haciendo la IA no se toca. Va el último: así decide antes que los demás.
+        GuardWork( canvas,
+                   [frame = m_frame, work = m_work]( const wxPoint& aAt ) -> std::optional<wxRect>
+                   {
+                       // Con algo cogido o un cable a medias, el clic es para soltarlo.
+                       for( const EDA_ITEM* item : frame->GetCurrentSelection() )
+                       {
+                           if( item->GetEditFlags() & ( IS_NEW | IS_MOVING | IS_PASTED ) )
+                               return std::nullopt;
+                       }
+
+                       const KIGFX::VIEW* view = frame->GetCanvas()->GetView();
+                       const auto box = work->area.At( KiROUND( view->ToWorld( VECTOR2D( aAt.x, aAt.y ) ) ) );
+
+                       if( !box || work->sheet != frame->GetCurrentSheet().Path()
+                           || SCH_LINE_WIRE_BUS_TOOL::IsDrawingLineWireOrBus( frame->GetCurrentSelection() ) )
+                       {
+                           return std::nullopt;
+                       }
+
+                       const VECTOR2I from = KiROUND( view->ToScreen( VECTOR2D( box->GetOrigin() ) ) );
+                       const VECTOR2I to = KiROUND( view->ToScreen( VECTOR2D( box->GetEnd() ) ) );
+                       return wxRect( wxPoint( from.x, from.y ), wxPoint( to.x, to.y ) );
+                   } );
+    }
+
+    /// Apunta dónde acaba de trabajar la IA: la pieza que tocó y las que une su cable.
+    void Worked( const json& aOrder, const json& aDone )
+    {
+        const std::string op = aOrder.value( "op", "" );
+
+        if( op == "finish" )
+            m_work->area.Done();
+        else if( op == "rest" )
+            m_work->area.Clear();
+
+        if( op != "symbol" && op != "edit" && op != "wire" && op != "label" )
+            return;
+
+        if( m_work->sheet != m_path.Path() )
+        {
+            m_work->area.Clear();
+            m_work->sheet = m_path.Path();
+        }
+
+        if( SCH_ITEM* item = Has( aDone, "id" ) ? find( KIID( S( aDone, "id" ) ) ) : nullptr )
+            m_work->area.Add( around( item->GetBoundingBox() ) );
+
+        if( op != "wire" )
+            return;
+
+        for( const VECTOR2I& p : pointsOf( aOrder ) )
+        {
+            m_work->area.Add( around( BOX2I( p ) ) );
+
+            for( SCH_ITEM* item : screen()->Items().OfType( SCH_SYMBOL_T ) )
+            {
+                if( const BOX2I box = around( static_cast<SCH_SYMBOL*>( item )->GetBodyAndPinsBoundingBox() ); box.Contains( p ) )
+                    m_work->area.Add( box );
+            }
+        }
     }
 
     json Do( const json& aOrder )
@@ -298,6 +363,19 @@ private:
         wxLongLong when = 0;
         wxLongLong looked = 0; ///< la última vez que movió la vista
     };
+
+    /// Dónde trabaja la IA, en qué hoja.
+    struct WORK
+    {
+        KIID_PATH sheet;
+        WORK_AREA area;
+    };
+
+    static BOX2I around( BOX2I aBox )
+    {
+        aBox.Normalize();
+        return aBox.Inflate( schIUScale.mmToIU( 1.5 ) );
+    }
 
     static constexpr int ACTIVE_MS = 20000; ///< sin tocar el dibujo este rato, ya no trabaja en él
 
@@ -1954,6 +2032,7 @@ private:
 
     SCH_EDIT_FRAME*         m_frame;
     std::shared_ptr<PERSON> m_person;
+    std::shared_ptr<WORK>   m_work;
     KIID_PATH               m_sheet;          ///< la hoja de la IA; vacía, la que se ve
     wxString                m_reused;         ///< el bloque que la persona está colocando
     SCH_SHEET_PATH          m_path;           ///< esa hoja, buscada en cada orden
@@ -1975,6 +2054,7 @@ DRAWER MakeSchDrawer( EDA_BASE_FRAME* aFrame )
         try
         {
             json out = hands->Do( aOrder );
+            hands->Worked( aOrder, out );
             out["ok"] = true;
             return out;
         }

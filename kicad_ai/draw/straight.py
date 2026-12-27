@@ -6,6 +6,7 @@
 - una patilla lateral a masa lleva su propio símbolo, acostado y pegado a ella;
 - la resistencia de una patilla lateral va acostada en su misma línea;
 - las de dos patillas seguidas a la misma masa van gemelas, una sobre otra, con una sola masa en medio;
+- los puntos de prueba de patillas vecinas van en fila, a la misma altura y cada uno en su columna;
 - una pieza en serie va en la fila de lo que alimenta, sin cables que se crucen;
 - dos patillas del mismo chip que se unirían rodeándolo llevan el mismo nombre."""
 
@@ -15,7 +16,7 @@ import re
 
 from . import names, spots, squeeze as sq, wiring
 from .sheet import LiveSheet
-from .wiring import Cell, cell, mm
+from .wiring import GRID, Cell, cell, mm
 
 _CONNECTOR = re.compile(r"^(J|P|CN|CON|TB|X)\d")       # ahí la masa va siempre abajo
 LABEL = 14              # lo que cuesta cada nombre puesto en lugar de un cable
@@ -234,6 +235,62 @@ def twins(state: dict) -> dict:
                     new = sq._letters(new, False)
                     if _same(new, state) and (value := sq.mess(new)) < best[0] - 0.5:
                         best = value, new
+            if best[1]:
+                state = best[1]
+    return state
+
+
+def lone(s: dict) -> bool:
+    """Un punto de prueba o parecido: una sola patilla, de pie."""
+    return not s["power"] and len(s["pins"]) == 1 and wiring.outward(s["pins"][0]["at"], s["body"])[0] == 0
+
+
+def posts(state: dict) -> dict:
+    """Los puntos de prueba de patillas laterales vecinas, en fila: a la misma altura, el más cercano al chip
+    es el de la patilla más próxima a la fila, y entre columnas caben sus nombres."""
+    def held(chip: dict, p: dict) -> tuple | None:
+        net = wiring.cluster_at(state, cell(p["at"]))
+        mates = [s for s, _q in net.pins if s["id"] != chip["id"]]
+        return (mates[0], net) if len(net.pins) == 2 and mates and lone(mates[0]) and not net.labels else None
+
+    for chip in [s for s in state["symbols"] if len(s["pins"]) > 3]:
+        runs: dict[tuple, list] = {}
+        for p in chip["pins"]:
+            out = wiring.outward(p["at"], chip["body"])[0]
+            if out and (got := held(chip, p)):
+                part, net = got
+                down = wiring.outward(part["pins"][0]["at"], part["body"])[1]       # hacia dónde baja su cable
+                if (p["at"][1] - part["pins"][0]["at"][1]) * down > -0.1 - 4 * GRID:
+                    runs.setdefault((out, down, part["lib"]), []).append((cell(p["at"]), part, net))
+        for (out, down, _lib), run in runs.items():
+            run.sort(key=lambda r: r[0][1] * down)
+            if len(run) < 2 or max(abs(a[0][1] - b[0][1]) for a, b in zip(run, run[1:])) > 8:
+                continue
+            gone = {i["id"] for _c, part, net in run for i in (part, *net.wires)}
+            rest = sq._joints({**state, "symbols": [s for s in state["symbols"] if s["id"] not in gone],
+                               "wires": [w for w in state["wires"] if w["id"] not in gone]})
+            best = sq.mess(state), None
+            for up in (1, 2, 3, 4):
+                row, new, x = run[0][0][1] - up * down, rest, run[0][0][0]
+                for at, part, _net in run:
+                    for x in range(x + 2 * out, x + 20 * out, out):
+                        there = _put({**part, "texts": []}, 0, (x, row))
+                        wires = [_wire("p", at, (x, at[1])), _wire("p", (x, at[1]), (x, row))]
+                        seen = spots.Occupied(new, {chip["id"]})
+                        if not seen.free(names.grow(there["body"], 0.4)) or not all(seen.free(spots.line(w["a"], w["b"], 0.2)) for w in wires):
+                            continue
+                        then = sq._joints({**new, "symbols": [*new["symbols"], there], "wires": [*new["wires"], *wires]})
+                        found = names.best(then, there)
+                        if found and not found[2] and all(way == "center" for _x, _y, way in found[0].values()):
+                            there["texts"] = [list(b) for b in names.boxes(there, found[0], found[1])]
+                            there["put"] = found[0], found[1], tuple(there["at"])
+                            new = then
+                            break
+                    else:
+                        new = None
+                        break
+                if new and _same(new, state) and (value := sq.mess(new)) < best[0] - 0.5:
+                    best = value, new
             if best[1]:
                 state = best[1]
     return state

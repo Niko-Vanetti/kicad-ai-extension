@@ -1047,6 +1047,16 @@ void TestWrapGaps()
 }
 
 
+void TestPushOut()
+{
+    using AT = std::pair<int, int>;
+    CHECK( PushOut( 190, 150, 100, 100, 200, 200, 800, 600, 20 ) == AT( 220, 150 ) );    // por el lado más cercano
+    CHECK( PushOut( 110, 150, 100, 100, 200, 200, 800, 600, 20 ) == AT( 80, 150 ) );
+    CHECK( PushOut( 15, 140, 10, 100, 200, 200, 800, 600, 20 ) == AT( 15, 80 ) );        // a la izquierda no cabe
+    CHECK( PushOut( 700, 300, -50, -50, 900, 700, 800, 600, 20 ) == AT( 798, 300 ) );    // la pieza llena la vista
+}
+
+
 void TestProjects()
 {
     CHECK( SafeProjectName( "Sensor temperatura" ) == "Sensor temperatura" );
@@ -1232,6 +1242,7 @@ int main()
     TestFootprintPack();
     TestWrapGaps();
     TestProjects();
+    TestPushOut();
 
     if( g_failures )
     {

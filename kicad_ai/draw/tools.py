@@ -595,6 +595,8 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                 _hands_off(sheet, step)
                 _placed_by_hand(sheet, step)
                 out = run_step(sheet, step, here)
+                if step.get("do") in ("place", "attach", "delete", "block"):
+                    link.dirty.add(sheet.state["sheet"])
                 if "ref" in out and sheet.crowded() and (grown := sheet.grow_page()):
                     notes.append(grown)
                 done += 1
@@ -864,13 +866,17 @@ def register_draw_tools(tool: Callable, link: EditorLink,
 
     @tool("sch_check", "Pasa el ERC de KiCad al esquema tal como se ve ahora, sin guardarlo.")
     def _(args) -> Any:
+        from .arrange import settle
+        ordered = settle(link)
         with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:
             copy = copy_open(link, tmp)
             found = erc(copy)
             from ..parts.board import missing
             from ..sim.panel import components_of
             lost = missing(components_of(copy, None))
-        out = {"violations": found, "count": len(found)}
+        out: dict[str, Any] = {"violations": found, "count": len(found)}
+        if ordered:
+            out["ordenadas"] = f"Junté y alineé los bloques de {', '.join(ordered)}: las piezas cambiaron de sitio."
         state = LiveSheet(link).state
         if left := unfinished(link, state):
             out["dibujo_sin_acabar"] = {k: v[:20] for k, v in left.items()}

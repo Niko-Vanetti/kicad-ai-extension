@@ -52,6 +52,8 @@ class EditorLink:
         self.named: dict[str, tuple] = {}           # piezas con sus nombres ya colocados, y cómo estaban
         self.sheet = "/"                            # la hoja abierta la última vez que se miró
         self.tidied: set[str] = set()               # cuadros ya ordenados al montarlos
+        self.dirty: set[str] = set()                # hojas donde puso o quitó algo y aún no se repasaron
+        self.handed = ""                            # en esta respuesta, el proyecto cuyo editor ya tiene un encargo
         self._blocks: dict[str, dict[str, list[str]]] = {}
         self._old_mess: dict[str, set[str]] = {}
         self._settled: dict[str, set[str]] = {}
@@ -107,6 +109,7 @@ class EditorLink:
     def new_turn(self) -> None:
         """Empieza una respuesta: su primera orden trabaja en la hoja que se esté viendo."""
         self._turn_at = time.monotonic()
+        self.handed = ""
 
     @property
     def ready(self) -> bool:

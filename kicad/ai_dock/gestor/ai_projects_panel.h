@@ -38,6 +38,7 @@ namespace AI_DOCK
 class FLAT_BUTTON;
 class PROJECT_LIST;
 class TEXT_BOX;
+class UPDATE_NOTE;
 
 /// El panel de los archivos del proyecto abierto, que ahora solo sale si se pide.
 inline const wxString PROJECT_FILES_PANE = wxS( "ProjectTree" );
@@ -100,6 +101,9 @@ private:
 
     /// Pide algo al motor. Los fallos se enseñan; si no, sigue aDone.
     void ask( nlohmann::json aRequest, DONE aDone );
+
+    /// Lo mismo sin mirar qué contesta. El motor se cierra solo cuando nadie espera nada.
+    void request( nlohmann::json aRequest, DONE aDone );
     void refresh();
     void take( const nlohmann::json& aEvent );
     void search();
@@ -153,6 +157,7 @@ private:
     std::unique_ptr<AI_ENGINE>            m_engine;
     DRAWER                                m_hands;
     TEXT_BOX*                             m_search;
+    UPDATE_NOTE*                          m_update;      ///< hay una versión nueva
     PROJECT_LIST*                         m_list;
     wxPanel*                              m_bar;
     wxStaticText*                         m_barText;

@@ -158,12 +158,12 @@ def _new_labels(pin: Cell, out: Cell) -> Iterator[tuple[float, Spot]]:
         turns: tuple[Cell, ...] = ((0, -1), (0, 1))
     else:
         # En horizontal se lee mejor que girado, y siempre al final de su propio cable, nunca en el codo.
-        for n in range(2, 13):
-            knee = _add(pin, out, n)
+        for n in range(1, 13):
+            knee, tight = _add(pin, out, n), 6 * (n == 1)       # el codo a un paso de la patilla, solo si no hay más sitio
             for m in (1, 2):
-                yield n + m, ([pin, knee, _add(knee, (1, 0), m)], "right")
-                yield n + m + 1, ([pin, knee, _add(knee, (-1, 0), m)], "left")
-            yield n + 6, ([pin, knee], SIDES[out])
+                yield n + m + tight, ([pin, knee, _add(knee, (1, 0), m)], "right")
+                yield n + m + 1 + tight, ([pin, knee, _add(knee, (-1, 0), m)], "left")
+            yield n + 6 + tight, ([pin, knee], SIDES[out])
         turns = ((1, 0), (-1, 0))
     for n in range(2, 9):
         for turn in turns:

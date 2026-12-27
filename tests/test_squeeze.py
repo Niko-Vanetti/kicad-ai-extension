@@ -60,6 +60,26 @@ class SqueezeTests(unittest.TestCase):
             state = squeeze._tight(state, axis)
             self.assertEqual(LiveSheet.pins_joined(state), nets)
 
+    def test_neighbour_test_points_stand_in_a_row(self):
+        for nums in (("A5", "B5"), ("A7", "B7")):
+            self.ed = FakeEditor()
+            self.draw(put("Test:Usb", "J1", 60, 80))
+            legs = {p["num"]: p["at"] for s in self.ed.state()["symbols"] for p in s["pins"]}
+            for i, num in enumerate(nums, start=1):
+                at = legs[num]
+                x = squeeze.mm(squeeze.cell((at[0] + 5.08 * i, 0)))[0]
+                self.ed.link.do("symbol", lib="Connector:TestPoint", ref=f"TP{i}", x=x, y=at[1] - 1.27 * (2 - i), value=f"UART_{i}X")
+                self.ed.link.do("wire", points=[at, [x, at[1]], [x, at[1] - 1.27 * (2 - i)]] if i == 1 else [at, [x, at[1]]])
+            nets = LiveSheet.pins_joined(self.ed.state())
+            self.assertEqual(sum(len(g) == 2 for g in nets), 2)
+            self.draw({"do": "compact"})
+            state = self.ed.state()
+            a, b = (next(s for s in state["symbols"] if s["ref"] == r) for r in ("TP1", "TP2"))
+            self.assertEqual(LiveSheet.pins_joined(state), nets)
+            self.assertEqual(a["at"][1], b["at"][1])
+            self.assertLess(a["at"][0], b["at"][0])
+            self.assertEqual(tidiness_report(state), [])
+
     def test_a_staircase_of_capacitors_becomes_level(self):
         steps = [put("Test:Chip", "U1", 100, 120), {"do": "power", "name": "+5V", "pin": "U1.VM"}]
         for i, y in enumerate((60, 65, 70), start=1):

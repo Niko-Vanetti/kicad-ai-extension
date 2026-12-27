@@ -891,7 +891,7 @@ def _level(state: dict) -> dict:
 
 
 def _stairs(state: dict) -> int:
-    """Pares de condensadores en pie, vecinos y de la misma alimentación, a distinta altura."""
+    """Pares de piezas gemelas en pie, vecinas, a distinta altura."""
     rows: dict[tuple, list[tuple]] = {}
     for s in state["symbols"]:
         if s["ref"].startswith("C") and names.two_pins(s) and names.upright(s):
@@ -904,6 +904,8 @@ def _stairs(state: dict) -> int:
             rail = next((spots.net_name(o) for o, _q in wiring.cluster_at(state, cell(top["at"])).pins if o["power"]), "")
             if rail and not spots.is_ground(rail):
                 rows.setdefault(("R", rail), []).append((top["at"][0], top["at"][1]))
+        elif straight.lone(s):       # y los puntos de prueba
+            rows.setdefault((s["lib"], s["rot"]), []).append(tuple(s["pins"][0]["at"]))
     return sum(1 for row in rows.values() for a, b in zip(sorted(row), sorted(row)[1:])
                if abs(a[1] - b[1]) > 0.1 and abs(b[0] - a[0]) < 30 and abs(a[1] - b[1]) < 16)
 
@@ -1038,7 +1040,7 @@ def better(state: dict) -> tuple[dict, dict[str, tuple]] | None:
     def improve(new: dict, banks: tuple) -> dict:
         for _turn in range(3):
             old = new
-            for step in (_stubs, _rewire, *banks, _level, _stubs, _rewire, _unite, _rails, straight.grounds, straight.twins, straight.lined, straight.series,
+            for step in (_stubs, _rewire, *banks, _level, _stubs, _rewire, _unite, _rails, straight.grounds, straight.twins, straight.posts, straight.lined, straight.series,
                          straight.named, _islands, _align, _clear, _tags, _ends, _tabs, *ends):
                 then = do(step, new)
                 if then is new or LiveSheet.pins_joined(then) != nets:      # un retoque que cambie una conexión no vale
