@@ -622,7 +622,7 @@ private:
             pins.push_back( { { "num", U( pin->GetNumber() ) },
                               { "name", U( pin->GetShownName() ) },
                               { "at", Point( pin->GetPosition() ) },
-                              { "nc", crossAt( pin->GetPosition() ) != nullptr },
+                              { "nc", isFree( pin ) || crossAt( pin->GetPosition() ) != nullptr },
                               { "net", conn ? U( conn->Name() ) : "" } } );
         }
 
@@ -1333,6 +1333,12 @@ private:
         return describe( placed );
     }
 
+    /// Las que el símbolo ya da por sin conexión, muchas escondidas, no necesitan X.
+    static bool isFree( const SCH_PIN* aPin )
+    {
+        return aPin->GetType() == ELECTRICAL_PINTYPE::PT_NC;
+    }
+
     /// La X de «sin conectar» que hay justo ahí.
     SCH_ITEM* crossAt( const VECTOR2I& aPoint ) const
     {
@@ -1377,7 +1383,7 @@ private:
         if( !pin )
             throw ORDER_ERROR{ wxS( "Esa patilla no existe." ) };
 
-        if( !crossAt( pin->GetPosition() ) )
+        if( !isFree( pin ) && !crossAt( pin->GetPosition() ) )
         {
             SCH_NO_CONNECT* cross = new SCH_NO_CONNECT( pin->GetPosition() );
             cross->SetParent( screen() );

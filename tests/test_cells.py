@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
 
 from fakesheet import FakeEditor  # noqa: E402
-from kicad_ai.draw import arrange, squeeze, straight, tree  # noqa: E402
+from kicad_ai.draw import arrange, cells, squeeze, straight, tree  # noqa: E402
 from kicad_ai.draw.sheet import LiveSheet  # noqa: E402
 from kicad_ai.draw.tools import draw_steps  # noqa: E402
 
@@ -35,13 +35,47 @@ class CellTests(unittest.TestCase):
 
     def test_each_repeated_circuit_has_its_own_box(self):
         sheet = self.three()
-        cells = [c["box"] for c in sheet.state["cells"]]
-        self.assertEqual(len(cells), 3)
-        self.assertEqual(len({(round(b[1], 2), round(b[3], 2)) for b in cells}), 1)     # a la misma altura
+        inner = [c["box"] for c in sheet.state["cells"]]
+        self.assertEqual(len(inner), 3)
+        self.assertEqual(len({(round(b[1], 2), round(b[3], 2)) for b in inner}), 1)     # a la misma altura
         self.assertEqual(len({sheet.symbols(f"R{i}")[0]["at"][1] for i in (1, 2, 3)}), 1)
         self.assertEqual(list(tree.titles_of(sheet.state)), ["Botones"])                # no cuentan como bloques
         arrange.settle(self.ed.link, 0)
-        self.assertEqual([c["box"] for c in LiveSheet(self.ed.link).state["cells"]], cells)
+        self.assertEqual([c["box"] for c in LiveSheet(self.ed.link).state["cells"]], inner)
+
+    def test_circuits_tied_by_one_rail_end_apart_and_alike(self):
+        steps = []
+        for i, x in enumerate((60, 100, 140), 1):
+            steps += [{"do": "place", "lib": "Device:R", "ref": f"R{i}", "x": x, "y": 60, "value": "1k"},
+                      {"do": "place", "lib": "Device:R", "ref": f"R{i + 10}", "x": x + 5 * (i == 2), "y": 75 + 3 * i, "value": "10k"},
+                      {"do": "connect", "from": f"R{i}.2", "to": f"R{i + 10}.1"}, {"do": "label", "pin": f"R{i + 10}.2", "text": f"N{i}"}]
+        steps += [{"do": "power", "name": "+5V", "pin": "R1.1"}, {"do": "connect", "from": "R1.1", "to": "R2.1"},
+                  {"do": "connect", "from": "R2.1", "to": "R3.1"},
+                  {"do": "block", "title": "Canales", "refs": [f"R{i + k}" for i in (1, 2, 3) for k in (0, 10)]}]
+        self.assertNotIn("failed", self.draw(*steps))
+        nets = LiveSheet.pins_joined(self.ed.state())
+        arrange.settle(self.ed.link, 0)
+        sheet = LiveSheet(self.ed.link)
+        some = cells.repeated(sheet, [f"R{i + k}" for i in (1, 2, 3) for k in (0, 10)])
+        self.assertEqual(cells.shared(sheet, some), [])
+        self.assertTrue(cells.alike(sheet, some))
+        self.assertEqual(len(sheet.state["cells"]), 3)
+        self.assertEqual(LiveSheet.pins_joined(sheet.state), nets)
+
+    def test_no_inner_box_is_left_behind(self):
+        self.three()
+        self.draw({"do": "clear"})
+        self.assertEqual([o for o in self.ed.state()["others"] if o["kind"] == "frame"], [])
+        sheet = self.three()
+        sheet.block("Botones", ["R1", "R11"])
+        self.assertEqual(len([o for o in self.ed.state()["others"] if o["kind"] == "frame"]), 1)
+
+    def test_a_lone_block_goes_next_to_the_subsheets(self):
+        boxes = [(20, 20, 60, 50), (20, 70, 60, 90)]
+        [by] = arrange.beside((230, 150, 260, 180), (297, 210), boxes)
+        new = 230 + by[0], 150 + by[1], 260 + by[0], 180 + by[1]
+        self.assertLess(new[0], 80)
+        self.assertIsNone(arrange.beside(new, (297, 210), boxes))
 
     def test_unused_pin(self):
         self.draw({"do": "place", "lib": "Device:R", "ref": "R1", "x": 60, "y": 60, "value": "1k"},
@@ -67,6 +101,18 @@ class WireTests(unittest.TestCase):
         s = squeeze._joints(self.state([((0, 0), (4 * g, 0)), ((4 * g, 0), (8 * g, 0)), ((4 * g, 0), (4 * g, -2 * g))], r))
         new = squeeze._dead(s)
         self.assertFalse(any(-2 * g in (w["a"][1], w["b"][1]) for w in new["wires"]))
+        self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(s))
+
+    def test_a_pull_up_lines_up_with_what_it_feeds(self):
+        g = 1.27
+        r = part("r", "R1", [(0, 0), (0, -6 * g)], (-1, -5 * g, 1, -g))
+        r["pins"].reverse()
+        rail = part("p", "#PWR1", [(0, -8 * g)], (-1, -10 * g, 1, -8 * g), True) | {"lib": "power:+5V", "value": "+5V"}
+        q = part("q", "Q1", [(2 * g, 4 * g), (2 * g, 12 * g)], (0, 5 * g, 4 * g, 11 * g))
+        s = squeeze._joints(self.state([((0, -8 * g), (0, -6 * g)), ((0, 0), (0, 2 * g)), ((0, 2 * g), (2 * g, 2 * g)), ((2 * g, 2 * g), (2 * g, 4 * g))], [r, rail, q]))
+        s = squeeze._shift(s, {i["id"] for k in ("symbols", "wires") for i in s[k]}, (80 * g, 60 * g))      # dentro de la hoja
+        new = straight.plumb(s)
+        self.assertEqual({w["a"][0] == w["b"][0] for w in new["wires"]}, {True})
         self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(s))
 
     def test_a_pin_leaves_straight_before_the_elbow(self):

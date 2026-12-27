@@ -265,6 +265,51 @@ def elbows(state: dict) -> dict:
     return state
 
 
+def _joined(bare: dict, ends: set[Cell]) -> dict | None:
+    """Une esos puntos con cables, empezando por cualquiera. None si alguno no llega."""
+    first = min(ends)
+    left, drawn, exits = ends - {first}, [], spots.exits(bare)
+    while left:
+        tree = wiring.cluster_at(bare, first)
+        left -= tree.cells
+        if left:
+            if not (path := wiring.find_path(bare, spots.ends(bare, tree), left, exits)):
+                return None
+            bare = sq._with_path(bare, path, drawn)
+    return bare
+
+
+def plumb(state: dict, force: bool = False) -> dict:
+    """La resistencia que cuelga de su alimentación, en la misma columna que lo que tiene enfrente (un pulsador,
+    un transistor): su cable baja recto en vez de hacer un escalón. Con `force`, aunque de momento se vea peor: falta apretar lo demás."""
+    for ref in [s["id"] for s in state["symbols"] if not s["power"] and names.two_pins(s) and names.upright(s)]:
+        s = next(o for o in state["symbols"] if o["id"] == ref)
+        for near, away in (s["pins"], s["pins"][::-1]):
+            c, tail = cell(near["at"]), wiring.cluster_at(state, cell(away["at"]))
+            net, out = wiring.cluster_at(state, c), wiring.outward(near["at"], s["body"])
+            if tail.labels or any(not o["power"] and o["id"] != ref for o, _p in tail.pins) or not any(o["power"] for o, _p in tail.pins) \
+                    or any(o["power"] for o, _p in net.pins):
+                continue
+            cols = {cell(p["at"])[0] - c[0] for o, p in net.pins if o["id"] != ref and not o["power"]
+                    and wiring.outward(p["at"], o["body"]) == (0, -out[1]) and (cell(p["at"])[1] - c[1]) * out[1] > 0}
+            ids = {ref, *(o["id"] for o, _p in tail.pins), *(w["id"] for w in tail.wires)}
+            gone = {w["id"] for w in net.wires}
+            for dx in sorted((d for d in cols if 0 < abs(d) <= 6), key=abs):
+                by = round(dx * wiring.GRID, 4), 0.0
+                part = sq._shift({**state, "wires": [w for w in state["wires"] if w["id"] not in gone]}, ids, by)
+                seen = spots.Occupied(part, ids)
+                if not all(seen.free(names.grow(o["body"], 0.4)) for o in part["symbols"] if o["id"] in ids):
+                    continue
+                ends = {cell(p["at"]) for o in part["symbols"] for p in o["pins"] if (o["id"], p["num"]) in {(q["id"], r["num"]) for q, r in net.pins}} \
+                    | {cell(la["at"]) for la in net.labels}
+                if (new := _joined(sq._joints(part), ends)) is None:
+                    continue
+                new = sq._letters(new, False)
+                if _same(new, state) and (force or sq.mess(new) < sq.mess(state) - 0.5):
+                    return plumb(new, force) if not force else new
+    return state
+
+
 def lone(s: dict) -> bool:
     """Un punto de prueba o parecido: una sola patilla, de pie."""
     return not s["power"] and len(s["pins"]) == 1 and wiring.outward(s["pins"][0]["at"], s["body"])[0] == 0

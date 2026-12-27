@@ -289,7 +289,7 @@ class LiveSheet:
         """Vacía la hoja. Las hojas que cuelgan de ella se quedan: borrarlas perdería su dibujo."""
         s = self.refresh()
         ids = [i["id"] for key in ("symbols", "wires", "labels", "junctions") for i in s[key]] \
-            + [o["id"] for o in s["others"] if o["kind"] != "sheet"] + [o["id"] for o in s.get("extras", [])]
+            + [o["id"] for o in s["others"] if o["kind"] != "sheet"] + [o["id"] for key in ("extras", "cells") for o in s.get(key, [])]
         kept = len(s["others"]) - sum(o["kind"] != "sheet" for o in s["others"])
         if ids:
             self.link.do("delete", ids=ids)
@@ -932,7 +932,10 @@ class LiveSheet:
         old = self._framed(title)
         if not old or max(abs(a - b) for a, b in zip(next(iter(old.values())), box)) > 0.5:
             if old:
-                self.link.do("delete", ids=list(old))
+                out = next(iter(old.values()))          # y los cuadros de dentro, que se dibujan al final
+                inner = [c["id"] for c in self.state["cells"] if c["id"] not in self.state["hand"]
+                         and out[0] <= c["box"][0] and out[1] <= c["box"][1] and c["box"][2] <= out[2] and c["box"][3] <= out[3]]
+                self.link.do("delete", ids=[*old, *inner])
             self.link.do("block", x0=box[0], y0=box[1], x1=box[2], y1=box[3], text=title)
             self.refresh()
             self.show(box)

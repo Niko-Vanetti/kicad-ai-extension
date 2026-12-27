@@ -249,8 +249,21 @@ def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = F
         can -= {s["id"] for s in state["symbols"] if s["ref"].lower() in left} | state.get("hand", set())
         blocks = [some for some in blocks if not left & {r.lower() for r in some}]
     # Los circuitos repetidos de un bloque, cada uno por su cuenta: con su propia alimentación y su cuadro.
-    from .cells import repeated
-    blocks = [part for some in blocks for part in (repeated(sheet, some) or [some])]
+    from . import cells
+    split: list[list[str]] = []
+    for some in blocks:
+        if not (parts := cells.repeated(sheet, some)):
+            split.append(some)
+        elif not cells.alike(sheet, parts):         # los que ya están iguales se quedan como están
+            if cells.shared(sheet, parts) and not by_hand(sheet, some):
+                try:
+                    sheet.keeping_nets(lambda parts=parts: cells.part(sheet, parts))
+                except Broken:
+                    raise
+                except SheetError:
+                    pass
+            split += parts if not cells.shared(sheet, parts) else [some]
+    blocks = split
     moved = [] if state["sheet"] == "/" and any(o["kind"] == "sheet" for o in state["others"]) else stand_up(sheet, can)
     state = sheet.state
     # Primero los desacoplos: son los que tienen que quedar más cerca.

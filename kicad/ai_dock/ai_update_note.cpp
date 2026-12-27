@@ -222,6 +222,7 @@ void UPDATE_NOTE::show( const json& aEvent, bool aAsked )
         return;
 
     Show();
+    GetParent()->Layout();      // oculta no tenía ancho, y sin él no se puede repartir el texto
     m_bar->Refresh();
     relayout();
 

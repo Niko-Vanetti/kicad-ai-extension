@@ -1063,7 +1063,7 @@ def better(state: dict) -> tuple[dict, dict[str, tuple]] | None:
     def improve(new: dict, banks: tuple) -> dict:
         for _turn in range(3):
             old = new
-            for step in (_dead, straight.elbows, _stubs, _rewire, *banks, _level, _stubs, _rewire, _unite, _rails, straight.grounds, straight.twins, straight.posts, straight.lined, straight.series,
+            for step in (_dead, straight.elbows, straight.plumb, _stubs, _rewire, *banks, _level, _stubs, _rewire, _unite, _rails, straight.grounds, straight.twins, straight.posts, straight.lined, straight.series,
                          straight.named, _islands, _align, _clear, _tags, _ends, _tabs, *ends):
                 then = do(step, new)
                 if then is new or LiveSheet.pins_joined(then) != nets:      # un retoque que cambie una conexión no vale
@@ -1077,6 +1077,11 @@ def better(state: dict) -> tuple[dict, dict[str, tuple]] | None:
 
     # Rehacer las filas de condensadores no siempre compensa.
     new = min((improve(first, banks) for banks in ((_banks, _rewire), ())), key=mess)
+    # Ni poner en columna la resistencia y su pulsador: se ve mejor solo después de apretar lo demás.
+    for _turn in range(3):
+        if (loose := straight.plumb(new, True)) is new or LiveSheet.pins_joined(loose) != nets or mess(then := improve(loose, ())) >= mess(new) - 0.5:
+            break
+        new = then
     for row in _tangled(new):
         if (loose := _loosen(new, row)) and LiveSheet.pins_joined(loose) == nets:
             new = min((new, improve(loose, (_banks, _rewire))), key=mess)

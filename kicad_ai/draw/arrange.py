@@ -106,9 +106,30 @@ def plan(boxes: list[Box], page: tuple[float, float], fixed: list[Box]) -> list[
     return best[1] if best and best[2] < BETTER * _room(boxes) else None
 
 
+def beside(box: Box, page: tuple[float, float], fixed: list[Box]) -> list[tuple[float, float]] | None:
+    """Un bloque solo entre cuadros de subhojas: al lado de ellos, con un borde alineado. None: ya está bien."""
+    w, h = box[2] - box[0], box[3] - box[1]
+    best = BETTER * _room([*fixed, box]), None
+    for x in {f[0] for f in fixed} | {f[2] + GAP for f in fixed}:
+        for y in {f[1] for f in fixed} | {f[3] + GAP for f in fixed}:
+            by = tuple(round((v - b) / GRID) * GRID for v, b in ((x, box[0]), (y, box[1])))
+            new = box[0] + by[0], box[1] + by[1], box[2] + by[0], box[3] + by[1]
+            if new[0] < EDGE or new[1] < EDGE or new[2] > page[0] - EDGE or new[3] > page[1] - EDGE \
+                    or any(_touch(_near(new), f) for f in (*fixed, *spots.title_block(page))):
+                continue
+            if (room := _room([*fixed, new]) + 0.01 * (x + y)) < best[0]:
+                best = room, by
+    return [best[1]] if best[1] else None
+
+
+def _near(b: Box) -> Box:
+    return b[0] - GAP / 2, b[1] - GAP / 2, b[2] + GAP / 2, b[3] + GAP / 2
+
+
 def _gather(sheet: LiveSheet) -> bool:
     free, _held = _clusters(sheet)
-    if len(free) < 2:
+    boxed = [o["box"] for o in sheet.state["others"] if o["kind"] == "sheet"]
+    if len(free) < 2 and not (free and boxed):
         return False
     titles = tree.titles_of(sheet.state)
     found = [({t: next(iter(sheet._framed(t).values())) for t in some}, sheet._group([r for t in some for r in titles[t]])[0])
@@ -119,7 +140,8 @@ def _gather(sheet: LiveSheet) -> bool:
     others = [o["box"] for o in sheet.state["others"] if o["id"] not in ids]
     if any(_touch(b, o) for b in boxes for o in others):
         return False                    # una nota o un dibujo dentro de un marco se quedaría atrás
-    moves = plan(boxes, tuple(sheet.state["page"]), [*seen.boxes, *seen.wires, *others])
+    taken = [*seen.boxes, *seen.wires, *others]
+    moves = plan(boxes, tuple(sheet.state["page"]), taken) if len(boxes) > 1 else beside(boxes[0], tuple(sheet.state["page"]), taken)
     if not moves:
         return False
     sheet.link.progress("Alineando los bloques")
@@ -164,6 +186,7 @@ def settle(link: EditorLink, pause_s: float | None = None) -> list[str]:
             title = path.strip("/").split("/")[-1]
             link.progress(f"Ordenando {title}" if title else "Ordenando los bloques")
             try:
+                cells.clear(sheet)
                 framed = {t for t, refs in tree.titles_of(sheet.state).items() if refs}
                 if framed <= set(link.blocks):
                     compact.tidy(sheet)
