@@ -240,6 +240,31 @@ def twins(state: dict) -> dict:
     return state
 
 
+def elbows(state: dict) -> dict:
+    """Una patilla que cae directa en un codo: su cable sale primero recto una celda, y el nudo se corre con él.
+    En un diodo en paralelo con su carga, por debajo de la patilla de la carga."""
+    for s in [s for s in state["symbols"] if not s["power"] and len(s["pins"]) == 2]:
+        for p in s["pins"]:
+            c, out = cell(p["at"]), wiring.outward(p["at"], s["body"])
+            net = wiring.cluster_at(state, c)
+            touching = [w for w in net.wires if c in (cell(w["a"]), cell(w["b"]))]
+            if len(touching) != 1:
+                continue
+            far = next(e for e in (cell(touching[0]["a"]), cell(touching[0]["b"])) if e != c)
+            if (far[0] - c[0]) * out[0] + (far[1] - c[1]) * out[1] or far == c:
+                continue                        # ya sale recto
+            for n in (1, 2):
+                path = [c, _step(c, out, n), _step(far, out, n), far]
+                rest = {**state, "wires": [w for w in state["wires"] if w not in net.wires]}
+                wires = sq._runs(rest, [*(w for w in net.wires if w is not touching[0]), *(_wire("e", a, b) for a, b in zip(path, path[1:]))],
+                                 f"e{s['id']}{p['num']}")
+                new = sq._letters(sq._joints({**rest, "wires": [*rest["wires"], *wires]}), False)
+                if _same(new, state) and sq.mess(new) < sq.mess(state):
+                    state = new
+                    break
+    return state
+
+
 def lone(s: dict) -> bool:
     """Un punto de prueba o parecido: una sola patilla, de pie."""
     return not s["power"] and len(s["pins"]) == 1 and wiring.outward(s["pins"][0]["at"], s["body"])[0] == 0

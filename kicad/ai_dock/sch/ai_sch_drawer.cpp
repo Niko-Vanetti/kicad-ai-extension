@@ -39,6 +39,7 @@
 #include <sch_junction.h>
 #include <sch_label.h>
 #include <sch_line.h>
+#include <sch_no_connect.h>
 #include <sch_pin.h>
 #include <sch_screen.h>
 #include <sch_shape.h>
@@ -332,6 +333,9 @@ public:
         if( op == "reuse" )
             return reuse( S( aOrder, "file" ) );
 
+        if( op == "nc" )
+            return addNoConnect( aOrder );
+
         if( op == "edit" )
             return edit( aOrder );
 
@@ -618,6 +622,7 @@ private:
             pins.push_back( { { "num", U( pin->GetNumber() ) },
                               { "name", U( pin->GetShownName() ) },
                               { "at", Point( pin->GetPosition() ) },
+                              { "nc", crossAt( pin->GetPosition() ) != nullptr },
                               { "net", conn ? U( conn->Name() ) : "" } } );
         }
 
@@ -1328,6 +1333,64 @@ private:
         return describe( placed );
     }
 
+    /// La X de «sin conectar» que hay justo ahí.
+    SCH_ITEM* crossAt( const VECTOR2I& aPoint ) const
+    {
+        for( SCH_ITEM* item : screen()->Items().Overlapping( SCH_NO_CONNECT_T, aPoint ) )
+        {
+            if( item->GetPosition() == aPoint && !item->HasFlag( STRUCT_DELETED ) )
+                return item;
+        }
+
+        return nullptr;
+    }
+
+    /// Donde se une algo, la X ya no vale.
+    void uncross( SCH_COMMIT& aCommit, const std::vector<VECTOR2I>& aPoints )
+    {
+        for( const VECTOR2I& p : aPoints )
+        {
+            if( SCH_ITEM* cross = crossAt( p ) )
+            {
+                cross->SetFlags( STRUCT_DELETED );
+                aCommit.Remove( cross, screen() );
+            }
+        }
+    }
+
+    /// Marca con una X una patilla que no se usa.
+    json addNoConnect( const json& aOrder )
+    {
+        SCH_ITEM*      item = target( aOrder );
+        const wxString num = S( aOrder, "num" );
+        SCH_PIN*       pin = nullptr;
+
+        if( item->Type() == SCH_SYMBOL_T )
+        {
+            for( SCH_PIN* one : static_cast<SCH_SYMBOL*>( item )->GetPins( &m_path ) )
+            {
+                if( one->GetNumber() == num )
+                    pin = one;
+            }
+        }
+
+        if( !pin )
+            throw ORDER_ERROR{ wxS( "Esa patilla no existe." ) };
+
+        if( !crossAt( pin->GetPosition() ) )
+        {
+            SCH_NO_CONNECT* cross = new SCH_NO_CONNECT( pin->GetPosition() );
+            cross->SetParent( screen() );
+            SCH_COMMIT commit( m_frame->GetToolManager() );
+            m_frame->AddToScreen( cross, screen() );
+            commit.Added( cross, screen() );
+            push( commit, wxS( "sin conectar" ) );
+        }
+
+        light( item );
+        return json::object();
+    }
+
     json addWire( const json& aOrder )
     {
         const std::vector<VECTOR2I> points = pointsOf( aOrder );
@@ -1360,6 +1423,7 @@ private:
         }
 
         joinAt( commit, ends );
+        uncross( commit, points );
 
         // El último tramo queda iluminado; al recalcular, KiCad puede unirlo con otro.
         const KIID last = lines.back()->m_Uuid;
@@ -1419,26 +1483,36 @@ private:
         SCH_COMMIT commit( m_frame->GetToolManager() );
         m_frame->AddToScreen( label, screen() );
         commit.Added( label, screen() );
+        uncross( commit, { pos } );
         push( commit, wxS( "etiqueta " ) + text );
         light( label );
         return { { "id", U( label->m_Uuid.AsString() ) }, { "box", Box( label->GetBoundingBox() ) } };
     }
 
-    /// Marco punteado con su título: un bloque por función.
+    /// Marco punteado con su título: un bloque por función. Sin título, uno de los circuitos de dentro.
     json addBlock( const json& aOrder )
     {
         const wxString title = S( aOrder, "text" );
         const VECTOR2I from = Iu( N( aOrder, "x0" ), N( aOrder, "y0" ) );
         const VECTOR2I to = Iu( N( aOrder, "x1" ), N( aOrder, "y1" ) );
 
-        if( title.IsEmpty() || from.x >= to.x || from.y >= to.y )
-            throw ORDER_ERROR{ wxS( "El bloque necesita un título y un tamaño." ) };
+        if( from.x >= to.x || from.y >= to.y )
+            throw ORDER_ERROR{ wxS( "El bloque necesita un tamaño." ) };
 
         SCH_SHAPE* frame = new SCH_SHAPE( SHAPE_T::RECTANGLE, LAYER_NOTES );
         frame->SetParent( screen() );
         frame->SetPosition( from );
         frame->SetEnd( to );
         frame->SetStroke( STROKE_PARAMS( schIUScale.mmToIU( 0.15 ), LINE_STYLE::DASH ) );
+
+        if( title.IsEmpty() )
+        {
+            SCH_COMMIT commit( m_frame->GetToolManager() );
+            m_frame->AddToScreen( frame, screen() );
+            commit.Added( frame, screen() );
+            push( commit, wxS( "cuadro" ) );
+            return { { "ids", json::array( { U( frame->m_Uuid.AsString() ) } ) } };
+        }
 
         SCH_TEXT* text = new SCH_TEXT( from + Iu( 1.5, 1.5 ), title );
         text->SetParent( screen() );
@@ -1880,10 +1954,34 @@ private:
         SCH_SYMBOL* symbol = static_cast<SCH_SYMBOL*>( item );
         const bool  moved = Has( aOrder, "x" ) || Has( aOrder, "rot" ) || Has( aOrder, "mirror" );
 
+        // Las X de sus patillas van con ella.
+        std::vector<std::pair<wxString, SCH_ITEM*>> crosses;
+
+        for( SCH_PIN* pin : moved ? symbol->GetPins( &m_path ) : std::vector<SCH_PIN*>() )
+        {
+            if( SCH_ITEM* cross = crossAt( pin->GetPosition() ) )
+            {
+                commit.Modify( cross, screen() );
+                crosses.emplace_back( pin->GetNumber(), cross );
+            }
+        }
+
         if( Has( aOrder, "x" ) && Has( aOrder, "y" ) )
             symbol->SetPosition( Iu( N( aOrder, "x" ), N( aOrder, "y" ) ) );
 
         turn( symbol, aOrder );
+
+        for( const auto& [num, cross] : crosses )
+        {
+            for( SCH_PIN* pin : symbol->GetPins( &m_path ) )
+            {
+                if( pin->GetNumber() == num )
+                    cross->SetPosition( pin->GetPosition() );
+            }
+
+            screen()->Update( cross );
+        }
+
         setFields( symbol, aOrder );
 
         if( Has( aOrder, "new_ref" ) )
@@ -1940,6 +2038,16 @@ private:
                     for( SCH_SYMBOL* symbol : found )
                         add( symbol );
                 }
+            }
+        }
+
+        // Con la pieza se van las X de sus patillas.
+        for( SCH_ITEM* item : std::vector<SCH_ITEM*>( items ) )
+        {
+            if( item->Type() == SCH_SYMBOL_T )
+            {
+                for( const VECTOR2I& p : item->GetConnectionPoints() )
+                    add( crossAt( p ) );
             }
         }
 

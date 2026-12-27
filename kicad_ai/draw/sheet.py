@@ -66,6 +66,8 @@ class LiveSheet:
         self.state = self.link.do("state")
         self.link.sheet = self.state["sheet"]
         self.state["hand"] = self.link.keep_hand(self.state["file"], self.state.get("hand") or [])
+        from .cells import take_out
+        take_out(self.state)
         return self.state
 
     def _pause(self, times: float = 1.0) -> None:
@@ -650,11 +652,13 @@ class LiveSheet:
         def look(state: dict, start: Cell, net: wiring.Cluster, starts: set[Cell]) -> spots.Spot | None:
             return spots.label_spot(state, start, spots.exits(state).get(start, (1, 0)), la["text"], la["kind"], net, starts)
 
-        if spots.stuck(self.state, la) and (spot := look(bare, at, net, {at})):
-            return [la["id"]], spot
         tail = [w for w in net.wires if at in (cell(w["a"]), cell(w["b"]))]
+        own = len(tail) == 1 and at not in {cell(p["at"]) for _s, p in net.pins}
+        # Con un rabillo propio, correrla desde la punta lo dejaría suelto.
+        if not own and spots.stuck(self.state, la) and (spot := look(bare, at, net, {at})):
+            return [la["id"]], spot
         starts, gone = spots.ends(bare, net), [la["id"]]
-        if len(tail) == 1 and at not in {cell(p["at"]) for _s, p in net.pins}:
+        if own:
             # El rabillo que solo llevaba a ella sobra: se busca en el resto de la red.
             bare["wires"] = [w for w in bare["wires"] if w["id"] != tail[0]["id"]]
             at = next(c for c in (cell(tail[0]["a"]), cell(tail[0]["b"])) if c != at)
@@ -760,6 +764,17 @@ class LiveSheet:
         for other in alive[1:]:
             self._wire(alive[0], other)
         return alive[0] if alive else None
+
+    def unused(self, pins: list[str]) -> None:
+        """Marca con una X las patillas que no se usan. Con algo ya unido, no."""
+        for name in pins:
+            s, p = self.pin(name)
+            net = wiring.cluster_at(self.state, cell(p["at"]))
+            if net.wires or net.labels or len(net.pins) > 1:
+                raise SheetError(f"{name} está unido a algo: la X es para una patilla que se queda al aire.")
+            if not p.get("nc"):
+                self.link.do("nc", id=s["id"], num=p["num"])
+        self.refresh()
 
     def disconnect(self, pins: list[str]) -> None:
         for name in pins:

@@ -147,9 +147,33 @@ def tidy(sheet: LiveSheet, refs: list[str] | None = None, force: bool = False) -
     return sheet.keeping_nets(lambda: _tidy(sheet, refs, force))
 
 
+def _adopt(sheet: LiveSheet) -> None:
+    """Una pieza de la IA sin marco, unida por cable a un solo bloque suyo, es de ese bloque."""
+    while True:
+        frames = {t: refs for t, refs in tree.titles_of(sheet.state).items() if refs and t in sheet.link.blocks and not by_hand(sheet, refs)}
+        home = {r.lower(): t for t, refs in tree.titles_of(sheet.state).items() for r in refs}
+        new: dict[str, list[str]] = {}
+        for s in sheet.state["symbols"]:
+            if s["power"] or s["ref"].lower() in home or not sheet._is_ours(s):
+                continue
+            near = {home.get(o["ref"].lower()) for p in s["pins"] for net in [wiring.cluster_at(sheet.state, cell(p["at"]))]
+                    if not any(o["power"] for o, _p in net.pins) for o, _p in net.pins if not o["power"]} - {None}
+            if len(near) == 1 and near <= frames.keys():
+                new.setdefault(near.pop(), []).append(s["ref"])
+        if not new:
+            return
+        for title, more in new.items():
+            sheet.block(title, [*frames[title], *more])
+        if not {r for more in new.values() for r in more} & {r for refs in tree.titles_of(sheet.state).values() for r in refs}:
+            return                          # el marco no pudo abarcarlas
+
+
 def _tidy(sheet: LiveSheet, refs: list[str] | None, force: bool) -> list[str]:
     from .tools import tidiness_report
-    frames = tree.titles_of(sheet.refresh())
+    sheet.refresh()
+    if not refs:
+        _adopt(sheet)
+    frames = tree.titles_of(sheet.state)
     near = compact(sheet, refs, force=force)
     for title, inside in frames.items():
         if inside and (force or not by_hand(sheet, inside)):
@@ -224,6 +248,9 @@ def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = F
         left = {r.lower() for some in blocks if by_hand(sheet, some) for r in some}
         can -= {s["id"] for s in state["symbols"] if s["ref"].lower() in left} | state.get("hand", set())
         blocks = [some for some in blocks if not left & {r.lower() for r in some}]
+    # Los circuitos repetidos de un bloque, cada uno por su cuenta: con su propia alimentación y su cuadro.
+    from .cells import repeated
+    blocks = [part for some in blocks for part in (repeated(sheet, some) or [some])]
     moved = [] if state["sheet"] == "/" and any(o["kind"] == "sheet" for o in state["others"]) else stand_up(sheet, can)
     state = sheet.state
     # Primero los desacoplos: son los que tienen que quedar más cerca.

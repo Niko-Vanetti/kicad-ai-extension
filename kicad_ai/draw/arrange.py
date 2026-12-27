@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
-from . import compact, spots, tree, wiring
+from . import cells, compact, spots, tree, wiring
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped
 from .sheet import LiveSheet, SheetError, _touch, _union
 from .spots import Box
@@ -123,32 +123,15 @@ def _gather(sheet: LiveSheet) -> bool:
     if not moves:
         return False
     sheet.link.progress("Alineando los bloques")
-    todo = [i for i, m in enumerate(moves) if abs(m[0]) + abs(m[1]) > 0.1]
-    now = dict(enumerate(boxes))
 
     def go(i: int, dx: float, dy: float) -> None:
-        frames, _old = found[i]
-        group = sheet._group([r for t in frames for r in titles[t]])[0]
-        sheet._shift(group, dx, dy)
+        frames = found[i][0]
+        sheet._shift(sheet._group([r for t in frames for r in titles[t]])[0], dx, dy)
         for t, b in frames.items():
-            sheet._frame(t, (b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy))
             frames[t] = b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy
-        now[i] = now[i][0] + dx, now[i][1] + dy, now[i][2] + dx, now[i][3] + dy
+            sheet._frame(t, frames[t])
 
-    aside = sheet.state["page"][0] + 20 * GRID
-    while todo:
-        def clear(i: int) -> bool:
-            b = boxes[i][0] + moves[i][0], boxes[i][1] + moves[i][1], boxes[i][2] + moves[i][0], boxes[i][3] + moves[i][1]
-            return not any(_touch(b, now[j]) for j in now if j != i)
-        i = next((i for i in todo if clear(i)), None)
-        if i is None:                   # se cierran el paso unos a otros: uno espera fuera de la hoja
-            i = next(i for i in todo if now[i] == boxes[i])
-            dx = round((aside - now[i][0]) / GRID) * GRID
-            aside += now[i][2] - now[i][0] + 10 * GRID
-            go(i, dx, 0.0)
-            continue
-        go(i, boxes[i][0] + moves[i][0] - now[i][0], boxes[i][1] + moves[i][1] - now[i][1])
-        todo.remove(i)
+    cells.carry(boxes, moves, sheet.state["page"][0], go)
     return True
 
 
@@ -187,10 +170,12 @@ def settle(link: EditorLink, pause_s: float | None = None) -> list[str]:
                 else:                   # lo que ya estaba en la hoja no se toca
                     for t in framed & set(link.blocks):
                         compact.tidy(sheet, link.blocks[t])
+                cells.line_up(sheet)
                 gather(sheet)
                 sheet.letter()
                 sheet.unstick()
                 sheet.hold()
+                cells.draw(sheet)
                 done.append(title or "/")
             except (SheetError, EditorError) as err:
                 if isinstance(err, (EditorBusy, EditorStopped)):

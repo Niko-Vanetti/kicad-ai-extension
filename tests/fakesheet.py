@@ -122,7 +122,7 @@ class FakeEditor:
             for _ in range(steps):
                 self.items, self.wires, self.labels, self.others, self.page = self.past.pop()
             return {"ok": True, "undone": steps}
-        if op in ("symbol", "edit", "wire", "label", "delete", "block", "page"):
+        if op in ("symbol", "edit", "wire", "label", "delete", "block", "page", "nc"):
             self.past.append(copy.deepcopy(self._bags()))
         if op == "page":
             self.page = {"A4": [297, 210], "A3": [420, 297], "A2": [594, 420], "A1": [841, 594],
@@ -158,7 +158,9 @@ class FakeEditor:
             item["fields"].update(o.get("fields") or {})
             item["ref"] = o.get("new_ref") or item["ref"]
             return {"ok": True, **self._symbol(item)}
-        if op == "wire":
+        if op == "nc":
+            self.items[o["id"]].setdefault("nc", []).append(o["num"])
+        elif op == "wire":
             for a, b in zip(o["points"], o["points"][1:]):
                 self.wires[self._id()] = {"a": list(a), "b": list(b)}
         elif op == "label":
@@ -168,8 +170,8 @@ class FakeEditor:
                                                              o.get("side", "right")))}
             return {"ok": True, "id": key}
         elif op == "block":
-            for kind, box in (("frame", [o["x0"], o["y0"], o["x1"], o["y1"]]),
-                              ("text", [o["x0"] + 1.5, o["y0"] + 1.5, o["x0"] + 1.5 + 1.7 * len(o["text"]), o["y0"] + 3.5])):
+            for kind, box in [("frame", [o["x0"], o["y0"], o["x1"], o["y1"]]),
+                              ("text", [o["x0"] + 1.5, o["y0"] + 1.5, o["x0"] + 1.5 + 1.7 * len(o["text"]), o["y0"] + 3.5])][:2 if o["text"] else 1]:
                 self.others.append({"id": self._id(), "kind": kind, "box": box,
                                     "text": o["text"] if kind == "text" else ""})
         elif op == "delete":
@@ -195,7 +197,7 @@ class FakeEditor:
         for num, (name, x, y) in pins.items():
             px, py = _turn(x, y, i["rot"])
             py = -py if i.get("flip") else py
-            placed.append({"num": num, "name": name or num, "net": "",
+            placed.append({"num": num, "name": name or num, "net": "", "nc": num in i.get("nc", ()),
                            "at": [round(i["x"] + px, 4), round(i["y"] + py, 4)]})
         out = self._bare(i, cs, placed)
         if put := i.get("names"):
