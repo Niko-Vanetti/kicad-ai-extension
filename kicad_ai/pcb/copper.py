@@ -123,6 +123,7 @@ class _Free:
                 self.keep.append((b[0] + p.x, b[1] + p.y, b[2] + p.x, b[3] + p.y))
         self.segs = [s for s in board.segs if not same(s.net)]
         self.vias = [(v.x, v.y, v.size_mm) for v in board.vias]
+        self.voids = layout.voids()                 # recortes y muescas
 
     def ok(self, x: float, y: float, size: float) -> bool:
         r, o = size / 2, self.outline
@@ -133,18 +134,21 @@ class _Free:
             return False
         return all(_box_gap(x, y, b) >= r + gap for b, gap in self.pads) \
             and all(_box_gap(x, y, b) >= r + self.clearance for b in self.keep) \
+            and all(_box_gap(x, y, b) >= edge for b in self.voids) \
             and all(math.hypot(x - a, y - b) >= r + s / 2 + 0.25 for a, b, s in self.vias) \
             and all(_seg_gap(x, y, s.a, s.b) >= r + s.width_mm / 2 + self.clearance for s in self.segs)
 
 
 def power_vias(layout: Layout, board: Board, copper: Copper, outline: BOX, clearance: float = 0.25,
-               edge_clearance: float = 1.0, poly: list[tuple[float, float]] | None = None) -> list[dict]:
-    """Donde un vertido cambia de cara, las vías que piden sus amperios: el enrutador solo pone una."""
+               edge_clearance: float = 1.0, poly: list[tuple[float, float]] | None = None, had: Board | None = None) -> list[dict]:
+    """Donde un vertido cambia de cara, las vías que piden sus amperios: el enrutador solo pone una.
+    had: lo que ya había en la placa, que se queda como estaba."""
+    old = {(v.x, v.y) for v in had.vias} if had else set()
     out = []
     for net in copper.pours:
         want = math.ceil(copper.amps[net] / VIA_AMPS)
         size, drill = POWER_VIA
-        mine = [v for v in board.vias if v.net == net]
+        mine = [v for v in board.vias if v.net == net and (v.x, v.y) not in old]
         free = _Free(layout, board, outline, clearance, net=net, edge_clearance=edge_clearance, poly=poly)
         free.vias += [(v["x"], v["y"], v["size"]) for v in out]
         for v in mine:
@@ -163,8 +167,9 @@ def power_vias(layout: Layout, board: Board, copper: Copper, outline: BOX, clear
 
 def stitch(layout: Layout, board: Board, outline: BOX, net: str, clearance: float = 0.25,
            taken: list[dict] = (), edge_clearance: float = 1.0,
-           poly: list[tuple[float, float]] | None = None) -> list[dict]:
-    """Une los dos planos de masa: una vía junto a cada pad de masa de superficie y una malla por toda la placa."""
+           poly: list[tuple[float, float]] | None = None, only: set[str] | None = None) -> list[dict]:
+    """Une los dos planos de masa: una vía junto a cada pad de masa de superficie y una malla por toda la placa.
+    only: solo junto a esas piezas, sin malla."""
     free = _Free(layout, board, outline, clearance, net=net, edge_clearance=edge_clearance, poly=poly)
     free.vias += [(v["x"], v["y"], v["size"]) for v in taken]
     out = []
@@ -179,6 +184,8 @@ def stitch(layout: Layout, board: Board, outline: BOX, net: str, clearance: floa
 
     grounds = [(v.x, v.y) for v in board.vias if v.net == net]
     for p in sorted(layout.parts.values(), key=lambda p: p.ref):
+        if only is not None and p.ref not in only:
+            continue
         for q in p.pads:
             if q.net != net or q.drill:
                 continue
@@ -197,6 +204,8 @@ def stitch(layout: Layout, board: Board, outline: BOX, net: str, clearance: floa
                 if have >= want:
                     break
                 have += put(*spot, size, drill)
+    if only is not None:
+        return out
     nx, ny = max(1, round((outline[2] - outline[0]) / STITCH_MM)), max(1, round((outline[3] - outline[1]) / STITCH_MM))
     for i in range(nx + 1):
         for j in range(ny + 1):

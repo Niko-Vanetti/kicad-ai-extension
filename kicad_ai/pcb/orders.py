@@ -10,9 +10,12 @@ import math
 import re
 import shutil
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
+from ..fab.pcbfile import _child, _children
 from ..route import engine
+from ..route.steps import seg_key, via_key
 from ..sim.board import Board
 from ..sim.stimulus import is_ground
 from .copper import Copper, heavy_grounds, power_vias, stitch
@@ -47,6 +50,11 @@ def ground_of(layout: Layout) -> str:
     return max(count, key=count.get, default="")
 
 
+def zone_nets(layout: Layout) -> set[str]:
+    """Las redes con algún vertido (las zonas prohibidas no cuentan)."""
+    return {str(net[-1]) for z in _children(layout.tree, "zone") if not _child(z, "keepout") and (net := _child(z, "net_name") or _child(z, "net"))}
+
+
 def clearance_of(board: Path) -> float:
     """La separación entre cobres que pide el proyecto."""
     try:
@@ -66,24 +74,31 @@ def edge_clearance_of(board: Path) -> float:
 
 
 def place_orders(layout: Layout, plan: Plan, copper: Copper, layers: tuple[str, ...] | None = None,
-                 fresh: bool = True, clear_copper: bool = True) -> list[dict]:
-    """fresh: la placa se hace desde cero, con su contorno. Si no, el contorno de la persona se queda."""
+                 fresh: bool = True, clear_copper: bool = True, drop: list[str] = ()) -> list[dict]:
+    """fresh: la placa se hace desde cero, con su contorno. Si no, el contorno de la persona se queda.
+    drop: lo suelto que sobra: pistas que estorban, nombres de borne de antes."""
     layers = layers or layout.copper_layers()
     ground, o = ground_of(layout), plan.outline
-    inner = [[o[0] + 0.4, o[1] + 0.4], [o[2] - 0.4, o[1] + 0.4], [o[2] - 0.4, o[3] - 0.4], [o[0] + 0.4, o[3] - 0.4]]
     clear_list = (["copper", "zones"] if clear_copper else []) + (["edge"] if fresh else [])
     shape: dict = {"edge": edge(o)} if fresh else {}
     if clear_list:
         shape = {"clear": clear_list, **shape}
+    if drop:
+        shape = {"drop": list(drop), **shape}
     out = [{**shape, "rules": RULES, "signal": list(layers), "classes": copper.classes()}]
     for title, refs in plan.blocks.items():
         out.append({"block": title, "move": [{"id": layout.parts[r].id, "x": plan.at[r][0], "y": plan.at[r][1], "rot": plan.at[r][2]}
                                              for r in refs if r in plan.at]})
     if ground and clear_copper:
-        # En 4 capas o más, el plano de masa va en In1.Cu y se refuerza en las externas.
-        gnd_layers = ["In1.Cu", "F.Cu", "B.Cu"] if len(layers) >= 4 and "In1.Cu" in layers else list(layers)
-        out.append({"zones": [{"net": ground, "layers": gnd_layers, "poly": inner}], "solid": heavy_grounds(layout, copper)})
+        out.append(ground_order(layout, copper, o, layers))
     return out
+
+
+def ground_order(layout: Layout, copper: Copper, o: BOX, layers: tuple[str, ...]) -> dict:
+    """El plano de masa. En 4 capas o más va en In1.Cu y se refuerza en las externas."""
+    inner = [[o[0] + 0.4, o[1] + 0.4], [o[2] - 0.4, o[1] + 0.4], [o[2] - 0.4, o[3] - 0.4], [o[0] + 0.4, o[3] - 0.4]]
+    gnd_layers = ["In1.Cu", "F.Cu", "B.Cu"] if len(layers) >= 4 and "In1.Cu" in layers else list(layers)
+    return {"zones": [{"net": ground_of(layout), "layers": gnd_layers, "poly": inner}], "solid": heavy_grounds(layout, copper)}
 
 
 def project_with(project: dict, copper: Copper) -> dict:
@@ -139,14 +154,18 @@ def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep
             pair_gap = float(project["net_settings"]["classes"][0]["diff_pair_gap"])
         except (KeyError, IndexError, TypeError, ValueError):
             pair_gap = 0.2
-        pairs = pairs_of(n for p in Layout.read(board.read_text(encoding="utf-8")).parts.values() for n in p.nets())
+        layout = Layout.read(board.read_text(encoding="utf-8"))
+        pairs = pairs_of(n for p in layout.parts.values() for n in p.nets())
+        # Si la persona unió una red solo con su plano, así se queda: no se llena de pistas.
+        planes = keep and bool(zone_nets(layout) - {t.net for t in layout.tracks() if t.a != t.b})
         listing = Path(folder) / "pares.txt"
         listing.write_text("".join(f"pair {a} {b} gap={pair_gap:g}\n" for a, b in pairs), encoding="utf-8")
         copy.with_suffix(".kicad_pro").write_text(json.dumps(project_with(project, copper)), encoding="utf-8")
-        cmd = [python, str(script), str(copy), *(["--keep-existing"] if keep else []), "--no-refill", "--threads", str(threads),
+        cmd = [python, str(script), str(copy), *(["--keep-existing"] if keep else []),
+               *(["--zones-as-planes"] if planes else []), "--no-refill", "--threads", str(threads),
                "--max-time", str(seconds), "--", f"--router.autorouter.max_threads={threads}", *([f"--pairs={listing}"] if pairs else [])]
         best = None
-        for _ in range(tries):
+        for _ in range(1 if keep else tries):       # con lo demás fijo, repetir da lo mismo
             shutil.copyfile(board, copy)
             done = engine.run(cmd, seconds + 120)
             if done.returncode not in (0, 1):
@@ -160,41 +179,50 @@ def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep
         return best
 
 
-def copper_orders(routed: Board) -> list[dict]:
-    """Las pistas y vías, red a red: primero la potencia, que es lo que manda."""
+def copper_orders(routed: Board, had: Board | None = None) -> list[dict]:
+    """Las pistas y vías, red a red: primero la potencia, que es lo que manda. had: lo que ya está en la placa y no se repite."""
     nets: dict[str, dict] = {}
+    old = {seg_key(s) for s in had.segs} | {via_key(v) for v in had.vias} if had else set()
     for s in routed.segs:
+        if seg_key(s) in old:
+            continue
         seg = {"net": s.net, "layer": s.layer, "a": list(s.a), "b": list(s.b), "width": round(s.width_mm, 4)}
         if s.mid is not None:
             seg["mid"] = list(s.mid)
         nets.setdefault(s.net, {"tracks": [], "vias": []})["tracks"].append(seg)
     for v in routed.vias:
+        if via_key(v) in old:
+            continue
         nets.setdefault(v.net, {"tracks": [], "vias": []})["vias"].append(
             {"net": v.net, "x": v.x, "y": v.y, "size": v.size_mm, "drill": v.drill_mm})
     return [{"net": n, **nets[n]} for n in sorted(nets, key=lambda n: (-max((t["width"] for t in nets[n]["tracks"]), default=0), n))]
 
 
 def finish_orders(layout: Layout, routed: Board, copper: Copper, outline: BOX | None, clearance: float = 0.2,
-                  edge_clearance: float = 1.0) -> list[dict]:
-    """Vertidos de potencia, vías de masa y serigrafía. `layout` ya tiene las piezas en su sitio."""
+                  edge_clearance: float = 1.0, only: set[str] | None = None, had: Board | None = None) -> list[dict]:
+    """Vertidos de potencia, vías de masa y serigrafía. `layout` ya tiene las piezas en su sitio.
+    only: las piezas nuevas de una placa que ya estaba hecha; lo de las demás no se toca, ni las vías de had."""
     if outline is None:
         raise ValueError("La placa no tiene contorno (Edge.Cuts).")
     out = []
     poly = layout.edge_polygon()
     gap = clearance + 0.05
+    if only is not None:
+        mine = {n for r in only for n in layout.parts[r].nets()}
+        copper = replace(copper, pours={n: w for n, w in copper.pours.items() if n in mine})
     pours = [{"net": n, "layers": ["F.Cu", "B.Cu"], "width": w, "clearance": gap, "priority": 2 + k, "solid": True}
              for k, (n, w) in enumerate(sorted(copper.pours.items(), key=lambda p: p[1]))]
-    extra = power_vias(layout, routed, copper, outline, gap, edge_clearance=edge_clearance, poly=poly)
+    extra = power_vias(layout, routed, copper, outline, gap, edge_clearance=edge_clearance, poly=poly, had=had)
     if pours:
         out.append({"vias": extra, "zones": pours})
     ground = ground_of(layout)
-    vias = stitch(layout, routed, outline, ground, gap, taken=extra, edge_clearance=edge_clearance, poly=poly) if ground else []
+    vias = stitch(layout, routed, outline, ground, gap, taken=extra, edge_clearance=edge_clearance, poly=poly, only=only) if ground else []
     if vias:
         out.append({"vias": vias})
     at = {r: (p.x, p.y, p.rot) for r, p in layout.parts.items()}
     holes = [(v.x, v.y, v.size_mm) for v in routed.vias] + [(v["x"], v["y"], v["size"]) for v in extra + vias]
     missing: list[str] = []
-    refs, names = labels(layout, at, outline, holes, missing=missing)
+    refs, names = labels(layout, at, outline, holes, missing=missing, only=only)
     silk_order: dict = {"refs": [{**{k: v for k, v in r.items() if k != "ref"}, "id": layout.parts[r["ref"]].id} for r in refs],
                         "texts": names}
     if missing:

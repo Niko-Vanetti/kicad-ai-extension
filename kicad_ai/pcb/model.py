@@ -259,6 +259,37 @@ def poly_edge_dist(x: float, y: float, poly: list[tuple[float, float]]) -> float
     return min(_seg_dist(x, y, poly[i], poly[(i + 1) % n]) for i in range(n))
 
 
+def _area(loop: list[tuple[float, float]]) -> float:
+    return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(loop, loop[1:] + loop[:1]))) / 2
+
+
+@dataclass
+class Track:
+    """Un tramo de pista, o una vía (sin capa: está en todas)."""
+
+    id: str
+    net: str
+    a: tuple[float, float]
+    b: tuple[float, float]
+    half: float
+    layer: str
+    locked: bool = False
+
+    def hits(self, box: BOX, gap: float = 0.0) -> bool:
+        """Si pasa por esa caja, o a menos de `gap`."""
+        g = gap + self.half - 1e-6
+        lo, hi = 0.0, 1.0
+        for k in (0, 1):
+            start, run = self.a[k], self.b[k] - self.a[k]
+            near, far = box[k] - g - start, box[k + 2] + g - start
+            if abs(run) < 1e-9:
+                if near > 0 or far < 0:
+                    return False
+                continue
+            lo, hi = max(lo, min(near / run, far / run)), min(hi, max(near / run, far / run))
+        return lo <= hi
+
+
 @dataclass
 class Layout:
     """Lo que hace falta de una placa para dibujarla."""
@@ -278,23 +309,23 @@ class Layout:
                   if _layer(g) == "Edge.Cuts" for q in _points(["fp" + g[0][2:], *g[1:]])]
         return box_of(points) if points else None
 
-    def edge_polygon(self) -> list[tuple[float, float]] | None:
-        """El contorno cerrado como polígono (segmentos y arcos), o None si no cierra."""
-        segs: list[list[tuple[float, float]]] = []
+    def edge_loops(self) -> list[list[tuple[float, float]]]:
+        """Los trazos cerrados de Edge.Cuts: el contorno, el mayor, va primero; los demás son recortes."""
+        loops, segs = [], []
         for g in _children(self.tree, "gr_rect"):
             if _layer(g) == "Edge.Cuts":
                 (x0, y0), (x1, y1) = _xy(g, "start"), _xy(g, "end")
-                return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                loops.append([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
         for g in _children(self.tree, "gr_circle"):
             if _layer(g) == "Edge.Cuts":
                 c, e = _xy(g, "center"), _xy(g, "end")
                 r = math.dist(c, e)
-                return [(c[0] + r * math.cos(2 * math.pi * k / 32), c[1] + r * math.sin(2 * math.pi * k / 32)) for k in range(32)]
+                loops.append([(c[0] + r * math.cos(2 * math.pi * k / 32), c[1] + r * math.sin(2 * math.pi * k / 32)) for k in range(32)])
         for g in _children(self.tree, "gr_poly"):
             if _layer(g) == "Edge.Cuts":
                 pts = [(float(p[1]), float(p[2])) for p in _children(_child(g, "pts") or ["pts"], "xy")]
                 if len(pts) >= 3:
-                    return pts
+                    loops.append(pts)
         for kind in ("gr_line", "gr_arc"):
             for g in _children(self.tree, kind):
                 if _layer(g) != "Edge.Cuts":
@@ -303,21 +334,78 @@ class Layout:
                     segs.append(_arc_points(_xy(g, "start"), _xy(g, "mid"), _xy(g, "end")))
                 else:
                     segs.append([_xy(g, "start"), _xy(g, "end")])
-        if not segs:
-            return None
-        loop = list(segs.pop(0))
         while segs:
-            tail = loop[-1]
-            idx = next((i for i, s in enumerate(segs) if math.dist(s[0], tail) < 0.05 or math.dist(s[-1], tail) < 0.05), None)
-            if idx is None:
-                return None
-            seg = segs.pop(idx)
-            if math.dist(seg[-1], tail) < 0.05:
-                seg = list(reversed(seg))
-            loop.extend(seg[1:])
-        if len(loop) < 4 or math.dist(loop[0], loop[-1]) >= 0.05:
+            loop = list(segs.pop(0))
+            while math.dist(loop[0], loop[-1]) >= 0.05:
+                tail = loop[-1]
+                idx = next((i for i, s in enumerate(segs) if math.dist(s[0], tail) < 0.05 or math.dist(s[-1], tail) < 0.05), None)
+                if idx is None:
+                    break
+                seg = segs.pop(idx)
+                if math.dist(seg[-1], tail) < 0.05:
+                    seg = list(reversed(seg))
+                loop.extend(seg[1:])
+            if len(loop) >= 4 and math.dist(loop[0], loop[-1]) < 0.05:
+                loops.append(loop[:-1])
+        return sorted(loops, key=_area, reverse=True)
+
+    def edge_polygon(self) -> list[tuple[float, float]] | None:
+        """El contorno cerrado como polígono (segmentos y arcos), o None si no cierra."""
+        loops, o = self.edge_loops(), self.outline
+        if not loops:
             return None
-        return loop[:-1]
+        b = box_of(loops[0])        # si solo cierra un recorte, no es el contorno
+        return loops[0] if max(abs(v - w) for v, w in zip(b, o)) < 0.5 else None
+
+    def voids(self) -> list[BOX]:
+        """Lo que no es placa dentro de la caja del contorno (la muesca de una L, un recorte), en rectángulos."""
+        if self.edge_polygon() is None:
+            return []
+        loops, o = self.edge_loops(), self.outline
+        cuts = sorted({round(p[1], 2) for loop in loops for p in loop} | {round(o[1], 2), round(o[3], 2)})
+        rows = []
+        for a, b in zip(cuts, cuts[1:]):
+            n = math.ceil(b - a - 0.01)
+            rows += [(a + (b - a) * k / n, a + (b - a) * (k + 1) / n) for k in range(n)] if n else []
+        done: list[list[float]] = []
+        live: list[list[float]] = []
+        for a, b in rows:
+            y, xs = (a + b) / 2, [o[0], o[2]]
+            for loop in loops:
+                for (x1, y1), (x2, y2) in zip(loop, loop[1:] + loop[:1]):
+                    if (y1 > y) != (y2 > y):
+                        xs.append((x2 - x1) * (y - y1) / (y2 - y1) + x1)
+            xs.sort()
+            now = []
+            for x0, x1 in zip(xs[::2], xs[1::2]):
+                if x1 - x0 < 0.05:
+                    continue
+                same = next((v for v in live if abs(v[0] - x0) < 0.01 and abs(v[2] - x1) < 0.01 and abs(v[3] - a) < 0.01), None)
+                if same:
+                    same[3] = b
+                else:
+                    done.append(same := [x0, a, x1, b])
+                now.append(same)
+            live = now
+        # Una esquina redondeada no estorba: las piezas ya guardan su distancia al borde.
+        rim = lambda v: min(v[0] - o[0], v[1] - o[1], o[2] - v[2], o[3] - v[3]) < 0.05
+        return [tuple(v) for v in done if not rim(v) or (v[2] - v[0]) * (v[3] - v[1]) >= 1.0]
+
+    def tracks(self) -> list[Track]:
+        """Las pistas y vías que ya hay."""
+        names = {str(n[1]): str(n[2]) for n in _children(self.tree, "net") if len(n) > 2}
+        out = []
+        for kind in ("segment", "arc", "via"):
+            for g in _children(self.tree, kind):
+                net, ident, lock = _child(g, "net"), _child(g, "uuid"), _child(g, "locked")
+                a = _xy(g, "at" if kind == "via" else "start")
+                b = a if kind == "via" else _xy(g, "end")
+                wide = float((_child(g, "size" if kind == "via" else "width") or ["", 0.25])[1])
+                name = str(net[-1]) if net else ""
+                for p, q in ((a, m), (m, b)) if kind == "arc" and (m := _xy(g, "mid")) else ((a, b),):
+                    out.append(Track(str(ident[1]) if ident else "", names.get(name, name), p, q, wide / 2, "" if kind == "via" else _layer(g),
+                                     lock is not None and "no" not in lock))
+        return out
 
     def contains(self, x: float, y: float, margin: float = 0.0) -> bool:
         """Si (x, y) cae dentro del contorno real (positivo = holgura hacia fuera; negativo = hacia dentro)."""

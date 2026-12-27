@@ -11,8 +11,9 @@ from __future__ import annotations
 import math
 import re
 
+from ..fab.pcbfile import _child, _children
 from ..sim.stimulus import is_ground
-from .model import BOX, Layout, Part, leaf, turn, turn_box
+from .model import BOX, Layout, Part, _layer, _xy, leaf, turn, turn_box
 
 SIZES = (0.8, 0.7, 0.6)     # mm de alto. Por debajo de 0,8 algunas fábricas no la garantizan
 MIN_STROKE = 0.12           # mm: trazo mínimo para que la serigrafía sea legible
@@ -56,8 +57,9 @@ def _moved(b: BOX, x: float, y: float) -> BOX:
 
 def labels(layout: Layout, at: dict[str, tuple[float, float, float]], outline: BOX,
            holes: list[tuple[float, float, float]] = (),
-           missing: list[str] | None = None) -> tuple[list[dict], list[dict]]:
-    """(dónde va cada referencia, los nombres de pines que se añaden). Las piezas de abajo no se tocan."""
+           missing: list[str] | None = None, only: set[str] | None = None) -> tuple[list[dict], list[dict]]:
+    """(dónde va cada referencia, los nombres de pines que se añaden). Las piezas de abajo no se tocan.
+    only: solo las de esas piezas; las letras de las demás se quedan donde están."""
     ink, bodies = _Map(), _Map()
     parts = {r: p for r, p in layout.parts.items() if r in at and not p.bottom}
     for r, p in parts.items():
@@ -67,6 +69,11 @@ def labels(layout: Layout, at: dict[str, tuple[float, float, float]], outline: B
         for x0, y0, x1, y1, w in p.silk:
             ink.add(_moved(turn_box((x0 - w / 2, y0 - w / 2, x1 + w / 2, y1 + w / 2), rot), x, y))
         bodies.add(_moved(turn_box(p.body, rot), x, y))
+        for t in p.texts if only is not None and r not in only else ():
+            if not t["hidden"] and t["layer"] == "F.SilkS":
+                ink.add(text_box(t["text"], t["size"], *(a + b for a, b in zip(turn(t["x"], t["y"], rot), (x, y))), t["rot"]))
+    for b in layout.voids():
+        ink.add((b[0] - 0.3, b[1] - 0.3, b[2] + 0.3, b[3] + 0.3))       # fuera de la placa no hay letras
     for x, y, d in holes:
         ink.add((x - d / 2, y - d / 2, x + d / 2, y + d / 2))
     inside = (outline[0] + 0.3, outline[1] + 0.3, outline[2] - 0.3, outline[3] - 0.3)
@@ -76,7 +83,7 @@ def labels(layout: Layout, at: dict[str, tuple[float, float, float]], outline: B
 
     refs, names = [], []
     # Primero las que menos sitio tienen: las pequeñas rodeadas de otras.
-    order = sorted(parts.values(), key=lambda p: ((p.court[2] - p.court[0]) * (p.court[3] - p.court[1]), p.ref))
+    order = sorted((p for r, p in parts.items() if only is None or r in only), key=lambda p: ((p.court[2] - p.court[0]) * (p.court[3] - p.court[1]), p.ref))
     for p in [q for q in order if named_pads(q)]:
         names += _pin_names(p, at[p.ref], free, ink)
     for p in order:
@@ -145,6 +152,26 @@ def named_pads(p: Part) -> list:
     return pads
 
 
+def _words(pads: list) -> list[str]:
+    raw = [re.sub(r"^(Net-\()|\)$", "", leaf(q.net)) for q in pads]
+    words = [w[:10] for w in raw]
+    if len(set(words)) < len(set(raw)):
+        words = [w if words.count(w[:10]) == 1 else (w[:4] + "_" + w[-5:]) if len(w) > 10 else w for w in raw]
+    return words
+
+
+def old_names(layout: Layout, refs) -> list[str]:
+    """Los nombres de borne que se pusieron junto a esos conectores: si se mueven, sobran donde estaban."""
+    texts = [(str(t[1]), _xy(t, "at"), str((_child(t, "uuid") or ["", ""])[1])) for t in _children(layout.tree, "gr_text")
+             if _layer(t) == "F.SilkS"]
+    out = []
+    for p in (layout.parts[r] for r in refs):
+        pads = named_pads(p)
+        for q, word in zip(pads, _words(pads)):
+            out += [i for text, at, i in texts if i and text == word and i not in out and math.dist(at, p.spot(q)) < 15]
+    return out
+
+
 def _pin_names(p: Part, at, free, ink: _Map) -> list[dict]:
     """Junto a cada borne, su red: es lo que se mira al conectar un cable."""
     pads = named_pads(p)
@@ -154,10 +181,7 @@ def _pin_names(p: Part, at, free, ink: _Map) -> list[dict]:
     mx, my = turn(*p.mouth, rot)
     box = _moved(turn_box(p.body, rot), x, y)
     spots = [turn(q.x, q.y, rot) for q in pads]
-    raw = [re.sub(r"^(Net-\()|\)$", "", leaf(q.net)) for q in pads]
-    words = [w[:10] for w in raw]
-    if len(set(words)) < len(set(raw)):
-        words = [w if words.count(w[:10]) == 1 else (w[:4] + "_" + w[-5:]) if len(w) > 10 else w for w in raw]
+    words = _words(pads)
     longest = max(map(len, words))
     # Todos igual: el mismo tamaño, el mismo giro y a la misma distancia. Si uno no cabe, se cambian todos.
     ways = [(size, off, across) for across in (False, True) for size in (*SIZES[:2], 0.65, SIZES[2]) for off in (0.2, 0.45, 0.8, 1.2)]
