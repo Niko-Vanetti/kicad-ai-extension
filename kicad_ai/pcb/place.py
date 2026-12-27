@@ -21,17 +21,21 @@ from dataclasses import dataclass, field, replace
 
 from ..sim.stimulus import is_ground
 from .model import BOX, Layout, Part, Track, is_rail, turn, turn_box
-from .silk import named_pads
+from .silk import SIZES, WIDE, function_of, labels, named_pads
 
 GRID = 0.25
 GAP = 0.25                  # entre los contornos de dos piezas, además del que ya traen
 CHIP_GAP = 0.6              # alrededor de un integrado, para poder sacar sus pistas
 RIM = 0.6                   # del borde de la placa a la pieza más cercana
 BLOCK_GAP = 1.2
+CELL_GAP = 1.2              # entre las copias de un circuito repetido: cabe la letra de cada pieza
 NAME_ROOM = 1.3
+NAME_GAP = 0.9
 TREAD = 0.2                 # de un pad a una pista de otra red
 _MOUTH = {0: (1, 1), 90: (0, 1), 180: (1, -1), 270: (0, -1)}    # giro → (eje, sentido) hacia el que mira la boca
 SIDES = {(0, 1): 0, (1, 0): 90, (0, -1): 180, (-1, 0): 270}     # cuánto hay que girar para que lo que mira ahí mire abajo
+
+_BUTTON = re.compile(r"(SW|S|BTN)\d")
 
 
 @dataclass
@@ -378,7 +382,11 @@ def _item(part: Part, weights: dict[str, float]) -> Item:
     chip = len(part.pads) >= 5
     pads = [(p.net, p.x, p.y) for p in part.pads]
     if not part.mouth:
-        return Item(part.ref, part.court, pads, gap=CHIP_GAP if chip else GAP)
+        box = part.court
+        if word := function_of(part):               # sitio encima para lo que hace el pulsador
+            half, mid = len(word) * SIZES[0] * WIDE / 2, (box[0] + box[2]) / 2
+            box = min(box[0], mid - half), box[1] - NAME_ROOM, max(box[2], mid + half), box[3]
+        return Item(part.ref, box, pads, gap=CHIP_GAP if chip else GAP)
     # Se guarda ya girada, con la boca hacia abajo.
     r = base_turn(part)
     box = turn_box(part.court, r)
@@ -505,7 +513,7 @@ def _twin_key(parts: list[Part]) -> tuple:
         for q in p.pads:
             keep = q.net if is_rail(q.net) or is_ground(q.net) else names.setdefault(q.net, f"n{len(names)}")
             nets.append(keep)
-        rows.append((p.lib, p.value if not p.mouth else "", tuple(nets)))
+        rows.append((p.lib, "" if p.mouth or _BUTTON.match(p.ref) else p.value, tuple(nets)))      # el valor de un pulsador es su función
     return tuple(rows)
 
 
@@ -514,12 +522,94 @@ def _order(parts: list[Part]) -> list[Part]:
     return sorted(parts, key=lambda p: (re.match(r"\D*", p.ref)[0], num(p.ref)))
 
 
-def lay_block(title: str, parts: list[Part], rules: list[dict] = (), effort: float = 1.0) -> Block:
+def cells_of(parts: list[Part]) -> list[list[list[Part]]]:
+    """Los circuitos que se repiten dentro de un bloque: cada pulsador, LED o conector con lo suyo. Una lista por cada
+    clase de circuito, con sus copias y las piezas de cada copia en el mismo orden."""
+    seeds = defaultdict(list)
+    for p in parts:
+        if re.match(r"(SW|S|K|BTN|J|D|LED|Q)\d", p.ref) and 2 <= len(p.pads) <= 4 and not p.hole:
+            seeds[p.lib, "" if p.mouth or _BUTTON.match(p.ref) else p.value].append(p)
+    by_net = defaultdict(list)
+    for p in parts:
+        for n in p.nets():
+            if n and not is_ground(n) and not is_rail(n) and not n.startswith("unconnected-"):
+                by_net[n].append(p)
+    out, taken = [], set()
+    for same in sorted(seeds.values(), key=lambda ps: (not _BUTTON.match(ps[0].ref), -len(ps), ps[0].ref)):
+        same = [p for p in same if p.ref not in taken]
+        if len(same) < 2:
+            continue
+        reach = {}
+        for seed in same:
+            mine, todo = [seed], [seed]
+            while todo:                                     # hasta el integrado, que es de todos
+                for n in sorted(todo.pop(0).nets()):
+                    for q in by_net.get(n, ()):
+                        if q not in mine and len(q.pads) <= 4 and q.ref not in taken:
+                            mine.append(q)
+                            todo.append(q)
+            reach[seed.ref] = mine
+        uses = Counter(p.ref for mine in reach.values() for p in mine)
+        twins = defaultdict(list)
+        for mine in reach.values():
+            alone = len(mine) == 1 and not _BUTTON.match(mine[0].ref)
+            if not alone and len(mine) <= 8 and all(uses[p.ref] == 1 for p in mine):
+                mine = _order(mine)
+                twins[_twin_key(mine)].append(mine)
+        for copies in twins.values():
+            if len(copies) > 1:
+                out.append(copies)
+                taken |= {p.ref for mine in copies for p in mine}
+    return out
+
+
+def _array(copies: list[list[Part]], rules: list[dict], effort: float) -> Block:
+    """Las copias de un circuito, todas con el mismo dibujo y alineadas: en una fila, o en varias si saldría muy larga."""
+    one = lay_block(copies[0][0].ref, copies[0], rules, effort, whole=True)
+    same = [Block(c[0].ref, {p.ref: v for p, v in zip(c, one.at.values())}, one.box, one.rim, one.away) for c in copies]
+    w, h = one.box[2] - one.box[0] + CELL_GAP, one.box[3] - one.box[1] + CELL_GAP
+    rows = 1
+    if one.rim is None:
+        while rows < len(same) and w * math.ceil(len(same) / rows) > 2.5 * h * rows:
+            rows += 1
+    many = math.ceil(len(same) / rows)
+    lines = [_joined("", same[k:k + many], CELL_GAP) for k in range(0, len(same), many)]
+    down = math.ceil(h / 0.5) * 0.5
+    at = {r: (x, y + down * k, t) for k, line in enumerate(lines) for r, (x, y, t) in line.at.items()}
+    box = lines[0].box
+    return Block("=" + copies[0][0].ref, at, (box[0], box[1], box[2], box[3] + down * (len(lines) - 1)), one.rim,
+                 [(q[0], q[1] + down * k, q[2], q[3] + down * k) for k, line in enumerate(lines) for q in line.away])
+
+
+def lay_block(title: str, parts: list[Part], rules: list[dict] = (), effort: float = 1.0, whole: bool = False) -> Block:
+    """whole: es una sola copia de un circuito; dentro ya no se buscan repetidos."""
+    airy: set[str] = set()
+    for _ in range(3):                  # si a una pieza no le cabe la referencia al lado, se repite dejándole aire
+        block = _lay_block(title, parts, rules, effort, whole, airy)
+        b, lost = block.box, []
+        refs, _ = labels(Layout({p.ref: p for p in parts}, []), block.at, (b[0] - 5, b[1] - 5, b[2] + 5, b[3] + 5), missing=lost)
+        lost += [r["ref"] for r in refs if r["size"] < SIZES[1]]       # muy encogida, en la placa acaba sin sitio
+        if set(lost) <= airy:
+            break
+        airy |= set(lost)
+    return block
+
+
+def _lay_block(title: str, parts: list[Part], rules: list[dict], effort: float, whole: bool, airy: set[str]) -> Block:
     weights = {n: weight_of(n, parts) for p in parts for n in p.nets()}
+    arrays = [] if whole else [_array(copies, rules, effort) for copies in cells_of(parts)]
+    every, by = parts, {p.ref: p for p in parts}
+    parts = [p for p in parts if not any(p.ref in a.at for a in arrays)]
     items = [_item(p, weights) for p in parts]
     for it, p in zip(items, parts):
         if p.mouth:
             it.turns = (0,)
+        if p.ref in airy:
+            it.gap = max(it.gap, NAME_GAP)
+    items += [Item(a.title, a.box, _exits(a, by, None), rim=a.rim, away=a.away, gap=CHIP_GAP,
+                   turns=(0, 90, 180, 270) if a.rim is None else (0,)) for a in arrays]
+    if not whole and len(items) == 1 and arrays:
+        return replace(arrays[0], title=title, at={p.ref: arrays[0].at[p.ref] for p in every})
     main = max(items, key=lambda it: (len(it.pads), (it.box[2] - it.box[0]) * (it.box[3] - it.box[1])))
     edge = any(it.rim is not None for it in items)
     best = None
@@ -539,7 +629,12 @@ def lay_block(title: str, parts: list[Part], rules: list[dict] = (), effort: flo
     _tidy(Table(items, weights, ties_of(parts, rules), squeeze=0.9, rim_y=edge))
     boxes = [it.at for it in items]
     rims = [it.y + it.rim for it in items if it.rim is not None]
-    return Block(title, {p.ref: (it.x, it.y, (it.rot + (base_turn(p) if p.mouth else 0)) % 360) for it, p in zip(items, parts)},
+    at = {p.ref: (it.x, it.y, (it.rot + (base_turn(p) if p.mouth else 0)) % 360) for it, p in zip(items, parts)}
+    for it, a in zip(items[len(parts):], arrays):
+        for ref, (x, y, r) in a.at.items():
+            dx, dy = turn(x, y, it.rot)
+            at[ref] = it.x + dx, it.y + dy, (r + it.rot) % 360
+    return Block(title, {p.ref: at[p.ref] for p in every},
                  (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)),
                  min(rims) if rims else None,
                  [(b[0] + it.x, b[1] + it.y, b[2] + it.x, b[3] + it.y) for it in items for b in it.aways[it.rot]])

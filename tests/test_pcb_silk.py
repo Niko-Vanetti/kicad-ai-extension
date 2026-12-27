@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from kicad_ai.pcb.model import BOX, turn_box  # noqa: E402
-from kicad_ai.pcb.silk import labels, named_pads, text_box  # noqa: E402
+from kicad_ai.pcb.silk import function_of, labels, named_pads, text_box  # noqa: E402
 from pcb_boards import chip, connector, layout_of, smd_2pin  # noqa: E402
 
 
@@ -24,6 +24,15 @@ def _overlaps(a: BOX, b: BOX, tol: float = 1e-3) -> bool:
 
 
 class SilkTests(unittest.TestCase):
+    def test_el_pulsador_lleva_su_funcion_y_no_su_modelo(self):
+        says = {v: function_of(smd_2pin("SW1", v, "GND", "X")) for v in ("Reset", "BOOT", "SIGUIENTE", "SW_Push", "TS-1088", "Pulsador")}
+        self.assertEqual(says, {"Reset": "RESET", "BOOT": "BOOT", "SIGUIENTE": "SIGUIENTE", "SW_Push": "", "TS-1088": "", "Pulsador": ""})
+        self.assertEqual(function_of(smd_2pin("R1", "BOOT", "GND", "X")), "")
+        layout = layout_of(smd_2pin("SW1", "MODO", "GND", "X"))
+        refs, names = labels(layout, {"SW1": (120.0, 115.0, 90.0)}, (100.0, 100.0, 140.0, 130.0))
+        self.assertEqual([n["text"] for n in names], ["MODO"])
+        self.assertEqual(len(refs), 1)
+
     def test_referencias_no_se_tapan_ni_caen_sobre_pads(self):
         parts = [
             chip("U1", "MCU", ["+3V3", "GND", "TX", "RX", "SDA", "SCL"]),

@@ -60,6 +60,23 @@ def labels(layout: Layout, at: dict[str, tuple[float, float, float]], outline: B
            missing: list[str] | None = None, only: set[str] | None = None) -> tuple[list[dict], list[dict]]:
     """(dónde va cada referencia, los nombres de pines que se añaden). Las piezas de abajo no se tocan.
     only: solo las de esas piezas; las letras de las demás se quedan donde están."""
+    first: list[str] = []
+    best = None
+    for _ in range(4):                  # a la que no le cupo se le deja elegir sitio antes que a las demás
+        lost: list[str] = []
+        got = _labels(layout, at, outline, holes, lost, only, first)
+        if best is None or len(lost) < len(best[1]):
+            best = got, lost
+        if not lost or set(lost) <= set(first):
+            break
+        first += [r for r in lost if r not in first]
+    if missing is not None:
+        missing += best[1]
+    return best[0]
+
+
+def _labels(layout: Layout, at: dict, outline: BOX, holes, missing: list[str], only: set[str] | None,
+            first: list[str]) -> tuple[list[dict], list[dict]]:
     ink, bodies = _Map(), _Map()
     parts = {r: p for r, p in layout.parts.items() if r in at and not p.bottom}
     for r, p in parts.items():
@@ -83,9 +100,16 @@ def labels(layout: Layout, at: dict[str, tuple[float, float, float]], outline: B
 
     refs, names = [], []
     # Primero las que menos sitio tienen: las pequeñas rodeadas de otras.
-    order = sorted((p for r, p in parts.items() if only is None or r in only), key=lambda p: ((p.court[2] - p.court[0]) * (p.court[3] - p.court[1]), p.ref))
+    order = sorted((p for r, p in parts.items() if only is None or r in only),
+                   key=lambda p: (p.ref not in first, (p.court[2] - p.court[0]) * (p.court[3] - p.court[1]), p.ref))
     for p in [q for q in order if named_pads(q)]:
         names += _pin_names(p, at[p.ref], free, ink)
+    for p in order:
+        if (word := function_of(p)) and (spot := _function_spot(p, at[p.ref], word, free)):
+            tx, ty, size, turned = spot
+            ink.add(text_box(word, size, tx, ty, turned))
+            names.append({"text": word, "x": round(tx, 3), "y": round(ty, 3), "rot": turned, "size": size,
+                          "width": max(MIN_STROKE, round(size * STROKE, 3))})
     for p in order:
         x, y, rot = at[p.ref]
         box = _moved(turn_box(p.body, rot), x, y)
@@ -106,14 +130,36 @@ def labels(layout: Layout, at: dict[str, tuple[float, float, float]], outline: B
             inner = [(cx, cy, s, 0 if wide else 90) for s in (*SIZES[1:], 0.5)]
             spot = next((s for s in inner if not ink.hits(text_box(p.ref, s[2], s[0], s[1], s[3]), 0.05)), None)
         if spot is None:
-            if missing is not None:
-                missing.append(p.ref)
+            missing.append(p.ref)
             continue
         tx, ty, size, turned = spot
         ink.add(text_box(p.ref, size, tx, ty, turned))
         width = max(MIN_STROKE, round(size * STROKE, 3))
         refs.append({"ref": p.ref, "x": round(tx, 3), "y": round(ty, 3), "size": size, "width": width, "rot": turned})
     return refs, names
+
+
+def function_of(p: Part) -> str:
+    """Para qué sirve un pulsador, si su valor lo dice (RESET, BOOT, MODO); un modelo (TS-1088, SW_Push) no lo dice."""
+    word = p.value.strip()
+    plain = re.fullmatch(r"[^\W\d_]+(?: ?[^\W_]+)?", word) and len(word) <= 12
+    if not re.match(r"(SW|S|BTN)\d", p.ref) or not plain or re.match(r"(push|button|switch|pulsador|bot[oó]n|tact|key ?switch)", word, re.I):
+        return ""
+    return word.upper()
+
+
+def _function_spot(p: Part, at, word: str, free) -> tuple[float, float, float, float] | None:
+    """Encima del pulsador, donde se le guardó sitio: en una fila de iguales, todas las funciones quedan en el mismo lado."""
+    x, y, rot = at
+    box = [p.body, *(q.box for q in p.pads)]
+    top = min([b[1] for b in box] + [min(y0, y1) - w / 2 for _, y0, _, y1, w in p.silk])
+    for size in SIZES:
+        dx, dy = turn((p.body[0] + p.body[2]) / 2, top - size * TALL / 2 - 0.18, rot)
+        spot = x + dx, y + dy, size, 90 if round(rot / 90) % 2 else 0
+        if free(text_box(word, size, *spot[:2], spot[3])):
+            return spot
+    box = [_moved(turn_box(b, rot), x, y) for b in box]
+    return _near(word, (min(b[0] for b in box), min(b[1] for b in box), max(b[2] for b in box), max(b[3] for b in box)), free)
 
 
 def _near(text: str, box: BOX, free, sizes=SIZES) -> tuple[float, float, float, float] | None:
@@ -166,6 +212,8 @@ def old_names(layout: Layout, refs) -> list[str]:
              if _layer(t) == "F.SilkS"]
     out = []
     for p in (layout.parts[r] for r in refs):
+        if word := function_of(p):
+            out += [i for text, at, i in texts if i and text == word and i not in out and math.dist(at, (p.x, p.y)) < 15]
         pads = named_pads(p)
         for q, word in zip(pads, _words(pads)):
             out += [i for text, at, i in texts if i and text == word and i not in out and math.dist(at, p.spot(q)) < 15]
