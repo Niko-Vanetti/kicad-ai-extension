@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
@@ -105,8 +106,15 @@ Fetcher = Callable[[str], dict]
 def _http_json(url: str) -> dict:
     req = urllib.request.Request(url, headers={"User-Agent": "kicad-ai-extension",
                                                "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    for turn in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:       # se cae un momento y vuelve
+            if turn == 2 or err.code not in (429, 500, 502, 503, 504):
+                raise ConnectionError(f"La tienda no responde ahora (error {err.code}). Vuelve a probar en un rato.") from err
+        time.sleep(1.5 * (turn + 1))
+    raise AssertionError
 
 
 class JlcSearchSource:

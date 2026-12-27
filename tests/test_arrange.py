@@ -74,6 +74,12 @@ class SettleTests(unittest.TestCase):
         arrange.settle(self.ed.link, 0)
         self.assertEqual(self.frames(), before)
 
+    def test_a_later_touch_up_is_ordered_too(self):
+        self.blocks()
+        arrange.settle(self.ed.link, 0)
+        draw_steps(self.ed.link, [{"do": "compact"}], pause_s=0)
+        self.assertEqual(self.ed.link.dirty, {"/"})
+
     def test_a_renamed_block_leaves_no_empty_frame(self):
         self.blocks()
         self.ed.link.do("block", x0=100, y0=80, x1=140, y1=100, text="Viejo")

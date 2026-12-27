@@ -545,6 +545,10 @@ def _first_tidy(link: EditorLink, state: dict, steps: list[dict]) -> None:
     raise SheetError("Antes de poner más piezas, deja limpio lo dibujado. " + ". ".join(what))
 
 
+# Tras estos pasos cambia lo que ocupa un bloque: al acabar hay que volver a alinear los de esa hoja.
+_CHANGES = {"place", "attach", "delete", "block", "move", "compact", "connect", "disconnect", "label", "power"}
+
+
 def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None) -> dict:
     sheet = LiveSheet(link) if pause_s is None else LiveSheet(link, pause_s)
     start = sheet.state
@@ -602,7 +606,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                 _hands_off(sheet, step)
                 _placed_by_hand(sheet, step)
                 out = run_step(sheet, step, here)
-                if step.get("do") in ("place", "attach", "delete", "block"):
+                if step.get("do") in _CHANGES:
                     link.dirty.add(sheet.state["sheet"])
                 if "ref" in out and sheet.crowded() and (grown := sheet.grow_page()):
                     notes.append(grown)

@@ -310,6 +310,37 @@ def plumb(state: dict, force: bool = False) -> dict:
     return state
 
 
+def flush(state: dict) -> dict:
+    """Dos ramales que salen del mismo cable a uno y otro lado casi a la misma altura: a la misma, sin escalón."""
+    ends = [(w, cell(w["a"]), cell(w["b"])) for w in state["wires"]]
+    pins = {cell(p["at"]) for s in state["symbols"] for p in s["pins"]} | {cell(la["at"]) for la in state["labels"]}
+    for w, a, b in ends:
+        if a[1] != b[1] or a[0] == b[0]:
+            continue
+        for trunk, far in ((a, b), (b, a)):         # el ramal va del cable común a una esquina
+            legs = [(v, c, d) if c == far else (v, d, c) for v, c, d in ends if v is not w and far in (c, d)]
+            if len(legs) != 1 or legs[0][2][0] != far[0] or far in pins or trunk in pins:
+                continue
+            leg, _far, tip = legs[0]
+            side = 1 if far[0] > trunk[0] else -1
+            for o, c, d in ends:
+                if o is w or c[1] != d[1] or c[0] == d[0] or not 0 < abs(c[1] - trunk[1]) <= 2 or trunk[0] not in (c[0], d[0]) \
+                        or min(c[0], d[0]) * side >= trunk[0] * side and max(c[0], d[0]) * side >= trunk[0] * side:
+                    continue
+                row = c[1]
+                if (tip[1] - row) * (tip[1] - far[1]) <= 0 or wiring.cluster_at(state, trunk).cells != wiring.cluster_at(state, (trunk[0], row)).cells:
+                    continue
+                moved = [_wire("f", (trunk[0], row), (far[0], row)), _wire("f", (far[0], row), tip)]
+                bare = sq._joints({**state, "wires": [v for v in state["wires"] if v["id"] not in (w["id"], leg["id"])]})
+                seen = spots.Occupied({**bare, "wires": []})
+                if not all(seen.free(spots.line(v["a"], v["b"], 0.1)) for v in moved[:1]):
+                    continue
+                then = sq._dead(sq._joints({**bare, "wires": [*bare["wires"], *moved]}))
+                if _same(then, state) and sq.mess(then) < sq.mess(state) - 0.1:
+                    return flush(then)
+    return state
+
+
 def lone(s: dict) -> bool:
     """Un punto de prueba o parecido: una sola patilla, de pie."""
     return not s["power"] and len(s["pins"]) == 1 and wiring.outward(s["pins"][0]["at"], s["body"])[0] == 0

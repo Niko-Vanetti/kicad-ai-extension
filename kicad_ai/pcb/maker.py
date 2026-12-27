@@ -235,6 +235,8 @@ class Maker:
         finally:
             self.do("finish")
         out.update(self.check(picture=True))
+        if out.get("sin_unir") and not out["abiertas"]:
+            out["sin_unir"] = 0             # el enrutador no cuenta lo que une el relleno; KiCad sí
         return out
 
     def move(self, moves: list[dict]) -> dict:

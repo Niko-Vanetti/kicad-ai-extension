@@ -18,7 +18,7 @@ from ..route import engine
 from ..route.steps import seg_key, via_key
 from ..sim.board import Board
 from ..sim.stimulus import is_ground
-from .copper import Copper, heavy_grounds, power_vias, stitch
+from .copper import Copper, bevel, heavy_grounds, power_vias, stitch
 from .model import BOX, Layout
 from .place import Plan
 from .silk import labels
@@ -154,6 +154,10 @@ def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep
             pair_gap = float(project["net_settings"]["classes"][0]["diff_pair_gap"])
         except (KeyError, IndexError, TypeError, ValueError):
             pair_gap = 0.2
+        try:
+            clearance = max(float(c["clearance"]) for c in project["net_settings"]["classes"])
+        except (KeyError, TypeError, ValueError):
+            clearance = BASE_CLASS["clearance"]
         layout = Layout.read(board.read_text(encoding="utf-8"))
         pairs = pairs_of(n for p in layout.parts.values() for n in p.nets())
         # Si la persona unió una red solo con su plano, así se queda: no se llena de pistas.
@@ -161,7 +165,7 @@ def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep
         listing = Path(folder) / "pares.txt"
         listing.write_text("".join(f"pair {a} {b} gap={pair_gap:g}\n" for a, b in pairs), encoding="utf-8")
         copy.with_suffix(".kicad_pro").write_text(json.dumps(project_with(project, copper)), encoding="utf-8")
-        cmd = [python, str(script), str(copy), *(["--keep-existing"] if keep else []),
+        cmd = [python, str(script), str(copy), "--keep-existing" if keep else "--clear",
                *(["--zones-as-planes"] if planes else []), "--no-refill", "--threads", str(threads),
                "--max-time", str(seconds), "--", f"--router.autorouter.max_threads={threads}", *([f"--pairs={listing}"] if pairs else [])]
         best = None
@@ -176,6 +180,7 @@ def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep
                 best = Board.from_pcb_file(str(copy)), left
             if not left:
                 break
+        bevel(best[0], clearance, Board.from_pcb_file(str(board)) if keep else None)
         return best
 
 

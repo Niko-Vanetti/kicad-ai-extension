@@ -1086,7 +1086,7 @@ def better(state: dict) -> tuple[dict, dict[str, tuple]] | None:
         if (loose := _loosen(new, row)) and LiveSheet.pins_joined(loose) == nets:
             new = min((new, improve(loose, (_banks, _rewire))), key=mess)
     new = straight.centered(min((_letters(new, True), new), key=mess))
-    for step in (_tabs, _dead):
+    for step in (straight.flush, _tabs, _dead):
         if LiveSheet.pins_joined(then := step(new)) == nets:
             new = then
     return new, {s["id"]: s["put"] for s in new["symbols"] if "put" in s}

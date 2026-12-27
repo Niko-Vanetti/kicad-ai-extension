@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import math
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 
-from ..sim.board import Board, width_for_amps
+from ..route.steps import seg_key
+from ..sim.board import Board, Seg, width_for_amps
 from ..sim.stimulus import is_ground
 from .huellas import number
 from .model import BOX, Layout, is_rail, leaf, point_in_poly, poly_edge_dist, turn, turn_box
@@ -137,6 +139,49 @@ class _Free:
             and all(_box_gap(x, y, b) >= edge for b in self.voids) \
             and all(math.hypot(x - a, y - b) >= r + s / 2 + 0.25 for a, b, s in self.vias) \
             and all(_seg_gap(x, y, s.a, s.b) >= r + s.width_mm / 2 + self.clearance for s in self.segs)
+
+
+def bevel(board: Board, clearance: float, had: Board | None = None) -> None:
+    """Las esquinas de 90° que dejó el enrutador, cortadas a 45° donde el corte respeta las demás redes."""
+    old = {seg_key(s) for s in had.segs} if had else set()
+    at: dict[tuple, list[tuple[Seg, str]]] = defaultdict(list)
+
+    def key(s: Seg, end: str) -> tuple:
+        x, y = getattr(s, end)
+        return s.net, s.layer, round(x, 3), round(y, 3)
+
+    for s in board.segs:
+        for end in "ab":
+            at[key(s, end)].append((s, end))
+    vias = {(v.net, round(v.x, 3), round(v.y, 3)) for v in board.vias}
+    for (net, layer, x, y), two in sorted(at.items()):
+        if len(two) != 2 or two[0][0] is two[1][0] or (net, x, y) in vias or any(s.mid is not None or seg_key(s) in old for s, _e in two):
+            continue
+        spot, wide = getattr(two[0][0], two[0][1]), max(s.width_mm for s, _e in two)
+        if any(p.net == net and max(abs(p.x - x), abs(p.y - y)) <= min(p.size) / 2 for p in board.pads):
+            continue                    # dentro de su pad no se ve ni estorba
+        ways, sizes = [], []
+        for s, end in two:
+            tip = s.b if end == "a" else s.a
+            sizes.append(math.dist(tip, spot))
+            ways.append(((tip[0] - spot[0]) / (sizes[-1] or 1), (tip[1] - spot[1]) / (sizes[-1] or 1)))
+        cut = min(0.6, min(sizes) / 2)
+        if cut < 0.03 or abs(ways[0][0] * ways[1][0] + ways[0][1] * ways[1][1]) > 0.05:
+            continue
+        a, b = (tuple(round(v + cut * w, 4) for v, w in zip(spot, way)) for way in ways)
+        line = [(a[0] + (b[0] - a[0]) * k / 4, a[1] + (b[1] - a[1]) * k / 4) for k in range(5)]
+        room = wide / 2 + clearance - 0.001
+        if any(o.net != net and o.layer == layer and min([_seg_gap(*q, o.a, o.b) for q in line] + [_seg_gap(*q, a, b) for q in (o.a, o.b)])
+               < room + o.width_mm / 2 for o in board.segs) \
+                or any(v.net != net and _seg_gap(v.x, v.y, a, b) < room + v.size_mm / 2 for v in board.vias) \
+                or any(p.net != net and (layer in p.layers or len(p.layers) > 1) and any(
+                    _box_gap(*q, (p.x - max(p.size) / 2, p.y - max(p.size) / 2, p.x + max(p.size) / 2, p.y + max(p.size) / 2)) < room for q in line)
+                    for p in board.pads):
+            continue
+        for (s, end), new in zip(two, (a, b)):
+            setattr(s, end, new)
+            s.length_mm = math.dist(s.a, s.b)
+        board.segs.append(Seg(net, layer, a, b, wide, math.dist(a, b)))
 
 
 def power_vias(layout: Layout, board: Board, copper: Copper, outline: BOX, clearance: float = 0.25,

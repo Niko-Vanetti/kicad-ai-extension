@@ -18,6 +18,9 @@ BEGIN = "# >>> kicad-ai: reglas de fábrica (no editar este bloque a mano)"
 END = "# <<< kicad-ai: fin de reglas de fábrica"
 
 
+SAME_PART = 0.19       # mm
+
+
 def _mm(v: float) -> str:
     return f"{v:g}mm"
 
@@ -39,6 +42,9 @@ def render_rules(fab: FabProfile, opts: FabOptions) -> str:
         rule("ancho de pista", f"track_width (min {_mm(r['track_width'])})"),
         rule("cobre al borde", f"edge_clearance (min {_mm(r['copper_to_edge'])})"),
         rule("agujero a cobre", f"hole_clearance (min {_mm(r['hole_to_copper'])})"),
+        # Dentro de una misma pieza manda su huella: muchos USB-C de la propia tienda se quedan en 0,194 mm.
+        rule("agujero a cobre en la misma huella", f"hole_clearance (min {_mm(min(r['hole_to_copper'], SAME_PART))})",
+             "A.Type == 'Pad' && B.Type == 'Pad' && A.Parent == B.Parent"),
         rule("agujero a agujero", f"hole_to_hole (min {_mm(r['hole_to_hole'])})"),
         rule("agujero de vía", f"hole_size (min {_mm(r['via_hole'])})", "A.Type == 'Via'"),
         rule("diámetro de vía", f"via_diameter (min {_mm(r['via_diameter'])})", "A.Type == 'Via'"),
@@ -56,7 +62,8 @@ def render_rules(fab: FabProfile, opts: FabOptions) -> str:
              "A.Layer == '*.Silkscreen'"),
         rule("alto de texto en serigrafía", f"text_height (min {_mm(r['silk_text_height'])})",
              "A.Layer == '*.Silkscreen'"),
-        rule("serigrafía", f"silk_clearance (min {_mm(r['silk_to_pad'])})"),
+        rule("serigrafía", f"silk_clearance (min {_mm(r['silk_to_pad'])})",       # sobre cobre con máscara no estorba
+             "(A.Type == 'Pad' || B.Type == 'Pad') && A.Parent != B.Parent"),
     ]
     header = [BEGIN,
               f"# Fábrica: {fab.name}. Datos revisados el {fab.data.get('checked_on', '')}.",

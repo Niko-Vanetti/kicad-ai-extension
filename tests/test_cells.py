@@ -128,5 +128,18 @@ class WireTests(unittest.TestCase):
         self.assertEqual(LiveSheet.pins_joined(new), LiveSheet.pins_joined(s))
 
 
+
+class FlushTests(unittest.TestCase):
+    def test_two_branches_of_a_wire_leave_at_the_same_height(self):
+        g = 1.27
+        parts = [part("a", "R1", [(20 * g, 30 * g), (20 * g, 24 * g)], (19 * g, 25 * g, 21 * g, 29 * g)),
+                 part("t", "TP1", [(25 * g, 28 * g)], (24 * g, 25 * g, 26 * g, 27 * g)),
+                 part("j", "J1", [(22 * g, 20 * g)], (21 * g, 18 * g, 23 * g, 20 * g))]
+        wires = (22, 20, 22, 30), (22, 30, 22, 31), (20, 30, 20, 31), (20, 31, 22, 31), (22, 30, 25, 30), (25, 30, 25, 28)
+        state = WireTests().state([((a * g, b * g), (c * g, d * g)) for a, b, c, d in wires], parts)
+        new = straight.flush(squeeze._joints(state))
+        self.assertEqual({round(w["a"][1] / g) for w in new["wires"] if w["a"][1] == w["b"][1]}, {31})
+
+
 if __name__ == "__main__":
     unittest.main()
