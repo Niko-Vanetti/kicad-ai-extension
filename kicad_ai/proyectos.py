@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Iterable, Iterator
 
+from . import chats
 from .modules import sexpr
 from .modules.sexpr import QStr
 
@@ -287,6 +288,8 @@ def _replace_path(old: Path, new: Path | None) -> None:
         swap = lambda paths: [str(new) if key(p) == key(old) else p for p in paths if new or key(p) != key(old)]  # noqa: E731
         data["known"] = swap(data["known"])
         _write(data)
+    if new:
+        chats.moved(old, new)
 
 
 # ---- los archivos de un proyecto ----

@@ -1995,7 +1995,10 @@ private:
 
         if( moved )
         {
-            symbol->AutoplaceFields( screen(), AUTOPLACE_AUTO );
+            // Al trasladarla, sus letras van con ella; solo al girarla hay que buscarles otro sitio.
+            if( Has( aOrder, "rot" ) || Has( aOrder, "mirror" ) )
+                symbol->AutoplaceFields( screen(), AUTOPLACE_AUTO );
+
             joinAt( commit, symbol->GetConnectionPoints() );
         }
 

@@ -1159,8 +1159,7 @@ def squeeze(sheet: LiveSheet, refs: Iterable[str] | None = None, plan: Plan | No
         done = sheet.link.do("edit", id=s["id"], **({"x": s["at"][0], "y": s["at"][1]} if s in moved else {}),
                              **({"rot": s["rot"]} if s["rot"] != was[s["id"]]["rot"] else {}),
                              **({"names": _names_at(s, spot[s["id"]])} if s["id"] in spot else {}))
-        if s["id"] in sheet.link.ours:
-            sheet.link.ours[s["id"]] = tuple(done["at"])
+        sheet.link.ours[s["id"]] = tuple(done["at"])
         sheet.link.named[s["id"]] = names.mark(done)
     for s in fresh:
         done = sheet.link.do("symbol", lib=s["lib"], x=s["at"][0], y=s["at"][1], **({"rot": s["rot"]} if s["rot"] else {}))

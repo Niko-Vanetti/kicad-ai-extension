@@ -101,6 +101,9 @@ public:
     /// Añade un mensaje y devuelve su posición. La vista solo baja si ya se veía el final.
     size_t Add( const CHAT_MESSAGE& aMessage );
 
+    /// Pone delante lo hablado otro día.
+    void Restore( std::vector<CHAT_MESSAGE> aOlder );
+
     /// Añade texto al final de un mensaje (las respuestas llegan a trozos).
     void AppendText( size_t aIndex, const wxString& aText );
 
@@ -327,6 +330,9 @@ private:
     /// aFromBox: el texto es el de la caja, que se vacía. El de la cola no toca el borrador.
     void sendToEngine( const wxString& aText, bool aFromBox = true );
 
+    /// Trae la conversación guardada del proyecto abierto, si no es la que ya se ve.
+    void loadChat();
+
     /// La IA pide un cambio en el lienzo: se hace y se le contesta.
     void onCanvasOrder( const nlohmann::json& aEvent );
 
@@ -361,6 +367,9 @@ private:
     wxPanel*     m_queueBox;
     std::vector<wxString> m_queue;  ///< escrito mientras la IA trabaja, sin enviar
     wxString     m_urgent;          ///< lo que se envía en cuanto la IA suelte lo que hace
+
+    wxString m_chatProject;         ///< de qué proyecto es la conversación que se ve
+    bool     m_chatLoaded = false;
 
     std::unique_ptr<AI_ENGINE> m_engine;
     std::vector<PROVIDER_INFO> m_providers;

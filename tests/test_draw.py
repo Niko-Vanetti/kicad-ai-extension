@@ -113,6 +113,27 @@ class DrawTests(unittest.TestCase):
         self.same(ed, "D1.1", "C1.1", "R2.1")
         self.same(ed, "V1.2", "C1.2", "R2.2")
 
+    def test_moving_a_part_keeps_its_wire_to_a_sheet(self):
+        """El cable va de la pieza al pin de un cuadro de hoja, sin otra pieza en medio."""
+        ed = FakeEditor()
+        draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 101.6, "y": 100.33})
+        ed.do({"op": "sheet", "name": "Placa", "x": 50.8, "y": 88.9, "w": 25.4, "h": 20.32,
+               "pins": [{"name": "SDA", "type": "output", "side": "right", "y": 96.52}]})
+        [r] = ed.state()["symbols"]
+        ed.do({"op": "wire", "points": [r["pins"][0]["at"], [76.2, 96.52]]})
+        draw(ed, {"do": "move", "ref": "R1", "x": 114.3, "y": 106.68})
+        net = wiring.cluster_at(ed.state(), wiring.cell([76.2, 96.52]))
+        self.assertEqual([(s["ref"], p["num"]) for s, p in net.pins], [("R1", "1")])
+
+    def test_the_ai_knows_its_parts_after_reopening(self):
+        ed = FakeEditor()
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict("os.environ", KICAD_AI_HOME=home):
+            draw(ed, {"do": "place", "lib": "Device:R", "ref": "R1", "x": 101.6, "y": 100.33})
+            [r] = ed.state()["symbols"]
+            later = EditorLink()
+            later.recall()
+            self.assertEqual(later.ours.get(r["id"]), tuple(r["at"]))
+
     def label_in_the_middle(self):
         """La persona pone SDA en medio del cable R1-R2: KiCad no lo parte ahí."""
         ed = FakeEditor()

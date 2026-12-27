@@ -165,6 +165,12 @@ bloque donde la IA está trabajando en ese momento, sale un aviso animado («¡E
 aquí!») que aparta el cursor, y ese clic no llega al dibujo. A los pocos segundos de acabar ahí, la
 zona queda libre. Está en `ai_dock/ai_work_guard.cpp`.
 
+**La conversación se queda con el proyecto.** Al volver a abrirlo, el chat sigue donde estaba, también
+tras un apagón o si KiCad se cerró a mitad de una respuesta: escribe «sigue» y la IA continúa. Vale
+para cualquier modelo: al cambiar de IA, la nueva recibe lo hablado. La ventana del esquema y la de la
+placa comparten la conversación. Se guarda en tu PC, en `~/.kicad-ai/chats`, y no en la carpeta del
+proyecto; el botón de conversación nueva empieza de cero.
+
 Al terminar, la IA aprieta los bloques que dibujó, quita los marcos vacíos y los alinea. Lo que colocó
 la persona y los bloques de antes no se mueven.
 

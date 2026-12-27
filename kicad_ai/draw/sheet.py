@@ -323,8 +323,7 @@ class LiveSheet:
         [s] = self.symbols(ref)
         self.show(_grow(room(s), 5))
         now = {p["num"]: cell(p["at"]) for p in s["pins"]}
-        if s["id"] in self.link.ours:
-            self.link.ours[s["id"]] = tuple(s["at"])
+        self.link.ours[s["id"]] = tuple(s["at"])
         loose = [num for num, end in ends.items() if not self._wire(now[num], end)]
         for first, *rest in joined:
             for num in rest:
@@ -362,6 +361,16 @@ class LiveSheet:
                     parent[root(("celda", q))] = root(("celda", c))
                 for la in net.labels:
                     parent[root(("red", la["text"]))] = root(("celda", c))
+        for box, p in wiring.ports(state):
+            c = cell(p["at"])
+            here = root(("pin", box["id"], p["name"]))
+            parent[here] = root(("celda", c))
+            for _o, q in (near := wiring.cluster_at(state, c)).pins:
+                parent[root(("celda", cell(q["at"])))] = root(("celda", c))
+            for la in near.labels:
+                parent[root(("red", la["text"]))] = root(("celda", c))
+            for _o, q in near.ports:
+                parent[root(("celda", cell(q["at"])))] = root(("celda", c))
         out: dict = {}
         for key in list(parent):
             if key[0] != "celda":
@@ -477,7 +486,7 @@ class LiveSheet:
 
     def _stays(self, end: Cell, symbol: str) -> bool:
         rest = wiring.cluster_at(self.state, end)
-        return bool(rest.wires or rest.labels or any(o["id"] != symbol for o, _p in rest.pins))
+        return bool(rest.wires or rest.labels or rest.ports or any(o["id"] != symbol for o, _p in rest.pins))
 
     # ---- cables ----
 
@@ -715,7 +724,8 @@ class LiveSheet:
         # Donde la red tiene algo más: nudos, etiquetas, pines y finales de cable.
         stops = {cell(at): at for at in
                  [j["at"] for j in self.state["junctions"]] + [la["at"] for la in self.state["labels"]]
-                 + [p["at"] for s in self.state["symbols"] for p in s["pins"]]}
+                 + [p["at"] for s in self.state["symbols"] for p in s["pins"]]
+                 + [p["at"] for _o, p in wiring.ports(self.state)]}
         wires = {w["id"]: (cell(w["a"]), cell(w["b"]), w) for w in self.state["wires"]}
         gone: list[str] = []
         ends: list[Cell] = []
@@ -755,10 +765,10 @@ class LiveSheet:
         alive = []
         for end in ends:
             rest = wiring.cluster_at(self.state, end)
-            if rest.wires or rest.pins or rest.labels:
+            if rest.wires or rest.pins or rest.labels or rest.ports:
                 # En medio de un cable podría cruzar otra red después; en un extremo, no.
                 tips = {cell(w[k]) for w in rest.wires for k in "ab"} | {cell(p["at"]) for _s, p in rest.pins} \
-                    | {cell(la["at"]) for la in rest.labels}
+                    | {cell(la["at"]) for la in rest.labels} | {cell(p["at"]) for _o, p in rest.ports}
                 alive.append(min(tips, key=lambda c: (abs(c[0] - end[0]) + abs(c[1] - end[1]), c)))
         # Si el pin hacía de unión entre varios cables, se unen entre ellos.
         for other in alive[1:]:
@@ -994,8 +1004,7 @@ class LiveSheet:
         self.link.do("delete", ids=[*group["wires"], *group["labels"]])
         for s in group["symbols"].values():
             done = self.link.do("edit", id=s["id"], x=snap(s["at"][0] + dx), y=snap(s["at"][1] + dy))
-            if s["id"] in self.link.ours:
-                self.link.ours[s["id"]] = tuple(done["at"])
+            self.link.ours[s["id"]] = tuple(done["at"])
         for w in group["wires"].values():
             self.link.do("wire", points=[(round(w[k][0] + dx, 4), round(w[k][1] + dy, 4)) for k in "ab"])
         for la in group["labels"].values():

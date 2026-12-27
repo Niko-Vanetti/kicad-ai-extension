@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 BUSY_S = 45.0       # lo que se espera a que la persona suelte el editor
+KEPT = 8000         # piezas y etiquetas suyas que la IA recuerda de un día para otro
 
 
 class EditorError(RuntimeError):
@@ -37,6 +38,17 @@ class EditorStopped(EditorError):
         super().__init__("La persona paró la respuesta.")
 
 
+def _home() -> Path:
+    return Path(os.environ.get("KICAD_AI_HOME") or Path.home() / ".kicad-ai")
+
+
+def _kept() -> dict[str, tuple[float, float]]:
+    try:
+        return {str(k): (float(x), float(y)) for k, (x, y) in json.loads((_home() / "de-la-ia.json").read_text("utf-8")).items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
 class EditorLink:
     def __init__(self) -> None:
         self._stopped: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
@@ -47,6 +59,7 @@ class EditorLink:
         self.on_progress: Callable[[str], None] | None = None
         # Piezas que puso la IA y dónde las dejó: si ya no están ahí, las movió la persona.
         self.ours: dict[str, tuple[float, float]] = {}
+        self._saved: dict[str, tuple[float, float]] | None = None    # las que ya están apuntadas en el disco
         self._hand: dict[str, set[str]] | None = None       # archivo de la hoja -> lo que colocó la persona
         self.invented: set[str] = set()     # nombres puestos en lugar de un cable que rodeaba un chip
         self.named: dict[str, tuple] = {}           # piezas con sus nombres ya colocados, y cómo estaban
@@ -62,9 +75,32 @@ class EditorLink:
         self._turn_at: float | None = None          # respuesta recién empezada, sin ninguna orden aún
         self.refused = 0                            # veces seguidas que se le pidió ordenar antes de seguir
 
+    def recall(self) -> None:
+        """Lo que dibujó otro día. Sin esto, al reabrir KiCad trataría sus propias piezas como ajenas."""
+        if self._saved is None:
+            self._saved = _kept()
+            for key, at in self._saved.items():
+                self.ours.setdefault(key, at)
+
+    def remember(self) -> None:
+        if self._saved is None or self.ours == self._saved:
+            return
+        # Otra ventana pudo apuntar lo suyo mientras tanto. Lo último que se tocó, al final.
+        every = {k: v for k, v in _kept().items() if k not in self.ours} | self.ours
+        self._saved = dict(self.ours)
+        path = _home() / "de-la-ia.json"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fresh = path.with_suffix(f".{os.getpid()}")
+            fresh.write_text(json.dumps(dict(list(every.items())[-KEPT:])), "utf-8")
+            fresh.replace(path)
+        except OSError:
+            pass
+
     def keep_hand(self, file: str, now: list[str]) -> set[str]:
         """Lo que la persona colocó en esa hoja: lo del historial de KiCad y lo de otros días, que se guarda aparte."""
-        path = Path(os.environ.get("KICAD_AI_HOME") or Path.home() / ".kicad-ai") / "a-mano.json"
+        self.recall()
+        path = _home() / "a-mano.json"
         if self._hand is None:
             try:
                 self._hand = {k: set(v) for k, v in json.loads(path.read_text("utf-8")).items()}
@@ -173,6 +209,8 @@ class EditorLink:
                     raise
                 out = self._once(order, timeout)
             if out.get("ok"):
+                if op == "finish":
+                    self.remember()
                 return out
             if not out.get("busy"):
                 raise EditorError(str(out.get("error") or "El editor no pudo hacerlo."))
