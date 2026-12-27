@@ -2254,9 +2254,21 @@ void AI_CHAT_PANEL::stopAnswer()
 }
 
 
+/// La ventana principal guarda la suya en kicad_ai/chats.py con este nombre.
+static bool HasManagerChat()
+{
+    wxString home;
+
+    if( !wxGetEnv( wxS( "KICAD_AI_HOME" ), &home ) || home.IsEmpty() )
+        home = wxFileName::GetHomeDir() + wxS( "/.kicad-ai" );
+
+    return wxFileName::FileExists( home + wxS( "/chats/gestor.jsonl" ) );
+}
+
+
 void AI_CHAT_PANEL::loadChat()
 {
-    const wxString project = projectFile();
+    const wxString project = m_manager ? wxString( wxS( "gestor" ) ) : projectFile();   // una sola para todos los proyectos
 
     if( m_chatLoaded && project == m_chatProject )
         return;
@@ -2268,10 +2280,27 @@ void AI_CHAT_PANEL::loadChat()
     m_chatLoaded = true;
     m_chatProject = project;
 
+    // En la ventana principal el motor no se arranca si no hay nada que traer.
+    const bool idle = m_manager && !m_busy && !m_engine->IsRunning();
+
+    if( idle && !HasManagerChat() )
+        return;
+
     m_engine->Request( { { "cmd", "chat" }, { "window", m_manager ? "manager" : "editor" },
                          { "project", std::string( project.ToUTF8() ) } },
-            [this, project]( const nlohmann::json& aEvent )
+            [this, project, idle]( const nlohmann::json& aEvent )
             {
+                // Solo se encendió para esto: hasta que se escriba, no ocupa memoria.
+                if( idle )
+                {
+                    CallAfter(
+                            [this]()
+                            {
+                                if( !m_busy && m_providers.empty() )
+                                    m_engine->Stop();
+                            } );
+                }
+
                 if( Str( aEvent, "type" ) != "chat" || project != m_chatProject )
                     return;
 
@@ -3151,8 +3180,7 @@ void AI_CHAT_PANEL::showProblems()
 
 void AI_CHAT_PANEL::onBoardTimer( wxTimerEvent& )
 {
-    // En la ventana principal no se arranca el motor solo para esto.
-    if( !m_busy && ( !m_manager || m_engine->IsRunning() ) )
+    if( !m_busy )
         loadChat();
 
     if( m_checking )
