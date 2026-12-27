@@ -20,6 +20,8 @@ from .base import (STOPPED, Event, HttpError, ProviderError, Session, ToolExecut
 
 MAX_STEPS = 80
 WAITS = (3, 10, 30)                         # segundos entre intentos si el servicio tropieza
+EMPTY = 3                                   # veces que se pide una respuesta que llega vacía
+NUDGE = "[Tu respuesta anterior llegó vacía. Sigue con lo que te pedí: usa las herramientas o contesta.]"
 NAMES = {"generativelanguage.googleapis.com": "Gemini", "api.openai.com": "OpenAI"}
 
 
@@ -111,6 +113,7 @@ class OpenAICompatSession(Session):
 
     def send(self, user_text: str) -> Iterator[Event]:
         self._messages.append({"role": "user", "content": user_text})
+        empty = 0
         for step in range(MAX_STEPS):
             payload = {"model": self._model, "messages": self._messages}
             if self._tools:
@@ -126,6 +129,17 @@ class OpenAICompatSession(Session):
                 data = yield from self._ask(payload, step)
             choice = (data.get("choices") or [{}])[0]
             message = choice.get("message") or {}
+            if not message.get("content") and not message.get("tool_calls"):
+                # Pasa de vez en cuando (Gemini, al equivocarse escribiendo una llamada). Sin esto el chat acababa callado.
+                empty += 1
+                why = str(choice.get("finish_reason") or "")
+                if empty >= EMPTY or "filter" in why:
+                    raise ProviderError("El modelo contestó vacío" + (f" ({why})" if why not in ("", "stop") else "")
+                                        + ". Vuelve a enviar el mensaje o elige otro modelo.")
+                if self._messages[-1] != {"role": "user", "content": NUDGE}:
+                    self._messages.append({"role": "user", "content": NUDGE})
+                continue
+            empty = 0
             self._messages.append(message)
             if message.get("content"):
                 yield {"type": "text", "text": message["content"]}
