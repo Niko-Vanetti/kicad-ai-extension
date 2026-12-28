@@ -13,7 +13,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from ..fichas import pin_name
 from .circuit import Circuit, spice_node
 from .stimulus import is_ground, supply_volts
 from .values import quantity
@@ -67,7 +66,7 @@ def _by_name(c) -> dict[str, list[str]]:
     """{nombre del pin: redes distintas}, sin los pines al aire."""
     out: dict[str, list[str]] = {}
     for p in c.pins.values():
-        nets = out.setdefault(pin_name(p.function) or p.number, [])
+        nets = out.setdefault(p.name or p.number, [])
         if p.net and not p.net.startswith("unconnected-") and spice_node(p.net) not in nets:
             nets.append(spice_node(p.net))
     return out

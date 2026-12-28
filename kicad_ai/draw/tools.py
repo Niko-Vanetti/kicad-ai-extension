@@ -14,7 +14,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from . import cells, spots, tree, wiring
+from . import cells, spots, tree, unused, wiring
 from .attach import attach, in_order
 from .compact import by_hand, compact, far, tidy, tidy_all
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped
@@ -701,7 +701,7 @@ def erc(path: str, kicad_cli: str | None = None) -> list[dict]:
         data = json.loads(report.read_text(encoding="utf-8"))
     return [{"severity": v.get("severity"), "what": v.get("description"),
              "where": [i.get("description") for i in v.get("items", [])][:3]}
-            for sheet in data.get("sheets", []) for v in sheet.get("violations", [])]
+            for sheet in data.get("sheets", []) for v in sheet.get("violations", []) if not v.get("excluded")]
 
 
 _STEP = {"type": "object", "properties": {
@@ -878,17 +878,40 @@ def register_draw_tools(tool: Callable, link: EditorLink,
     def _(args) -> Any:
         return {"undone": link.do("undo", steps=int(args.get("steps") or 1)).get("undone", 0)}
 
-    @tool("sch_check", "Pasa el ERC de KiCad al esquema tal como se ve ahora, sin guardarlo.")
+    @tool("sch_check",
+          "Pasa el ERC de KiCad al esquema entero, con todas sus hojas, tal como se ve ahora y sin guardarlo. Pone sola "
+          "la X de «no conectado» en los GPIO libres, NC y SBU de lo que dibujaste. Con «errors» el esquema NO está "
+          "terminado: los arreglas y la repites hasta que salga ok. «warnings» se miran uno a uno.")
     def _(args) -> Any:
         from .arrange import settle
         ordered = settle(link)
         with tempfile.TemporaryDirectory(prefix="kicad_ai_") as tmp:
-            copy = copy_open(link, tmp)
-            found = erc(copy)
             from ..parts.board import missing
             from ..sim.panel import components_of
-            lost = missing(components_of(copy, None))
-        out: dict[str, Any] = {"violations": found, "count": len(found)}
+            copy = copy_open(link, tmp)
+            parts = components_of(copy, None)
+            if marked := unused.mark(link, parts):
+                copy = copy_open(link, tmp)
+                parts = components_of(copy, None)
+            found = erc(copy)
+            lost = missing(parts)
+        errors = [v for v in found if v["severity"] == "error"]
+        out: dict[str, Any] = {"ok": not errors, "errors": errors,
+                               "warnings": [v for v in found if v["severity"] != "error"]}
+        todo = []
+        if errors:
+            todo.append(f"Hay {len(errors)} errores de ERC: arréglalos y repite sch_check antes de dar el esquema por "
+                        "terminado." if len(errors) > 1 else
+                        "Hay 1 error de ERC: arréglalo y repite sch_check antes de dar el esquema por terminado.")
+        if marked:
+            out["marcados_sin_conectar"] = marked
+        if loose := unused.loose_pins(parts):
+            sheets: dict[str, list[str]] = {}
+            for path, pin, name, _spare in loose:
+                sheets.setdefault(path, []).append(f"{pin} {name}")
+            out["pines_sueltos"] = sheets
+            todo.append("De «pines_sueltos», une los que falten; los que el datasheet deja al aire se marcan todos en un "
+                        "solo paso de sch_draw: {\"do\": \"nc\", \"pins\": [\"U3.30\", \"U3.31\"]}, en su hoja.")
         if ordered:
             out["ordenadas"] = f"Junté y alineé los bloques de {', '.join(ordered)}: las piezas cambiaron de sitio."
         state = LiveSheet(link).state
@@ -900,5 +923,7 @@ def register_draw_tools(tool: Callable, link: EditorLink,
             out["faltan_etiquetas_hier"] = ports
         if lost:
             out["faltan"] = lost
-            out["next"] = "Pon tú las piezas de «faltan»: las exige el datasheet del integrado."
+            todo.append("Pon tú las piezas de «faltan»: las exige el datasheet del integrado.")
+        if todo:
+            out["next"] = " ".join(todo)
         return out
