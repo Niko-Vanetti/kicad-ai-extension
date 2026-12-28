@@ -15,8 +15,10 @@ from typing import Any, Callable
 from .circuit import Circuit
 from .esd import EsdPath, Tvs, analyze_path, exposed_nets
 from .netprops import PadPoint, Segment, branch_lengths, delay_ps_per_mm
+from .panel import add_switches
 from .schematic import Schematic
 from .session import DEMOS, SimSession
+from .standins import fill_missing
 from .stimulus import ADDED, apply_chosen, fill_stimulus, put_source, remember_source, said_once
 from .board import Board, apply_fab_rules, net_parasitics, programming_paths, review
 from .instruments import MULTIMETER_MODES
@@ -94,26 +96,32 @@ def register_sim_tools(tool: Callable, bridge, editor=None,
     @tool("sim_load_schematic",
           "Carga el esquemático (con sus hojas jerárquicas) tal como está, con los "
           "componentes de las bibliotecas de KiCad, de extensiones o del usuario. No "
-          "crea componentes ni bibliotecas. Dice qué componentes no tienen modelo de "
-          "simulación todavía.",
+          "crea componentes ni bibliotecas. left_out son las piezas sin modelo que quedan fuera: el resto "
+          "se simula igual, y se lo dices a la persona. simple_models van con un modelo genérico, y "
+          "programmed son los ESP32, que corren su programa con sim_show.",
           {"path": _str("Ruta del .kicad_sch raíz del proyecto")}, ["path"])
     def _(args):
         with tempfile.TemporaryDirectory(prefix="kicad_ai_", ignore_cleanup_errors=True) as tmp:
             path = on_screen(args["path"], editor, project, tmp)
             sch = Schematic.from_file(path)
             circuit = Circuit.from_schematic(path, source=args["path"])
+            netlist = "\n".join(p.to_line() for p in circuit.parts)
+            for switch in add_switches(circuit, netlist, path, None, sch.components)[0]:
+                switch.add_to(circuit, live=False)      # en reposo, como está dibujado
         SCHEMATIC.update(current=sch, path=args["path"])
         SESSION.circuit = circuit
         from .values import NO_GROUND, tidy_values, without_ground, wrong_values
         tidied, wrong = tidy_values(circuit, sch.components)
         problems = ([wrong_values(wrong)] if wrong else []) + (
             [NO_GROUND] if without_ground(circuit) else [])
-        assumed = tidied + fill_stimulus(SESSION.circuit)
+        found = fill_missing(circuit, sch.components)
+        assumed = tidied + fill_stimulus(SESSION.circuit, components=sch.components)
         assumed = said_once(assumed + apply_chosen(SESSION.circuit, args["path"]))
         SESSION.lines.clear()
         SESSION.result = None
-        return {**SESSION.summary(), "unsimulated": sch.unsimulated(),
-                "assumed_sources": assumed, **({"problems": problems} if problems else {})}
+        return {**SESSION.summary(), "assumed_sources": assumed, "simple_models": found.simple,
+                "left_out": [{"ref": r, "value": found.names.get(r, "")} for r in found.out],
+                "programmed": found.mcus, **({"problems": problems} if problems else {})}
 
     @tool("sim_set_source",
           "Pone o cambia una fuente solo para la simulación, sin tocar el esquemático: la "

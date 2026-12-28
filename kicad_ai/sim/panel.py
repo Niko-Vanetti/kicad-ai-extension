@@ -368,22 +368,6 @@ NO_MODEL_RE = re.compile(r"^[ \t]*(\S+)[ \t]+__\1[ \t]*$", re.M)
 _MECHANICAL = re.compile(r"(?:TP|MH|H|FID|J|P|CN)\d+")
 
 
-def parts_without_model(netlist: str) -> list[str]:
-    """Piezas del esquemático que ngspice no puede simular, sin contar puntos de prueba."""
-    refs = {m.group(1) for m in NO_MODEL_RE.finditer(netlist)}
-    refs = {ref for ref in refs if not re.fullmatch(r"(TP|MH|H|FID)\d+", ref)}
-    # Integrados y transistores primero: dicen más que un conector.
-    return sorted(refs, key=lambda ref: (ref[0] not in "UQ", ref[0] in "JP", ref[0],
-                                         int(re.sub(r"\D", "", ref) or 0)))
-
-
-def no_model_message(refs: list[str]) -> str:
-    some = ", ".join(refs[:4]) + (f" y {len(refs) - 4} más" if len(refs) > 4 else "")
-    lead = ("Falta el modelo de simulación de 1 pieza: " if len(refs) == 1 else
-            f"Faltan los modelos de simulación de {len(refs)} piezas: ")
-    return lead + some + ". Pide a la IA que los cree, o que simule solo un bloque."
-
-
 @dataclass
 class Ready:
     """El esquemático leído y listo para simular."""
@@ -398,6 +382,8 @@ class Ready:
     relays: list = field(default_factory=list)
     motion: dict = field(default_factory=dict)      # {ref: {unidad: dibujo que se mueve}}
     components: dict = field(default_factory=dict)  # {ref: pieza del esquema con sus pines}
+    left_out: list = field(default_factory=list)    # piezas sin modelo que no se simulan
+    mcus: list = field(default_factory=list)        # los ESP32, que solo mueve la simulación viva
 
 
 def components_of(schematic: str, kicad_cli: str | None) -> dict:
@@ -432,6 +418,7 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
     circuit = Circuit.from_spice(netlist)
     if not circuit.parts:
         raise NothingToSimulate("El esquemático no tiene piezas que se puedan simular.")
+    from .standins import fill_missing
     from .values import NO_GROUND, tidy_values, without_ground, wrong_values
     tidied, wrong = tidy_values(circuit, components)
     if wrong:
@@ -443,6 +430,10 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
     if radios:
         netlist = NO_MODEL_RE.sub(lambda m: "" if m.group(1) in radios else m.group(0), netlist)
     switches, relays, motion = add_switches(circuit, netlist, schematic, kicad_cli, components)
+    stand_ins = fill_missing(circuit, components)
+    if not circuit.parts:
+        raise NothingToSimulate("De este esquemático no hay ninguna pieza que se pueda simular: "
+                                + "; ".join(stand_ins.lines() or ["solo tiene conectores"]) + ".")
 
     bench_path = path.with_suffix(".sim.json")
     from_bench = None
@@ -464,10 +455,10 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
         from .damage import feeds
         powered = [f.net for f in feeds(components.values())]
         assumed = fill_stimulus(circuit, [spice_node(n) for n in
-                                          [*(n for s in switches for n in s.nets), *powered]])
+                                          [*(n for s in switches for n in s.nets), *powered]], components)
         assumed = said_once(assumed + apply_chosen(circuit, path))
         session = SimSession(circuit=circuit)
-    assumed = tidied + assumed
+    assumed = stand_ins.lines() + tidied + assumed if stand_ins.out else tidied + assumed + stand_ins.simple
     session.limit_s = LIMIT_S
     session.compat = model_mode(path)
     session.folder = str(path.parent)
@@ -475,7 +466,7 @@ def prepare(schematic: str, probes: list[str] | None = None, kicad_cli: str | No
     return Ready(session, netlist, workbook_analysis(path) or analysis_in(netlist), from_bench,
                  assumed, [p for p in probes or [] if p],
                  bench_path.name if bench_path.is_file() else "", switches, relays, motion,
-                 components)
+                 components, stand_ins.out, stand_ins.mcus)
 
 
 def copy_companions(source: Path, copy: Path) -> None:
@@ -534,10 +525,7 @@ def add_switches(circuit: Circuit, netlist: str, schematic: str, kicad_cli: str 
     return switches, relays, {ref: units for ref, units in motion.items() if units}
 
 
-def explain(err: Exception, netlist: str) -> PanelSimError:
-    without = parts_without_model(netlist)
-    if without:
-        return PanelSimError(no_model_message(without))
+def explain(err: Exception) -> PanelSimError:
     lines = [line for line in str(err).splitlines() if line.strip()]
     return PanelSimError("ngspice no pudo simular el circuito. " + (lines[-1] if lines else ""))
 
@@ -546,7 +534,8 @@ def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | N
                        kicad_cli: str | None = None, prefer: str = "auto",
                        source: str | None = None, auto: bool = True) -> dict:
     ready = prepare(schematic, probes, kicad_cli, source)
-    session, circuit, assumed = ready.session, ready.session.circuit, ready.assumed
+    session, circuit = ready.session, ready.session.circuit
+    assumed = [f"{ref} apagado, su programa solo corre en vivo" for ref in ready.mcus] + ready.assumed
     from_bench, from_schematic = ready.from_bench, ready.analysis
     for switch in ready.switches:
         switch.add_to(circuit, live=False)
@@ -556,7 +545,7 @@ def simulate_schematic(schematic: str, kind: str = "auto", probes: list[str] | N
     try:
         result = session.run()
     except SimulationError as err:
-        raise explain(err, ready.netlist) from err
+        raise explain(err) from err
     shown = session.analysis.splitlines()[0]
     out = panel_result(result, shown, ready.probes, node_names(circuit), auto)
     out["title"] = Path(source or schematic).stem
