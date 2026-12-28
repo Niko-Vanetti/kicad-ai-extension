@@ -619,6 +619,38 @@ EDA_PANE MakePaneInfo( const wxString& aName, const wxString& aCaption )
 
 // ----------------------------------------------------------------------- PANELS_TOOL
 
+/// Enseña en un editor lo que toca según el modo elegido en la ventana principal.
+static void ApplyLook( EDA_BASE_FRAME* aFrame )
+{
+    auto it = Frames().find( aFrame );
+
+    if( it == Frames().end() || !it->second.auiMgr )
+        return;
+
+    wxAuiManager& mgr = *it->second.auiMgr;
+    const bool    bars = CurrentLook() == LOOK::KICAD;
+    bool          changed = false;
+
+    // Las barras de dibujar y de ver: con la IA dibujando sobran, y todo está también en los menús.
+    for( const wxString& name : { wxString( wxS( "LeftToolbar" ) ), wxString( wxS( "RightToolbar" ) ) } )
+    {
+        wxAuiPaneInfo& bar = mgr.GetPane( name );
+
+        if( bar.IsOk() && bar.IsShown() != bars )
+        {
+            bar.Show( bars );
+            changed = true;
+        }
+    }
+
+    if( AI_TOOLS_PANEL* tools = dynamic_cast<AI_TOOLS_PANEL*>( mgr.GetPane( TOOLS_PANE_NAME ).window ) )
+        tools->SetSimple( !bars );
+
+    if( changed )
+        mgr.Update();
+}
+
+
 PANELS_TOOL::PANELS_TOOL() :
         TOOL_INTERACTIVE( "kicadai.Panels" )
 {
@@ -866,6 +898,16 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
                       aFrame->CallAfter( [aFrame]() { FitSidePanes( aFrame ); } );
                   } );
 
+    // El modo se cambia en la ventana principal: al volver a este editor ya se nota.
+    aFrame->Bind( wxEVT_ACTIVATE,
+                  [aFrame]( wxActivateEvent& aEvent )
+                  {
+                      aEvent.Skip();
+
+                      if( aEvent.GetActive() )
+                          aFrame->CallAfter( [aFrame]() { ApplyLook( aFrame ); } );
+                  } );
+
     // Al cerrar el editor se recuerda qué paneles estaban abiertos.
     aFrame->Bind( wxEVT_CLOSE_WINDOW,
                   [aFrame]( wxCloseEvent& aEvent )
@@ -1004,6 +1046,7 @@ void AfterLayoutRestore( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
         it->second.propertiesTab = props.IsShown();
     }
 
+    ApplyLook( aFrame );
     aFrame->CallAfter( [aFrame]() { FitSidePanes( aFrame ); } );
 }
 
@@ -1046,6 +1089,21 @@ void RememberOpen( const std::string& aKey, bool aOpen )
     LoadState( state );
     state[aKey] = aOpen;
     SaveState( state );
+}
+
+
+LOOK CurrentLook()
+{
+    return RememberedOpen( "ver.chat", false )    ? LOOK::CHAT
+           : RememberedOpen( "ver.kicad", false ) ? LOOK::KICAD
+                                                  : LOOK::SIDE;
+}
+
+
+void SetCurrentLook( LOOK aLook )
+{
+    RememberOpen( "ver.chat", aLook == LOOK::CHAT );
+    RememberOpen( "ver.kicad", aLook == LOOK::KICAD );
 }
 
 } // namespace AI_DOCK

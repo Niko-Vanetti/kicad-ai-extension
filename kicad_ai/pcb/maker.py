@@ -38,6 +38,10 @@ class Maker:
     def do(self, op: str, timeout: float = 60.0, **args) -> dict:
         return self.link.do(op, timeout, editor=EDITOR, **args)
 
+    def _wait(self, seconds: float) -> None:
+        if not self.link.fast:
+            time.sleep(seconds * self.pause)
+
     def _apply(self, stage: str, order: dict) -> None:
         got = self.do("apply", SLOW, what=str(order.pop("what", stage)), **order)
         done = got.get("steps", 0)
@@ -148,7 +152,7 @@ class Maker:
                 order["what"] = f"colocar {title}"
             order.pop("block", None)
             self._apply("colocar", order)
-            time.sleep(PAUSE_BLOCK * self.pause)
+            self._wait(PAUSE_BLOCK)
         return plan
 
     def route(self, copper) -> int:
@@ -168,7 +172,7 @@ class Maker:
             name = leaf(order.pop("net")) or "red"
             self.link.progress(f"Trazando {name}")
             self._apply("rutear", {**order, "what": f"trazar {name}"})
-            time.sleep(PAUSE_NET * self.pause)
+            self._wait(PAUSE_NET)
         self.routed, self.layout, self.had = routed, layout, had
         return left
 
@@ -184,7 +188,7 @@ class Maker:
                 missing.extend(order.pop("sin_referencia"))
             order["what"] = "acabar la placa"
             self._apply("acabar", order)
-            time.sleep(PAUSE_BLOCK * self.pause)
+            self._wait(PAUSE_BLOCK)
         return missing
 
     def make(self, stages=STAGES, blocks=None, amps=None, size=None, keep=(), again=False, unshopped=False) -> dict:

@@ -1,0 +1,132 @@
+diff --git a/kicad/dialogs/panel_kicad_launcher.cpp b/kicad/dialogs/panel_kicad_launcher.cpp
+index eb5a006..0d7b021 100644
+--- a/kicad/dialogs/panel_kicad_launcher.cpp
++++ b/kicad/dialogs/panel_kicad_launcher.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include <ai_dock.h>                // KiCad AI
+ #include <ai_dock_widgets.h>
++#include <ai_result_view.h>
+ #include <mesa/ai_bench_frame.h>
+ #include <bitmaps.h>
+ #include <bitmap_store.h>
+@@ -111,7 +112,7 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+                 if( !card )
+                     return;
+ 
+-                card->MakeFoldable( AI_DOCK::RememberedOpen( key, true ),
++                card->MakeFoldable( AI_DOCK::RememberedOpen( key, key != "gestor.tarjeta.mas" ),
+                                     [this, key]( bool aOpen )
+                                     {
+                                         AI_DOCK::RememberOpen( key, aOpen );
+@@ -190,6 +191,50 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+                 return btn;
+             };
+ 
++    // KiCad AI: how much to see while the AI works
++    const AI_DOCK::LOOK look = AI_DOCK::CurrentLook();
++
++    AI_DOCK::TAB_STRIP* looks = new AI_DOCK::TAB_STRIP( m_scrolledWindow, wxID_ANY,
++                                                        { AI_DOCK::T( "Chat" ), AI_DOCK::T( "Chat y dibujo" ),
++                                                          AI_DOCK::T( "KiCad" ) },
++                                                        AI_DOCK::TAB_STRIP::STYLE::SEGMENTS );
++    looks->SetSelection( static_cast<int>( look ) );
++    looks->Bind( wxEVT_CHOICE,
++                 [this]( wxCommandEvent& aEvent )
++                 {
++                     AI_DOCK::SetCurrentLook( static_cast<AI_DOCK::LOOK>( aEvent.GetInt() ) );
++
++                     // This strip is one of the things rebuilt
++                     CallAfter(
++                             [this]()
++                             {
++                                 CreateLaunchers();
++                                 m_scrolledWindow->Layout();
++                                 m_scrolledWindow->FitInside();
++                             } );
++                 } );
++
++    const char* const about[] = { "Hablas con la IA y ves el resultado", "Ves el dibujo hacerse mientras hablas",
++                                  "Los editores con todas sus herramientas" };
++    wxBoxSizer*       lookSizer = new wxBoxSizer( wxVERTICAL );
++    lookSizer->Add( looks, 0, wxLEFT, FromDIP( 4 ) );
++    lookSizer->Add( AI_DOCK::MakeLabel( m_scrolledWindow, AI_DOCK::T( about[static_cast<int>( look )] ),
++                                        theme.Muted(), helpFont ),
++                    0, wxLEFT | wxTOP, FromDIP( 6 ) );
++    m_toolsSizer->Add( lookSizer, 0, wxEXPAND | wxTOP, FromDIP( 4 ) );
++
++    if( look == AI_DOCK::LOOK::CHAT )
++    {
++        AI_DOCK::RESULT_VIEW* result = new AI_DOCK::RESULT_VIEW( m_scrolledWindow );
++        result->OnOpen =
++                [this]( bool aBoard )
++                {
++                    m_frame->GetToolManager()->RunAction( aBoard ? KICAD_MANAGER_ACTIONS::editPCB
++                                                                 : KICAD_MANAGER_ACTIONS::editSchematic );
++                };
++        m_toolsSizer->Add( result, 0, wxEXPAND );
++    }
++
+     addGroup( "Diseño", "diseno" );
+ 
+     addLauncher( KICAD_MANAGER_ACTIONS::editSchematic, BITMAPS::icon_eeschema,
+@@ -212,36 +257,39 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+                                        wxOK | wxICON_INFORMATION, m_frame );
+                  } );
+ 
+-    addGroup( "Creación de piezas", "piezas" );
++    if( look == AI_DOCK::LOOK::KICAD )
++    {
++        addGroup( "Fabricación y cálculo", "fabricacion" );
+ 
+-    addLauncher( KICAD_MANAGER_ACTIONS::editSymbols, BITMAPS::icon_libedit,
+-                 _( "Edit global and/or project schematic symbol libraries" ) );
++        addLauncher( KICAD_MANAGER_ACTIONS::viewGerbers, BITMAPS::icon_gerbview,
++                     _( "Preview Gerber files" ) );
+ 
+-    addLauncher( KICAD_MANAGER_ACTIONS::editFootprints, BITMAPS::icon_modedit,
+-                 _( "Edit global and/or project PCB footprint libraries" ) );
++        addLauncher( KICAD_MANAGER_ACTIONS::showCalculator, BITMAPS::icon_pcbcalculator,
++                     _( "Show tools for calculating resistance, current capacity, etc." ) );
+ 
+-    addLauncher( KICAD_MANAGER_ACTIONS::convertImage, BITMAPS::icon_bitmap2component,
+-                 _( "Convert bitmap images to schematic symbols or PCB footprints" ) );
++        // What the AI already does by itself: folded until someone wants it
++        addGroup( "Más herramientas", "mas" );
+ 
+-    addGroup( "Fabricación y cálculo", "fabricacion" );
++        addLauncher( KICAD_MANAGER_ACTIONS::editSymbols, BITMAPS::icon_libedit,
++                     _( "Edit global and/or project schematic symbol libraries" ) );
+ 
+-    addLauncher( KICAD_MANAGER_ACTIONS::viewGerbers, BITMAPS::icon_gerbview,
+-                 _( "Preview Gerber files" ) );
++        addLauncher( KICAD_MANAGER_ACTIONS::editFootprints, BITMAPS::icon_modedit,
++                     _( "Edit global and/or project PCB footprint libraries" ) );
+ 
+-    addLauncher( KICAD_MANAGER_ACTIONS::showCalculator, BITMAPS::icon_pcbcalculator,
+-                 _( "Show tools for calculating resistance, current capacity, etc." ) );
++        addLauncher( KICAD_MANAGER_ACTIONS::convertImage, BITMAPS::icon_bitmap2component,
++                     _( "Convert bitmap images to schematic symbols or PCB footprints" ) );
+ 
+-    addGroup( "Plantillas y complementos", "complementos" );
++        addLauncher( KICAD_MANAGER_ACTIONS::editDrawingSheet, BITMAPS::icon_pagelayout_editor,
++                     _( "Edit drawing sheet borders and title blocks for use in schematics and PCB designs" ) );
+ 
+-    addLauncher( KICAD_MANAGER_ACTIONS::editDrawingSheet, BITMAPS::icon_pagelayout_editor,
+-                 _( "Edit drawing sheet borders and title blocks for use in schematics and PCB designs" ) );
++        BITMAP_BUTTON* bb = addLauncher( KICAD_MANAGER_ACTIONS::showPluginManager, BITMAPS::icon_pcm,
++                                         _( "Manage downloadable packages from KiCad and 3rd party repositories" ),
++                                         KIPLATFORM::POLICY::GetPolicyBool( POLICY_KEY_PCM )
++                                                != KIPLATFORM::POLICY::PBOOL::DISABLED );
+ 
+-    BITMAP_BUTTON* bb = addLauncher( KICAD_MANAGER_ACTIONS::showPluginManager, BITMAPS::icon_pcm,
+-                                     _( "Manage downloadable packages from KiCad and 3rd party repositories" ),
+-                                     KIPLATFORM::POLICY::GetPolicyBool( POLICY_KEY_PCM )
+-                                            != KIPLATFORM::POLICY::PBOOL::DISABLED );
++        m_frame->SetPcmButton( bb );
++    }
+ 
+-    m_frame->SetPcmButton( bb );
+     foldLast();
+ 
+     Layout();

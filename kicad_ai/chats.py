@@ -18,7 +18,7 @@ import threading
 import uuid
 from pathlib import Path
 
-MANAGER = "gestor"          # el chat de la ventana principal, que no es de ningún proyecto
+MANAGER = "gestor"          # el de la ventana principal cuando no hay ningún proyecto abierto
 SHOWN = 400                 # mensajes y pasos que vuelven al panel
 MAX_BYTES = 4_000_000       # a partir de aquí se queda lo más nuevo
 TOLD = 36_000               # letras que se le cuentan a la IA
@@ -148,6 +148,8 @@ class Chat:
         self._held: list[dict] = []         # sin proyecto guardado no hay dónde: espera a que lo haya
         self._answer = ""
         self._seen = 0                      # hasta dónde sabe la IA de esta ventana
+        self._count = 0                     # cuántos sucesos se enseñaron
+        self._shown: tuple[int, int] | None = None      # cómo estaba el archivo la última vez que se enseñó
 
     def adopt(self, project: str) -> None:
         """El dibujo sin guardar ya es un proyecto."""
@@ -155,6 +157,23 @@ class Chat:
         held, self._held = self._held, []
         for entry in held:
             self._write(entry)
+
+    def carry(self, project: str) -> "Chat":
+        """Desde la ventana principal se creó o abrió `project`: lo hablado para eso pasa a su conversación.
+        Sin proyecto era toda la charla, y se muda; desde otro proyecto, solo el encargo de ahora."""
+        entries = self.entries()
+        if self.project != MANAGER:
+            asked = [i for i, e in enumerate(entries) if e.get("type") == "user"]
+            entries = entries[asked[-1]:] if asked else []
+        other = Chat(project)
+        other.me, other._answer = self.me, self._answer
+        for entry in entries:
+            other._write({k: v for k, v in entry.items() if k != "pid"})
+        if self.project == MANAGER:
+            self._answer = ""
+            self._write({"type": "new"})
+        other.caught_up()
+        return other
 
     def entries(self) -> list[dict]:
         with _lock:
@@ -176,6 +195,10 @@ class Chat:
         if kind in ("tool_call", "tool_result", "notice", "error"):
             self._write({k: event[k] for k in ("type", "step", "label", "detail", "activity", "ok", "outcome",
                                                "summary", "text", "fixes") if event.get(k) not in (None, "")})
+        elif kind == "plan":
+            self._write({"type": "plan", "steps": event.get("steps") or []})
+        elif kind == "result":
+            self._write({k: event.get(k) for k in ("type", "what", "title", "image", "first")})
         elif kind == "done":
             self._write({"type": "done"}, safe=True)
 
@@ -217,9 +240,29 @@ class Chat:
 
     # ---- leer ----
 
+    def _stamp(self) -> tuple[int, int] | None:
+        try:
+            now = self._path.stat() if self._path else None
+        except OSError:
+            now = None
+        return now and (now.st_mtime_ns, now.st_size)
+
+    def news(self) -> dict | None:
+        """La conversación, si otra ventana de este proyecto escribió algo desde la última vez."""
+        stamp = self._stamp()
+        if stamp is None or stamp == self._shown:
+            return None
+        before, entries = self._count, self.entries()
+        if len(entries) >= before and all(e.get("by") == self.me for e in entries[before:]):
+            self._shown, self._count = stamp, len(entries)
+            return None
+        return self.view()
+
     def view(self) -> dict:
         """Lo que el panel vuelve a enseñar, y si la última respuesta se quedó a medias."""
+        self._shown = self._stamp()
         entries = self.entries()
+        self._count = len(entries)
         rows: list[dict] = []
         steps: dict[tuple, dict] = {}
         for e in entries:
@@ -242,7 +285,16 @@ class Chat:
                 for step in e.get("fixes") or []:
                     if row := steps.get((e.get("by"), step)):
                         row["fixed"] = True
-        return {"rows": [r for r in rows if r["text"]][-SHOWN:], "cut": self.cut(entries)}
+        plan = next((e.get("steps") for e in reversed(entries) if e.get("type") == "plan"), None) or []
+        results: list[dict] = []                # las fotos de lo último que se terminó
+        for e in entries:
+            if e.get("type") == "result":
+                results = [e] if e.get("first") else [*results, e]
+        results = [{k: e.get(k) for k in ("what", "title", "image")} for e in results if Path(str(e.get("image"))).is_file()]
+        last = entries[-1] if entries else {}
+        return {"results": results, "rows": [r for r in rows if r["text"]][-SHOWN:], "cut": self.cut(entries), "plan": plan,
+                "elsewhere": bool(last) and last.get("by") not in (None, self.me) and last.get("type") != "done"
+                and _alive(int(last.get("pid") or 0))}
 
     @staticmethod
     def cut(entries: list[dict]) -> bool:
@@ -291,6 +343,10 @@ def _tell(entries: list[dict]) -> str:
             if what:
                 lines.append(f"- {what}" + (f": {result}" if result else "") + ("" if e.get("ok", True) else " (falló)"))
     lines += [f"- {what} (sin terminar)" for what in labels.values()]
+    plan = next((e.get("steps") for e in reversed(entries) if e.get("type") == "plan"), None) or []
+    if any(s.get("state") != "done" for s in plan):
+        lines.append("(Tu lista de tareas quedó así: " + "; ".join(
+            f"{s.get('text')} [{'hecha' if s.get('state') == 'done' else 'falta'}]" for s in plan) + ")")
     size, keep = 0, []
     for line in reversed(lines):
         size += len(line) + 1

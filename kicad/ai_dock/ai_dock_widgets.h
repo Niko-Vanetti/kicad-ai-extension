@@ -17,6 +17,7 @@
 #include "ai_dock_theme.h"
 
 #include <functional>
+#include <set>
 #include <vector>
 
 #include <wx/control.h>
@@ -102,6 +103,10 @@ public:
     int  GetSelection() const { return m_selected; }
     void SetSelection( int aIndex );
 
+    /// Quita o devuelve una pestaña; las demás conservan su número.
+    void ShowItem( int aIndex, bool aShow );
+    bool IsItemShown( int aIndex ) const { return !m_hidden.count( aIndex ); }
+
 protected:
     wxSize DoGetBestClientSize() const override;
 
@@ -114,6 +119,7 @@ private:
     std::vector<wxRect> itemRects() const;
 
     std::vector<wxString> m_labels;
+    std::set<int>         m_hidden;
     STYLE                 m_style;
     int                   m_selected = 0;
     int                   m_hover = -1;

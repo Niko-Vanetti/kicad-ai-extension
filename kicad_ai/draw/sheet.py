@@ -71,7 +71,7 @@ class LiveSheet:
         return self.state
 
     def _pause(self, times: float = 1.0) -> None:
-        if self.pause_s:
+        if self.pause_s and not self.link.fast:
             time.sleep(self.pause_s * times)
 
     # ---- buscar ----
@@ -491,7 +491,7 @@ class LiveSheet:
     # ---- cables ----
 
     def draw(self, points: list[Point]) -> None:
-        if self.pause_s:
+        if self.pause_s and not self.link.fast:
             for part in wiring.grow(points, FRAMES):
                 self.link.do("ghost", points=part)
         self.link.do("wire", points=points)

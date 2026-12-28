@@ -5,11 +5,14 @@
  */
 
 #include "ai_chat_panel.h"
+#include "ai_dock.h"
 #include "ai_model_picker.h"
 #include "ai_activity.h"
 #include "ai_canvas_link.h"
 #include "ai_engine.h"
 #include "ai_problem_list.h"
+#include "ai_result_view.h"
+#include "ai_sound.h"
 
 #include <algorithm>
 #include <memory>
@@ -26,6 +29,7 @@
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
 #include <wx/dialog.h>
+#include <wx/dir.h>
 #include <wx/ffile.h>
 #include <wx/hyperlink.h>
 #include <wx/log.h>
@@ -1190,6 +1194,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     chat->Head()->Add( newChat, 0, wxALIGN_CENTER_VERTICAL );
 
     m_view = new CHAT_VIEW( chat );
+    m_plan = new PLAN_LIST( chat );
 
     if( aManager )
     {
@@ -1252,6 +1257,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     top->Add( chat, 1, wxEXPAND | wxALL, FromDIP( CARD_GAP ) );
     problems->Show( !aManager );
     chat->Body()->Add( m_view, 1, wxEXPAND );
+    chat->Body()->Add( m_plan, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 7 ) );
     chat->Body()->Add( m_queueBox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 7 ) );
     chat->Body()->Add( m_input, 0, wxEXPAND | wxALL, FromDIP( 7 ) );
     SetSizer( top );
@@ -1339,6 +1345,19 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     {
         m_drawer = MakeDrawer( MANAGER_NAME, aManager );
         m_boardTimer.Start( 1000 );
+
+        Bind( wxEVT_MENU,
+              [this]( wxCommandEvent& aEvent )
+              {
+                  const nlohmann::json order =
+                          nlohmann::json::parse( std::string( aEvent.GetString().ToUTF8() ), nullptr, false );
+
+                  if( order.is_object() && order.value( "op", "" ) == "turn" )
+                      onMirrored( order.value( "event", nlohmann::json::object() ) );
+
+                  aEvent.SetInt( 1 );
+              },
+              CHAT_ORDER_ID );
         return;
     }
 
@@ -1375,6 +1394,32 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
           {
               const nlohmann::json order =
                       nlohmann::json::parse( std::string( aEvent.GetString().ToUTF8() ), nullptr, false );
+
+              // Desde la ventana principal, que solo enseña lo que se habla aquí.
+              if( order.is_object() && order.value( "op", "" ) == "stop" )
+              {
+                  stopAnswer();
+                  aEvent.SetInt( 1 );
+                  return;
+              }
+
+              // El otro chat cuenta por dónde va: aquí también se ve.
+              if( order.is_object() && order.value( "op", "" ) == "work" )
+              {
+                  const nlohmann::json event = order.value( "event", nlohmann::json::object() );
+
+                  if( !m_busy )
+                  {
+                      if( event.value( "type", "" ) == "begin" )
+                          follow( event.value( "on", true ), false );
+
+                      showWork( event );
+                  }
+
+                  aEvent.SetInt( 1 );
+                  return;
+              }
+
               const nlohmann::json done =
                       m_drawer && order.is_object()
                               ? m_drawer( order )
@@ -1382,12 +1427,34 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
 
               aEvent.SetString( wxString::FromUTF8( done.dump() ) );
               aEvent.SetInt( 1 );
+              uncover();
+
+              if( done.value( "paused", false ) )
+                  follow( false, false );
 
               // Lo hizo el chat del otro editor: aquí los problemas ya son otros.
               if( order.is_object() && order.value( "op", "" ) == "finish" )
                   CallAfter( [this]() { RefreshProblems(); } );
           },
           CHAT_ORDER_ID );
+}
+
+
+/// El panel de Trace PCB de un editor abierto, o nada.
+static wxWindow* ChatOf( KIWAY_PLAYER* aPlayer )
+{
+    return aPlayer ? wxWindow::FindWindowByName( CHAT_WINDOW_NAME, aPlayer ) : nullptr;
+}
+
+
+static void HandOver( wxWindow* aChat, const nlohmann::json& aOrder )
+{
+    if( !aChat )
+        return;
+
+    wxCommandEvent handOver( wxEVT_MENU, CHAT_ORDER_ID );
+    handOver.SetString( wxString::FromUTF8( aOrder.dump() ) );
+    aChat->GetEventHandler()->ProcessEvent( handOver );
 }
 
 
@@ -1429,8 +1496,16 @@ nlohmann::json AI_CHAT_PANEL::otherEditor( const wxString& aEditor, const nlohma
             return fail( board ? "KiCad no pudo abrir la placa." : "KiCad no pudo abrir el esquema." );
         }
 
-        player->Show( true );
-        player->Raise();
+        if( CurrentLook() == LOOK::CHAT )
+        {
+            player->Iconize( true );
+            player->Show( true );
+        }
+        else
+        {
+            player->Show( true );
+            player->Raise();
+        }
     }
 
     // Cada editor es una biblioteca aparte con su propio panel: se le habla con un evento.
@@ -1439,6 +1514,10 @@ nlohmann::json AI_CHAT_PANEL::otherEditor( const wxString& aEditor, const nlohma
     if( !chat )
         return fail( "El otro editor está abierto, pero sin su panel de Trace PCB." );
 
+    // La primera vez, el otro editor enseña también por dónde va.
+    if( m_busy && op != "rest" && op != "finish" && m_others.insert( aEditor ).second )
+        HandOver( chat, { { "op", "work" }, { "event", { { "type", "begin" }, { "on", m_followAi } } } } );
+
     wxCommandEvent handOver( wxEVT_MENU, CHAT_ORDER_ID );
     handOver.SetString( wxString::FromUTF8( aOrder.dump() ) );
     chat->GetEventHandler()->ProcessEvent( handOver );
@@ -1446,6 +1525,16 @@ nlohmann::json AI_CHAT_PANEL::otherEditor( const wxString& aEditor, const nlohma
     const nlohmann::json done =
             nlohmann::json::parse( std::string( handOver.GetString().ToUTF8() ), nullptr, false );
     return handOver.GetInt() == 1 && done.is_object() ? done : fail( "El otro editor no contestó." );
+}
+
+
+void AI_CHAT_PANEL::tellOthers( const nlohmann::json& aOrder )
+{
+    for( const wxString& editor : m_others )
+    {
+        HandOver( ChatOf( m_frame->Kiway().Player( editor == wxS( "pcbnew" ) ? FRAME_PCB_EDITOR : FRAME_SCH, false ) ),
+                  aOrder );
+    }
 }
 
 
@@ -1525,7 +1614,31 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
 {
     m_busy = aBusy;
     m_view->SetBusy( aBusy );
+    m_plan->SetWorking( aBusy );
     m_modelButton->Enable( !aBusy );
+
+    if( aBusy )
+    {
+        // Sin nadie mirando el editor, la IA dibuja sin pausas.
+        wxTopLevelWindow* top = wxDynamicCast( wxGetTopLevelParent( this ), wxTopLevelWindow );
+        const bool        watched = m_followAi && !( top && top->IsIconized() );
+
+        if( m_manager )
+        {
+            RESULT_VIEW* place = RESULT_VIEW::Find( m_manager );
+            m_work = place ? std::make_unique<WORK_VIEW>( place, false ) : nullptr;
+        }
+
+        follow( watched, false );
+        showWork( { { "type", "begin" }, { "on", watched } } );
+    }
+    else
+    {
+        showWork( { { "type", "end" } } );
+
+        tellOthers( { { "op", "work" }, { "event", { { "type", "end" } } } } );
+        m_others.clear();
+    }
 
     if( !aBusy && m_drawer )
         m_drawer( { { "op", "rest" } } );       // su marca deja el panel de jerarquía
@@ -1782,6 +1895,8 @@ void AI_CHAT_PANEL::loadSettings()
     m_recents = ParseRecents( values["recientes"] );
     m_sheets = values["organizacion"] != "bloques";
     m_clickKey = ParseClickKey( values["tecla_recomendacion"] );
+    m_followAi = values["seguir_a_la_ia"] != "no";
+    m_sound = values["sonido"] != "no";
 }
 
 
@@ -1800,7 +1915,9 @@ void AI_CHAT_PANEL::saveSettings() const
                                                  { "modelo", m_model },
                                                  { "recientes", SerializeRecents( m_recents ) },
                                                  { "organizacion", m_sheets ? "hojas" : "bloques" },
-                                                 { "tecla_recomendacion", ClickKeyId( m_clickKey ) } },
+                                                 { "tecla_recomendacion", ClickKeyId( m_clickKey ) },
+                                                 { "seguir_a_la_ia", m_followAi ? "si" : "no" },
+                                                 { "sonido", m_sound ? "si" : "no" } },
                                                "Asistente de KiCad AI: IA elegida. Las claves "
                                                "de API van en el almacén seguro del sistema." );
         file.Write( text.data(), text.size() );
@@ -2173,6 +2290,15 @@ void AI_CHAT_PANEL::Send()
 
         m_input->Clear();
         updateSend();
+
+        if( m_remote )      // lo lee la IA que está trabajando
+        {
+            wxCommandEvent task( wxEVT_MENU, CHAT_TASK_ID );
+            task.SetString( text );
+            m_remote->GetEventHandler()->ProcessEvent( task );
+            return;
+        }
+
         enqueue( text );
         return;
     }
@@ -2235,6 +2361,13 @@ void AI_CHAT_PANEL::stopAnswer()
     if( !m_busy )
         return;
 
+    if( m_remote )
+    {
+        m_stopped = true;
+        HandOver( m_remote, { { "op", "stop" } } );
+        return;
+    }
+
     if( !m_answering )
     {
         // Todavía se preparaba la IA: el texto se queda en la caja.
@@ -2254,28 +2387,61 @@ void AI_CHAT_PANEL::stopAnswer()
 }
 
 
-/// La ventana principal guarda la suya en kicad_ai/chats.py con este nombre.
-static bool HasManagerChat()
+/// Si hay algo guardado de ese proyecto en kicad_ai/chats.py. Con mirar el nombre basta: de sobra, solo se
+/// enciende el motor para nada.
+static bool HasChat( const wxString& aProject )
 {
     wxString home;
 
     if( !wxGetEnv( wxS( "KICAD_AI_HOME" ), &home ) || home.IsEmpty() )
         home = wxFileName::GetHomeDir() + wxS( "/.kicad-ai" );
 
-    return wxFileName::FileExists( home + wxS( "/chats/gestor.jsonl" ) );
+    const wxString stem = wxFileName( aProject ).GetName();
+    wxString       name;
+
+    for( wxUniChar c : stem )
+        name << ( wxIsalnum( c ) || c == '_' || c == '-' ? wxString( c ) : wxString( wxS( "?" ) ) );
+
+    wxDir dir;
+    return wxDir::Exists( home + wxS( "/chats" ) ) && dir.Open( home + wxS( "/chats" ) )
+           && dir.HasFiles( name.Left( 40 ) + wxS( "*.jsonl" ) );
+}
+
+
+static std::vector<PLAN_STEP> PlanFrom( const nlohmann::json& aEvent )
+{
+    std::vector<PLAN_STEP> plan;
+
+    for( const nlohmann::json& step : aEvent.value( aEvent.contains( "steps" ) ? "steps" : "plan", nlohmann::json::array() ) )
+    {
+        const std::string state = Str( step, "state" );
+        plan.push_back( { Str( step, "text" ), state == "done" ? 'd' : state == "doing" ? 'n' : 't' } );
+    }
+
+    return plan;
 }
 
 
 void AI_CHAT_PANEL::loadChat()
 {
-    const wxString project = m_manager ? wxString( wxS( "gestor" ) ) : projectFile();   // una sola para todos los proyectos
+    // La misma en las tres ventanas del proyecto. Sin ninguno abierto, la principal tiene la suya.
+    wxString project = projectFile();
+
+    if( m_manager && ( !wxFileName( project ).IsOk() || !wxFileName::FileExists( project ) ) )
+        project = wxS( "gestor" );
 
     if( m_chatLoaded && project == m_chatProject )
         return;
 
     // Un dibujo que se guarda por primera vez sigue con lo que ya se habló.
     if( m_chatLoaded && !m_chatProject.IsEmpty() )
+    {
         m_view->ClearMessages();
+        m_plan->SetPlan( {} );
+
+        if( m_manager )
+            RESULT_VIEW::Clear( m_manager );
+    }
 
     m_chatLoaded = true;
     m_chatProject = project;
@@ -2283,7 +2449,7 @@ void AI_CHAT_PANEL::loadChat()
     // En la ventana principal el motor no se arranca si no hay nada que traer.
     const bool idle = m_manager && !m_busy && !m_engine->IsRunning();
 
-    if( idle && !HasManagerChat() )
+    if( idle && !HasChat( project ) )
         return;
 
     m_engine->Request( { { "cmd", "chat" }, { "window", m_manager ? "manager" : "editor" },
@@ -2304,53 +2470,220 @@ void AI_CHAT_PANEL::loadChat()
                 if( Str( aEvent, "type" ) != "chat" || project != m_chatProject )
                     return;
 
-                std::vector<CHAT_MESSAGE> older;
-
-                for( const nlohmann::json& row : aEvent.value( "rows", nlohmann::json::array() ) )
-                {
-                    const std::string role = Str( row, "role" );
-                    CHAT_MESSAGE      msg{ role == "user"   ? CHAT_MESSAGE::ROLE::USER
-                                           : role == "ai"   ? CHAT_MESSAGE::ROLE::ASSISTANT
-                                           : role == "tool" ? CHAT_MESSAGE::ROLE::TOOL
-                                                            : CHAT_MESSAGE::ROLE::NOTICE,
-                                           WStr( row, "text" ) };
-
-                    if( msg.role == CHAT_MESSAGE::ROLE::TOOL )
-                    {
-                        msg.activity = Str( row, "activity" );
-                        msg.detail = WStr( row, "detail" );
-                        msg.summary = WStr( row, "summary" );
-                        const std::string how = Str( row, "outcome" );
-                        const auto        ok = row.find( "ok" );
-
-                        if( ok == row.end() || !ok->is_boolean() || how == "missing" )
-                            msg.state = CHAT_MESSAGE::STATE::MISSING;
-                        else if( row.value( "fixed", false ) )
-                            msg.state = CHAT_MESSAGE::STATE::DONE;
-                        else if( how == "retry" )
-                            msg.state = CHAT_MESSAGE::STATE::RETRY;
-                        else if( !ok->get<bool>() )
-                            msg.state = CHAT_MESSAGE::STATE::FAILED;
-                    }
-
-                    older.push_back( std::move( msg ) );
-                }
-
-                if( older.empty() )
-                    return;
-
-                if( aEvent.value( "cut", false ) )
-                {
-                    older.push_back( { CHAT_MESSAGE::ROLE::NOTICE,
-                                       T( "KiCad se cerró antes de que terminara esta respuesta. Escribe «sigue» "
-                                          "y continúo desde ahí." ) } );
-                }
-
-                if( m_hasAnswer )
-                    m_answer += older.size();
-
-                m_view->Restore( std::move( older ) );
+                showChat( aEvent, false );
             } );
+}
+
+
+void AI_CHAT_PANEL::showChat( const nlohmann::json& aChat, bool aAll )
+{
+    std::vector<CHAT_MESSAGE> older;
+
+    for( const nlohmann::json& row : aChat.value( "rows", nlohmann::json::array() ) )
+    {
+        const std::string role = Str( row, "role" );
+        CHAT_MESSAGE      msg{ role == "user"   ? CHAT_MESSAGE::ROLE::USER
+                               : role == "ai"   ? CHAT_MESSAGE::ROLE::ASSISTANT
+                               : role == "tool" ? CHAT_MESSAGE::ROLE::TOOL
+                                                : CHAT_MESSAGE::ROLE::NOTICE,
+                               WStr( row, "text" ) };
+
+        if( msg.role == CHAT_MESSAGE::ROLE::TOOL )
+        {
+            msg.activity = Str( row, "activity" );
+            msg.detail = WStr( row, "detail" );
+            msg.summary = WStr( row, "summary" );
+            const std::string how = Str( row, "outcome" );
+            const auto        ok = row.find( "ok" );
+
+            if( ok == row.end() || !ok->is_boolean() || how == "missing" )
+                msg.state = CHAT_MESSAGE::STATE::MISSING;
+            else if( row.value( "fixed", false ) )
+                msg.state = CHAT_MESSAGE::STATE::DONE;
+            else if( how == "retry" )
+                msg.state = CHAT_MESSAGE::STATE::RETRY;
+            else if( !ok->get<bool>() )
+                msg.state = CHAT_MESSAGE::STATE::FAILED;
+        }
+
+        older.push_back( std::move( msg ) );
+    }
+
+    if( m_manager )
+    {
+        RESULT_VIEW::Clear( m_manager );
+
+        for( const nlohmann::json& shot : aChat.value( "results", nlohmann::json::array() ) )
+            RESULT_VIEW::Add( m_manager, { Str( shot, "what" ) == "pcb", WStr( shot, "title" ), WStr( shot, "image" ) }, false );
+    }
+
+    if( older.empty() )
+        return;
+
+    if( aChat.value( "cut", false ) )
+    {
+        older.push_back( { CHAT_MESSAGE::ROLE::NOTICE,
+                           T( "KiCad se cerró antes de que terminara esta respuesta. Escribe «sigue» "
+                              "y continúo desde ahí." ) } );
+    }
+
+    if( aAll )
+        m_view->ClearMessages();
+    else if( m_hasAnswer )
+        m_answer += older.size();
+
+    m_view->Restore( std::move( older ) );
+
+    if( !m_busy )
+        m_plan->SetPlan( PlanFrom( aChat ) );
+}
+
+
+/// Cambia en cuanto alguna ventana escribe en su conversación (kicad_ai/chats.py).
+static long long ChatsStamp()
+{
+    wxString home;
+
+    if( !wxGetEnv( wxS( "KICAD_AI_HOME" ), &home ) || home.IsEmpty() )
+        home = wxFileName::GetHomeDir() + wxS( "/.kicad-ai" );
+
+    long long newest = 0;
+    wxDir     dir;
+
+    if( const wxString chats = home + wxS( "/chats" ); wxDir::Exists( chats ) && dir.Open( chats ) )
+    {
+        wxString name;
+
+        for( bool more = dir.GetFirst( &name, wxS( "*.jsonl" ), wxDIR_FILES ); more; more = dir.GetNext( &name ) )
+            newest = std::max( newest, static_cast<long long>( wxFileModificationTime( chats + wxS( "/" ) + name ) ) );
+    }
+
+    return newest;
+}
+
+
+void AI_CHAT_PANEL::syncChat()
+{
+    // Solo la ventana que se está mirando, y sin encender el motor de la principal cada vez.
+    wxTopLevelWindow* top = wxDynamicCast( wxGetTopLevelParent( this ), wxTopLevelWindow );
+
+    if( m_busy || !m_chatLoaded || m_chatProject.IsEmpty() || !top || !top->IsActive() )
+        return;
+
+    const long long stamp = ChatsStamp();
+
+    if( stamp == m_chatStamp )
+        return;
+
+    // Lo escrito en este mismo segundo puede no estar entero: se mira otra vez en la próxima vuelta.
+    m_chatStamp = stamp >= static_cast<long long>( wxDateTime::Now().GetTicks() ) - 1 ? 0 : stamp;
+
+    if( !m_engine->IsRunning() )
+    {
+        m_chatLoaded = false;       // la principal tiene el motor apagado: la trae entera y lo apaga
+        loadChat();
+        return;
+    }
+
+    m_engine->Request( { { "cmd", "chat_news" }, { "project", std::string( m_chatProject.ToUTF8() ) } },
+            [this, project = m_chatProject]( const nlohmann::json& aEvent )
+            {
+                if( Str( aEvent, "type" ) == "chat" && project == m_chatProject && !m_busy )
+                    showChat( aEvent, true );
+            } );
+}
+
+
+void AI_CHAT_PANEL::updateProgress()
+{
+    m_plan->SetPart( m_part );
+
+    if( m_work && !m_work->Gone() )
+        m_work->Progress( PlanShare( m_plan->Plan(), m_part ) );
+}
+
+
+void AI_CHAT_PANEL::follow( bool aOn, bool aKeep )
+{
+    m_following = aOn;
+
+    if( aKeep )
+    {
+        m_followAi = aOn;
+        saveSettings();
+    }
+
+    if( m_drawer && !m_manager )
+        m_drawer( { { "op", "follow" }, { "on", aOn } } );
+
+    if( m_work && !m_work->Gone() )
+        m_work->SetFollowing( aOn );
+
+    // «Saltar» también quita las pausas del dibujo; mover la vista a mano, no.
+    if( m_engine->IsRunning() && !m_manager )
+        m_engine->Request( { { "cmd", "follow" }, { "on", aOn } }, nullptr );
+}
+
+
+bool AI_CHAT_PANEL::nothingDrawn()
+{
+    return m_drawer && !m_manager && m_drawer( { { "op", "empty" } } ).value( "empty", false );
+}
+
+
+void AI_CHAT_PANEL::uncover()
+{
+    if( m_work && !m_manager && m_work->Covering() && !nothingDrawn() )
+        m_work->Uncover();
+}
+
+
+void AI_CHAT_PANEL::showWork( const nlohmann::json& aEvent )
+{
+    const std::string type = Str( aEvent, "type" );
+
+    if( type == "plan" )
+    {
+        m_part = 0.0;
+        m_plan->SetPlan( PlanFrom( aEvent ) );
+        updateProgress();
+    }
+    else if( type == "progress" )
+    {
+        m_part = aEvent.value( "part", 0.0 );
+        updateProgress();
+    }
+
+    if( m_work && m_work->Gone() )      // se cambió de modo a media respuesta
+        m_work.reset();
+
+    if( !m_work )
+        return;
+
+    if( type == "begin" )
+    {
+        m_work->Begin( m_manager || nothingDrawn() );
+        m_work->SetFollowing( aEvent.value( "on", true ) );
+        updateProgress();
+    }
+    else if( type == "end" )
+    {
+        m_work->End();
+    }
+    else if( type == "tool_call" )
+    {
+        m_work->Step( Str( aEvent, "activity" ), WStr( aEvent, "label" ), WStr( aEvent, "detail" ) );
+        updateProgress();
+    }
+    else if( type == "tool_progress" )
+    {
+        m_work->Detail( WStr( aEvent, "detail" ) );
+    }
+    else if( type == "show" )
+    {
+        m_work->Page( WStr( aEvent, "title" ), aEvent.value( "page", 1 ), WStr( aEvent, "image" ),
+                      aEvent.value( "first", false ) );
+    }
 }
 
 
@@ -2371,6 +2704,8 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
     setBusy( true );
     m_hasAnswer = false;
     m_turnUsedTools = false;
+    tellManager( { { "type", "begin" }, { "text", std::string( aText.ToUTF8() ) },
+                   { "editor", std::string( m_editor.ToUTF8() ) } } );
 
     // La IA tiene que saber qué archivos están abiertos aunque KiCad no le conteste.
     wxFileName schematic( projectFile() );
@@ -2384,143 +2719,222 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
                          { "schematic_path", std::string( schematic.GetFullPath().ToUTF8() ) },
                          { "project", std::string( projectFile().ToUTF8() ) },
                          { "layout", m_sheets ? "hojas" : "bloques" },
+                         { "pictures", CurrentLook() == LOOK::CHAT },
                          { "canvas", static_cast<bool>( m_drawer ) } },
-            [this]( const nlohmann::json& aEvent )
-            {
-                const std::string type = Str( aEvent, "type" );
+            [this]( const nlohmann::json& aEvent ) { onTurn( aEvent ); } );
+}
 
-                if( type == "canvas" )
-                {
-                    onCanvasOrder( aEvent );
-                }
-                else if( type == "text" )
-                {
-                    wxString chunk = WStr( aEvent, "text" );
 
-                    if( !m_hasAnswer )
-                    {
-                        // Sin espacios sueltos al empezar una respuesta.
-                        chunk.Trim( false );
+void AI_CHAT_PANEL::tellManager( const nlohmann::json& aEvent )
+{
+    if( m_manager || !m_frame || Str( aEvent, "type" ) == "canvas" )
+        return;
 
-                        if( chunk.IsEmpty() )
-                            return;
+    if( wxWindow* top = m_frame->Kiway().GetTop(); top && top != m_frame )
+        HandOver( wxWindow::FindWindowByName( CHAT_WINDOW_NAME, top ),
+                  { { "op", "turn" }, { "editor", std::string( m_editor.ToUTF8() ) }, { "event", aEvent } } );
+}
 
-                        m_answer = m_view->Add( { CHAT_MESSAGE::ROLE::ASSISTANT, chunk } );
-                        m_hasAnswer = true;
-                    }
-                    else
-                    {
-                        m_view->AppendText( m_answer, chunk );
-                    }
-                }
-                else if( type == "tool_call" )
-                {
-                    m_turnUsedTools = true;
-                    CHAT_MESSAGE step{ CHAT_MESSAGE::ROLE::TOOL, WStr( aEvent, "label" ) };
-                    step.step = aEvent.value( "step", 0 );
-                    step.activity = Str( aEvent, "activity" );
-                    step.detail = WStr( aEvent, "detail" );
-                    step.state = CHAT_MESSAGE::STATE::RUNNING;
-                    step.since = wxGetUTCTimeMillis();
-                    m_view->Add( step );
-                    m_hasAnswer = false;   // lo que siga va en una burbuja nueva
-                }
-                else if( type == "tool_result" )
-                {
-                    const bool ok = aEvent.value( "ok", true );
-                    wxString   summary = WStr( aEvent, "summary" );
 
-                    // Un fallo, algo que no está y un error de la IA que ella corrige no son lo mismo.
-                    const std::string   how = Str( aEvent, "outcome" );
-                    CHAT_MESSAGE::STATE state = ok ? CHAT_MESSAGE::STATE::DONE
-                                                   : CHAT_MESSAGE::STATE::FAILED;
+void AI_CHAT_PANEL::onMirrored( const nlohmann::json& aEvent )
+{
+    const std::string type = Str( aEvent, "type" );
 
-                    if( how == "retry" )
-                    {
-                        state = CHAT_MESSAGE::STATE::RETRY;
+    if( m_busy && !m_remote )
+    {
+        m_waiting.push_back( aEvent );
+        return;
+    }
 
-                        if( !ok )
-                            summary = T( "Devuelto a la IA para que lo corrija: " ) + summary;
-                    }
-                    else if( how == "missing" )
-                    {
-                        state = CHAT_MESSAGE::STATE::MISSING;
-                    }
-                    else if( !ok )
-                    {
-                        summary = summary.IsEmpty() ? T( "Falló sin decir por qué" )
-                                                    : T( "Fallo: " ) + summary;
-                    }
+    if( type == "begin" )
+    {
+        KIWAY_PLAYER* player = m_manager->Kiway().Player( Str( aEvent, "editor" ) == "pcbnew" ? FRAME_PCB_EDITOR : FRAME_SCH,
+                                                          false );
+        m_remote = ChatOf( player );
 
-                    m_view->EndStep( aEvent.value( "step", 0 ), state, summary );
+        if( !m_remote )
+            return;
 
-                    for( const nlohmann::json& step : aEvent.value( "fixes", nlohmann::json::array() ) )
-                    {
-                        if( step.is_number_integer() )
-                            m_view->EndStep( step.get<int>(), CHAT_MESSAGE::STATE::DONE,
-                                             T( "Corregido por la IA en otro intento" ) );
-                    }
-                }
-                else if( type == "tool_progress" )
-                {
-                    m_view->SetStepDetail( aEvent.value( "step", 0 ), WStr( aEvent, "detail" ) );
-                }
-                else if( type == "notice" || type == "error" )
-                {
-                    showError( m_provider, aEvent );
-                    m_hasAnswer = false;
-                    m_failed = m_failed || type == "error";
+        m_mirroring = true;
+        m_chatLoaded = true;            // sigue la misma conversación: no hace falta volver a leerla
+        m_chatProject = projectFile();
+        m_answering = true;
+        m_stopped = false;
+        m_failed = false;
+        m_view->Add( { CHAT_MESSAGE::ROLE::USER, WStr( aEvent, "text" ) } );
+        setBusy( true );
+        m_hasAnswer = false;
+        m_turnUsedTools = false;
+    }
+    else if( m_remote )
+    {
+        onTurn( aEvent );
+    }
+}
 
-                    // La API negó el modelo: no se vuelve a ofrecer.
-                    if( const std::string gone = Str( aEvent, "retired" ); !gone.empty() )
-                    {
-                        if( auto it = m_models.find( m_provider ); it != m_models.end() )
-                            std::erase( it->second, gone );
 
-                        std::erase( m_recents, std::make_pair( m_provider, gone ) );
-                        saveSettings();
-                    }
-                }
-                else if( type == "done" )
-                {
-                    m_view->EndAllSteps( m_stopped );
+void AI_CHAT_PANEL::onTurn( const nlohmann::json& aEvent )
+{
+    const std::string type = Str( aEvent, "type" );
+    tellManager( aEvent );
 
-                    if( m_stopped )
-                        m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, T( "Paraste la respuesta." ) } );
+    if( type == "plan" || type == "progress" || type == "tool_call" || type == "tool_progress" || type == "show" )
+    {
+        showWork( aEvent );
+        tellOthers( { { "op", "work" }, { "event", aEvent } } );
+    }
 
-                    // Lo que esperaba sale ahora. Tras parar o fallar vuelve a la caja: decide la persona.
-                    wxString next = m_urgent;
+    if( type == "made" )
+    {
+        if( m_sound && !m_mirroring )      // si contesta un editor, ya sonó allí
+            Chime( Str( aEvent, "what" ) == "pcb" );
+    }
+    else if( type == "result" )
+    {
+        if( m_manager )
+        {
+            RESULT_VIEW::Add( m_manager, { Str( aEvent, "what" ) == "pcb", WStr( aEvent, "title" ), WStr( aEvent, "image" ) },
+                              aEvent.value( "first", false ) );
+        }
+    }
+    else if( type == "canvas" )
+    {
+        onCanvasOrder( aEvent );
+    }
+    else if( type == "text" )
+    {
+        wxString chunk = WStr( aEvent, "text" );
 
-                    if( m_stopped || m_failed || next.IsEmpty() )
-                    {
-                        next = JoinMessages( { m_urgent, JoinMessages( m_queue ) } );
-                        m_queue.clear();
-                    }
+        if( !m_hasAnswer )
+        {
+            // Sin espacios sueltos al empezar una respuesta.
+            chunk.Trim( false );
 
-                    m_urgent.clear();
+            if( chunk.IsEmpty() )
+                return;
 
-                    if( ( m_stopped || m_failed ) && !next.IsEmpty() )
-                    {
-                        m_input->SetValue( JoinMessages( { next, m_input->GetValue() } ) );
-                        next.clear();
-                    }
+            m_answer = m_view->Add( { CHAT_MESSAGE::ROLE::ASSISTANT, chunk } );
+            m_hasAnswer = true;
+        }
+        else
+        {
+            m_view->AppendText( m_answer, chunk );
+        }
+    }
+    else if( type == "tool_call" )
+    {
+        m_turnUsedTools = true;
+        CHAT_MESSAGE step{ CHAT_MESSAGE::ROLE::TOOL, WStr( aEvent, "label" ) };
+        step.step = aEvent.value( "step", 0 );
+        step.activity = Str( aEvent, "activity" );
+        step.detail = WStr( aEvent, "detail" );
+        step.state = CHAT_MESSAGE::STATE::RUNNING;
+        step.since = wxGetUTCTimeMillis();
+        m_view->Add( step );
+        m_hasAnswer = false;   // lo que siga va en una burbuja nueva
+    }
+    else if( type == "tool_result" )
+    {
+        const bool ok = aEvent.value( "ok", true );
+        wxString   summary = WStr( aEvent, "summary" );
 
-                    m_answering = false;
-                    m_stopped = false;
-                    setBusy( false );
-                    showQueue();
-                    m_hasAnswer = false;
+        // Un fallo, algo que no está y un error de la IA que ella corrige no son lo mismo.
+        const std::string   how = Str( aEvent, "outcome" );
+        CHAT_MESSAGE::STATE state = ok ? CHAT_MESSAGE::STATE::DONE
+                                       : CHAT_MESSAGE::STATE::FAILED;
 
-                    // Si la IA usó herramientas pudo cambiar la placa: se revisa otra vez.
-                    if( m_turnUsedTools )
-                        RefreshProblems();
+        if( how == "retry" )
+        {
+            state = CHAT_MESSAGE::STATE::RETRY;
 
-                    m_turnUsedTools = false;
+            if( !ok )
+                summary = T( "Devuelto a la IA para que lo corrija: " ) + summary;
+        }
+        else if( how == "missing" )
+        {
+            state = CHAT_MESSAGE::STATE::MISSING;
+        }
+        else if( !ok )
+        {
+            summary = summary.IsEmpty() ? T( "Falló sin decir por qué" )
+                                        : T( "Fallo: " ) + summary;
+        }
 
-                    if( !next.IsEmpty() )
-                        sendToEngine( next, false );
-                }
-            } );
+        m_view->EndStep( aEvent.value( "step", 0 ), state, summary );
+
+        for( const nlohmann::json& step : aEvent.value( "fixes", nlohmann::json::array() ) )
+        {
+            if( step.is_number_integer() )
+                m_view->EndStep( step.get<int>(), CHAT_MESSAGE::STATE::DONE,
+                                 T( "Corregido por la IA en otro intento" ) );
+        }
+    }
+    else if( type == "tool_progress" )
+    {
+        m_view->SetStepDetail( aEvent.value( "step", 0 ), WStr( aEvent, "detail" ) );
+    }
+    else if( type == "notice" || type == "error" )
+    {
+        showError( m_provider, aEvent );
+        m_hasAnswer = false;
+        m_failed = m_failed || type == "error";
+
+        // La API negó el modelo: no se vuelve a ofrecer.
+        if( const std::string gone = Str( aEvent, "retired" ); !gone.empty() )
+        {
+            if( auto it = m_models.find( m_provider ); it != m_models.end() )
+                std::erase( it->second, gone );
+
+            std::erase( m_recents, std::make_pair( m_provider, gone ) );
+            saveSettings();
+        }
+    }
+    else if( type == "done" )
+    {
+        m_view->EndAllSteps( m_stopped );
+
+        if( m_stopped )
+            m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, T( "Paraste la respuesta." ) } );
+
+        // Lo que esperaba sale ahora. Tras parar o fallar vuelve a la caja: decide la persona.
+        wxString next = m_urgent;
+
+        if( m_stopped || m_failed || next.IsEmpty() )
+        {
+            next = JoinMessages( { m_urgent, JoinMessages( m_queue ) } );
+            m_queue.clear();
+        }
+
+        m_urgent.clear();
+
+        if( ( m_stopped || m_failed ) && !next.IsEmpty() )
+        {
+            m_input->SetValue( JoinMessages( { next, m_input->GetValue() } ) );
+            next.clear();
+        }
+
+        m_answering = false;
+        m_stopped = false;
+        m_remote = nullptr;
+        m_mirroring = false;
+        setBusy( false );
+        m_chatStamp = ChatsStamp();     // lo de ahora ya se ve
+        showQueue();
+        m_hasAnswer = false;
+
+        // Si la IA usó herramientas pudo cambiar la placa: se revisa otra vez.
+        if( m_turnUsedTools )
+            RefreshProblems();
+
+        m_turnUsedTools = false;
+
+        if( !next.IsEmpty() )
+            sendToEngine( next, false );
+
+        // El editor empezó con el encargo antes de que esta ventana acabara de contarlo.
+        for( const nlohmann::json& event : std::exchange( m_waiting, {} ) )
+            onMirrored( event );
+    }
 }
 
 
@@ -2570,6 +2984,11 @@ void AI_CHAT_PANEL::onCanvasOrder( const nlohmann::json& aEvent )
         else
         {
             result = m_drawer( *it );
+            uncover();
+
+            // La persona se fue a otra hoja: la vista deja de ir detrás.
+            if( result.value( "paused", false ) )
+                follow( false, false );
         }
     }
 
@@ -2586,6 +3005,7 @@ void AI_CHAT_PANEL::onNewChat( wxCommandEvent& )
         return;
 
     m_view->ClearMessages();
+    m_plan->SetPlan( {} );
     m_input->Clear();
 
     m_engine->Request( { { "cmd", "reset" }, { "project", std::string( projectFile().ToUTF8() ) } }, nullptr );
@@ -2976,6 +3396,24 @@ void AI_CHAT_PANEL::AttachCanvas( EDA_DRAW_FRAME* aFrame, const wxString& aEdito
     m_canvas = std::make_unique<CANVAS_LINK>( aFrame, aEditor );
     m_drawer = MakeDrawer( aEditor, aFrame );
     m_canvas->SetClickKey( m_clickKey );
+    m_work = std::make_unique<WORK_VIEW>( aFrame->GetCanvas() );
+    m_work->OnFollow = [this]( bool aOn )
+    {
+        follow( aOn, true );
+    };
+
+    // Quien mueve el dibujo quiere mirar otra cosa: la vista deja de ir detrás hasta que la pida.
+    for( const wxEventTypeTag<wxMouseEvent>& type : { wxEVT_MOUSEWHEEL, wxEVT_MIDDLE_DOWN, wxEVT_LEFT_DOWN } )
+    {
+        aFrame->GetCanvas()->Bind( type,
+                [panel = wxWeakRef<AI_CHAT_PANEL>( this )]( wxMouseEvent& aEvent )
+                {
+                    aEvent.Skip();
+
+                    if( panel && panel->m_following )
+                        panel->follow( false, false );
+                } );
+    }
 
     m_canvas->OnPick = [this]( int aIndex )
     {
@@ -3008,6 +3446,7 @@ void AI_CHAT_PANEL::DetachCanvas()
         m_canvas->Detach();
 
     m_canvas.reset();
+    m_work.reset();
     m_drawer = nullptr;
     m_frame = nullptr;
 }
@@ -3180,8 +3619,16 @@ void AI_CHAT_PANEL::showProblems()
 
 void AI_CHAT_PANEL::onBoardTimer( wxTimerEvent& )
 {
+    if( m_mirroring && !m_remote )      // cerraron el editor que contestaba
+    {
+        m_stopped = true;
+        onTurn( { { "type", "done" } } );
+    }
+
     if( !m_busy )
         loadChat();
+
+    syncChat();
 
     if( m_checking )
         return;
@@ -3221,6 +3668,9 @@ void AI_CHAT_PANEL::onProblemsMenu( const wxPoint& aPos )
 
     menu.AppendSubMenu( keys, T( "Tecla para abrir la recomendación en el lienzo" ) );
 
+    menu.AppendCheckItem( 3, T( "Sonido cuando la IA termina" ) )->Check( m_sound );
+    menu.AppendCheckItem( 4, T( "La vista sigue a la IA" ) )->Check( m_followAi );
+
     wxMenuItem* restore = menu.Append( 2, wxString::Format( T( "Volver a mostrar los ignorados (%d)" ),
                                                             static_cast<int>( m_ignored.size() ) ) );
     restore->Enable( !m_ignored.empty() );
@@ -3236,6 +3686,18 @@ void AI_CHAT_PANEL::onProblemsMenu( const wxPoint& aPos )
         m_ignored.clear();
         showProblems();
         showReviewNote();
+    }
+    else if( choice == 3 )
+    {
+        m_sound = !m_sound;
+        saveSettings();
+
+        if( m_sound )
+            Chime( false );
+    }
+    else if( choice == 4 )
+    {
+        follow( !m_followAi, true );
     }
     else if( choice >= 10 && choice <= 12 )
     {

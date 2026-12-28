@@ -372,6 +372,22 @@ void TAB_STRIP::SetSelection( int aIndex )
 }
 
 
+void TAB_STRIP::ShowItem( int aIndex, bool aShow )
+{
+    if( aShow == IsItemShown( aIndex ) )
+        return;
+
+    if( aShow )
+        m_hidden.erase( aIndex );
+    else
+        m_hidden.insert( aIndex );
+
+    InvalidateBestSize();
+    SetInitialSize();
+    Refresh();
+}
+
+
 std::vector<wxRect> TAB_STRIP::itemRects() const
 {
     std::vector<wxRect> rects;
@@ -384,6 +400,12 @@ std::vector<wxRect> TAB_STRIP::itemRects() const
 
     for( const wxString& label : m_labels )
     {
+        if( !IsItemShown( static_cast<int>( rects.size() ) ) )
+        {
+            rects.emplace_back( x, 0, 0, h );
+            continue;
+        }
+
         int w = dc.GetTextExtent( label ).x + 2 * padX;
         rects.emplace_back( x, 0, w, h );
         x += w + ( m_style == STYLE::TABS ? FromDIP( 2 ) : 0 );
@@ -398,11 +420,14 @@ wxSize TAB_STRIP::DoGetBestClientSize() const
     wxClientDC dc( const_cast<TAB_STRIP*>( this ) );
     dc.SetFont( GetFont() );
 
-    const int padX = FromDIP( 12 );
+    const int padX = FromDIP( m_style == STYLE::TABS ? 12 : 10 );
     int       w = m_style == STYLE::SEGMENTS ? FromDIP( 4 ) : 0;
 
-    for( const wxString& label : m_labels )
-        w += dc.GetTextExtent( label ).x + 2 * padX + ( m_style == STYLE::TABS ? FromDIP( 2 ) : 0 );
+    for( size_t i = 0; i < m_labels.size(); ++i )
+    {
+        if( IsItemShown( static_cast<int>( i ) ) )
+            w += dc.GetTextExtent( m_labels[i] ).x + 2 * padX + ( m_style == STYLE::TABS ? FromDIP( 2 ) : 0 );
+    }
 
     int h = dc.GetCharHeight() + FromDIP( m_style == STYLE::TABS ? 16 : 10 );
     return wxSize( w, h );
@@ -448,6 +473,10 @@ void TAB_STRIP::onPaint( wxPaintEvent& )
     for( size_t i = 0; i < rects.size(); ++i )
     {
         const wxRect& rc = rects[i];
+
+        if( rc.width == 0 )     // pestaña quitada
+            continue;
+
         const bool    selected = static_cast<int>( i ) == m_selected;
         const bool    hover = static_cast<int>( i ) == m_hover;
 
@@ -538,12 +567,24 @@ void TAB_STRIP::onKey( wxKeyEvent& aEvent )
 {
     int next = m_selected;
 
+    // La primera a la vista desde ahí en esa dirección; si no hay, se queda donde está.
+    auto seek = [&]( int aFrom, int aStep )
+    {
+        for( int i = aFrom; i >= 0 && i < static_cast<int>( m_labels.size() ); i += aStep )
+        {
+            if( IsItemShown( i ) )
+                return i;
+        }
+
+        return m_selected;
+    };
+
     switch( aEvent.GetKeyCode() )
     {
-    case WXK_LEFT:  next = std::max( 0, m_selected - 1 ); break;
-    case WXK_RIGHT: next = std::min( static_cast<int>( m_labels.size() ) - 1, m_selected + 1 ); break;
-    case WXK_HOME:  next = 0; break;
-    case WXK_END:   next = static_cast<int>( m_labels.size() ) - 1; break;
+    case WXK_LEFT:  next = seek( m_selected - 1, -1 ); break;
+    case WXK_RIGHT: next = seek( m_selected + 1, 1 ); break;
+    case WXK_HOME:  next = seek( 0, 1 ); break;
+    case WXK_END:   next = seek( static_cast<int>( m_labels.size() ) - 1, -1 ); break;
     case WXK_TAB:
         Navigate( aEvent.ShiftDown() ? wxNavigationKeyEvent::IsBackward
                                      : wxNavigationKeyEvent::IsForward );

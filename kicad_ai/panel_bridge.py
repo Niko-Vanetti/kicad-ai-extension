@@ -43,6 +43,11 @@ o error). Cada paso lleva "step", y al empezar "activity" (el tipo de trabajo, q
 anima), "label" y "detail"; al acabar, "summary" (ver kicad_ai/activity.py). Mientras responde, la IA puede pedir cambios en el lienzo: llega un
 evento {"type": "canvas", "call": 3, "order": {...}} y el panel lo hace y contesta
 con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
+Con "pictures": true, al acabar un esquema o una placa salen sus fotos como "result" (what, title, image, first).
+Mientras tanto salen también "plan" (steps: la lista de tareas de la IA), "progress" (part: cuánto lleva la que está en
+marcha, de 0 a 1), "show" (title, page, image: la página del datasheet que lee) y, al acabar, "made" (what: "sch" o "pcb").
+"chat_news" devuelve la conversación («chat») si otra ventana del mismo proyecto escribió algo, y si no "ok". "follow" con
+"on": false quita las pausas del dibujo.
 Con "window": "manager" en la primera petición es el chat de la ventana principal, cuyas
 órdenes crean y abren proyectos (ver kicad_ai/projects.py).
 "problems" revisa la placa abierta en KiCad (o el archivo si KiCad no la
@@ -191,6 +196,14 @@ class PanelBridge:
                 self._projects(rid, request)
             elif cmd in ("components", "component", "shares", "share_decide", "share_policy"):
                 self._components(rid, cmd, request)
+            elif cmd == "chat_news":            # ¿dijo algo la otra ventana de este proyecto?
+                chat = None if self.busy() else getattr(self.controller(), "chat", None)
+                news = chat.news() if chat and chat.project == request.get("project") else None
+                self._reply(rid, {"type": "chat", **news} if news else {"type": "ok"})
+            elif cmd == "follow":               # «Saltar»: sin pausas para mirar
+                if (editor := getattr(self.controller(), "editor", None)) is not None:
+                    editor.fast = not request.get("on")
+                self._reply(rid, {"type": "ok"})
             elif cmd == "chat":
                 if self.busy():
                     raise RuntimeError("Espera a que termine la respuesta anterior.")
@@ -286,7 +299,7 @@ class PanelBridge:
                     self._reply(rid, event)
                     log.add(event)
                     if chat is not None:
-                        chat.add(event)
+                        self.controller().chat.add(event)       # puede haber pasado al del proyecto recién creado
 
         if editor is not None:
             editor.new_turn()
@@ -295,9 +308,15 @@ class PanelBridge:
                 rid, {"type": "canvas", "call": call, "order": order}))
                 if request.get("canvas") else None)
             narrator = getattr(self.controller(), "narrator", None)
-            editor.on_progress = lambda detail: say(
-                {"type": "tool_progress", "detail": detail,
-                      "step": getattr(narrator, "current", None) or 0})
+            desk = getattr(self.controller(), "desk", None)
+
+            def progress(detail: str) -> None:
+                say({"type": "tool_progress", "detail": detail, "step": getattr(narrator, "current", None) or 0})
+                if desk is not None:
+                    desk.progress(detail)
+            editor.on_progress = progress
+            if desk is not None:
+                desk.say = say
 
         def run() -> None:
             try:
@@ -308,6 +327,7 @@ class PanelBridge:
                 if editor is not None and editor.ready and editor.dirty:
                     from .draw.arrange import settle
                     settle(editor)          # nadie tiene que pedir que el dibujo quede ordenado
+                self._made(editor, say, bool(request.get("pictures")))
             except Exception as exc:
                 say({**_error(exc), **self._retire_model(exc)})
             finally:
@@ -316,11 +336,28 @@ class PanelBridge:
                         self._turn = None
                         log.add({"type": "done"})
                         if chat is not None:
-                            chat.add({"type": "done"})
+                            self.controller().chat.add({"type": "done"})
                         self._reply(rid, {"type": "done"})
 
         self._worker = threading.Thread(target=run, name="kicad-ai-chat", daemon=True)
         self._worker.start()
+
+    def _made(self, editor, say: Callable[[dict], None], pictures: bool = False) -> None:
+        """Se acabó un esquema o una placa: suena, y la placa se abre en 3D. Con pictures no se abre nada: van las fotos."""
+        made = getattr(getattr(self.controller(), "desk", None), "made", None)
+        if not made:
+            return
+        say({"type": "made", "what": "pcb" if "pcb" in made else "sch"})
+        if editor is None or not editor.ready:
+            return
+        if pictures:
+            from .pictures import take
+            take(editor, made, getattr(getattr(self.controller(), "chat", None), "project", "") or "", say)
+        elif "pcb" in made:
+            try:
+                editor.do("view3d", editor="pcbnew")
+            except RuntimeError:
+                pass                            # es un extra: sin visor 3D la placa está igual de hecha
 
     def _retire_model(self, exc: BaseException) -> dict:
         """Si la API negó el modelo, lo quita de la lista y se lo dice al panel."""

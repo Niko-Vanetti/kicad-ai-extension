@@ -1705,6 +1705,22 @@ void AI_TOOLS_PANEL::SetPage( int aPage )
 }
 
 
+void AI_TOOLS_PANEL::SetSimple( bool aSimple )
+{
+    if( m_tabs->IsItemShown( COMPONENTS ) == !aSimple )
+        return;
+
+    m_tabs->ShowItem( COMPONENTS, !aSimple );
+    m_tabs->ShowItem( MODULES, !aSimple );
+
+    if( !m_tabs->IsItemShown( GetPage() ) )
+        SetPage( SIMULATION );
+
+    fitToolbar();
+    Layout();
+}
+
+
 void AI_TOOLS_PANEL::fitToolbar()
 {
     if( !m_bar || GetPage() != SIMULATION )

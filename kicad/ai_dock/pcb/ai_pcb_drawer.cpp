@@ -62,6 +62,7 @@
 #include <wx/filename.h>
 #include <wx/toplevel.h>
 
+#include "../ai_glide.h"
 #include "../ai_work_guard.h"
 
 namespace AI_DOCK
@@ -151,19 +152,9 @@ public:
 class PCB_HANDS
 {
 public:
-    explicit PCB_HANDS( PCB_EDIT_FRAME* aFrame ) : m_frame( aFrame ), m_looked( std::make_shared<wxLongLong>( 0 ) ),
-            m_work( std::make_shared<WORK_AREA>() )
+    explicit PCB_HANDS( PCB_EDIT_FRAME* aFrame ) : m_frame( aFrame ), m_work( std::make_shared<WORK_AREA>() ),
+            m_glide( std::make_unique<GLIDE>( aFrame->GetCanvas() ) )
     {
-        // Quien se mueve por la placa la está mirando: la vista no se le quita.
-        auto look = [looked = m_looked]( wxMouseEvent& aEvent )
-        {
-            aEvent.Skip();
-            *looked = wxGetUTCTimeMillis();
-        };
-
-        for( const wxEventTypeTag<wxMouseEvent>& type : { wxEVT_MOUSEWHEEL, wxEVT_MIDDLE_DOWN, wxEVT_LEFT_DOWN } )
-            m_frame->GetCanvas()->Bind( type, look );
-
         // Lo que está haciendo la IA no se toca. Va el último: así decide antes que los demás.
         GuardWork( m_frame->GetCanvas(),
                    [frame = m_frame, work = m_work]( const wxPoint& aAt ) -> std::optional<wxRect>
@@ -228,6 +219,26 @@ public:
         if( op == "rest" )
             return json::object();
 
+        if( op == "empty" )
+            return { { "empty", !m_frame->GetBoard() || m_frame->GetBoard()->Footprints().empty() } };
+
+        if( op == "follow" )
+        {
+            m_follow = aOrder.value( "on", true );
+
+            if( !m_follow )
+                m_glide->Stop();
+
+            return json::object();
+        }
+
+        if( op == "view3d" )
+        {
+            // Fuera de la orden: abrir el visor tarda y la IA ya terminó.
+            m_frame->CallAfter( [frame = m_frame]() { frame->GetToolManager()->RunAction( ACTIONS::show3DViewer ); } );
+            return json::object();
+        }
+
         if( op == "finish" )
         {
             unlight();
@@ -253,8 +264,6 @@ public:
     }
 
 private:
-    static constexpr int LOOKING_MS = 15000; ///< sin mover la vista este rato, la IA la puede llevar
-
     BOARD* board() const { return m_frame->GetBoard(); }
 
     KIGFX::VIEW* canvasView() const { return m_frame->GetCanvas()->GetView(); }
@@ -359,14 +368,13 @@ private:
 
     json view( const json& aOrder )
     {
-        if( wxGetUTCTimeMillis() - *m_looked < LOOKING_MS )
+        if( !m_follow )
             return { { "moved", false } };
 
         BOX2D want( VECTOR2D( Iu( N( aOrder, "x0" ) ), Iu( N( aOrder, "y0" ) ) ), VECTOR2D( 0, 0 ) );
         want.Merge( VECTOR2D( Iu( N( aOrder, "x1" ) ), Iu( N( aOrder, "y1" ) ) ) );
         want.Inflate( std::max( want.GetWidth(), want.GetHeight() ) * 0.12 );
-        canvasView()->SetViewport( want );
-        m_frame->GetCanvas()->Refresh();
+        m_glide->To( want );
         return { { "moved", true } };
     }
 
@@ -1110,8 +1118,9 @@ private:
     }
 
     PCB_EDIT_FRAME*             m_frame;
-    std::shared_ptr<wxLongLong> m_looked; ///< la última vez que la persona movió la vista
     std::shared_ptr<WORK_AREA>  m_work;   ///< lo que está tocando la IA
+    std::unique_ptr<GLIDE>      m_glide;
+    bool                        m_follow = true; ///< la vista va detrás de la IA
     std::vector<KIID>           m_lit;
 };
 

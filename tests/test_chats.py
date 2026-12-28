@@ -114,6 +114,44 @@ class ChatsTests(unittest.TestCase):
         self.say(sch, "Hazme un dron", other)
         self.assertNotIn("radio", sch._session.heard[2])
 
+    def news(self, controller):
+        return run([{"id": 1, "cmd": "chat_news", "project": str(self.project)}], controller)[-1]
+
+    def test_what_is_said_in_one_window_appears_in_the_other(self):
+        sch, pcb = self.window(), self.window()
+        self.view(sch), self.view(pcb)
+        self.say(sch, "Hazme una radio")
+        self.assertEqual(self.news(sch)["type"], "ok")          # lo suyo ya lo tiene
+        got = self.news(pcb)
+        self.assertEqual((got["type"], got["rows"][0]["text"]), ("chat", "Hazme una radio"))
+        self.assertEqual(self.news(pcb)["type"], "ok")
+        self.say(pcb, "Haz la placa")
+        self.assertEqual(self.news(sch)["rows"][-2]["text"], "Haz la placa")
+
+    def test_the_talk_of_the_main_window_goes_with_the_new_project(self):
+        main = chats.Chat(chats.MANAGER)
+        main.said("Quiero un puente H")
+        main.add({"type": "tool_call", "step": 1, "label": "Creando el proyecto"})
+        moved = main.carry(str(self.project))
+        moved.add({"type": "tool_result", "step": 1, "ok": True, "summary": "en Radio"})
+        moved.add({"type": "done"})
+        rows = self.view(self.window())["rows"]
+        self.assertEqual([r["text"] for r in rows], ["Quiero un puente H", "Creando el proyecto"])
+        self.assertTrue(rows[1]["ok"])
+        self.assertEqual(chats.Chat(chats.MANAGER).entries(), [])
+        # Desde un proyecto abierto solo pasa el encargo de ahora: lo demás es de aquel.
+        moved.said("Y ahora un dron")
+        self.assertEqual([e["text"] for e in moved.carry(str(self.project.with_name("Dron.kicad_pro"))).entries()
+                          if e["type"] == "user"], ["Y ahora un dron"])
+
+    def test_the_task_list_comes_back(self):
+        chat = chats.Chat(str(self.project))
+        chat.said("Hazme una radio")
+        chat.add({"type": "plan", "steps": [{"text": "Dibujar", "state": "done"}, {"text": "Revisar", "state": "doing"}]})
+        chat.add({"type": "done"})
+        self.assertEqual(self.view(self.window())["plan"][1]["text"], "Revisar")
+        self.assertIn("Revisar [falta]", chats.Chat(str(self.project)).recall(True))
+
     def test_new_chat_starts_from_zero(self):
         window = self.window()
         self.say(window, "Hazme una radio")

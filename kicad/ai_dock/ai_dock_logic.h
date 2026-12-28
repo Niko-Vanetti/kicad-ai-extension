@@ -2624,6 +2624,95 @@ inline std::pair<int, int> PushOut( int aX, int aY, int aLeft, int aTop, int aRi
 }
 
 
+
+/// Una tarea de la lista de la IA: 't' falta, 'n' es la de ahora, 'd' hecha.
+struct PLAN_STEP
+{
+    std::string text;
+    char        state = 't';
+};
+
+
+/// Cuánto lleva la IA, de 0 a 1, con aPart hecho de la tarea en marcha. Sin lista no se sabe: -1.
+inline double PlanShare( const std::vector<PLAN_STEP>& aSteps, double aPart )
+{
+    if( aSteps.empty() )
+        return -1.0;
+
+    double done = 0.0;
+    bool   now = false;
+
+    for( const PLAN_STEP& step : aSteps )
+    {
+        if( step.state == 'd' )
+            done += 1.0;
+
+        now = now || step.state == 'n';
+    }
+
+    return ( done + ( now ? std::clamp( aPart, 0.0, 1.0 ) : 0.0 ) ) / aSteps.size();
+}
+
+
+/// Tamaño de los círculos de los avisos: 1 de cerca; de lejos menguan, para no tapar las piezas.
+inline double MarkScale( double aMmPerPixel )
+{
+    return std::clamp( 0.11 / std::max( aMmPerPixel, 1e-9 ), 0.5, 1.0 );
+}
+
+
+/// Notas seguidas, como campanas, en un archivo WAV (mono, 16 bits, 22050 Hz).
+inline std::vector<unsigned char> ChimeWave( const std::vector<double>& aNotes )
+{
+    constexpr int    RATE = 22050;
+    constexpr double GAP = 0.13, RING = 0.55;
+    const size_t     count = static_cast<size_t>( RATE * ( GAP * ( aNotes.size() - 1 ) + RING ) );
+
+    std::vector<unsigned char> out;
+    auto put = [&]( uint32_t aValue, int aBytes )
+    {
+        for( int i = 0; i < aBytes; ++i )
+            out.push_back( static_cast<unsigned char>( aValue >> ( 8 * i ) ) );
+    };
+    auto tag = [&]( const char* aTag ) { out.insert( out.end(), aTag, aTag + 4 ); };
+
+    tag( "RIFF" );
+    put( static_cast<uint32_t>( 36 + 2 * count ), 4 );
+    tag( "WAVE" );
+    tag( "fmt " );
+    put( 16, 4 );
+    put( 1, 2 );
+    put( 1, 2 );
+    put( RATE, 4 );
+    put( 2 * RATE, 4 );
+    put( 2, 2 );
+    put( 16, 2 );
+    tag( "data" );
+    put( static_cast<uint32_t>( 2 * count ), 4 );
+
+    for( size_t i = 0; i < count; ++i )
+    {
+        double v = 0.0;
+
+        for( size_t n = 0; n < aNotes.size(); ++n )
+        {
+            const double t = static_cast<double>( i ) / RATE - GAP * n;
+
+            if( t < 0.0 || t > RING )
+                continue;
+
+            // Sube sin chasquido, se apaga sola y llega a cero justo al final.
+            const double level = std::min( t / 0.006, 1.0 ) * std::exp( -7.0 * t ) * ( 1.0 - t / RING );
+            const double turn = 2.0 * 3.14159265358979 * aNotes[n] * t;
+            v += level * ( std::sin( turn ) + 0.25 * std::sin( 2.0 * turn ) );
+        }
+
+        put( static_cast<uint16_t>( static_cast<int16_t>( std::clamp( 0.26 * v, -1.0, 1.0 ) * 32767 ) ), 2 );
+    }
+
+    return out;
+}
+
 } // namespace AI_DOCK
 
 #endif // AI_DOCK_LOGIC_H

@@ -23,6 +23,10 @@ add_library( ai_dock STATIC
     ai_problem_list.cpp
     ai_update_note.cpp
     ai_work_guard.cpp
+    ai_work_view.cpp
+    ai_result_view.cpp
+    ai_glide.cpp
+    ai_sound.cpp
     ai_canvas_link.cpp
     )
 

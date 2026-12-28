@@ -17,6 +17,7 @@
 #include "ai_canvas_ops.h"
 #include "ai_dock_widgets.h"
 #include "ai_rich_text.h"
+#include "ai_work_view.h"
 #include "ai_model_list.h"
 
 #include <functional>
@@ -333,11 +334,39 @@ private:
     /// Trae la conversación guardada del proyecto abierto, si no es la que ya se ve.
     void loadChat();
 
+    /// Enseña una conversación que llega del motor; aAll cambia lo que se ve por ella.
+    void showChat( const nlohmann::json& aChat, bool aAll );
+
+    /// Lo que se habló en otra ventana del mismo proyecto aparece también en esta.
+    void syncChat();
+
+    /// Un suceso de la respuesta en marcha: del motor de esta ventana o, en la principal, del editor que contesta.
+    void onTurn( const nlohmann::json& aEvent );
+
+    /// La ventana principal enseña en vivo lo que se habla en un editor.
+    void tellManager( const nlohmann::json& aEvent );
+    void onMirrored( const nlohmann::json& aEvent );
+
+    /// Enseña en el dibujo lo que hace la IA, según llegan los sucesos del motor.
+    void showWork( const nlohmann::json& aEvent );
+
+    /// En cuanto hay algo dibujado, el dibujo deja de estar tapado por lo que investiga.
+    void uncover();
+
+    /// Una hoja o una placa sin nada.
+    bool nothingDrawn();
+
+    /// La vista va detrás de la IA, o no. aKeep: lo pidió la persona y vale para las siguientes.
+    void follow( bool aOn, bool aKeep );
+
     /// La IA pide un cambio en el lienzo: se hace y se le contesta.
     void onCanvasOrder( const nlohmann::json& aEvent );
 
     /// La orden es para el otro editor del proyecto (la placa o el esquema): lo abre y se la pasa.
     nlohmann::json otherEditor( const wxString& aEditor, const nlohmann::json& aOrder );
+
+    /// Le pasa una orden a los otros editores donde trabajó en esta respuesta.
+    void tellOthers( const nlohmann::json& aOrder );
     void setBusy( bool aBusy );
     void updateChip();
 
@@ -355,9 +384,21 @@ private:
     void     showProblems();
     void     showReviewNote();
     void     onProblemsMenu( const wxPoint& aPos );
+    void     updateProgress();
     void     onBoardTimer( wxTimerEvent& aEvent );
 
     CHAT_VIEW*   m_view;
+    PLAN_LIST*   m_plan;
+    double       m_part = 0.0;        ///< lo hecho de la tarea en marcha
+    std::unique_ptr<WORK_VIEW> m_work;  ///< los cuadros sobre el dibujo
+    bool         m_followAi = true;     ///< la persona quiere que la vista vaya detrás
+    bool         m_following = true;    ///< y ahora mismo va
+    bool         m_sound = true;
+    wxWeakRef<wxWindow>         m_remote;   ///< el chat del editor que contesta, si esta es la principal
+    bool                        m_mirroring = false;
+    std::vector<nlohmann::json> m_waiting;  ///< lo suyo mientras la principal acaba su propia frase
+    std::set<wxString> m_others;        ///< los otros editores donde trabajó en esta respuesta
+    long long    m_chatStamp = 0;       ///< cómo estaba la carpeta de conversaciones
     TEXT_BOX*    m_input;
     FLAT_BUTTON* m_send;
     FLAT_BUTTON* m_stop;            ///< solo cuando m_send sirve para la cola

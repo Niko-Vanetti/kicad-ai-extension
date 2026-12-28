@@ -1,0 +1,148 @@
+# KiCad AI - asistente de diseño electrónico para KiCad
+# Copyright (C) 2026 Niko Vanetti y colaboradores
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Lo que la persona ve mientras la IA trabaja: su lista de tareas, cuánto lleva y las hojas de
+datos que está leyendo. Salen como eventos «plan», «progress» y «show» del puente del panel."""
+
+from __future__ import annotations
+
+import base64
+import re
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+STATES = ("todo", "doing", "done")
+MAX_STEPS = 12
+MAX_PAGES = 6           # de una lectura larga se enseñan las primeras
+KEEP_IMAGES = 60
+_OF = re.compile(r"(\d+) de (\d+)")
+
+PLAN_PROMPT = """La persona ve tu lista de tareas en el chat (work_plan) y la va siguiendo:
+- En cuanto sepas qué pide, si lleva más de un par de pasos, la apuntas entera, de tres a ocho tareas cortas en lenguaje
+  llano («Leer los datasheets», «Dibujar la alimentación», «Pasar el ERC»), con la primera en doing.
+- Al acabar cada una la vuelves a mandar con esa en done y la siguiente en doing. Solo va en done lo que está hecho y
+  comprobado. Terminas la respuesta con todas en done, o dices por qué quedó alguna."""
+
+
+class Desk:
+    def __init__(self) -> None:
+        self.say: Callable[[dict], None] = lambda event: None
+        self.plan: list[dict] = []
+        self.made: set[str] = set()             # lo que se terminó en esta respuesta: "sch", "pcb"
+        self._names: dict[str, str] = {}        # archivo del datasheet -> pieza
+        self._asked = False
+        self._part = 0.0
+        self._show = 0
+
+    def begin(self) -> None:
+        """Empieza una respuesta. Un plan a medias sigue valiendo: puede que solo pidan continuar."""
+        self.made.clear()
+        self._asked, self._part = False, 0.0
+        if self.plan and all(s["state"] == "done" for s in self.plan):
+            self.plan = []
+
+    def forget(self) -> None:
+        self.plan = []
+
+    # ---- la lista ----
+
+    def set_plan(self, steps: list[dict]) -> dict:
+        plan = [{"text": " ".join(str(s.get("text") or "").split())[:90],
+                 "state": s.get("state") if s.get("state") in STATES else "todo"} for s in steps]
+        plan = [s for s in plan if s["text"]][:MAX_STEPS]
+        if not plan:
+            raise ValueError("El plan necesita al menos una tarea con text.")
+        self.plan, self._part, self._asked = plan, 0.0, True
+        self.say({"type": "plan", "steps": plan})
+        return {"done": sum(s["state"] == "done" for s in plan), "total": len(plan)}
+
+    def progress(self, detail: str) -> None:
+        """Lo que lleva la tarea en marcha, si el detalle lo dice («Cable · 3 de 12»)."""
+        if found := _OF.search(detail):
+            now, total = int(found[1]), int(found[2])
+            if 0 < now <= total:
+                self._part = (now - 1) / total
+                self.say({"type": "progress", "part": round(self._part, 3)})
+
+    # ---- lo que lee ----
+
+    def title(self, path: Any) -> str:
+        return self._names.get(Path(str(path or "")).name.lower(), "")
+
+    def before(self, name: str, args: dict) -> None:
+        if name == "datasheet_read":
+            first = max(1, int(args.get("first_page") or 1))
+            self.show(args.get("path"), range(first, max(first, int(args.get("last_page") or first)) + 1))
+        elif name == "datasheet_page_image":
+            self.show(args.get("path"), [int(args.get("page") or 1)], args.get("region"))
+
+    def after(self, name: str, args: dict, result: Any) -> Any:
+        if not isinstance(result, dict):
+            return result
+        if name == "datasheet_download" and result.get("path"):
+            if args.get("part"):
+                self._names[Path(result["path"]).name.lower()] = str(args["part"])
+            self.show(result["path"], [1])
+        elif name == "sch_draw" and result.get("done"):
+            self.made.add("sch")
+        elif name == "pcb_make" and "errores" in result and not result.get("no_cabe"):
+            self.made.add("pcb")
+        if not self._asked and not self.plan and name in ("sch_look", "sch_find_symbol", "sch_hierarchy", "pcb_look", "pcb_shop"):
+            self._asked = True                  # una vez: si es un recado de un paso, no hace falta
+            return {**result, "plan": "Si esto lleva varios pasos, apunta ahora tu lista con work_plan: la persona la sigue."}
+        return result
+
+    def show(self, path: Any, pages, region=None) -> None:
+        """Dibuja esas páginas y las enseña. En su hilo: la lectura no espera por ellas."""
+        path = Path(str(path or "")).expanduser()
+        pages = list(pages)
+        if not path.is_file():
+            return
+        self._show += 1
+        turn, say = self._show, self.say
+
+        def run() -> None:
+            from .components.pdf_image import page_image
+            shown = 0
+            for page in pages[:MAX_PAGES]:
+                if turn != self._show:          # ya lee otra cosa
+                    return
+                try:
+                    image = _keep(path, page, region, page_image)
+                except Exception:  # noqa: BLE001  (es solo para mirar: sin ella se sigue igual)
+                    return
+                shown += 1
+                say({"type": "show", "title": self.title(path) or path.stem, "page": page, "image": str(image),
+                     "first": shown == 1})
+        threading.Thread(target=run, daemon=True, name="ver-datasheet").start()
+
+
+def _keep(path: Path, page: int, region, draw: Callable) -> Path:
+    from .components.library import default_root
+    folder = default_root().parent / "cache" / "paginas"
+    cut = "" if not region else "-" + "-".join(f"{round(float(v) * 1000)}" for v in region)
+    out = folder / f"{re.sub(r'[^A-Za-z0-9]+', '_', path.stem)[:60]}-{page}{cut}.png"
+    if out.is_file() and out.stat().st_mtime >= path.stat().st_mtime:
+        return out
+    data = base64.b64decode(draw(path, page, region)["_images"][0]["data"])
+    folder.mkdir(parents=True, exist_ok=True)
+    old = sorted(folder.glob("*.png"), key=lambda p: p.stat().st_mtime)
+    for one in old[:max(0, len(old) - KEEP_IMAGES)]:
+        one.unlink(missing_ok=True)
+    fresh = out.with_suffix(f".{threading.get_ident()}")
+    fresh.write_bytes(data)
+    fresh.replace(out)
+    return out
+
+
+def register_desk_tools(tool: Callable, desk: Desk) -> None:
+    @tool("work_plan",
+          "Tu lista de tareas de este encargo, a la vista de la persona en el chat. Mándala entera cada vez, con el estado "
+          "de cada tarea: todo (falta), doing (en marcha, solo una) o done (hecha y comprobada).",
+          {"steps": {"type": "array", "items": {
+              "type": "object", "required": ["text", "state"], "additionalProperties": False,
+              "properties": {"text": {"type": "string", "description": "En pocas palabras, sin tecnicismos"},
+                             "state": {"type": "string", "enum": list(STATES)}}}}}, ["steps"])
+    def _(args) -> Any:
+        return desk.set_plan(args["steps"])

@@ -34,6 +34,7 @@ _KINDS = (
     ("project_add_board", "draw", "Añadiendo la placa"),
     ("project_open", "read", "Abriendo el proyecto"),
     ("project_editor", "draw", "Abriendo el editor"),
+    ("work_plan", "check", "Apuntando la lista de tareas"),
     ("sch_look", "read", "Mirando el esquema"),
     ("sch_find_symbol", "parts", "Buscando un símbolo"),
     ("sch_draw", "draw", "Dibujando en el esquema"),

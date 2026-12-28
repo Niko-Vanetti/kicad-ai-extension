@@ -5,12 +5,14 @@ from __future__ import annotations
 import os
 import threading
 import weakref
+from pathlib import Path
 from typing import Iterator
 
 from providers import ProviderError, Session, create_session
 
 from . import chats
 from .activity import Narrator
+from .desk import PLAN_PROMPT, Desk
 from .draw.link import EditorLink, EditorStopped
 from .kicad_bridge import KiCadBridge, NoBoard
 from .live.adapter import BoardGone
@@ -206,7 +208,7 @@ jerárquicos, manda lo que pide: sch_hierarchy con requested: true."""}
 
 def system_prompt(manager: bool = False) -> str:
     """manager: en la ventana principal no hay hoja en la que dibujar, sino proyectos."""
-    return "\n\n".join((SYSTEM_PROMPT, MANAGER_PROMPT if manager else EDITOR_PROMPT, TALK_PROMPT))
+    return "\n\n".join((SYSTEM_PROMPT, *((MANAGER_PROMPT,) if manager else (EDITOR_PROMPT, PLAN_PROMPT)), TALK_PROMPT))
 
 
 STOPPED_NOTE = "[Paré tu respuesta anterior antes de que terminaras.]"
@@ -227,12 +229,13 @@ class ChatController:
         self._open_files: dict[str, str] = {}
         self.editor = EditorLink()
         self.narrator = Narrator()
+        self.desk = Desk()
         self._tools, self._run = build_tools(
             self._bridge, None if manager else self.live_session,
             editor=None if manager else self.editor,
             project=lambda: self._open_files.get("Esquema") or self._open_files.get("Placa", ""),
-            projects=(lambda tool: register_project_tools(tool, self.editor, self.set_open_files))
-            if manager else None)
+            projects=(lambda tool: register_project_tools(tool, self.editor, self._project_opened))
+            if manager else None, desk=None if manager else self.desk)
         self._prompt = system_prompt(manager)
         self.layout = "" if manager else "hojas"    # cómo se organiza el esquema (LAYOUTS)
         self._told = ""                             # el modo que ya sabe esta conversación
@@ -257,16 +260,25 @@ class ChatController:
                             if path and os.path.isfile(path)}
 
     def set_project(self, project: str) -> None:
-        """El proyecto de la ventana. Al cambiar, la conversación es la suya."""
-        if self._manager or not project or project == self.chat.project:
+        """El proyecto de la ventana. Al cambiar, la conversación es la suya, la misma en las tres ventanas."""
+        project = project or (chats.MANAGER if self._manager else "")
+        if not project or project == self.chat.project:
             return
         if not self.chat.project and self.chat.entries():
             self.chat.adopt(project)        # se habló antes de guardarlo por primera vez
             return
         self.chat, self._fresh, self._note = chats.Chat(project), True, ""
+        self.desk.forget()
         if self._session is not None:
             self._session.reset()
             self._told = ""
+
+    def _project_opened(self, board: str, schematic: str) -> None:
+        """El chat de la ventana principal creó o abrió un proyecto: lo hablado sigue en el suyo."""
+        self.set_open_files(board, schematic)
+        project = str(Path(schematic).with_suffix(".kicad_pro"))
+        if project != self.chat.project:
+            self.chat = self.chat.carry(project)
 
     def set_layout(self, layout: str) -> None:
         """El modo elegido en el chat; vale desde el siguiente mensaje."""
@@ -293,6 +305,7 @@ class ChatController:
         me = threading.current_thread()
         try:
             self.narrator.begin()
+            self.desk.begin()
             self._turn = me
             narrator, text = self.narrator, self._with_live_context(text)
             if self.layout and self.layout != self._told:
@@ -317,7 +330,13 @@ class ChatController:
                         continue
                 if event.get("type") == "done":
                     yield from narrator.close()
-                yield narrator.follow(event)
+                told = narrator.follow(event)
+                if told.get("name") == "work_plan":     # ya se ve en su lista
+                    continue
+                if told.get("type") == "tool_call" and isinstance(args := event.get("input"), dict) \
+                        and (part := self.desk.title(args.get("path"))):
+                    told["detail"] = str(told.get("detail") or "").replace(Path(str(args["path"])).name, part)
+                yield told
         finally:
             with self._turn_lock:
                 if self._turn is me:
@@ -356,6 +375,10 @@ class ChatController:
             raise EditorStopped()
         narrator = self.narrator
         try:
+            self.desk.before(name, args)
+        except (TypeError, ValueError):
+            pass                            # unos números mal escritos: ya se lo dirá la herramienta
+        try:
             result = self._run(name, args)
         except (NoBoard, BoardGone) as exc:
             result = self._without_board(exc)
@@ -366,7 +389,7 @@ class ChatController:
                 raise
             result = self._without_board(FileNotFoundError("Esa placa no existe todavía."))
         narrator.finished(name, args, result)
-        return result
+        return self.desk.after(name, args, result)
 
     def _without_board(self, why: Exception) -> dict:
         """Trabajar solo con el esquema es lo normal: se dice, no se enseña como un fallo."""
@@ -406,6 +429,7 @@ class ChatController:
 
     def reset(self) -> None:
         self._note = self._past = ""
+        self.desk.forget()
         self.chat.new()
         if self._session is not None:
             self._session.reset()

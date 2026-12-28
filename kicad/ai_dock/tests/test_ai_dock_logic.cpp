@@ -1193,6 +1193,24 @@ static void TestBench()
 }
 
 
+static void TestWorkView()
+{
+    CHECK( PlanShare( {}, 0.5 ) < 0 );
+    CHECK( PlanShare( { { "a", 'd' }, { "b", 'n' }, { "c", 't' }, { "d", 't' } }, 0.5 ) == 0.375 );
+    CHECK( PlanShare( { { "a", 'd' }, { "b", 't' } }, 0.9 ) == 0.5 );
+    CHECK( PlanShare( { { "a", 'd' } }, 0.0 ) == 1.0 );
+
+    CHECK( MarkScale( 0.02 ) == 1.0 );
+    CHECK( MarkScale( 0.15 ) < 0.8 );
+    CHECK( MarkScale( 5.0 ) == 0.5 );
+
+    const std::vector<unsigned char> wave = ChimeWave( { 660.0, 990.0 } );
+    CHECK( wave.size() > 44 && std::string( wave.begin(), wave.begin() + 4 ) == "RIFF" );
+    CHECK( wave.size() == 8u + wave[4] + ( wave[5] << 8 ) + ( wave[6] << 16 ) );
+    CHECK( wave[44] == 0 && wave[45] == 0 );
+}
+
+
 int main()
 {
     TestBench();
@@ -1243,6 +1261,7 @@ int main()
     TestWrapGaps();
     TestProjects();
     TestPushOut();
+    TestWorkView();
 
     if( g_failures )
     {

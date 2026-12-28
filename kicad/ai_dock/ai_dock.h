@@ -105,6 +105,17 @@ void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr );
 bool RememberedOpen( const std::string& aKey, bool aDefault );
 void RememberOpen( const std::string& aKey, bool aOpen );
 
+/// Cuánto quiere ver la persona mientras la IA trabaja. Lo que un modo no enseña sigue en los menús.
+enum class LOOK
+{
+    CHAT,       ///< solo la conversación y el resultado, en la ventana principal
+    SIDE,       ///< el chat y, al lado, el dibujo haciéndose
+    KICAD       ///< los editores con todas sus barras
+};
+
+LOOK CurrentLook();
+void SetCurrentLook( LOOK aLook );
+
 /// Añade las dos entradas a Ver > Paneles.
 void AddPanelsToMenu( ACTION_MENU* aShowHidePanels );
 

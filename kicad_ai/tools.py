@@ -22,12 +22,13 @@ def _num(desc: str) -> dict:
 def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
                 firmware: FirmwareManager | None = None, editor=None,
                 project: Callable[[], str] = lambda: "",
-                projects: Callable[[Callable], None] | None = None
+                projects: Callable[[Callable], None] | None = None, desk=None
                 ) -> tuple[list[ToolSpec], Callable[[str, dict], Any]]:
     """live: función que devuelve la sesión en vivo (ver kicad_ai/live).
     editor: canal con el esquema abierto (ver kicad_ai/draw).
     project: ruta del esquema o la placa abiertos y guardados, o "".
-    projects: en la ventana principal, registra las herramientas de proyectos."""
+    projects: en la ventana principal, registra las herramientas de proyectos.
+    desk: lo que la persona ve mientras trabaja (ver kicad_ai/desk.py)."""
     firmware = firmware or FirmwareManager()
     handlers: dict[str, Callable[[dict], Any]] = {}
     specs: list[ToolSpec] = []
@@ -43,6 +44,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
             return fn
         return register
 
+    if desk is not None:
+        from .desk import register_desk_tools
+        register_desk_tools(tool, desk)
     # Simulador de circuito (kicad_ai/sim): instrumentos, longitudes por net y ESD.
     from .sim.tools import on_screen, register_sim_tools
     register_sim_tools(tool, bridge, editor, project)
