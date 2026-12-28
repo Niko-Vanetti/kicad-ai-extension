@@ -34,7 +34,7 @@ import heapq
 import math
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable
 
 from .engine import simulate
@@ -43,9 +43,10 @@ from .schematic import parse_sexpr
 
 RHO_CU = 1.72e-8          # Ω·m a 20 °C
 C_MM_PER_PS = 0.299792458  # luz en el vacío
-GND_RE = re.compile(r"^/?(A|D|P)?GND\w*$|^/?(VSS|0)$", re.I)
+# Una red de una hoja lleva su ruta delante: «/Entrada USB/VBUS» es VBUS.
+GND_RE = re.compile(r"^(?:.*/)?((A|D|P)?GND\w*|VSS|0)$", re.I)
 # Tierra de protección y blindajes: son el camino de la descarga, no la víctima.
-EARTH_RE = re.compile(r"^/?(EARTH|PE|FG|CHASSIS|SHIELD|SHLD)\w*$", re.I)
+EARTH_RE = re.compile(r"^(?:.*/)?(EARTH|PE|FG|CHASSIS|SHIELD|SHLD)\w*$", re.I)
 # Salidas de potencia (motor, bobina, carga): una resistencia en serie les quitaría corriente.
 POWER_LINE_RE = re.compile(r"MOTOR|MOT_|^/?M\d+$|^/?(OUT|OUTPUT)\d*$|_OUT|OUT_|PHASE|COIL|"
                            r"LOAD|PNP|NPN|RELAY|RELE|SOLENOID|HEATER", re.I)
@@ -56,7 +57,7 @@ SIGNAL_NET_RE = re.compile(r"ENC|XTAL|OSC|CLK|SENS|ADC|SDA|SCL|RXD?|TXD?|0-10V|4
 # Sin "USB" a secas: un USBLC6 es un protector, no un conector.
 CONNECTOR_TEXT_RE = re.compile(r"TYPE-?C|USB[_-]?(MICRO|MINI|[ABC])(?![A-Za-z0-9])|RECEPTACLE|CONN|HEADER|PIN_?HEADER|PinHeader|JST|MOLEX|"
                                r"TERMINAL|SCREW|RJ45|IDC|SOCKET", re.I)
-POWER_RE = re.compile(r"^/?(\+?\d+V\d*|\+?\d+V|V(CC|DD|IN|BUS|BAT|M|SYS|LED)\w*|"
+POWER_RE = re.compile(r"^(?:.*/)?(\+?\d+V\d*|\+?\d+V|V(CC|DD|IN|BUS|BAT|M|SYS|LED)\w*|"
                       r"\+?3V3\w*|\+?5V\w*|\+?12V\w*|\+?1V8\w*|\+?3\.3V\w*)$", re.I)
 TVS_RE = re.compile(r"TVS|ESD|SMBJ|SMAJ|SMF|USBLC|PESD|TPD\d|PRTR|SP0\d|SRV05|D_TVS", re.I)
 RF_RE = re.compile(r"nRF24|NRF24|RFM\d|SX12\d|CC1101|HC-12|LORA|RF433|RXB\d|STX\d|433MHZ|E220|E32",
@@ -715,15 +716,49 @@ def _split(seg: Seg, step_mm: float | None) -> list[tuple[tuple, tuple, float]]:
     return [(marks[k], marks[k + 1], seg.length_mm / n) for k in range(n)]
 
 
+def _cuts(board: Board, net: str) -> dict[int, list[Seg]]:
+    """Las pistas rectas de la red, partidas donde les cae encima un pad, una vía o la punta
+    de otra pista. KiCad une tramos alineados, así que una pista puede pasar por un
+    condensador sin tener ahí ninguna punta."""
+    segs = [s for s in board.segs if s.net == net]
+    marks = []          # (punto, alcance, capas, es la punta de una pista)
+    for pd in board.pads:
+        if pd.net == net:
+            marks.append(((pd.x, pd.y), min(pd.size) / 2, copper_layers_of(board, pd.layers), False))
+    for v in board.vias:
+        if v.net == net:
+            marks.append(((v.x, v.y), v.size_mm / 2, copper_layers_of(board, ["*.Cu"]), False))
+    for s in segs:
+        marks += [(q, s.width_mm / 2, [s.layer], True) for q in (s.a, s.b)]
+    out = {}
+    for s in segs:
+        (ax, ay), (bx, by) = s.a, s.b
+        dx, dy = bx - ax, by - ay
+        ln2 = dx * dx + dy * dy
+        found = {}
+        for (x, y), reach, layers, tip in marks if not s.mid and ln2 else ():
+            f = ((x - ax) * dx + (y - ay) * dy) / ln2
+            if not 0 < f < 1 or s.layer not in layers:
+                continue
+            on = (ax + f * dx, ay + f * dy)
+            if math.dist(on, (x, y)) <= reach:
+                q = (x, y) if tip else on
+                if _key(q) not in (_key(s.a), _key(s.b)):
+                    found.setdefault(_key(q), (f, q))
+        pts = [s.a, *(q for _, q in sorted(found.values())), s.b]
+        out[id(s)] = ([replace(s, a=p, b=q, length_mm=math.dist(p, q))
+                       for p, q in zip(pts, pts[1:])] if found else [s])
+    return out
+
+
 def build_graph(board: Board, net: str, split_mm: float | None = None) -> NetGraph:
     """Grafo del cobre de `net`. Con split_mm las pistas se parten en trozos
     de esa longitud: hace falta para simular la línea repartida y para poner
     una punta en medio de una pista."""
     g = NetGraph(net)
     by_layer: dict[str, set] = defaultdict(set)
-    for s in board.segs:
-        if s.net != net:
-            continue
+    cuts = _cuts(board, net)
+    for s in (piece for whole in board.segs if whole.net == net for piece in cuts[id(whole)]):
         lay = board.layers[s.layer]
         p = line_params(s.width_mm, lay)
         for a_xy, b_xy, ln in _split(s, split_mm):
@@ -845,14 +880,17 @@ class Recommendation:
                        "to_net": part.get("to_net")},
             "evidence": evidence,
         }
-        if part:
+        if self.kind == "mover":
+            out["target_ref"] = part.get("value")     # la pieza ya está: se mueve esa
+        elif part:
             out["part"] = {"value": str(part.get("value", "")), "criteria": criteria,
                            "symbol_lib_id": part.get("library")}
         return out
 
 
 _LIVE_KINDS = {"capacitor": "capacitor", "bobina": "inductor", "ferrita": "ferrite",
-               "tvs": "tvs", "resistencia": "resistor", "pista": "track_width"}
+               "tvs": "tvs", "resistencia": "resistor", "pista": "track_width",
+               "mover": "move"}
 _LIVE_SEVERITY = {"rojo": "critical", "amarillo": "warning", "info": "info"}
 
 
@@ -861,7 +899,7 @@ SEVERITY_ORDER = {"rojo": 0, "amarillo": 1, "info": 2}
 
 def parse_value(text: str) -> float | None:
     """'100nF' -> 1e-7, '4.7k' -> 4700, '33R' -> 33, '2u2' -> 2.2e-6."""
-    s = (text or "").strip().replace("µ", "u").replace("Ω", "").replace(",", ".")
+    s = (text or "").strip().replace("µ", "u").replace("μ", "u").replace("Ω", "").replace(",", ".")
     m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*([pnumkKMR]?)(\d*)", s)
     if not m:
         return None
@@ -871,8 +909,13 @@ def parse_value(text: str) -> float | None:
     return float(num) * mult
 
 
+def leaf(net: str) -> str:
+    """El nombre de la red sin la ruta de su hoja: el de la hoja no dice nada de la señal."""
+    return net.rstrip("/").rsplit("/", 1)[-1]
+
+
 def rail_voltage(net: str) -> float | None:
-    n = net.strip("/").upper().replace("+", "")
+    n = leaf(net).upper().replace("+", "")
     m = re.match(r"^(\d+)V(\d*)", n) or re.match(r"^(\d+)\.(\d+)V", n)
     if m:
         return float(m.group(1) + ("." + m.group(2) if m.group(2) else ""))
@@ -906,6 +949,11 @@ def is_ic(board: Board, ref: str) -> bool:
     return bool(IC_RE.match(ref)) and not is_connector(board, ref)
 
 
+def is_protector(board: Board, ref: str) -> bool:
+    """Un protector numerado como U (USBLC6, TPD4E): ni consume corriente ni es la víctima."""
+    return bool(TVS_RE.search(_part_text(board.parts.get(ref))))
+
+
 def _has_copper(board: Board, net: str) -> bool:
     if any(sg.net == net for sg in board.segs):
         return True
@@ -922,8 +970,12 @@ def _fmt_mv(x: float) -> str:
 
 # ---- desacoplo ---------------------------------------------------------------
 
+MODULE_RE = re.compile(r"WROOM|WROVER|ESP32-\w+-MINI|RF_Module:", re.I)
 DEFAULT_LOADS = [  # (patrón del valor de la pieza, pico de corriente A, subida ns)
-    (re.compile(r"ESP32|ESP8266|WROOM|WROVER", re.I), 0.35, 5.0),
+    # Un módulo lleva dentro los condensadores que cubren los flancos rápidos: a su
+    # patilla solo llega la parte lenta del pico. Los 50 ns son una estimación.
+    (MODULE_RE, 0.35, 50.0),
+    (re.compile(r"ESP32|ESP8266", re.I), 0.35, 5.0),
     (re.compile(r"STM32|RP2040|ATSAM|NRF5", re.I), 0.1, 2.0),
     (re.compile(r"MPU|ICM|BMI|BME|PCA9|ADS1|SSD13|OLED", re.I), 0.02, 2.0),
 ]
@@ -937,6 +989,19 @@ def _load_for(part: Part | None, loads: dict | None) -> tuple[float, float, str]
         if part and pat.search(_part_text(part)):
             return i, rise, "valor típico de esta familia"
     return 0.05, 2.0, "valor típico de un integrado digital"
+
+
+def _own_caps(board: Board, g: NetGraph, ref: str, caps: list[Pad]) -> set[str]:
+    """Los condensadores de la red que son de `ref`: los que no tienen otro integrado más cerca."""
+    owners = [(p.ref, g.pad_nodes[(p.ref, p.pad)]) for p in board.pads_of(g.net)
+              if is_ic(board, p.ref) and not is_protector(board, p.ref) and p.is_supply_pin]
+    out = set()
+    for cp in caps:
+        dist, _ = g.shortest(g.pad_nodes[(cp.ref, cp.pad)], cost="l_nh")
+        near = min(((dist[n], r != ref) for r, n in owners if n in dist), default=None)
+        if near and not near[1]:
+            out.add(cp.ref)
+    return out
 
 
 def _droop_deck(v: float, l_supply_nh: float, l_path_nh: float, r_path: float,
@@ -979,7 +1044,7 @@ def check_decoupling(board: Board, loads: dict | None = None, limit_pct: float =
     by_ic: dict[tuple[str, str], list[Pad]] = defaultdict(list)
     for pd in board.pads:
         # una salida de alimentación (la de un regulador) entrega corriente, no la pide
-        if (is_ic(board, pd.ref) and pd.net and pd.is_supply_pin and not GND_RE.match(pd.net)
+        if (is_ic(board, pd.ref) and not is_protector(board, pd.ref) and pd.net and pd.is_supply_pin and not GND_RE.match(pd.net)
                 and pd.pintype != "power_out" and not pd.net.startswith("unconnected")):
             by_ic[(pd.ref, pd.net)].append(pd)
     for (ref, net), pads in sorted(by_ic.items()):
@@ -1013,7 +1078,8 @@ def check_decoupling(board: Board, loads: dict | None = None, limit_pct: float =
                 unreachable.append(pd)
                 continue
             if best is None:
-                droop = _droop(v, 20.0, 5.0, 0.01, None, 0, i_pin, rise, prefer)
+                # sin ningún condensador fuera, ni un módulo se libra del flanco rápido
+                droop = _droop(v, 20.0, 5.0, 0.01, None, 0, i_pin, min(rise, 5.0), prefer)
                 info = {"cap": None, "path_nh": None, "path_mm": None}
             else:
                 l, length, r, vias, cp = best
@@ -1046,6 +1112,28 @@ def check_decoupling(board: Board, loads: dict | None = None, limit_pct: float =
         if pct <= limit_pct * 0.6:
             continue
         fixed = _droop(v, 20.0, 0.5, 0.002, 100e-9, 0.5, i_pin, rise, prefer)
+        if not info["cap"]:
+            rise = min(rise, 5.0)
+        numbers = {"source": "simulación ngspice (transitorio)", "rail_v": v,
+                   "load_a": i_a, "load_per_pin_a": round(i_pin, 4), "supply_pins": n_pins,
+                   "rise_ns": rise, "load_source": load_src, "collapsed": collapsed,
+                   "droop_mv": round(droop * 1000, 1), "droop_pct": round(pct, 1),
+                   "droop_with_fix_mv": round(fixed * 1000, 1), **info}
+        if info["cap"] in _own_caps(board, g, ref, caps):
+            # la pieza ya está y es suya: lo que falla es el sitio
+            out.append(Recommendation(
+                id=f"dec-{ref}-{net.strip('/')}", check="desacoplo", kind="mover",
+                severity="amarillo", net=net, x_mm=pd.x, y_mm=pd.y, layer=pd.layers[0],
+                message=(f"Acerca {info['cap']} a {ref}: está a {info['path_mm']} mm de pista "
+                         f"del pin {pd.pad}"),
+                reason=(f"Si la corriente de {ref} sube a {_fmt_a(i_a)} en {rise:g} ns, los "
+                        f"{info['path_nh']} nH de esa pista hacen caer {leaf(net)} "
+                        f"{_fmt_mv(droop)} ({pct:.0f} %). Pegado al pin quedaría en "
+                        f"{_fmt_mv(fixed)}. No hace falta otra pieza."),
+                part={"type": "mover", "value": info["cap"],
+                      "place": f"a menos de 2 mm del pin {pd.pad} de {ref}, vía a tierra junto al pad"},
+                near={"ref": ref, "pad": pd.pad}, evidence=numbers))
+            continue
         sev = "rojo" if pct > limit_pct else "amarillo"
         where = (f"el condensador más cercano ({info['cap']}) está a {info['path_mm']} mm de "
                  f"pista, {info['path_nh']} nH" if info["cap"] else "no hay condensador en este net")
@@ -1066,11 +1154,7 @@ def check_decoupling(board: Board, loads: dict | None = None, limit_pct: float =
                   "place": f"a menos de 2 mm del pin {pd.pad} de {ref}, vía a tierra junto al pad",
                   "library": "un condensador 0402 o 0603 de tus bibliotecas"},
             near={"ref": ref, "pad": pd.pad},
-            evidence={"source": "simulación ngspice (transitorio)", "rail_v": v,
-                      "load_a": i_a, "load_per_pin_a": round(i_pin, 4), "supply_pins": n_pins,
-                      "rise_ns": rise, "load_source": load_src, "collapsed": collapsed,
-                      "droop_mv": round(droop * 1000, 1), "droop_pct": round(pct, 1),
-                      "droop_with_fix_mv": round(fixed * 1000, 1), **info}))
+            evidence=numbers))
     return out
 
 
@@ -1188,8 +1272,7 @@ def _victims(board: Board, g: NetGraph, start) -> list[tuple[Pad, float, list[di
     dist, prev = g.shortest(start)
     out = []
     for (ref, pad), node in g.pad_nodes.items():
-        # un protector numerado como U (USBLC6, TPD4E) no es la víctima
-        if is_ic(board, ref) and node in dist and not TVS_RE.search(_part_text(board.parts.get(ref))):
+        if is_ic(board, ref) and node in dist and not is_protector(board, ref):
             pd = next(p for p in board.pads if (p.ref, p.pad) == (ref, pad))
             out.append((pd, dist[node], g.path(prev, node)))
     return out
@@ -1249,7 +1332,8 @@ def check_esd(board: Board, kv: float = 8.0, edge_mm: float = 10.0, hbm_v: float
         poly = g.polyline(path_edges or [], (entry.x, entry.y))
         widest = max((sg.width_mm for sg in board.segs if sg.net == entry.net), default=0.0)
         # el ancho de la pista no basta: un encoder o un cristal también van anchos
-        power_line = bool((POWER_LINE_RE.search(entry.net) and not SIGNAL_NET_RE.search(entry.net))
+        power_line = bool((POWER_LINE_RE.search(leaf(entry.net))
+                           and not SIGNAL_NET_RE.search(leaf(entry.net)))
                           or "power" in vpad.pintype)
         vdd = 3.3
         if power_line:
@@ -1261,7 +1345,7 @@ def check_esd(board: Board, kv: float = 8.0, edge_mm: float = 10.0, hbm_v: float
                        series_ohm=series_ohm, series_at_mm=series_at, pin_cap_nf=cap_nf,
                        max_series_ohm=0 if (series_ohm or power_line) else 220,
                        polyline_mm=poly)
-        fast = bool(re.search(r"USB|D[PMN+-]$|_D[PN]$|con_d", entry.net, re.I))
+        fast = bool(re.search(r"USB|D[PMN+-]$|_D[PN]$|con_d", leaf(entry.net), re.I))
         if power_line:
             tvs = Tvs(name="TVS", vrwm_v=vdd, vbr_v=round(vdd * 1.11, 2), cj_pf=500.0)
         else:
@@ -1303,7 +1387,7 @@ def check_esd(board: Board, kv: float = 8.0, edge_mm: float = 10.0, hbm_v: float
         if existing and not existing["ok"]:
             better = rec["pin_peak_a"] < existing["pin_peak_a"] * 0.7
             out.append(Recommendation(
-                id=f"esd-{entry.ref}-{entry.net.strip('/')}", check="esd", kind="tvs",
+                id=f"esd-{entry.ref}-{entry.net.strip('/')}", check="esd", kind="mover",
                 severity="rojo" if better else "amarillo", net=entry.net, x_mm=xy[0], y_mm=xy[1],
                 layer=entry.layers[0],
                 message=(f"Mover {existing['ref']} aquí: a {kv:g} kV llegan "
@@ -1315,9 +1399,9 @@ def check_esd(board: Board, kv: float = 8.0, edge_mm: float = 10.0, hbm_v: float
                         + f". Puesto a {rec['position_mm_from_entry']} mm del conector "
                         f"desvía la descarga antes de que entre a la pista. El límite estimado "
                         f"del pin es {res['victim_limit_a']} A."),
-                part={"type": "tvs", "value": tvs.name, "place": "entre el pad del conector y "
-                      "la resistencia, con su vía a tierra pegada",
-                      "library": "el mismo diodo que ya usas"},
+                part={"type": "mover", "value": existing["ref"],
+                      "place": "entre el pad del conector y la resistencia, con su vía a tierra "
+                      "pegada"},
                 near={"ref": entry.ref, "pad": entry.pad}, evidence=evidence))
             continue
         if base["ok"]:
