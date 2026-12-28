@@ -410,6 +410,8 @@ def _category_of(rec: dict) -> str:
 def _title_of(rec: dict, category: str) -> str:
     if category == "pieza":
         return PART_TITLES[rec["kind"]]
+    if rec.get("kind") == "mover" and rec.get("check") == "esd":
+        return "Protección lejos del conector"
     return {"corriente": "Pista estrecha para su corriente", "longitud": "Par desigualado",
             "desacoplo": "Desacople lejos del integrado"}.get(rec.get("check", ""),
                                                              rec.get("message", "Revisar"))

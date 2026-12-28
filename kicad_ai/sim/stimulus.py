@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .circuit import Circuit, Part
+from .circuit import Circuit, Part, spice_node
 
 SINE = "DC 0 AC 1 SIN(0 1 1k)"
 PULSE = "DC 0 AC 1 PULSE(0 3.3 0 1u 1u 0.5m 1m)"
@@ -22,6 +22,11 @@ _EMPTY_WAVE = re.compile(r"^(?:dc\s+0?\s*)?(sin|pulse|exp|sffm|am|pwl)?\s*(?:\(\
 _VOLTS = re.compile(r"^([+-]?)(\d+(?:\.\d+)?)V(\d*)(?![A-Za-z0-9])", re.I)
 _NAMED = (("VBUS", 5.0), ("VUSB", 5.0), ("VDD", 3.3), ("VCC", 5.0))
 _GROUND = re.compile(r"^(?:0|[ADP]?GND[AD]?|VSS)$", re.I)
+
+
+# Alimentaciones que no dicen su tensión: solo cuentan si entran por un conector.
+_INPUT = re.compile(r"^(?:VM|VMOT(?:OR)?|VIN|VS|VSYS|VPWR|VDC|V?BATT?|V\+|PWR|POWER)\+?$", re.I)
+_IN_TEXT = re.compile(r"(?<![\d.,])(\d{1,2}(?:[.,]\d)?)\s*V(?![A-Za-z])", re.I)
 
 
 def _leaf(net: str) -> str:
@@ -47,6 +52,19 @@ def _say(volts: float) -> str:
     return f"{volts:g}".replace(".", ",") + " V"
 
 
+def input_volts(net: str, components: dict) -> float | None:
+    """La tensión de una entrada como «VM» o «VBAT»: la menor que diga su conector («VM 5-9V»), o la
+    habitual. None si la red no parece una alimentación que venga de fuera."""
+    if not _INPUT.match(_leaf(net)):
+        return None
+    ends = [c for c in components.values() if re.match(r"(?:J|P|CN|CON|X|BT)\d", c.ref, re.I)
+            and any(spice_node(p.net) == net for p in c.pins.values() if p.net)]
+    if not ends:
+        return None
+    said = [float(v.replace(",", ".")) for c in ends for v in _IN_TEXT.findall(c.value.replace("_", " "))]
+    return min((v for v in said if v), default=3.7 if "BAT" in net.upper() else 5.0)
+
+
 def _fed_by_circuit(circuit: Circuit, net: str, volts: float, live: dict[str, float]) -> bool:
     """Si la red sale de otra ya alimentada (un regulador, un diodo o un transistor)."""
     for part, _ in circuit.pins_on(net):
@@ -57,9 +75,10 @@ def _fed_by_circuit(circuit: Circuit, net: str, volts: float, live: dict[str, fl
     return False
 
 
-def fill_stimulus(circuit: Circuit, also: list[str] = ()) -> list[str]:
+def fill_stimulus(circuit: Circuit, also: list[str] = (), components: dict | None = None) -> list[str]:
     """Completa las fuentes vacías y alimenta las redes con nombre de tensión. `also` son redes
-    que aún no están en el circuito porque solo llegan a un interruptor.
+    que aún no están en el circuito porque solo llegan a un interruptor. Con `components` se
+    alimentan también las entradas que no dicen su tensión (`input_volts`).
 
     Cambia `circuit` y devuelve, en palabras, lo que puso."""
     done: list[str] = []
@@ -87,7 +106,8 @@ def fill_stimulus(circuit: Circuit, also: list[str] = ()) -> list[str]:
                 live[net] = supply_volts(net) or 0.0
 
     rails = [(net, v) for net in dict.fromkeys([*circuit.nets(), *also])
-             if not is_ground(net) and (v := supply_volts(net)) is not None and net not in live]
+             if not is_ground(net) and net not in live
+             and (v := supply_volts(net) or input_volts(net, components or {})) is not None]
     for net, volts in sorted(rails, key=lambda rail: -abs(rail[1])):
         if not _fed_by_circuit(circuit, net, volts, live):
             circuit.parts.append(Part(f"Vauto{len(done) + 1}", [net, ground], f"DC {volts:g}"))

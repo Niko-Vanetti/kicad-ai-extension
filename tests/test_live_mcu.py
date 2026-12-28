@@ -90,6 +90,50 @@ class LiveMcuTests(unittest.TestCase):
                 seen.append((t, mcu.output_voltage(probe, t)))
         return seen
 
+    def sketch(self, code: str) -> LiveMcu:
+        (self.tmp / "p").mkdir()
+        (self.tmp / "p" / "p.ino").write_text(textwrap.dedent(code), encoding="utf-8")
+        mcu = LiveMcu.start(self.tmp / "p", "esp32c6", self.tmp / "w")
+        self.addCleanup(mcu.stop)
+        return mcu
+
+    def test_arduino_changes_the_frequency_of_analogwrite(self):
+        mcu = self.sketch("""
+            void setup() {
+              analogWriteFrequency(3, 5000);     // antes del primer analogWrite el núcleo real no le hace caso
+              analogWrite(2, 64);
+              analogWriteFrequency(2, 20000);
+              analogWriteResolution(2, 10);
+              analogWrite(2, constrain(256.5f, 0, 1023));
+            }
+            void loop() { delay(1); }
+        """)
+        self.run_until(mcu, 0.002, step=50e-6)
+        high = [mcu.output_voltage("GPIO2", 0.001 + i * 1e-6) > 1.6 for i in range(1000)]
+        ups = sum(b and not a for a, b in zip(high, high[1:]))
+        self.assertAlmostEqual(ups, 20, delta=1)                     # 20 kHz
+        self.assertAlmostEqual(sum(high), 250, delta=20)             # 256 de 1024
+        self.assertTrue(any("analogWriteFrequency(3)" in w for w in mcu.warnings()), mcu.warnings())
+
+    def test_arduino_everyday_functions(self):
+        mcu = self.sketch("""
+            void setup() {
+              Serial.begin(115200);
+              pinMode(4, INPUT); pinMode(5, OUTPUT); pinMode(6, OUTPUT);
+              tone(7, 2000, 5);
+              shiftOut(5, 6, MSBFIRST, 0xA5);
+              Serial.println(pulseIn(4, HIGH));
+              Serial.println(pulseIn(4, HIGH, 1000));
+              Serial.println(highByte(0x1234) + (int)sq(3) + (int)degrees(PI));
+            }
+            void loop() { delay(1); }
+        """)
+        seen = self.run_until(mcu, 0.02, inputs={"GPIO4": lambda t: 3.3 if 0.002 <= t < 0.0035 else 0.0}, probe="GPIO7")
+        self.assertTrue(mcu.flush_serial())
+        self.assertEqual([int(line) for line in mcu.serial() if line.strip().isdigit()], [1500, 0, 207])
+        self.assertGreater(max(v for t, v in seen if t < 0.005), 3)
+        self.assertEqual(max(v for t, v in seen if t > 0.006), 0)    # los 5 ms de tone() se acabaron
+
     def test_the_output_follows_the_input_while_it_runs(self):
         mcu = self.start(GENERADOR_IDF)
         self.assertEqual(mcu.outputs, {"GPIO2", "GPIO25"})

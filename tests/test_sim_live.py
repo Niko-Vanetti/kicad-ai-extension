@@ -214,6 +214,42 @@ class LiveTests(unittest.TestCase):
         sim.stop()
         self.assertTrue(wait_for(lambda: mcu.stopped))
 
+    def test_the_edges_of_a_fast_pwm_are_not_missed(self):
+        class Pwm(FakeMcu):                 # 1 kHz al 78 %, con una pantalla de 1,5 s
+            def output_voltage(self, pin, t):
+                return 3.3 if (t * 1000) % 1 < 0.78 else 0.0
+
+            def next_edge(self, t):
+                turn = (t * 1000) % 1
+                return t + ((0.78 if turn < 0.78 else 1.0) - turn) / 1000
+        sim = live.LiveSim(ready("t\nR1 /out 0 10k\n.end"), lambda e: None, window=1.5,
+                           mcu=(LiveWires("U1", {"GPIO25": "/out"}), Pwm()))
+        self.start(sim)
+        self.assertTrue(wait_for(lambda: sim.now > 0.06), self.errors)
+        points = [(t, v["v(/out)"]) for t, v in list(sim._seen) if t > 0.01]
+        area = sum((t1 - t0) * (a + b) / 2 for (t0, a), (t1, b) in zip(points, points[1:]))
+        self.assertAlmostEqual(area / (points[-1][0] - points[0][0]) / 3.3, 0.78, delta=0.02)
+
+    def test_after_following_the_edges_a_plain_run_does_not_crash(self):
+        # ngspice no suelta la función que limita el paso: al quitársela, la simulación siguiente cerraba el programa.
+        for limit in (lambda t: 1e-5, None):
+            sim = live.LiveSim(ready("t\nV1 /in 0 5\nR1 /in 0 1k\n.end"), lambda e: None, window=5e-3)
+            sim._limit_step = limit
+            thread = self.start(sim)
+            self.assertTrue(wait_for(lambda: sim.now > 1e-4), self.errors)
+            sim.stop()
+            thread.join(5)
+
+    def test_what_is_typed_reaches_the_program(self):
+        mcu, typed = FakeMcu(), []
+        mcu.write_serial = typed.append
+        sim = live.LiveSim(ready("t\nR1 /out 0 10k\n.end"), lambda e: None,
+                           mcu=(LiveWires("U1", {"GPIO25": "/out"}), mcu))
+        sim.command("serial", {"text": "w"})
+        self.assertEqual(typed, ["w"])
+        with self.assertRaises(ValueError):
+            live.LiveSim(ready(RECTIFIER), lambda e: None).command("serial", {"text": "w"})
+
     def test_the_bridge_streams_until_stop(self):
         events = []
         bridge = PanelBridge(events.append)

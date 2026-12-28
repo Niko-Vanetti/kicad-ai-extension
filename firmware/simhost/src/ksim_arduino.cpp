@@ -380,9 +380,86 @@ bool ledcDetach(uint8_t pin) {
     return true;
 }
 
-void analogWrite(uint8_t pin, int value) {   /* 1 kHz, 8 bits, como Arduino-ESP32 */
-    if (pin < 64 && !pin_chan[pin]) ledcAttach(pin, 1000, 8);
+static uint32_t analog_freq = 1000;            /* 1 kHz, 8 bits, como Arduino-ESP32 */
+static uint8_t analog_bits = 8;
+
+void analogWrite(uint8_t pin, int value) {
+    if (pin < 64 && !pin_chan[pin]) ledcAttach(pin, analog_freq, analog_bits);
     ledcWrite(pin, (uint32_t)value);
+}
+
+/* En Arduino-ESP32 3.x las dos fallan, sin guardar nada, si el pin todavía no tiene PWM. */
+static bool analog_change(const char *who, uint8_t pin, uint32_t freq, uint8_t bits) {
+    if (chan_of(pin) < 0)
+        ksim_warn("%s(%d) no hace nada antes del primer analogWrite de ese pin: ponlo después", who, pin);
+    return ledcChangeFrequency(pin, freq, bits) != 0;
+}
+void analogWriteFrequency(uint8_t pin, uint32_t freq) {
+    if (analog_change("analogWriteFrequency", pin, freq, analog_bits)) analog_freq = freq;
+}
+void analogWriteResolution(uint8_t pin, uint8_t bits) {
+    if (analog_change("analogWriteResolution", pin, analog_freq, bits)) analog_bits = bits;
+}
+
+/* tone(): como en Arduino-ESP32, vuelve enseguida y suena en un solo pin a la vez. */
+static int tone_pin = -1;
+static esp_timer_handle_t tone_end;
+static void tone_stop(void *) { if (tone_pin >= 0) noTone((uint8_t)tone_pin); }
+void tone(uint8_t pin, unsigned int frequency, unsigned long duration) {
+    if (tone_pin >= 0 && tone_pin != pin) {
+        ksim_warn("tone(%d): ya suena el pin %d; llama antes a noTone", pin, tone_pin);
+        return;
+    }
+    if (chan_of(pin) < 0 && !ledcAttach(pin, frequency ? frequency : 1000, 10)) return;
+    tone_pin = pin;
+    ledcWriteTone(pin, frequency);
+    if (!tone_end) {
+        esp_timer_create_args_t a = {};
+        a.callback = tone_stop;
+        a.name = "tone";
+        esp_timer_create(&a, &tone_end);
+    }
+    esp_timer_stop(tone_end);
+    if (duration) esp_timer_start_once(tone_end, (uint64_t)duration * 1000ULL);
+}
+void noTone(uint8_t pin) {
+    if (tone_pin != pin) return;
+    if (tone_end) esp_timer_stop(tone_end);
+    ledcDetach(pin);
+    digitalWrite(pin, LOW);
+    tone_pin = -1;
+}
+
+/* Espera a que el pin esté (o deje de estar) en `state`. False si se acaba el plazo. */
+static bool pulse_wait(uint8_t pin, uint8_t state, bool equal, uint64_t until_ns) {
+    while ((digitalRead(pin) == state) != equal) {
+        if (ksim_now_ns() >= until_ns) return false;
+        ksim_yield_until(ksim_now_ns() + 1000);
+    }
+    return true;
+}
+unsigned long pulseIn(uint8_t pin, uint8_t state, unsigned long timeout) {
+    uint64_t until = ksim_now_ns() + (uint64_t)timeout * 1000ULL;
+    if (!pulse_wait(pin, state, false, until) || !pulse_wait(pin, state, true, until)) return 0;
+    uint64_t start = ksim_now_ns();
+    return pulse_wait(pin, state, false, until) ? (unsigned long)((ksim_now_ns() - start) / 1000) : 0;
+}
+
+void shiftOut(uint8_t dataPin, uint8_t clockPin, uint8_t bitOrder, uint8_t val) {
+    for (int i = 0; i < 8; i++) {
+        digitalWrite(dataPin, bitRead(val, bitOrder == LSBFIRST ? i : 7 - i));
+        digitalWrite(clockPin, HIGH);
+        digitalWrite(clockPin, LOW);
+    }
+}
+uint8_t shiftIn(uint8_t dataPin, uint8_t clockPin, uint8_t bitOrder) {
+    uint8_t v = 0;
+    for (int i = 0; i < 8; i++) {
+        digitalWrite(clockPin, HIGH);
+        v |= digitalRead(dataPin) << (bitOrder == LSBFIRST ? i : 7 - i);
+        digitalWrite(clockPin, LOW);
+    }
+    return v;
 }
 
 #ifdef SOC_DAC_SUPPORTED

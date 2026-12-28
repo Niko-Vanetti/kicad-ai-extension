@@ -207,6 +207,7 @@ class NgspiceShared:
         self._sources: dict[bytes, str] = {}
         self.external: ExternalSource | None = None
         self.on_step: StepObserver | None = None
+        self._synced = False
         self.limit_step: Callable[[float], float] | None = None     # (tiempo) → lo más largo que puede ser el paso
         self._keep = [
             _SendChar(self._on_char), _SendStat(lambda *_: 0), _Exit(self._on_exit),
@@ -290,8 +291,10 @@ class NgspiceShared:
 
     def _sync(self, on: bool) -> None:
         """Con el control del paso conectado ngspice calcula de otra manera, más lento y menos fino en los flancos: solo
-        se conecta mientras alguien lo usa."""
-        self._lib.ngSpice_Init_Sync(self._keep[6], self._keep[7], self._keep[8] if on else _GetSync(0),
+        se conecta cuando alguien lo pide. Una vez conectado se queda: ngspice no sabe soltarlo, y si se le quita la
+        función llama a una dirección vacía y KiCad AI se cierra. Sin `limit_step`, `_on_sync` no cambia nada."""
+        self._synced = self._synced or on
+        self._lib.ngSpice_Init_Sync(self._keep[6], self._keep[7], self._keep[8] if self._synced else _GetSync(0),
                                     ctypes.byref(ctypes.c_int(0)), None)
 
     def _on_sync(self, time, delta_ptr, _old, redo, _ident, _loc, _user):

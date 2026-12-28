@@ -44,6 +44,19 @@
 #define bitSet(v, b) ((v) |= (1UL << (b)))
 #define bitClear(v, b) ((v) &= ~(1UL << (b)))
 #define bitWrite(v, b, x) ((x) ? bitSet(v, b) : bitClear(v, b))
+#define bitToggle(v, b) ((v) ^= (1UL << (b)))
+#define lowByte(w) ((uint8_t)((w) & 0xff))
+#define highByte(w) ((uint8_t)((w) >> 8))
+#define PI 3.1415926535897932384626433832795
+#define HALF_PI 1.5707963267948966192313216916398
+#define TWO_PI 6.283185307179586476925286766559
+#define DEG_TO_RAD 0.017453292519943295769236907684886
+#define RAD_TO_DEG 57.295779513082320876798154814105
+#define interrupts() ((void)0)
+#define noInterrupts() ((void)0)
+#define radians(deg) ((deg) * DEG_TO_RAD)
+#define degrees(rad) ((rad) * RAD_TO_DEG)
+#define sq(x) ((x) * (x))
 #ifndef _BV
 #define _BV(b) (1UL << (b))
 #endif
@@ -82,6 +95,13 @@ void timerAttachInterruptArg(hw_timer_t *timer, void (*userFunc)(void *), void *
 void timerDetachInterrupt(hw_timer_t *timer);
 void timerAlarm(hw_timer_t *timer, uint64_t alarm_value, bool autoreload, uint64_t reload_count);
 void analogWrite(uint8_t pin, int value);
+void analogWriteFrequency(uint8_t pin, uint32_t freq);
+void analogWriteResolution(uint8_t pin, uint8_t resolution);
+void tone(uint8_t pin, unsigned int frequency, unsigned long duration = 0);
+void noTone(uint8_t pin);
+unsigned long pulseIn(uint8_t pin, uint8_t state, unsigned long timeout = 1000000UL);
+void shiftOut(uint8_t dataPin, uint8_t clockPin, uint8_t bitOrder, uint8_t val);
+uint8_t shiftIn(uint8_t dataPin, uint8_t clockPin, uint8_t bitOrder);
 void analogReadResolution(uint8_t bits);
 bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution);
 bool ledcWrite(uint8_t pin, uint32_t duty);
@@ -117,7 +137,8 @@ long map(long x, long in_min, long in_max, long out_min, long out_max);
 long random(long max);
 long random(long min, long max);
 void randomSeed(unsigned long seed);
-template <class T> static inline T constrain(T x, T lo, T hi) { return x < lo ? lo : (x > hi ? hi : x); }
+/* Macro como en el núcleo: admite mezclar tipos, constrain(x_float, 0, 255). */
+#define constrain(amt, low, high) ((amt) < (low) ? (low) : ((amt) > (high) ? (high) : (amt)))
 #ifndef min
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #endif
