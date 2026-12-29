@@ -1388,6 +1388,9 @@ void PROJECTS_PANEL::rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& 
     for( const PROJECT* project : loose )
         addProject( *project );
 
+    // Con una sola carpeta su nombre no dice nada: la lista son los proyectos, como los chats.
+    const bool titled = sections.size() > 1;
+
     for( const auto& [place, inside] : sections )
     {
         const wxFileName folder( Folder( place ) );
@@ -1396,8 +1399,10 @@ void PROJECTS_PANEL::rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& 
         row.path = place;
         row.text = U( folder.GetFullName().IsEmpty() ? W( place ) : folder.GetFullName() );
         row.count = std::to_string( inside.size() );
-        row.open = !aTyped.IsEmpty() || RememberedOpen( foldKey( row ), true );
-        aRows.push_back( row );
+        row.open = !titled || !aTyped.IsEmpty() || RememberedOpen( foldKey( row ), true );
+
+        if( titled )
+            aRows.push_back( row );
 
         for( const PROJECT* project : inside )
         {
@@ -1411,6 +1416,8 @@ void PROJECTS_PANEL::rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& 
         note( T( "Ningún proyecto se llama así." ) );
     else if( m_loaded && m_places.empty() )
         note( T( "Añade una carpeta con tus proyectos." ) );
+    else if( m_loaded && aRows.empty() )
+        note( T( "Aún no hay proyectos. Pide algo en el chat." ) );
 }
 
 
