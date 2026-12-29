@@ -21,14 +21,16 @@ from dataclasses import dataclass, field, replace
 
 from ..sim.stimulus import is_ground
 from .model import BOX, Layout, Part, Track, is_rail, turn, turn_box
-from .silk import SIZES, WIDE, function_of, labels, named_pads
+from ..route.guide import SENSITIVE_RE
+from .silk import SIZES, WIDE, framed, function_of, labels, named_pads, text_box, title_fits
 
 GRID = 0.25
 GAP = 0.25                  # entre los contornos de dos piezas, además del que ya traen
 CHIP_GAP = 0.6              # alrededor de un integrado, para poder sacar sus pistas
 RIM = 0.6                   # del borde de la placa a la pieza más cercana
-BLOCK_GAP = 1.2
-CELL_GAP = 1.2              # entre las copias de un circuito repetido: cabe la letra de cada pieza
+BLOCK_GAP = 1.0             # entre dos cuadros: sus letras ya van dentro
+CELL_GAP = 0.5              # entre las copias de un circuito repetido, con sus letras dentro
+TITLE_ROOM = 1.7            # encima de cada bloque, para el título de su cuadro
 NAME_ROOM = 1.3
 NAME_GAP = 0.9
 TREAD = 0.2                 # de un pad a una pista de otra red
@@ -36,6 +38,7 @@ _MOUTH = {0: (1, 1), 90: (0, 1), 180: (1, -1), 270: (0, -1)}    # giro → (eje,
 SIDES = {(0, 1): 0, (1, 0): 90, (0, -1): 180, (-1, 0): 270}     # cuánto hay que girar para que lo que mira ahí mire abajo
 
 _BUTTON = re.compile(r"(SW|S|BTN)\d")
+_PROBE = re.compile(r"TP\d")
 
 
 @dataclass
@@ -53,13 +56,16 @@ class Item:
     y: float = 0.0
     rot: int = 0
     turns: tuple[int, ...] = (0, 90, 180, 270)
+    head: float = 0.0                           # sitio para el título: arriba, o abajo si arriba está el borde
     feet: list[tuple[str, BOX, str]] = field(default_factory=list)      # sus pads: (red, caja, capa; sin capa, taladrado)
     boxes: dict = field(default_factory=dict)
     spots: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for r in (0, 90, 180, 270):
-            self.boxes[r] = turn_box(self.box, r)
+            x0, y0, x1, y1 = turn_box(self.box, r)
+            down = self.rim is not None and r == 180
+            self.boxes[r] = x0, y0 - (0 if down else self.head), x1, y1 + (self.head if down else 0)
             self.spots[r] = [(n, *turn(x, y, r)) for n, x, y in self.pads]
         self.aways = {r: [turn_box(b, r) for b in self.away] for r in self.boxes}
         self.steps = {r: [(n, turn_box(b, r), face) for n, b, face in self.feet] for r in self.boxes}
@@ -372,6 +378,8 @@ class Block:
     box: BOX = (0, 0, 0, 0)
     rim: float | None = None
     away: list[BOX] = field(default_factory=list)
+    letters: list[BOX] = field(default_factory=list)    # sus referencias y nombres, que ya caben en box
+    bare: BOX | None = None                             # lo que ocupa sin contarlas
 
 
 def base_turn(part: Part) -> int:
@@ -475,6 +483,8 @@ def groups_of(layout: Layout, named: dict[str, list[str]] | None = None) -> dict
     for r in sorted(left):
         sheets[parts[r].sheet.strip("/")].append(r)
     for sheet, refs in sheets.items():
+        if len(sheets) > 1 and all(_PROBE.match(r) or parts[r].hole for r in refs):
+            continue                                            # unos puntos de prueba o unos taladros no son una etapa
         if sheet and (len(sheets) > 1 or groups):               # con todo en una hoja, la hoja no separa nada
             groups[sheet.rsplit("/", 1)[-1]] = refs
             left -= set(refs)
@@ -500,8 +510,9 @@ def groups_of(layout: Layout, named: dict[str, list[str]] | None = None) -> dict
                 groups[title].append(r)
                 loose.remove(r)
                 changed = True
-    for r in loose:
-        groups.setdefault("Otros", []).append(r)
+    probed = next((t for t, refs in groups.items() if any(_PROBE.match(r) and r in left for r in refs)), "")
+    for r in loose:                                             # el de masa, con los demás
+        groups.setdefault(probed if probed and _PROBE.match(r) else "Otros", []).append(r)
     return groups
 
 
@@ -516,6 +527,10 @@ def _twin_key(parts: list[Part]) -> tuple:
             nets.append(keep)
         rows.append((p.lib, "" if p.mouth or _BUTTON.match(p.ref) else p.value, tuple(nets)))      # el valor de un pulsador es su función
     return tuple(rows)
+
+
+def _natural(text: str) -> list:
+    return [(0, int(w), "") if w.isdigit() else (1, 0, w) for w in re.split(r"(\d+)", text)]
 
 
 def _order(parts: list[Part]) -> list[Part]:
@@ -535,7 +550,10 @@ def cells_of(parts: list[Part]) -> list[list[list[Part]]]:
         for n in p.nets():
             if n and not is_ground(n) and not is_rail(n) and not n.startswith("unconnected-"):
                 by_net[n].append(p)
-    out, taken = [], set()
+    probes = _order([p for p in parts if _PROBE.match(p.ref) and len(p.pads) == 1 and not SENSITIVE_RE.search(p.pads[0].net)])
+    probes = [p for p in probes if p.lib == probes[0].lib]
+    out = [[[p] for p in probes]] if len(probes) > 1 else []        # los puntos de prueba, en fila
+    taken = {p.ref for p in probes} if out else set()
     for same in sorted(seeds.values(), key=lambda ps: (not _BUTTON.match(ps[0].ref), -len(ps), ps[0].ref)):
         same = [p for p in same if p.ref not in taken]
         if len(same) < 2:
@@ -587,13 +605,18 @@ def lay_block(title: str, parts: list[Part], rules: list[dict] = (), effort: flo
     airy: set[str] = set()
     for _ in range(3):                  # si a una pieza no le cabe la referencia al lado, se repite dejándole aire
         block = _lay_block(title, parts, rules, effort, whole, airy)
-        b, lost = block.box, []
-        refs, _ = labels(Layout({p.ref: p for p in parts}, []), block.at, (b[0] - 5, b[1] - 5, b[2] + 5, b[3] + 5), missing=lost)
+        b, lost, dots = block.box, [], []
+        low = b[3] + 5 if block.rim is None else block.rim
+        refs, names = labels(Layout({p.ref: p for p in parts}, []), block.at, (b[0] - 5, b[1] - 5, b[2] + 5, low), missing=lost, dots=dots)
         lost += [r["ref"] for r in refs if r["size"] < SIZES[1]]       # muy encogida, en la placa acaba sin sitio
         if set(lost) <= airy:
             break
         airy |= set(lost)
-    return block
+    ink = [*(text_box(r.get("text") or r["ref"], r["size"], r["x"], r["y"], r["rot"]) for r in refs + names),
+           *((d["a"][0] - 0.35, d["a"][1] - 0.35, d["a"][0] + 0.35, d["a"][1] + 0.35) for d in dots)]
+    every = [b, *ink]
+    return replace(block, box=(min(q[0] for q in every), min(q[1] for q in every), max(q[2] for q in every), max(q[3] for q in every)),
+                   letters=ink, bare=b)
 
 
 def _lay_block(title: str, parts: list[Part], rules: list[dict], effort: float, whole: bool, airy: set[str]) -> Block:
@@ -692,6 +715,24 @@ class Plan:
     blocks: dict[str, list[str]]
     clear: bool = True
     need: tuple[float, float] | None = None         # si no cabe, unas medidas en las que sí
+
+
+def in_order(at: dict[str, tuple], copies: list[list[str]]) -> None:
+    """Las copias de un circuito, numeradas como se lee: de izquierda a derecha y de arriba abajo. Como son iguales, solo se
+    cambian el sitio entre ellas."""
+    spots = [[at[r] for r in one] for one in copies]
+    if len({tuple(s[2] % 360 for s in one) for one in spots}) > 1:
+        return                                  # giradas de otra manera: no son intercambiables
+    middle = [(sum(s[0] for s in one) / len(one), sum(s[1] for s in one) / len(one)) for one in spots]
+    rows: list[list[int]] = []
+    for k in sorted(range(len(copies)), key=lambda k: middle[k][1]):
+        if rows and middle[k][1] - middle[rows[-1][0]][1] < 1.5:
+            rows[-1].append(k)
+        else:
+            rows.append([k])
+    slots = [k for row in rows for k in sorted(row, key=lambda k: middle[k][0])]
+    for one, k in zip(copies, slots):
+        at.update(zip(one, spots[k]))
 
 
 def _exits(block: Block, parts: dict[str, Part], outside: set[str] | None) -> list[tuple[str, float, float]]:
@@ -832,11 +873,28 @@ def _piece_by_piece(at: dict, parts: dict[str, Part], stay: list[Part], screws: 
     return not best[0][0]
 
 
+def _shrunk(got: list, attempt) -> list:
+    """Recorta la placa, por el lado que se deje, desde lo que ya cabe."""
+    turns, tight = 0, True
+    while tight and turns < 50:
+        tight = False
+        w, h = got[1][2:]
+        for dw, dh in sorted(((4, 0), (0, 4), (2, 0), (0, 2), (1, 0), (0, 1)), key=lambda d: (-max(d), (w >= h) != (d[0] > 0))):
+            if max(w - dw, h - dh) > 1.8 * min(w - dw, h - dh) or min(w - dw, h - dh) < 5:
+                continue
+            turns += 1
+            fit, *new = attempt(w - dw, h - dh, turns, {"at": got[2], "w": w, "h": h}, 600, 25.0)
+            if fit:
+                got, tight = new, True
+                break
+    return got
+
+
 def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules: list[dict] = (), effort: float = 1.0,
                ratio: float = 1.35, center: tuple[float, float] = (148.5, 105.0), say=lambda text: None,
-               keep: set[str] = frozenset(), size: BOX | None = None, done: dict[tuple, Block] | None = None) -> Plan:
+               keep: set[str] = frozenset(), size: BOX | None = None, done: dict[tuple, Block] | None = None, snug: bool = False) -> Plan:
     """keep: piezas que se quedan donde están (las puso la persona). size: el contorno, si ya está decidido.
-    done: los bloques ya montados."""
+    done: los bloques ya montados. snug: sin guardar sitio para títulos ni letras, cuando el contorno no da para más."""
     stay = {r for r, p in layout.parts.items() if p.locked or r in keep}
     holes = sorted((p for p in layout.parts.values() if p.hole and p.ref not in stay), key=lambda p: p.ref)
     out = stay | {p.ref for p in holes}
@@ -857,7 +915,8 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
             continue
         key = _twin_key(mine)
         if key in done:                                     # el mismo circuito otra vez: el mismo dibujo
-            block = Block(title, {p.ref: v for p, v in zip(mine, done[key].at.values())}, done[key].box, done[key].rim, done[key].away)
+            block = Block(title, {p.ref: v for p, v in zip(mine, done[key].at.values())}, done[key].box, done[key].rim, done[key].away,
+                          done[key].letters, done[key].bare)
         else:
             say(f"Colocando {title}")
             block = done[key] = lay_block(title, mine, rules, effort)
@@ -865,16 +924,22 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
     twins = defaultdict(list)
     for title, block, key in blocks:
         twins[key].append(block)
-    area = sum((b.box[2] - b.box[0] + BLOCK_GAP) * (b.box[3] - b.box[1] + BLOCK_GAP) for _, b, _ in blocks)
+    if snug:
+        blocks = [(t, replace(b, box=b.bare or b.box), key) for t, b, key in blocks]
+    heads = {t: 0.0 if snug or t in single or not framed(t, b.at) or title_fits(t, Layout({r: parts[r] for r in b.at}, []), b.at, b.box, b.letters)
+             else TITLE_ROOM for t, b, _ in blocks}
+    area = sum((b.box[2] - b.box[0] + BLOCK_GAP) * (b.box[3] - b.box[1] + BLOCK_GAP + heads[t]) for t, b, _ in blocks)
     side = math.sqrt(area)
     pieces: list[Block] = []
     for key, same in twins.items():
-        width = same[0].box[2] - same[0].box[0] + 0.8
+        if len(same) > 1 and any(heads[b.title] for b in same):          # en una fila el título va siempre del mismo lado: detrás
+            same = [replace(b, box=(b.box[0], b.box[1] - TITLE_ROOM, *b.box[2:])) for b in same]
+        width = same[0].box[2] - same[0].box[0] + BLOCK_GAP
         while len(same) > 1 and width * len(same) > 1.5 * side:         # una fila tan larga no cabe: dos
             half = math.ceil(len(same) / 2)
-            pieces.append(_joined(" + ".join(b.title for b in same[:half]), same[:half], 0.8))
+            pieces.append(_joined(" + ".join(b.title for b in same[:half]), same[:half], BLOCK_GAP))
             same = same[half:]
-        pieces.append(_joined(" + ".join(b.title for b in same), same, 0.8) if len(same) > 1 else same[0])
+        pieces.append(_joined(" + ".join(b.title for b in same), same, BLOCK_GAP) if len(same) > 1 else same[0])
 
     where = defaultdict(set)
     for k, b in enumerate(pieces):
@@ -887,7 +952,7 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
     outside = {n for n, ks in where.items() if len(ks) > 1 and not is_ground(n)}
     weights = {n: 0.35 if is_rail(n) else 1.0 for n in outside}
     # De las que van sueltas, todos los pads, que por su número se atan al chip.
-    items = [Item(b.title, b.box, _exits(b, parts, None if b.title in single else outside), rim=b.rim, away=b.away,
+    items = [Item(b.title, b.box, _exits(b, parts, None if b.title in single else outside), rim=b.rim, away=b.away, head=heads.get(b.title, 0.0),
                   gap=BLOCK_GAP if b.title not in single else CHIP_GAP if len(parts[b.title].pads) >= 5 else GAP) for b in pieces]
     loose = [t for t in ties if {t.a[0], t.b[0]} <= single | stay]
     screws = [Item(p.ref, p.court, [], gap=0.5, fixed=True) for p in holes]
@@ -933,45 +998,48 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
                         return False
         return True
 
+    def attempt(w: float, h: float, seed: int, start: dict | None, rounds: int, hot: float) -> tuple:
+        """Reparte los bloques en ese tamaño: al azar, o desde como estaban en uno un poco mayor. (cabe, coste, marco, sitios)"""
+        rnd = random.Random(seed)
+        for it in items:
+            if start:
+                x, y, it.rot = start["at"][it.name]
+                it.x, it.y = x * w / start["w"], y * h / start["h"]
+            else:
+                it.x, it.y, it.rot = rnd.uniform(0, w), rnd.uniform(0, h), rnd.choice(it.turns)
+        _place_holes(w, h)
+        frame = (0.0, 0.0, float(w), float(h))
+        table = Table(items + screws, weights, loose, frame=frame, voids=voids)
+        for it in items:
+            table._settle(it, rnd)
+        table.net_cost = {n: table._net(n) for n in table.on}
+        if items:
+            table.anneal(int(effort * rounds * len(items)), hot, 0.4, seed, reach=max(w, h) / (3 if start else 2))
+        return table.clear() and _holes_clear(), table.total(), frame, {it.name: (it.x, it.y, it.rot) for it in items + screws}
+
     best = worst = None
-    grow, tries = 1.12, 0
     area = max(area, 1.0)
-    while tries < 14:
-        found = None
-        for shape in ((0,) if size else (ratio, 1 / ratio, 1.1)):
-            w = size[2] - size[0] if size else max(1, math.ceil(math.sqrt(area * grow * shape)))
-            h = size[3] - size[1] if size else max(1, math.ceil(area * grow / w))
-            frame = (0.0, 0.0, float(w), float(h))
-            for seed in range(1, (6 if size else 3) if items else 2):
-                rnd = random.Random(seed * 7 + tries)
-                for it in items:
-                    it.x, it.y, it.rot = rnd.uniform(0, w), rnd.uniform(0, h), rnd.choice(it.turns)
-                _place_holes(w, h)
-                table = Table(items + screws, weights, loose, frame=frame, voids=voids)
-                for it in items:
-                    table._settle(it, rnd)
-                table.net_cost = {n: table._net(n) for n in table.on}
-                if items:
-                    table.anneal(int(effort * 1400 * len(items)), 60.0, 0.4, seed, reach=max(w, h) / 2)
-                cost, spots = table.total(), {it.name: (it.x, it.y, it.rot) for it in items + screws}
-                if table.clear() and _holes_clear():
-                    if found is None or cost < found[0]:
-                        found = cost, frame, spots
-                elif worst is None or cost < worst[0]:
-                    worst = cost, frame, spots
-        tries += 1
-        if size:                                    # el contorno es el que es
-            best = found
-            break
-        if found:
-            best = found
-            if grow <= 0.8:
-                break
-            grow -= 0.05
-        elif best:
-            break
-        else:
-            grow += 0.12
+    if size:                                        # el contorno es el que es
+        for seed in range(1, 6 if items else 2):
+            fit, *got = attempt(size[2] - size[0], size[3] - size[1], seed * 7, None, 1400, 60.0)
+            if fit and (best is None or got[0] < best[0]):
+                best = got
+            elif not fit and (worst is None or got[0] < worst[0]):
+                worst = got
+    else:
+        ends = []
+        for k, shape in enumerate((ratio, 1 / ratio, 1.1, 1.6, 0.62)):       # de cada proporción, algo que quepa; de ahí se recorta
+            for step in range(14):
+                grow = 1.12 + 0.1 * step
+                w = max(1, math.ceil(math.sqrt(area * grow * shape)))
+                fit, *got = attempt(w, max(1, math.ceil(area * grow / w)), step * 7 + 1 + 31 * k, None, 1400, 60.0)
+                if fit:
+                    ends.append(_shrunk(got, attempt) if items else got)
+                    break
+                if worst is None or got[0] < worst[0]:
+                    worst = got
+        # La más pequeña; entre dos casi iguales, la de pistas más cortas.
+        best = min(ends, key=lambda e: e[1][2] * e[1][3] * (1 + 0.0004 * e[0]), default=None)
     fits = best is not None
     if best is None:
         best = worst
@@ -982,15 +1050,24 @@ def plan_board(layout: Layout, named: dict[str, list[str]] | None = None, rules:
         for ref, (px, py, pr) in b.at.items():
             qx, qy = turn(px, py, r)
             at[ref] = (x + qx, y + qy, (pr + r) % 360)
+    for refs in groups.values():
+        for copies in cells_of([parts[r] for r in refs]):
+            in_order(at, [[p.ref for p in _order(one)] for one in copies])
+    for key, same in twins.items():
+        if len(same) > 1:
+            in_order(at, [[r for r in b.at] for b in sorted(same, key=lambda b: _natural(b.title))])
     for s in screws[:len(holes)]:
         at[s.name] = s.x, s.y, s.rot = spots[s.name]
     need = None
+    if not fits and size and not snug and parts:
+        tight = plan_board(layout, named, rules, effort, ratio, center, say, keep, size, done, True)
+        return tight
     if not fits and size and parts and _holes_clear():
         say("Los bloques enteros no caben: colocando pieza a pieza")
         fits = _piece_by_piece(at, parts, [layout.parts[r] for r in sorted(stay)], screws, ties, frame, voids, effort)
     if not fits and size and not stay:
         say("No cabe: buscando la medida que hace falta")
-        free = plan_board(layout, named, rules, effort, frame[2] / frame[3], center, keep=keep, done=done)
+        free = plan_board(layout, named, rules, effort, frame[2] / frame[3], center, keep=keep, done=done, snug=True)
         if free.clear:                              # tumbada o de pie, como se pidió
             a, b = free.outline[2] - free.outline[0], free.outline[3] - free.outline[1]
             need = (min(a, b), max(a, b)) if frame[2] < frame[3] else (max(a, b), min(a, b))

@@ -21,7 +21,7 @@ from ..sim.stimulus import is_ground
 from .copper import Copper, bevel, heavy_grounds, power_vias, stitch
 from .model import BOX, Layout
 from .place import Plan
-from .silk import labels
+from .silk import labels, our_marks, stage_frames, text_box
 
 CORNER = 2.0
 BASE_CLASS = {"bus_width": 12, "clearance": 0.2, "diff_pair_gap": 0.2, "diff_pair_width": 0.2, "diff_pair_via_gap": 0.25,
@@ -180,7 +180,7 @@ def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep
                 best = Board.from_pcb_file(str(copy)), left
             if not left:
                 break
-        bevel(best[0], clearance, Board.from_pcb_file(str(board)) if keep else None)
+        bevel(best[0], clearance, Board.from_pcb_file(str(board)) if keep else None, layout)
         return best
 
 
@@ -204,8 +204,10 @@ def copper_orders(routed: Board, had: Board | None = None) -> list[dict]:
 
 
 def finish_orders(layout: Layout, routed: Board, copper: Copper, outline: BOX | None, clearance: float = 0.2,
-                  edge_clearance: float = 1.0, only: set[str] | None = None, had: Board | None = None) -> list[dict]:
-    """Vertidos de potencia, vías de masa y serigrafía. `layout` ya tiene las piezas en su sitio.
+                  edge_clearance: float = 1.0, only: set[str] | None = None, had: Board | None = None,
+                  stages: dict[str, list[str]] | None = None) -> list[dict]:
+    """Vertidos de potencia, vías de masa y serigrafía. `layout` ya tiene las piezas en su sitio. stages: las piezas de cada etapa,
+    para dibujarle su cuadro.
     only: las piezas nuevas de una placa que ya estaba hecha; lo de las demás no se toca, ni las vías de had."""
     if outline is None:
         raise ValueError("La placa no tiene contorno (Edge.Cuts).")
@@ -220,16 +222,32 @@ def finish_orders(layout: Layout, routed: Board, copper: Copper, outline: BOX | 
     extra = power_vias(layout, routed, copper, outline, gap, edge_clearance=edge_clearance, poly=poly, had=had)
     if pours:
         out.append({"vias": extra, "zones": pours})
+    at = {r: (p.x, p.y, p.rot) for r, p in layout.parts.items()}
+    old, boxed = our_marks(layout)
+    if only is not None and not boxed:
+        stages = None                       # a una placa sin cuadros no se le ponen por añadir una pieza
+    if old and only is None:
+        out.append({"drop": old})           # en su propia orden: lo que sigue ya no lo encuentra
+    holes = [(v.x, v.y, v.size_mm) for v in routed.vias] + [(v["x"], v["y"], v["size"]) for v in extra]
+    lines, titles, taken = stage_frames(layout, stages, outline, holes) if stages and only is None else ([], [], [])
+    # Las letras eligen sitio antes que las vías de masa, que pueden ir en cualquier otro.
+    lost: list[str] = []
+    refs, names = labels(layout, at, outline, holes, only=only, taken=taken, missing=lost)
+    if lost and lines:                      # antes un cuadro cortado que una pieza sin nombre
+        by = {r for refs_of in stages.values() if set(lost) & set(refs_of) for r in refs_of}
+        lines, titles, taken = stage_frames(layout, stages, outline, holes, by)
+        refs, names = labels(layout, at, outline, holes, only=only, taken=taken)
+    ink = taken + [text_box(n.get("text") or n["ref"], n["size"], n["x"], n["y"], n["rot"]) for n in refs + names]
     ground = ground_of(layout)
-    vias = stitch(layout, routed, outline, ground, gap, taken=extra, edge_clearance=edge_clearance, poly=poly, only=only) if ground else []
+    vias = stitch(layout, routed, outline, ground, gap, taken=extra, edge_clearance=edge_clearance, poly=poly, only=only, ink=ink,
+                  pours=copper.pours) if ground else []
     if vias:
         out.append({"vias": vias})
-    at = {r: (p.x, p.y, p.rot) for r, p in layout.parts.items()}
-    holes = [(v.x, v.y, v.size_mm) for v in routed.vias] + [(v["x"], v["y"], v["size"]) for v in extra + vias]
     missing: list[str] = []
-    refs, names = labels(layout, at, outline, holes, missing=missing, only=only)
+    dots: list[dict] = []
+    refs, names = labels(layout, at, outline, holes + [(v["x"], v["y"], v["size"]) for v in vias], missing=missing, only=only, taken=taken, dots=dots)
     silk_order: dict = {"refs": [{**{k: v for k, v in r.items() if k != "ref"}, "id": layout.parts[r["ref"]].id} for r in refs],
-                        "texts": names}
+                        "texts": names + titles, "silk": lines + dots}
     if missing:
         silk_order["sin_referencia"] = missing
     out.append(silk_order)

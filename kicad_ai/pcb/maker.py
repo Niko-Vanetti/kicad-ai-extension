@@ -11,6 +11,7 @@ import json
 import math
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from ..draw.link import EditorError, EditorLink, EditorStopped
@@ -33,6 +34,7 @@ class Maker:
         self.steps: list[tuple[str, int]] = []      # lo hecho, por etapas, para poder deshacerlo
         self.start = 0                              # dónde empieza lo del último pcb_make
         self.unfilled = False
+        self.blocks: dict[str, list[str]] | None = None     # los que dio la IA en vez de los del esquema
         self.kept: set[str] | None = None           # si se respetan las pistas que había, las piezas nuevas
 
     def do(self, op: str, timeout: float = 60.0, **args) -> dict:
@@ -68,16 +70,18 @@ class Maker:
             return Layout.read(self.copy(folder).read_text(encoding="utf-8"))
 
     def frames(self, layout: Layout) -> dict[str, list[str]]:
-        """Los marcos del esquema, si todo está en una hoja: cada uno es un bloque de la placa."""
-        if len({p.sheet.strip("/") for p in layout.parts.values()} - {""}) > 1:
-            return {}
+        """Los marcos del esquema: cada uno es un bloque de la placa. De las hojas que no están a la vista, los guardados."""
         try:
             from ..draw.tree import titles_of
-            return titles_of(self.link.do("state"))
+            seen = titles_of(self.link.do("state"))
         except EditorStopped:
             raise
         except EditorError:
-            return {}
+            seen = {}
+        now = {r for refs in seen.values() for r in refs}
+        saved = {t: left for t, refs in saved_frames(self.source.with_suffix(".kicad_sch")).items()
+                 if t not in seen and (left := [r for r in refs if r not in now])}
+        return {t: refs for t, refs in {**seen, **saved}.items() if any(r in layout.parts for r in refs)}
 
     def rules(self) -> list[dict]:
         """Lo que el datasheet de cada pieza pide cerca."""
@@ -182,8 +186,10 @@ class Maker:
         if outline is None:
             raise EditorError("La placa no tiene contorno (Edge.Cuts).")
         missing: list[str] = []
-        for order in orders.finish_orders(self.layout, self.routed, copper, outline,
-                                          orders.clearance_of(self.source), orders.edge_clearance_of(self.source), only=self.kept, had=self.had):
+        stages = groups_of(Layout({r: replace(p, locked=False) for r, p in self.layout.parts.items() if not p.hole}, self.layout.tree),
+                           self.blocks or self.frames(self.layout))
+        for order in orders.finish_orders(self.layout, self.routed, copper, outline, orders.clearance_of(self.source),
+                                          orders.edge_clearance_of(self.source), only=self.kept, had=self.had, stages=stages):
             if order.get("sin_referencia"):
                 missing.extend(order.pop("sin_referencia"))
             order["what"] = "acabar la placa"
@@ -193,7 +199,7 @@ class Maker:
 
     def make(self, stages=STAGES, blocks=None, amps=None, size=None, keep=(), again=False, unshopped=False) -> dict:
         out: dict = {}
-        self.start, self.kept = len(self.steps), None
+        self.start, self.kept, self.blocks = len(self.steps), None, blocks
         try:
             if "piezas" in stages:
                 if not unshopped and (left := shopping.pending(self.link.do("parts", SLOW)["parts"])):
@@ -329,6 +335,36 @@ class Maker:
         except EditorError as err:
             out["esquema"] = str(err)
         return out
+
+
+def saved_frames(path: Path, seen: set[Path] | None = None) -> dict[str, list[str]]:
+    """Los marcos con título de un esquema guardado y de sus hojas, con las piezas que hay dentro de cada uno."""
+    from ..fab.pcbfile import _child, _children, parse_sexpr
+    seen = set() if seen is None else seen
+    if path in seen:
+        return {}
+    seen.add(path)
+    try:
+        tree = parse_sexpr(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, IndexError):
+        return {}
+    spot = lambda node, key: tuple(float(v) for v in (_child(node, key) or ["", 0, 0])[1:3])
+    out: dict[str, list[str]] = {}
+    parts = [(str(q[2]), spot(s, "at")) for s in _children(tree, "symbol") for q in _children(s, "property")
+             if q[1] == "Reference" and not str(q[2]).startswith("#")]
+    texts = [(str(t[1]), spot(t, "at")) for t in _children(tree, "text")]
+    for frame in _children(tree, "rectangle"):
+        a, b = spot(frame, "start"), spot(frame, "end")
+        x0, y0, x1, y1 = min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])
+        title = next((t for t, (x, y) in texts if abs(x - x0) < 4 and abs(y - y0) < 4), "")
+        if title and (refs := [r for r, (x, y) in parts if x0 <= x <= x1 and y0 <= y <= y1]):
+            out[title] = refs
+    for sheet in _children(tree, "sheet"):
+        for q in _children(sheet, "property"):
+            if q[1] in ("Sheetfile", "Sheet file"):
+                for title, refs in saved_frames(path.parent / str(q[2]), seen).items():
+                    out.setdefault(title, refs)
+    return out
 
 
 def _keep_design(path: Path, design: dict) -> None:

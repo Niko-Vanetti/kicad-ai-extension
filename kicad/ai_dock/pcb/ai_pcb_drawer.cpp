@@ -792,26 +792,32 @@ private:
         m_frame->OnModify();
     }
 
+    /// El contorno («edge») y los trazos sueltos de serigrafía («silk»): los cuadros de etapa y los puntos del pin 1.
     void edges( BOARD_COMMIT& aCommit, const json& aOrder )
     {
-        for( const json& one : List( aOrder, "edge" ) )
+        for( const char* kind : { "edge", "silk" } )
         {
-            const bool arc = one.contains( "mid" );
-            PCB_SHAPE* shape = new PCB_SHAPE( board(), arc ? SHAPE_T::ARC : SHAPE_T::SEGMENT );
-            shape->SetLayer( Edge_Cuts );
-            shape->SetWidth( Iu( 0.1 ) );
+            const bool silk = std::string( kind ) == "silk";
 
-            if( arc )
+            for( const json& one : List( aOrder, kind ) )
             {
-                shape->SetArcGeometry( Spot( one["a"] ), Spot( one["mid"] ), Spot( one["b"] ) );
-            }
-            else
-            {
-                shape->SetStart( Spot( one["a"] ) );
-                shape->SetEnd( Spot( one["b"] ) );
-            }
+                const bool arc = one.contains( "mid" );
+                PCB_SHAPE* shape = new PCB_SHAPE( board(), arc ? SHAPE_T::ARC : SHAPE_T::SEGMENT );
+                shape->SetLayer( silk ? layer( S( one, "layer", wxS( "F.SilkS" ) ) ) : Edge_Cuts );
+                shape->SetWidth( Iu( silk ? N( one, "width", 0.15 ) : 0.1 ) );
 
-            aCommit.Add( shape );
+                if( arc )
+                {
+                    shape->SetArcGeometry( Spot( one["a"] ), Spot( one["mid"] ), Spot( one["b"] ) );
+                }
+                else
+                {
+                    shape->SetStart( Spot( one["a"] ) );
+                    shape->SetEnd( Spot( one["b"] ) );
+                }
+
+                aCommit.Add( shape );
+            }
         }
     }
 

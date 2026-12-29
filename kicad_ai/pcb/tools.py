@@ -47,7 +47,7 @@ def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
           "Hace la placa entera a la vista de la persona, a partir del esquema: trae las piezas, las coloca (cada bloque "
           "junto, desacoplos pegados a su patilla, conectores en el borde mirando hacia fuera, antena fuera de la placa, "
           "bloques iguales con el mismo dibujo), traza las pistas con el ancho que pide su corriente, pone vertidos, vías "
-          "de masa, referencias y nombres de los conectores, rellena el cobre y pasa el DRC. Devuelve lo que quede mal "
+          "de masa, referencias, nombres de los conectores y un cuadro con título por etapa, rellena el cobre y pasa el DRC. Devuelve lo que quede mal "
           "y una imagen: mírala. Antes de llamarla guarda con layout_rules_save lo que el datasheet pide sobre la "
           "colocación, y pasa en amps la corriente real de cada red de potencia (del motor, del regulador, de la batería), "
           "porque de ahí sale el ancho. Lo que ya estaba dentro del contorno no se mueve, solo se coloca lo nuevo; con "

@@ -18,6 +18,9 @@ _SHAPES = ("fp_line", "fp_rect", "fp_poly", "fp_arc", "fp_circle")
 _PLUG = re.compile(r"(?i)USB|JST|Molex|TerminalBlock|Barrel|Horizontal|RJ45|HDMI|Jack|SMA_|BNC|SD_|FFC|FPC")
 
 
+_RADIO = re.compile(r"(?i)ESP(32|8266|-)[-\w]*?(WROOM|WROVER|MINI|SOLO|12[EFS])")
+
+
 def turn(x: float, y: float, rot: float) -> tuple[float, float]:
     """Gira como KiCad: al revés que las agujas, con la Y hacia abajo."""
     quarter = round(rot / 90) % 4 if abs(rot / 90 - round(rot / 90)) < 1e-9 else None
@@ -134,12 +137,26 @@ def _edge_line(node) -> tuple | None:
     return best and best[1:]
 
 
+def _antenna_end(part: Part, pads: BOX) -> BOX | None:
+    """La zona de la antena de un módulo cuya huella no la trae: la punta sin patillas, con los 15 mm libres que pide
+    Espressif a los lados. Las variantes con conector (WROOM-1U) no tienen esa punta."""
+    b = part.body
+    bare, k = max((pads[0] - b[0], 0), (pads[1] - b[1], 1), (b[2] - pads[2], 2), (b[3] - pads[3], 3))
+    if bare < 3.5:
+        return None
+    zone = [b[0] - 15, b[1] - 15, b[2] + 15, b[3] + 15]
+    zone[(k + 2) % 4] = pads[k] + (-0.4 if k < 2 else 0.4)
+    return tuple(zone)
+
+
 def _aim(part: Part, node) -> None:
     """Hacia dónde mira un conector o una antena, y qué línea suya va en el borde."""
     middle = box_of([(p.x, p.y) for p in part.pads]) if part.pads else part.body
     cx, cy = (middle[0] + middle[2]) / 2, (middle[1] + middle[3]) / 2
     target, line = None, _edge_line(node)
     body = ((part.body[0] + part.body[2]) / 2, (part.body[1] + part.body[3]) / 2)
+    if not part.antenna and _RADIO.search(f"{part.lib} {part.value}"):
+        part.antenna = _antenna_end(part, middle)
     if part.antenna:
         a = part.antenna
         target = ((a[0] + a[2]) / 2, (a[1] + a[3]) / 2)
