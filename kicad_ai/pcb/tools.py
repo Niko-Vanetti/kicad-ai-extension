@@ -11,6 +11,7 @@ from typing import Any, Callable
 from ..draw.link import EditorLink
 from . import shopping
 from .maker import STAGES, Maker
+from .swap import swap
 
 
 def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
@@ -92,6 +93,27 @@ def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
                 if key in m and (not isinstance(m[key], (int, float)) or isinstance(m[key], bool) or not math.isfinite(m[key])):
                     raise ValueError(f"{key} de {m.get('ref')} tiene que ser un número válido.")
         return maker.move(moves)
+
+    @tool("pcb_swap",
+          "Corrige piezas de una placa ya hecha: les pone la huella que la fábrica usa para su número de la tienda (o la que digas), en el "
+          "esquema y en la placa a la vez. Se quedan en su sitio y con sus conexiones, y solo se trazan otra vez las pistas que llegaban a "
+          "ellas. Es lo que arregla «la huella no es la de esta pieza», «las patillas están en otro sitio», un cambio de pieza por otra o un "
+          "número de compra equivocado. Antes compara con el datasheet qué hace cada patilla. Devuelve encaje, el DRC y una imagen: mírala. "
+          "Si la huella nueva pisa a otra pieza, pcb_move y pcb_make con stages rutear y acabar.",
+          {"parts": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {
+              "ref": {"type": "string"},
+              "lcsc": {"type": "string", "description": "Número de la tienda de la pieza que va a llevar. Sin esto, el que ya tiene"},
+              "footprint": {"type": "string", "description": "Solo si no sirve la de la fábrica: Biblioteca:Huella"},
+              "pads": {"type": "object", "additionalProperties": {"type": "string"},
+                       "description": "Si la fábrica numera distinto que el símbolo: {pad de su huella: patilla del símbolo}, según el datasheet"}},
+              "required": ["ref"]}},
+           "amps": {"type": "object", "additionalProperties": {"type": "number"}, "description": "Amperios de las redes de potencia que tocan"}},
+          ["parts"])
+    def _(args) -> Any:
+        amps = args.get("amps") or {}
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0 for v in amps.values()):
+            raise ValueError("amps son amperios positivos por red.")
+        return swap(maker, args["parts"], amps or None)
 
     @tool("pcb_check", "Pasa el DRC de KiCad a la placa tal como se ve ahora, sin guardarla, y devuelve una imagen de cómo queda.")
     def _(args) -> Any:

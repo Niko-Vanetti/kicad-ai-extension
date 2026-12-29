@@ -37,6 +37,7 @@
 
 class EDA_BASE_FRAME;
 class EDA_DRAW_FRAME;
+class KIWAY_PLAYER;
 
 namespace AI_DOCK
 {
@@ -52,6 +53,9 @@ constexpr int         CHAT_REUSE_ID = 29342;
 
 /// Y para una orden del chat del otro editor: GetString() la lleva en JSON y vuelve con el resultado.
 constexpr int         CHAT_ORDER_ID = 29343;
+
+/// Manda una orden a un editor abierto y devuelve lo que contesta, o un objeto vacío.
+nlohmann::json AskEditor( KIWAY_PLAYER* aPlayer, const nlohmann::json& aOrder );
 
 
 /// Un mensaje de la conversación.

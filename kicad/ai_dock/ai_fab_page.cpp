@@ -5,6 +5,7 @@
  */
 
 #include "ai_fab_page.h"
+#include "ai_chat_panel.h"
 #include "ai_choice_menu.h"
 #include "ai_dock_logic.h"
 #include "ai_dock_theme.h"
@@ -16,6 +17,8 @@
 #include <utility>
 
 #include <bitmaps.h>
+#include <kiway.h>
+#include <kiway_player.h>
 
 #include <wx/dirdlg.h>
 #include <wx/filename.h>
@@ -674,6 +677,34 @@ void FAB_PAGE::onOptionClicked( int aRow )
 }
 
 
+/// Una copia de la placa si está abierta con cambios sin guardar: lo que se pide es lo que se ve. El motor la borra.
+nlohmann::json FAB_PAGE::unsaved()
+{
+    EDA_BASE_FRAME* frame = nullptr;
+
+    for( wxWindow* up = this; up && !frame; up = up->GetParent() )
+        frame = dynamic_cast<EDA_BASE_FRAME*>( up );
+
+    KIWAY_PLAYER* editor = frame && frame->HasKiway() ? frame->Kiway().Player( FRAME_PCB_EDITOR, false ) : nullptr;
+
+    if( !editor || !editor->IsContentModified() )
+        return nlohmann::json::object();
+
+    wxString dir = wxFileName::CreateTempFileName( wxS( "kicad-ai-fab-" ) );
+
+    if( dir.IsEmpty() || !wxRemoveFile( dir ) || !wxMkdir( dir ) )
+        return nlohmann::json::object();
+
+    nlohmann::json shot = AskEditor( editor, { { "op", "snapshot" }, { "editor", "pcbnew" }, { "dir", U( dir ) } } );
+
+    if( shot.value( "ok", false ) )
+        return shot;
+
+    wxRmdir( dir );
+    return nlohmann::json::object();
+}
+
+
 void FAB_PAGE::prepare()
 {
     if( m_preparing || !m_overview.contains( "bom" ) )
@@ -693,6 +724,9 @@ void FAB_PAGE::prepare()
 
     if( const wxString cli = KicadCliPath(); !cli.IsEmpty() )
         args["kicad_cli"] = U( cli );
+
+    if( nlohmann::json shot = unsaved(); !shot.empty() )
+        args["shot"] = std::move( shot );
 
     send( "prepare", args );
 }

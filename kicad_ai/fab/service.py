@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import assembly, drc_rules, gerbers, review
@@ -53,6 +54,21 @@ def board_path_from(bridge, given: str | None) -> str:
     except Exception:
         pass
     raise FileNotFoundError("No sé dónde está la placa. Guarda la PCB y dime la ruta del .kicad_pcb.")
+
+
+@contextmanager
+def as_seen(shot: dict | None, board_path: str):
+    """La placa tal como está en el editor, con lo no guardado; sin editor, el archivo. shot: lo que contestó su «snapshot».
+    Los archivos salen en la carpeta de siempre."""
+    if not shot or Path(shot["source"]).resolve() != Path(board_path).resolve():
+        yield board_path
+        return
+    from ..pcb.maker import complete
+    copy = complete(shot)
+    twin = FabProject(copy)
+    twin.data = {**FabProject(board_path).data, "folder": str(out_dir_for(board_path))}
+    twin.save()
+    yield str(copy)
 
 
 def out_dir_for(board_path: str) -> Path:

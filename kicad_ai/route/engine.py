@@ -59,9 +59,16 @@ def find_pcb_python(cli: str | None = None) -> str:
 
 def run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
-                          cwd=PACKAGE_ROOT, env={**os.environ, "PYTHONUTF8": "1"}, **flags)
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                          stdin=subprocess.DEVNULL, cwd=PACKAGE_ROOT, env={**os.environ, "PYTHONUTF8": "1"}, **flags) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":         # el enrutador es hijo del guion: sin él seguiría gastando procesador
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, **flags)
+            proc.kill()
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def strip(python: str, board: Path, nets: set[str]) -> None:

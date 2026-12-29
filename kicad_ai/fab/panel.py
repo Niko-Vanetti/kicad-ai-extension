@@ -228,14 +228,15 @@ def revert(board_path: str, refs: list[str]) -> dict:
     return overview(str(path))
 
 
-def prepare(board_path: str, boards: int, kicad_cli: str | None = None, runner=None) -> dict:
-    """DRC, gerbers y taladros, BOM, CPL y stock en la carpeta de la fábrica."""
+def prepare(board_path: str, boards: int, kicad_cli: str | None = None, runner=None, shot: dict | None = None) -> dict:
+    """DRC, gerbers y taladros, BOM, CPL y stock en la carpeta de la fábrica. shot: copia de la placa si está abierta."""
     path = _board_file(board_path)
     project = FabProject(path)
     if not project.configured:  # primera vez: guarda el pedido y sus reglas
         service.setup(str(path), project.fab_id,
                       _effective_options(project, read_board(str(path))))
-    res = service.export_all(str(path), max(1, int(boards)), runner=runner, cli=kicad_cli)
+    with service.as_seen(shot, str(path)) as board:
+        res = service.export_all(board, max(1, int(boards)), runner=runner, cli=kicad_cli)
     asm = res.get("assembly", {})
     summary = {
         "out_dir": res["out_dir"],
@@ -250,7 +251,7 @@ def prepare(board_path: str, boards: int, kicad_cli: str | None = None, runner=N
         "stock_counts": (res.get("stock") or {}).get("counts", {}),
         "stock_error": (res.get("stock") or {}).get("error", ""),
         "pending_proposals": res.get("pending_proposals", []),
-        "not_done": res["not_done"],
+        "not_done": res["not_done"], "unsaved": bool(shot),
     }
     return {"prepared": {**summary, **verdict(summary)}, **overview(str(path))}
 
@@ -284,6 +285,8 @@ def verdict(prep: dict) -> dict:
     if count := seen.get("checked", 0):
         good.append(f"huella, giro y polaridad de {count} {'pieza' if count == 1 else 'piezas'}, "
                     "contra la biblioteca de la fábrica")
+    if prep.get("unsaved"):
+        look.append("La placa tiene cambios sin guardar. Los archivos los llevan: guárdala para que coincidan.")
     if not prep["file_problems"]:
         good.append("los tres archivos, leídos de nuevo: coinciden entre sí")
     ask = "Arregla esto antes de pedir la placa y vuelve a preparar los archivos:\n" + "\n".join(

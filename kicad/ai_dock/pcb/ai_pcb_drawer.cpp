@@ -413,6 +413,27 @@ private:
         const json& given = aOrder.contains( "footprints" ) ? aOrder["footprints"] : List( aOrder, "footprints" );
         json        missing = json::array();
 
+        // «only»: las piezas cuya huella cambia. Las demás conservan la que tienen en la placa.
+        const json         only = aOrder.value( "only", json() );
+        std::set<wxString> chosen;
+
+        for( const json& ref : List( aOrder, "only" ) )
+            chosen.insert( wxString::FromUTF8( ref.get<std::string>() ) );
+
+        const std::map<wxString, FOOTPRINT*> placed = byReference();
+
+        for( unsigned i = 0; i < netlist.GetCount(); ++i )
+        {
+            COMPONENT* part = netlist.GetComponent( i );
+            auto       here = placed.find( part->GetReference() );
+
+            if( here != placed.end()
+                && ( part->GetFPID().empty() || ( only.is_array() && !chosen.count( part->GetReference() ) ) ) )
+            {
+                part->SetFPID( here->second->GetFPID() );
+            }
+        }
+
         for( unsigned i = 0; i < netlist.GetCount(); ++i )
         {
             COMPONENT*        part = netlist.GetComponent( i );
@@ -447,6 +468,8 @@ private:
         m_frame->GetToolManager()->DeactivateTool();
         m_frame->GetToolManager()->RunAction( ACTIONS::selectionClear );
 
+        link( netlist, placed );
+
         const int             before = m_frame->GetUndoCommandCount();
         PROBLEM_LINES         messages;
         BOARD_NETLIST_UPDATER updater( m_frame, board() );
@@ -476,11 +499,84 @@ private:
         for( const FOOTPRINT* part : updater.GetAddedFootprints() )
             added.push_back( U( part->GetReference() ) );
 
+        // Al cambiar unas piezas no se traen las que falten: se dicen, y las coloca quien las quiera.
+        if( only.is_array() && !added.empty() )
+        {
+            BOARD_COMMIT commit( m_frame->GetToolManager() );
+
+            for( FOOTPRINT* part : updater.GetAddedFootprints() )
+                commit.Remove( part );
+
+            commit.Push( UNDO_OWNER::PREFIX + wxS( "dejar fuera las piezas que no se pidieron" ) );
+        }
+
         out["removed"] = dropGone( netlist );
         out["added"] = added;
         out["notes"] = messages.lines;
         out["steps"] = sign( before, wxS( "traer piezas del esquema" ) );
         return out;
+    }
+
+    /// Las piezas de la placa por su referencia; las repetidas no cuentan, porque no se sabe cuál es.
+    std::map<wxString, FOOTPRINT*> byReference() const
+    {
+        std::map<wxString, FOOTPRINT*> out;
+        std::set<wxString>             twice;
+
+        for( FOOTPRINT* footprint : board()->Footprints() )
+        {
+            if( !out.emplace( footprint->GetReference(), footprint ).second )
+                twice.insert( footprint->GetReference() );
+        }
+
+        for( const wxString& ref : twice )
+            out.erase( ref );
+
+        return out;
+    }
+
+    /// Una placa que no se hizo desde este esquema (importada, o hecha con un guion) no sabe qué símbolo es cada pieza:
+    /// KiCad las traería todas otra vez. Se enlazan por su referencia, sin tocar las que ya tienen su símbolo.
+    void link( NETLIST& aNetlist, const std::map<wxString, FOOTPRINT*>& aPlaced )
+    {
+        std::map<wxString, KIID_PATH> loose;
+        std::set<wxString>            alive;
+        std::set<wxString>            linked;
+
+        for( const FOOTPRINT* footprint : board()->Footprints() )
+            linked.insert( footprint->GetPath().AsString() );
+
+        for( unsigned i = 0; i < aNetlist.GetCount(); ++i )
+        {
+            const COMPONENT* part = aNetlist.GetComponent( i );
+            bool             known = false;
+            KIID_PATH        first;
+
+            for( const KIID& id : part->GetKIIDs() )
+            {
+                KIID_PATH path = part->GetPath();
+                path.push_back( id );
+                alive.insert( path.AsString() );
+                known = known || linked.count( path.AsString() );
+
+                if( first.empty() )
+                    first = path;
+            }
+
+            if( !known && !first.empty() )
+                loose[part->GetReference()] = first;
+        }
+
+        for( const auto& [ref, path] : loose )
+        {
+            auto here = aPlaced.find( ref );
+
+            if( here != aPlaced.end() && !( here->second->GetAttributes() & FP_BOARD_ONLY )
+                && !alive.count( here->second->GetPath().AsString() ) )
+            {
+                here->second->SetPath( path );
+            }
+        }
     }
 
     /// Quita las piezas que vinieron del esquema y ya no están en él. Las que la persona puso solo en

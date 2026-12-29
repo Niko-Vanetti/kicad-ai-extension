@@ -9,6 +9,7 @@ import json
 import math
 import re
 import shutil
+import subprocess
 import tempfile
 import uuid
 from dataclasses import replace
@@ -259,13 +260,18 @@ def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep
         cmd = [python, str(script), str(copy), "--keep-existing" if keep else "--clear",
                *(["--zones-as-planes"] if planes else []), "--no-refill", "--threads", str(threads),
                "--max-time", str(seconds), "--", f"--router.autorouter.max_threads={threads}",
-               f"--router.min_trace_width_um={thin * 1000:g}", *([f"--pairs={listing}"] if pairs else [])]
+               f"--router.min_trace_width_um={thin * 1000:g}", *([f"--pairs={listing}"] if pairs else []),
+               # Con casi todo fijo no hay nada que optimizar, y fastroute 0.2.0 se queda ahí sin atender a --max-time.
+               *(["--multi-start=1", "--router.optimizer.enabled=false"] if keep else [])]
         best = None
         for _ in range(1 if keep else tries):       # con lo demás fijo, repetir da lo mismo
             shutil.copyfile(board, copy)
             if face and layout.outline:
                 copy.write_text(_closed(board.read_text(encoding="utf-8"), [n for n in layout.copper_layers() if n != face], layout.outline), encoding="utf-8")
-            done = engine.run(cmd, seconds + 120)
+            try:
+                done = engine.run(cmd, seconds + 120)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("El enrutador no acabó a tiempo. Las piezas están en su sitio y faltan pistas.") from None
             if done.returncode not in (0, 1):
                 raise RuntimeError("El enrutador falló: " + (done.stderr or done.stdout).strip()[-400:])
             found = re.findall(r"\((\d+) unrouted", done.stdout + done.stderr)

@@ -18,6 +18,7 @@ from .orient import Fit, fit
 from .pcbfile import Board, Footprint
 from .profile import FabProfile
 
+PINS = "Patillas de la fábrica"      # campo «1=3 3=1»: qué patilla del símbolo es cada pad suyo, si los numeran distinto
 PATIENCE = 240.0          # s que se espera, en total, cuando la biblioteca pide ir más despacio
 _CHIP = re.compile(r"^(?:R|C|L|FB?|Fuse)_(\d{4})_\d{4}Metric")          # simétricas: solo importa el tamaño
 _SIZE = re.compile(r"(?<!\d)(0201|0402|0603|0805|1206|1210|1812|2010|2512)(?!\d)")
@@ -53,7 +54,7 @@ def check_parts(board: Board, fab: FabProfile, overrides: dict[str, str] | None 
         if isinstance(drawing, str):
             add("unchecked", fp.ref, part, drawing)
             continue
-        got = fits[fp.ref] = fit(fp, drawing)
+        got = fits[fp.ref] = fit(fp, _renamed(drawing, fp.fields.get(PINS, "")))
         if got.state == "unknown":
             add("unchecked", fp.ref, part, "; ".join(got.unsure))
             continue
@@ -65,6 +66,14 @@ def check_parts(board: Board, fab: FabProfile, overrides: dict[str, str] | None 
     return {"fits": fits, "checked": checked,
             **{kind: [{"refs": refs, "part": part, "text": text} for (part, text), refs in rows.items()]
                for kind, rows in found.items()}}
+
+
+def _renamed(drawing: dict, pins: str) -> dict:
+    """Su dibujo con nuestros números, cuando al ponerle la huella se dijo cuál es cuál."""
+    ours = dict(one.split("=", 1) for one in pins.split() if "=" in one)
+    if not ours:
+        return drawing
+    return {**drawing, **{key: [{**p, "num": ours.get(str(p["num"]), p["num"])} for p in drawing.get(key) or []] for key in ("pads", "pins")}}
 
 
 def _drawing(part: str, fetch: Callable[[str], dict], until: float) -> dict | str:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from ..fab.pcbfile import _child, _children, parse_sexpr
 from ..modules.sexpr import without_fill
@@ -320,7 +321,7 @@ class Layout:
         parts = [p for p in map(_part, _children(tree, "footprint")) if p]
         return cls({p.ref: p for p in parts}, tree)
 
-    @property
+    @cached_property        # recorre la placa entera, y se pregunta por cada pieza
     def outline(self) -> BOX | None:
         points = [q for kind in ("gr_line", "gr_rect", "gr_arc", "gr_circle", "gr_poly") for g in _children(self.tree, kind)
                   if _layer(g) == "Edge.Cuts" for q in _points(["fp" + g[0][2:], *g[1:]])]
@@ -328,6 +329,10 @@ class Layout:
 
     def edge_loops(self) -> list[list[tuple[float, float]]]:
         """Los trazos cerrados de Edge.Cuts: el contorno, el mayor, va primero; los demás son recortes."""
+        return [list(loop) for loop in self._loops]
+
+    @cached_property
+    def _loops(self) -> list[list[tuple[float, float]]]:
         loops, segs = [], []
         for g in _children(self.tree, "gr_rect"):
             if _layer(g) == "Edge.Cuts":

@@ -1620,6 +1620,22 @@ static void HandOver( wxWindow* aChat, const nlohmann::json& aOrder )
 }
 
 
+nlohmann::json AskEditor( KIWAY_PLAYER* aPlayer, const nlohmann::json& aOrder )
+{
+    wxWindow* chat = ChatOf( aPlayer );
+
+    if( !chat )
+        return nlohmann::json::object();
+
+    wxCommandEvent order( wxEVT_MENU, CHAT_ORDER_ID );
+    order.SetString( wxString::FromUTF8( aOrder.dump() ) );
+    chat->GetEventHandler()->ProcessEvent( order );
+
+    nlohmann::json done = nlohmann::json::parse( std::string( order.GetString().ToUTF8() ), nullptr, false );
+    return order.GetInt() == 1 && done.is_object() ? done : nlohmann::json::object();
+}
+
+
 nlohmann::json AI_CHAT_PANEL::otherEditor( const wxString& aEditor, const nlohmann::json& aOrder )
 {
     auto fail = []( const char* aText ) -> nlohmann::json
@@ -1683,13 +1699,8 @@ nlohmann::json AI_CHAT_PANEL::otherEditor( const wxString& aEditor, const nlohma
     if( m_busy && op != "rest" && op != "finish" && m_others.insert( aEditor ).second )
         HandOver( chat, { { "op", "work" }, { "event", { { "type", "begin" }, { "on", m_followAi } } } } );
 
-    wxCommandEvent handOver( wxEVT_MENU, CHAT_ORDER_ID );
-    handOver.SetString( wxString::FromUTF8( aOrder.dump() ) );
-    chat->GetEventHandler()->ProcessEvent( handOver );
-
-    const nlohmann::json done =
-            nlohmann::json::parse( std::string( handOver.GetString().ToUTF8() ), nullptr, false );
-    return handOver.GetInt() == 1 && done.is_object() ? done : fail( "El otro editor no contestó." );
+    const nlohmann::json done = AskEditor( player, aOrder );
+    return done.empty() ? fail( "El otro editor no contestó." ) : done;
 }
 
 

@@ -584,10 +584,21 @@ def _first_tidy(link: EditorLink, state: dict, steps: list[dict]) -> None:
 _CHANGES = {"place", "attach", "delete", "block", "move", "compact", "connect", "disconnect", "label", "power", "figure", "mirror"}
 
 
+def _only_notes(sheet: LiveSheet, step: dict) -> bool:
+    """El paso no cambia lo que se ve, o cabe donde estaba: un campo, la huella, un valor igual de corto, una X."""
+    if step.get("do") == "nc":
+        return True
+    if step.get("do") != "set" or step.get("new_ref"):
+        return False
+    old = next((s["value"] for s in sheet.state["symbols"] if s["ref"].lower() == str(step.get("ref") or "").strip().lower()), "")
+    return len(str(step.get("value") or "")) <= len(old)
+
+
 def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None) -> dict:
     sheet = LiveSheet(link) if pause_s is None else LiveSheet(link, pause_s)
     start = sheet.state
     done, failed, notes, placed = 0, [], [], []
+    drew = False        # si algún paso cambió el dibujo de la hoja de ahora
 
     def enter(i: int) -> list[dict]:
         """Los pasos que van en la hoja que se acaba de abrir."""
@@ -598,6 +609,9 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
         return here
 
     def leave() -> None:
+        # Anotar un campo no descoloca nada: la hoja de la persona se queda como estaba.
+        if not drew:
+            return sheet.hold()
         # Lo que nuestros pasos dejaron suelto: el ERC lo marcaría.
         if sheet.refresh().get("person", None) and sheet.state["person"].get("here"):
             notes.append("No repasé letras ni marcos porque la persona está en esta hoja; al acabar, usa compact.")
@@ -625,7 +639,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
                     if i > 1:
                         leave()
                     sheet.open(*_need(step, "title"))
-                    start = sheet.state
+                    start, drew = sheet.state, False
                     here = enter(i)
                     done += 1
                     continue
@@ -640,6 +654,7 @@ def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None
             try:
                 _hands_off(sheet, step)
                 _placed_by_hand(sheet, step)
+                drew = drew or not _only_notes(sheet, step)
                 out = run_step(sheet, step, here)
                 if step.get("do") in _CHANGES:
                     link.dirty.add(sheet.state["sheet"])

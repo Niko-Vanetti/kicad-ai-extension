@@ -21,6 +21,7 @@ from .copper import copper_for
 from .model import BOX, Layout, Part, leaf, turn, turn_box
 from .place import Plan, groups_of, plan_board, slot_in, trodden
 from .silk import _moved, old_names
+from .swap import loose, onto
 
 EDITOR = "pcbnew"
 PAUSE_BLOCK, PAUSE_NET = 0.35, 0.06     # s, para que se vea cómo se hace
@@ -57,14 +58,8 @@ class Maker:
     # ---- leer
     def copy(self, folder: str) -> Path:
         out = self.do("snapshot", dir=folder)
-        source, copy = Path(out["source"]), Path(out["path"])
-        for ext in (".kicad_pro", ".kicad_dru"):
-            if source.with_suffix(ext).is_file():
-                copy.with_suffix(ext).write_bytes(source.with_suffix(ext).read_bytes())
-        if out.get("design"):
-            _keep_design(copy.with_suffix(".kicad_pro"), out["design"])
-        self.source = source
-        return copy
+        self.source = Path(out["source"])
+        return complete(out)
 
     def read(self) -> Layout:
         with tempfile.TemporaryDirectory(prefix="kicad-ai-placa-") as folder:
@@ -96,15 +91,17 @@ class Maker:
             return []
 
     # ---- etapas
-    def bring(self) -> dict:
-        """Las piezas y conexiones del esquema. A una pieza corriente sin huella se le pone la habitual y se dice."""
+    def bring(self, only: list[str] | None = None) -> dict:
+        """Las piezas y conexiones del esquema. A una pieza corriente sin huella se le pone la habitual y se dice.
+        only: las únicas que pueden cambiar de huella; las demás se quedan con la de la placa."""
+        which = {} if only is None else {"only": only}
         self.link.progress("Trayendo las piezas del esquema")
-        lost = self.do("sync", dry=True)["missing"]
+        lost = self.do("sync", dry=True, **which)["missing"]
         given = {m["ref"]: f for m in lost if (f := huellas.pick(m["lib"], m["value"], m["pins"]))}
         left = [m for m in lost if m["ref"] not in given]
         if left:
             return {"faltan_huellas": left}
-        out = self.do("sync", SLOW, footprints=given)
+        out = self.do("sync", SLOW, footprints=given, **which)
         self.steps.append(("piezas", out.get("steps", 0)))
         return {"nuevas": out.get("added", []), "huellas_supuestas": given, "avisos": out.get("notes", []),
                 **({"quitadas": gone} if (gone := out.get("removed")) else {})}
@@ -288,6 +285,39 @@ class Maker:
             self.do("finish")
         return {"movidas": [m["ref"] for m in moves], "next": "Las pistas no siguen a la pieza: rutea otra vez."}
 
+    def renew(self, refs: list[str], amps: dict | None = None) -> dict:
+        """Trae del esquema las huellas nuevas de piezas ya colocadas y repasa solo las pistas que llegaban a ellas."""
+        self.start, self.kept, self.blocks = len(self.steps), None, None
+        out: dict = {}
+        try:
+            before = self.read().parts
+            got = self.bring(refs)
+            if left := got.get("faltan_huellas"):
+                raise EditorError("En el esquema hay piezas sin huella: " + ", ".join(m["ref"] for m in left))
+            layout = self.read()
+            out |= {"en_el_esquema_y_no_en_la_placa": got["nuevas"]} if got.get("nuevas") else {}
+            if stuck := sorted(r for r in refs if r in before and r in layout.parts and before[r].id == layout.parts[r].id
+                               and before[r].lib == layout.parts[r].lib):
+                out["siguen_igual"] = stuck
+            here = {r for r in refs if r in layout.parts}
+            if turned := [{"id": layout.parts[r].id, "x": at[0], "y": at[1], "rot": at[2]} for r in sorted(here & set(before))
+                          if before[r].lib != layout.parts[r].lib and (at := onto(before[r], layout.parts[r]))]:
+                self._apply("colocar", {"move": turned, "what": "poner cada patilla donde estaba"})
+                layout = self.read()
+            tracks = layout.tracks()
+            if here and tracks and layout.outline:
+                at = {r: (p.x, p.y, p.rot) for r in here for p in (layout.parts[r],)}
+                if drop := sorted({*trodden(layout, at, tracks), *loose(before, layout, here)}):
+                    self._apply("rutear", {"drop": drop, "what": "quitar las pistas de la huella anterior"})
+                self.kept = here
+                copper = copper_for(layout, amps)
+                out["sin_unir"] = self.route(copper)
+                if missing := self.finish(copper):
+                    out["sin_referencia"] = missing
+        finally:
+            self.do("finish")
+        return out | self.check(picture=True)
+
     def undo(self, stage: str = "") -> int:
         """Deshace lo último que se hizo, entero, o desde una etapa: «rutear» quita pistas, relleno y letras."""
         if not self.steps:
@@ -386,6 +416,17 @@ def saved_frames(path: Path, seen: set[Path] | None = None) -> dict[str, list[st
                 for title, refs in saved_frames(path.parent / str(q[2]), seen).items():
                     out.setdefault(title, refs)
     return out
+
+
+def complete(shot: dict) -> Path:
+    """Junto a la copia de la placa, su proyecto y sus reglas, con las medidas que tiene ahora el editor."""
+    source, copy = Path(shot["source"]), Path(shot["path"])
+    for ext in (".kicad_pro", ".kicad_dru"):
+        if source.with_suffix(ext).is_file():
+            copy.with_suffix(ext).write_bytes(source.with_suffix(ext).read_bytes())
+    if shot.get("design"):
+        _keep_design(copy.with_suffix(".kicad_pro"), shot["design"])
+    return copy
 
 
 def _keep_design(path: Path, design: dict) -> None:

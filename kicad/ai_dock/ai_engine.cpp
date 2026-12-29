@@ -135,6 +135,11 @@ wxString AI_ENGINE::PythonPath( bool* aIsPluginEnvironment ) const
 }
 
 
+constexpr int SLOW_TICK = 40;       // ms
+constexpr int FAST_TICK = 10;
+constexpr int QUIET_TICKS = 50;     // sin oír nada en este rato, se vuelve al paso lento
+
+
 bool AI_ENGINE::start( wxString& aError )
 {
     bool     pluginEnv = false;
@@ -220,7 +225,7 @@ bool AI_ENGINE::start( wxString& aError )
         return false;
     }
 
-    m_timer.Start( 40 );
+    m_timer.Start( SLOW_TICK );
     return true;
 }
 
@@ -289,7 +294,10 @@ void AI_ENGINE::flush()
         out->Write( m_outbox.data() + done, std::min<size_t>( m_outbox.size() - done, 4096 ) );
 
         if( const size_t written = out->LastWrite() )
+        {
             done += written;
+            waits = 0;          // el motor va leyendo: esperar al próximo tic costaría 40 ms cada 8 KB
+        }
         else if( ++waits > 5 )
             break;          // el motor va con retraso: se sigue en el próximo tic
         else
@@ -329,6 +337,15 @@ void AI_ENGINE::readOutput()
 
     if( m_stderrTail.size() > STDERR_TAIL )
         m_stderrTail.erase( 0, m_stderrTail.size() - STDERR_TAIL );
+
+    // Mientras hablan, casi sin espera: un dibujo son cientos de preguntas y respuestas cortas.
+    if( !chunk.empty() )
+        m_quiet = 0;
+    else if( m_quiet < QUIET_TICKS )
+        ++m_quiet;
+
+    if( const int tick = m_quiet < QUIET_TICKS ? FAST_TICK : SLOW_TICK; m_timer.IsRunning() && m_timer.GetInterval() != tick )
+        m_timer.Start( tick );
 
     if( chunk.empty() )
         return;

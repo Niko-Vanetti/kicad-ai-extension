@@ -91,6 +91,7 @@ private:
     void revertLine();
     void askAssistant();
     void prepare();
+    nlohmann::json unsaved();
     void openFolder();
     void chooseFolder();
     void setNote( wxStaticText* aLabel, const wxString& aText, bool aError );
