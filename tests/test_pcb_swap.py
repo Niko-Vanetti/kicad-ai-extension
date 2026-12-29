@@ -156,3 +156,16 @@ def test_the_files_come_from_what_is_on_screen(tmp_path):
     with service.as_seen(shot, str(real / "otra.kicad_pcb")) as board:
         assert board.endswith("otra.kicad_pcb")
     assert not (real / "x.kicad_fab").exists()
+
+
+def test_a_big_pad_that_changes_net_is_told():
+    def diode(big, few):
+        return Layout.read(f'''(kicad_pcb (net 0 "") (net 1 "OUT") (net 2 "IN") (footprint "L:F" (layer "F.Cu") (uuid "f") (at 0 0)
+          (property "Reference" "D1" (at 0 0) (layer "F.SilkS"))
+          (pad "1" smd rect (at 0 -2) (size 4 4) (layers "F.Cu") (net {big}))
+          (pad "2" smd rect (at 0 2) (size 1 1) (layers "F.Cu") (net {few}))))''').parts["D1"]
+    right, wrong = diode('1 "OUT"', '2 "IN"'), diode('2 "IN"', '1 "OUT"')
+    assert not swap.crossed(right, right)
+    assert "llevaba OUT y ahora lleva IN" in swap.crossed(right, wrong)
+    same = _part(0, (0, 2, 1, "A"), (0, -2, 2, "K"))
+    assert not swap.crossed(same, _part(0, (0, 2, 2, "K"), (0, -2, 1, "A")))   # iguales de grandes: no se sabe

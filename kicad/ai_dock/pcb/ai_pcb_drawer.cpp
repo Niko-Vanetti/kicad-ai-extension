@@ -482,10 +482,17 @@ private:
         updater.SetRemoveExtraFields( false );
         netlist.SetFindByTimeStamp( true );
         netlist.SetReplaceFootprints( true );
+
+        std::map<PCB_TRACK*, wxString> nets;
+
+        for( PCB_TRACK* track : board()->Tracks() )
+            nets[track] = track->GetNetname();
+
         updater.UpdateNetlist( netlist );
 
         bool drag = false;
         m_frame->OnNetlistChanged( updater, &drag );
+        keepNets( nets );
         m_frame->GetToolManager()->RunAction( ACTIONS::selectionClear ); // KiCad las deja cogidas
 
         // Recién traídas no cuentan en las conexiones hasta que alguien las suelta con el ratón. Aquí no hay ratón.
@@ -515,6 +522,30 @@ private:
         out["notes"] = messages.lines;
         out["steps"] = sign( before, wxS( "traer piezas del esquema" ) );
         return out;
+    }
+
+    /// KiCad da a cada pista la red del pad que toca. Si la huella nueva trae sus patillas en otro sitio, le cambia la red
+    /// a pistas que estaban bien. Solo es de verdad si la red de antes ya no la lleva ninguna patilla: le cambiaron el nombre.
+    void keepNets( const std::map<PCB_TRACK*, wxString>& aBefore )
+    {
+        std::set<wxString> alive;
+
+        for( const FOOTPRINT* footprint : board()->Footprints() )
+        {
+            for( const PAD* pad : footprint->Pads() )
+                alive.insert( pad->GetNetname() );
+        }
+
+        for( PCB_TRACK* track : board()->Tracks() )
+        {
+            auto had = aBefore.find( track );
+
+            if( had == aBefore.end() || had->second.IsEmpty() || had->second == track->GetNetname() || !alive.count( had->second ) )
+                continue;
+
+            if( NETINFO_ITEM* own = board()->FindNet( had->second ) )
+                track->SetNet( own );
+        }
     }
 
     /// Las piezas de la placa por su referencia; las repetidas no cuentan, porque no se sabe cuál es.

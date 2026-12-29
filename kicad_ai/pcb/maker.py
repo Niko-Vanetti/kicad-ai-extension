@@ -21,7 +21,7 @@ from .copper import copper_for
 from .model import BOX, Layout, Part, leaf, turn, turn_box
 from .place import Plan, groups_of, plan_board, slot_in, trodden
 from .silk import _moved, old_names
-from .swap import loose, onto
+from .swap import crossed, loose, onto
 
 EDITOR = "pcbnew"
 PAUSE_BLOCK, PAUSE_NET = 0.35, 0.06     # s, para que se vea cómo se hace
@@ -300,6 +300,8 @@ class Maker:
                                and before[r].lib == layout.parts[r].lib):
                 out["siguen_igual"] = stuck
             here = {r for r in refs if r in layout.parts}
+            if odd := [told for r in sorted(here & set(before)) if (told := crossed(before[r], layout.parts[r]))]:
+                out["polaridad"] = odd
             if turned := [{"id": layout.parts[r].id, "x": at[0], "y": at[1], "rot": at[2]} for r in sorted(here & set(before))
                           if before[r].lib != layout.parts[r].lib and (at := onto(before[r], layout.parts[r]))]:
                 self._apply("colocar", {"move": turned, "what": "poner cada patilla donde estaba"})

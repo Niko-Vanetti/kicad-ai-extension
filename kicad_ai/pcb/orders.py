@@ -21,6 +21,7 @@ from ..route import engine
 from ..route.steps import seg_key, via_key
 from ..sim.board import Board
 from ..sim.stimulus import is_ground
+from . import pour
 from .copper import Copper, bevel, heavy_grounds, power_vias, stitch
 from .model import BOX, Layout
 from .place import Plan
@@ -289,12 +290,20 @@ def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep
             found = re.findall(r"\((\d+) unrouted", done.stdout + done.stderr)
             left = int(found[-1]) if found else (1 if done.returncode else 0)
             if done.returncode in (0, 1) and left < best[1]:
-                best = Board.from_pcb_file(str(copy)), left
-        best = best[0], best[1]
+                best = Board.from_pcb_file(str(copy)), left, copy.read_text(encoding="utf-8")
+        text, best = best[2], (best[0], best[1])
         before = Board.from_pcb_file(str(board)) if keep else None
+        if ground := ground_of(layout):
+            old = {_line(s) for s in before.segs} if before else set()
+            gone = {_line(t) for t in pour.spare(text, copy, ground, lambda t: _line(t) not in old)}
+            best[0].segs[:] = [s for s in best[0].segs if s.mid or _line(s) not in gone]
         stout(best[0], thin, before)
         bevel(best[0], clearance, before, layout)
         return best
+
+
+def _line(s) -> tuple:
+    return s.net, s.layer, frozenset((round(x, 3), round(y, 3)) for x, y in (s.a, s.b))
 
 
 def stout(routed: Board, thin: float, had: Board | None = None) -> None:

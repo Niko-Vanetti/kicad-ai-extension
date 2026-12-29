@@ -44,7 +44,8 @@ def swap(maker, wanted: list[dict], amps: dict | None = None, libs=None) -> dict
     out = maker.renew(list(orders), amps)
     out["cambiadas"] = notes
     out["encaje"] = _look(maker, set(orders), fab)
-    out["next"] = ("Queda por arreglar lo de encaje: compara el datasheet con los pads y repite con pads, o elige otra pieza." if out["encaje"].get("problems")
+    out["next"] = ("Polaridad sin confirmar: abre el datasheet, compara el pad grande con polaridad y, si la numeración nueva es la equivocada, "
+                   "repite con pads. No lo des por hecho sin eso." if out.get("polaridad") else "Queda por arreglar lo de encaje: compara el datasheet con los pads y repite con pads, o elige otra pieza." if out["encaje"].get("problems")
                    else "Encajan con la pieza real. No se guardó: lo decide la persona.")
     return out
 
@@ -158,6 +159,25 @@ def onto(old: Part, new: Part) -> tuple[float, float, float] | None:
     return round(new.x + dx, 4), round(new.y + dy, 4), (new.rot + turned) % 360
 
 
+def crossed(old: Part, new: Part) -> str:
+    """Aviso si el pad grande cambió de red: así se ve una numeración mal leída, que el DRC da por buena y quema la pieza."""
+    was, now = _big(old), _big(new)
+    if not was or not now or was == now or was not in new.nets() or now not in old.nets():
+        return ""
+    return (f"{old.ref}: el pad grande llevaba {was} y ahora lleva {now}. Una de las dos numeraciones está al revés: mira en el datasheet qué "
+            "patilla es el pad grande antes de darla por buena.")
+
+
+def _big(p: Part) -> str:
+    """La red del pad claramente mayor que los de las demás redes, o nada."""
+    size: dict[str, float] = {}
+    for q in p.pads:
+        b = q.box
+        size[q.net] = max(size.get(q.net, 0.0), (b[2] - b[0]) * (b[3] - b[1]))
+    order = sorted(size, key=size.get, reverse=True)
+    return order[0] if len(order) > 1 and size[order[0]] >= 1.5 * size[order[1]] else ""
+
+
 def _nets_at(p: Part, rot: float) -> dict[str, tuple[float, float]]:
     """El centro de los pads de cada red, contado desde el origen de la pieza."""
     found: dict[str, list] = {}
@@ -177,4 +197,4 @@ def _on(at, box) -> bool:
     return box[0] - TOUCH <= at[0] <= box[2] + TOUCH and box[1] - TOUCH <= at[1] <= box[3] + TOUCH
 
 
-__all__ = ["swap", "loose", "onto"]
+__all__ = ["swap", "loose", "onto", "crossed"]
