@@ -13,8 +13,13 @@
 #include <cmath>
 #include <memory>
 
+#include <paths.h>
+
 #include <wx/dcbuffer.h>
+#include <wx/dirdlg.h>
+#include <wx/filename.h>
 #include <wx/graphics.h>
+#include <wx/msgdlg.h>
 #include <wx/time.h>
 #include <wx/toplevel.h>
 
@@ -88,6 +93,32 @@ void SetCurrentGoal( int aGoal )
 }
 
 
+wxString AskProjectsFolder( wxWindow* aParent, const wxString& aNow )
+{
+    wxFileName start;
+    start.AssignDir( aNow );
+    start.RemoveLastDir();
+
+    wxDirDialog dialog( wxGetTopLevelParent( aParent ), T( "Dónde guardar tus proyectos: ahí se crea la carpeta «KiCad AI»" ),
+                        start.GetPath(), wxDD_DEFAULT_STYLE );
+    return dialog.ShowModal() == wxID_OK ? PATHS::ProjectsPathIn( dialog.GetPath() ) : wxString();
+}
+
+
+bool KeepProjectsFolder( wxWindow* aParent, const wxString& aFolder )
+{
+    if( PATHS::SetUserProjectsPath( aFolder ) )
+        return true;
+
+    wxMessageBox( wxString::Format( T( "No se puede escribir en %s. Elige otro sitio." ), aFolder ), T( "Carpeta de proyectos" ),
+                  wxOK | wxICON_WARNING, wxGetTopLevelParent( aParent ) );
+    return false;
+}
+
+
+std::function<void()> WELCOME_PAGE::OnFolder;
+
+
 void WELCOME_PAGE::Install( wxWindow* aFrame )
 {
     aFrame->Bind( wxEVT_MENU, [aFrame]( wxCommandEvent& ) { Open( aFrame ); }, CHOOSE_GOAL_ID );
@@ -106,6 +137,7 @@ void WELCOME_PAGE::Open( wxWindow* aFrame )
 
 WELCOME_PAGE::WELCOME_PAGE( wxWindow* aFrame ) :
         wxWindow( aFrame, wxID_ANY, wxPoint( 0, 0 ), aFrame->GetClientSize(), wxFULL_REPAINT_ON_RESIZE | wxWANTS_CHARS, PAGE_NAME ),
+        m_folder( PATHS::GetDefaultUserProjectsPath() ),
         m_chosen( CurrentGoal() ),
         m_timer( this ),
         m_since( wxGetUTCTimeMillis() )
@@ -200,7 +232,7 @@ void WELCOME_PAGE::onPaint()
     const wxFont title = font( 28, true ), name = font( 17, true ), plain = font( 14, false ), small = font( 13, false );
     const int    count = static_cast<int>( Goals().size() ), wide = u( 264 ), tall = u( 250 ), gap = u( 14 );
     const int    left = ( size.x - count * wide - ( count - 1 ) * gap ) / 2;
-    double       y = std::max( 0, ( size.y - u( 48 + 44 + 30 + 34 ) - tall ) / 2 );
+    double       y = std::max( 0, ( size.y - u( 48 + 44 + 30 + 34 + 66 ) - tall ) / 2 );
 
     auto centred = [&]( const wxString& aText, const wxFont& aFont, const wxColour& aColour, int aStep )
     {
@@ -280,6 +312,48 @@ void WELCOME_PAGE::onPaint()
     }
 
     y += tall + u( 20 );
+
+    // Dónde quedan los proyectos: un botón ancho, con lo que hace al final.
+    {
+        const int      last = static_cast<int>( Goals().size() );
+        const bool     over = m_hover == last;
+        const double   here = in( 5 ), pad = u( 16 ), icon = u( 18 );
+        const wxRect   box( left, static_cast<int>( y ), size.x - 2 * left, u( 46 ) );
+        const wxColour back = tint( over ? theme.Bg2() : theme.Bg1(), here, theme.Bg0() );
+        const wxString lead = T( "Tus proyectos se guardan en" ), action = T( "Cambiar" );
+        double         w = 0, h = 0, wide_action = 0;
+        m_cards.push_back( box );
+        FillRoundRect( gc.get(), wxRect2DDouble( box ), u( 12 ), back, tint( over ? theme.Dim() : theme.Line(), here, theme.Bg0() ) );
+        DrawIcon( gc.get(), ICON::FOLDER, wxRect2DDouble( box.x + pad, box.y + ( box.height - icon ) / 2, icon, icon ),
+                  tint( theme.Muted(), here, back ) );
+
+        gc->SetFont( plain, tint( theme.Accent().ChangeLightness( 135 ), here, back ) );
+        gc->GetTextExtent( action, &wide_action, &h );
+        const double line = box.y + ( box.height - h ) / 2;
+        gc->DrawText( action, box.GetRight() - pad - wide_action, line );
+
+        gc->SetFont( plain, tint( theme.Muted(), here, back ) );
+        gc->GetTextExtent( lead, &w, nullptr );
+        double at = box.x + pad + icon + u( 10 );
+        gc->DrawText( lead, at, line );
+        at += w + u( 7 );
+
+        // De una ruta larga importa el final.
+        gc->SetFont( font( 14, true ), tint( theme.Text(), here, back ) );
+        const double room = box.GetRight() - pad - wide_action - u( 14 ) - at;
+        wxString     path = m_folder;
+        gc->GetTextExtent( path, &w, nullptr );
+
+        while( w > room && path.length() > 4 )
+        {
+            path = wxString::FromUTF8( "…" ) + path.Mid( path.StartsWith( wxString::FromUTF8( "…" ) ) ? 2 : 1 );
+            gc->GetTextExtent( path, &w, nullptr );
+        }
+
+        gc->DrawText( path, at, line );
+        y += box.height + u( 16 );
+    }
+
     centred( T( "Se cambia cuando quieras, debajo del chat." ), small, theme.Dim(), 6 );
 }
 
@@ -314,9 +388,9 @@ void WELCOME_PAGE::onMouse( wxMouseEvent& aEvent )
 
 void WELCOME_PAGE::onKey( wxKeyEvent& aEvent )
 {
-    const int count = static_cast<int>( Goals().size() ), key = aEvent.GetKeyCode();
+    const int goals = static_cast<int>( Goals().size() ), count = goals + 1, key = aEvent.GetKeyCode();
 
-    if( key >= '1' && key < '1' + count )
+    if( key >= '1' && key < '1' + goals )
         choose( key - '1' );
     else if( key == WXK_LEFT || key == WXK_RIGHT )
         point( m_hover < 0 ? 0 : ( m_hover + ( key == WXK_RIGHT ? 1 : count - 1 ) ) % count );
@@ -332,11 +406,42 @@ void WELCOME_PAGE::choose( int aCard )
     if( m_leaving != 0 )
         return;
 
+    if( aCard == static_cast<int>( Goals().size() ) )
+    {
+        changeFolder();
+        return;
+    }
+
+    if( CurrentGoal() < 0 )
+    {
+        if( !KeepProjectsFolder( this, m_folder ) )
+            return;
+
+        if( OnFolder )
+            OnFolder();
+    }
+
     m_chosen = aCard;
     SetCurrentGoal( aCard );
     m_leaving = wxGetUTCTimeMillis();
     m_timer.Start( 15 );
     Refresh( false );
+}
+
+
+void WELCOME_PAGE::changeFolder()
+{
+    const wxString folder = AskProjectsFolder( this, m_folder );
+
+    // La primera vez se crea al terminar de elegir, no antes.
+    if( folder.IsEmpty() || ( CurrentGoal() >= 0 && !KeepProjectsFolder( this, folder ) ) )
+        return;
+
+    m_folder = folder;
+    Refresh( false );
+
+    if( CurrentGoal() >= 0 && OnFolder )
+        OnFolder();
 }
 
 

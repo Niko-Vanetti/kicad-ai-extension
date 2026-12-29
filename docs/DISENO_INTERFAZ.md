@@ -375,7 +375,8 @@ construir y no toca «Nuevo proyecto»: Trace PCB elige el nombre, crea el proye
 su placa, lo abre, abre el editor de esquemas y le pasa el encargo entero al chat de allí, que es
 quien tiene manos para dibujar.
 
-- Los proyectos nuevos van en la carpeta de proyectos de KiCad, salvo que la persona diga otra.
+- Los proyectos nuevos van en `Documentos\KiCad AI`. La bienvenida lo dice y deja cambiarlo; después se cambia en el
+  menú «⋯» de la lista. Si se elige, por ejemplo, Descargas, se crea `Descargas\KiCad AI`.
 - Nunca se escribe sobre un proyecto que ya existe.
 - Al cambiar de proyecto con algo sin guardar pregunta KiCad, como siempre. Si la persona cancela,
   la IA lo sabe y no insiste.

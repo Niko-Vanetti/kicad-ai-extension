@@ -13,6 +13,123 @@ index 67f00b26..2da61c0e 100644
          break;
  
      default:
+diff --git a/common/paths.cpp b/common/paths.cpp
+index 8b7a93d6..bb2a12fa 100644
+--- a/common/paths.cpp
++++ b/common/paths.cpp
+@@ -18,7 +18,9 @@
+  */
+ 
+ #include <wx/dir.h>
++#include <wx/ffile.h>
+ #include <wx/filename.h>
++#include <wx/log.h>
+ #include <wx/stdpaths.h>
+ #include <wx/string.h>
+ #include <wx/utils.h>
+@@ -43,6 +45,59 @@ void PATHS::getUserDocumentPath( wxFileName& aPath )
+ 
+     aPath.AppendDir( KICAD_PATH_STR );
+     aPath.AppendDir( GetMajorMinorVersion().ToStdString() );
++
++#ifdef _WIN32
++    // KiCad AI: these folders are its own and mean nothing to the person, so they stay with the settings.
++    // Whoever already has them in Documents keeps them there.
++    if( envPath.IsEmpty() && !aPath.DirExists() )
++    {
++        aPath.AssignDir( GetUserSettingsPath() );
++        aPath.AppendDir( wxT( "recursos" ) );
++    }
++#endif
++}
++
++
++static const wxString PROJECTS_FOLDER = wxT( "KiCad AI" );
++
++
++/// Where the choice of the person is written.
++static wxString projectsChoiceFile()
++{
++    return PATHS::GetUserSettingsPath() + wxFILE_SEP_PATH + wxT( "kicad_ai_carpeta.txt" );
++}
++
++
++wxString PATHS::ProjectsPathIn( const wxString& aParent )
++{
++    wxFileName out;
++    out.AssignDir( aParent );
++
++    if( !out.GetDirCount() || !out.GetDirs().Last().IsSameAs( PROJECTS_FOLDER, false ) )
++        out.AppendDir( PROJECTS_FOLDER );
++
++    return out.GetPath();
++}
++
++
++bool PATHS::SetUserProjectsPath( const wxString& aPath )
++{
++    wxLogNull      quiet;
++    const wxString before = GetDefaultUserProjectsPath();
++
++    if( !EnsurePathExists( aPath ) || !wxFileName::IsDirWritable( aPath ) )
++        return false;
++
++    wxFFile file( projectsChoiceFile(), wxT( "wb" ) );
++
++    if( !file.IsOpened() || !file.Write( aPath, wxConvUTF8 ) || !file.Close() )
++        return false;
++
++    // The one before, if nothing was ever kept in it. Rmdir leaves alone a folder with something inside.
++    if( before != aPath && wxFileName( before, wxEmptyString ).GetDirs().Last() == PROJECTS_FOLDER )
++        wxFileName::Rmdir( before );
++
++    return true;
+ }
+ 
+ 
+@@ -136,12 +191,32 @@ wxString PATHS::GetDefault3rdPartyPath()
+ 
+ wxString PATHS::GetDefaultUserProjectsPath()
+ {
++    wxLogNull quiet;
++    wxString  chosen;
++
++    if( wxFileExists( projectsChoiceFile() ) )
++    {
++        if( wxFFile file( projectsChoiceFile(), wxT( "rb" ) ); file.IsOpened() && file.ReadAll( &chosen, wxConvUTF8 ) )
++            chosen.Trim().Trim( false );
++
++        if( !chosen.IsEmpty() )
++            return chosen;
++    }
++
++    // Projects from before the person could choose stay where they are.
+     wxFileName tmp;
+     getUserDocumentPath( tmp );
+-
+     tmp.AppendDir( wxT( "projects" ) );
+ 
+-    return tmp.GetPath();
++    if( tmp.DirExists() && wxDir( tmp.GetPath() ).HasSubDirs() )
++        return tmp.GetPath();
++
++    wxString documents;
++
++    if( !wxGetEnv( wxT( "KICAD_DOCUMENTS_HOME" ), &documents ) || documents.IsEmpty() )
++        documents = wxStandardPaths::Get().GetUserDir( wxStandardPaths::Dir_Documents );
++
++    return ProjectsPathIn( documents );
+ }
+ 
+ 
+@@ -548,7 +623,6 @@ void PATHS::EnsureUserPathsExist()
+     EnsurePathExists( GetUserPluginsPath() );
+     EnsurePathExists( GetUserScriptingPath() );
+     EnsurePathExists( GetUserTemplatesPath() );
+-    EnsurePathExists( GetDefaultUserProjectsPath() );
+     EnsurePathExists( GetDefaultUserSymbolsPath() );
+     EnsurePathExists( GetDefaultUserFootprintsPath() );
+     EnsurePathExists( GetDefaultUser3DModelsPath() );
 diff --git a/common/startwizard/startwizard.cpp b/common/startwizard/startwizard.cpp
 index acf3da3a..b4c87bf4 100644
 --- a/common/startwizard/startwizard.cpp
@@ -969,6 +1086,29 @@ index d6cad4f0..db9c943a 100644
  
      static SCH_BASE_FRAME*    m_frame;      // Must be static becuase used in a static function
      std::function<void()>     m_acceptHandler;
+diff --git a/include/paths.h b/include/paths.h
+index c9d11a43..0838bafa 100644
+--- a/include/paths.h
++++ b/include/paths.h
+@@ -65,6 +65,18 @@ public:
+      */
+     static wxString GetDefaultUserProjectsPath();
+ 
++    /**
++     * Gets the "KiCad AI" folder inside another one, or that one if it already is it.
++     */
++    static wxString ProjectsPathIn( const wxString& aParent );
++
++    /**
++     * Creates the folder where the projects go from now on, and remembers it.
++     *
++     * @return false if nothing can be written there; the one before stays
++     */
++    static bool SetUserProjectsPath( const wxString& aPath );
++
+     /**
+      * Gets the default path we point users to create projects
+      */
 diff --git a/include/widgets/lib_tree.h b/include/widgets/lib_tree.h
 index ded4dd4e..ef1e97a3 100644
 --- a/include/widgets/lib_tree.h

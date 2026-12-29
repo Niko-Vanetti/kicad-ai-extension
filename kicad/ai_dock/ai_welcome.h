@@ -45,6 +45,12 @@ const std::vector<GOAL>& Goals();
 int  CurrentGoal();
 void SetCurrentGoal( int aGoal );
 
+/// Pregunta dónde guardar los proyectos y devuelve la carpeta «KiCad AI» que iría ahí; vacío si se cancela.
+wxString AskProjectsFolder( wxWindow* aParent, const wxString& aNow );
+
+/// La deja como la de los proyectos, o avisa de que ahí no se puede escribir.
+bool KeepProjectsFolder( wxWindow* aParent, const wxString& aFolder );
+
 
 class WELCOME_PAGE : public wxWindow
 {
@@ -52,6 +58,9 @@ public:
     /// La enseña si nunca se eligió, y deja puesto el menú.
     static void Install( wxWindow* aFrame );
     static void Open( wxWindow* aFrame );
+
+    /// Se eligió otra carpeta de proyectos.
+    static std::function<void()> OnFolder;
 
 private:
     explicit WELCOME_PAGE( wxWindow* aFrame );
@@ -61,10 +70,12 @@ private:
     void onKey( wxKeyEvent& aEvent );
     void point( int aCard );
     void choose( int aCard );
+    void changeFolder();
     void leave();
 
     std::vector<wxRect> m_cards;
-    int                 m_hover = -1;
+    int                 m_hover = -1;       ///< después de las tarjetas, la carpeta
+    wxString            m_folder;
     int                 m_chosen;
     wxTimer             m_timer;
     wxLongLong          m_since;

@@ -931,6 +931,12 @@ PROJECTS_PANEL::PROJECTS_PANEL( KICAD_MANAGER_FRAME* aFrame ) :
                              activate( PROJECT_ROW( *block ) );
                      } );
 
+    WELCOME_PAGE::OnFolder = [alive = wxWeakRef<PROJECTS_PANEL>( this )]()
+    {
+        if( alive )
+            alive->refresh();
+    };
+
     m_list->OnSelection = [this]() { updateBar(); };
     m_list->OnPick = [this]( const PROJECT_ROW& aRow ) { activate( aRow ); };
     m_byName = RememberedOpen( BY_NAME_KEY, false );
@@ -1965,6 +1971,14 @@ void PROJECTS_PANEL::moreMenu()
     menu.Add( ICON::SHEETS, T( "Archivos del proyecto abierto" ), [this]() { showFiles( !filesShown() ); }, true,
               filesShown() );
     menu.Line();
+    menu.Add( ICON::FOLDER, T( "Dónde se guardan tus proyectos…" ),
+              [this]()
+              {
+                  const wxString folder = AskProjectsFolder( m_frame, PATHS::GetDefaultUserProjectsPath() );
+
+                  if( !folder.IsEmpty() && KeepProjectsFolder( m_frame, folder ) )
+                      refresh();
+              } );
     menu.Add( ICON::BULB, T( "Para qué lo usas…" ), [this]() { WELCOME_PAGE::Open( m_frame ); } );
     menu.Add( ICON::RESET, T( "Buscar actualizaciones" ), [this]() { m_update->Look( true ); } );
     menu.Show( this );
