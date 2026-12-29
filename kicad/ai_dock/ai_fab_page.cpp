@@ -17,6 +17,7 @@
 
 #include <bitmaps.h>
 
+#include <wx/dirdlg.h>
 #include <wx/filename.h>
 #include <wx/frame.h>
 #include <wx/menu.h>
@@ -169,13 +170,19 @@ wxWindow* FAB_PAGE::buildOrderColumn()
     m_prepare = new FLAT_BUTTON( col, wxID_ANY, T( "Preparar archivos" ),
                                  FLAT_BUTTON::KIND::PRIMARY );
     m_folder = new FLAT_BUTTON( col, wxID_ANY, T( "Abrir carpeta" ), FLAT_BUTTON::KIND::GHOST );
-    m_prepare->SetToolTip( T( "Revisa la placa con el DRC y deja gerbers, taladros, BOM y "
-                              "posiciones en la carpeta de la fábrica" ) );
+    m_choose = new FLAT_BUTTON( col, wxID_ANY, T( "Guardar en…" ), FLAT_BUTTON::KIND::GHOST );
+    m_fix = new FLAT_BUTTON( col, wxID_ANY, T( "Arreglar con la IA" ),
+                             FLAT_BUTTON::KIND::SECONDARY );
+    m_fix->Hide();
+    m_prepare->SetToolTip( T( "Revisa la placa, comprueba el giro de cada pieza y deja los tres "
+                              "archivos del pedido: gerbers, BOM y CPL" ) );
 
     m_result = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
+    m_broken = MakeLabel( col, wxEmptyString, theme.Warn(), theme.SmallFont() );
+    m_checked = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
 
     wxBoxSizer* buttons = new wxBoxSizer( wxHORIZONTAL );
-    buttons->Add( m_prepare, 0, wxRIGHT, FromDIP( 8 ) );
+    buttons->Add( m_choose, 0, wxRIGHT, FromDIP( 8 ) );
     buttons->Add( m_folder, 0 );
 
     wxSizer* vs = col->Body();
@@ -183,8 +190,12 @@ wxWindow* FAB_PAGE::buildOrderColumn()
     vs->Add( m_boardLine, 0, wxEXPAND | wxTOP, FromDIP( 2 ) );
     vs->Add( m_options, 1, wxEXPAND | wxTOP, FromDIP( 8 ) );
     vs->Add( m_warnings, 0, wxEXPAND | wxTOP, FromDIP( 4 ) );
-    vs->Add( buttons, 0, wxTOP, FromDIP( 8 ) );
+    vs->Add( m_prepare, 0, wxTOP, FromDIP( 8 ) );
+    vs->Add( buttons, 0, wxTOP, FromDIP( 6 ) );
     vs->Add( m_result, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
+    vs->Add( m_broken, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
+    vs->Add( m_fix, 0, wxTOP, FromDIP( 8 ) );
+    vs->Add( m_checked, 0, wxEXPAND | wxTOP, FromDIP( 8 ) );
 
     // El menú se abre después del clic: abierto dentro del clic, GTK lo cierra al soltar.
     m_options->OnRowClicked = [this]( int aRow )
@@ -193,6 +204,13 @@ wxWindow* FAB_PAGE::buildOrderColumn()
     };
     m_prepare->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { prepare(); } );
     m_folder->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { openFolder(); } );
+    m_choose->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { chooseFolder(); } );
+    m_fix->Bind( wxEVT_BUTTON,
+                 [this]( wxCommandEvent& )
+                 {
+                     if( OnAskAssistant )
+                         OnAskAssistant( W( m_fixText ) );
+                 } );
     return col;
 }
 
@@ -340,6 +358,7 @@ void FAB_PAGE::onReply( const std::string& aAction, const nlohmann::json& aEvent
         m_preparing = false;
         m_prepare->SetLabel( T( "Preparar archivos" ) );
         m_prepare->Enable( true );
+        m_choose->Enable( true );
     }
 
     if( aAction == "stock" )
@@ -364,7 +383,7 @@ void FAB_PAGE::onReply( const std::string& aAction, const nlohmann::json& aEvent
             m_overview = nlohmann::json::object();
             showOverview( { { "error", U( text ) } } );
         }
-        else if( aAction == "prepare" )
+        else if( aAction == "prepare" || aAction == "folder" )
             setNote( m_result, text, true );
         else if( aAction == "option" )
             setNote( m_warnings, text, true );
@@ -438,6 +457,11 @@ void FAB_PAGE::onReply( const std::string& aAction, const nlohmann::json& aEvent
     if( aAction == "prepare" )
         showPrepared( aEvent.value( "prepared", nlohmann::json::object() ) );
 
+    if( aAction == "folder" )
+        setNote( m_result, wxString::Format( T( "Los archivos se guardarán en %s." ),
+                                             ShortFolder( W( Str( m_overview, "out_dir" ) ) ) ),
+                 false );
+
     if( aAction == "option" )
     {
         if( const std::string saved = Str( aEvent, "saved_rules" ); !saved.empty() )
@@ -493,6 +517,7 @@ void FAB_PAGE::showOverview( const nlohmann::json& aEvent )
         m_bomCount->SetLabel( wxEmptyString );
         m_prepare->Enable( false );
         m_folder->Enable( false );
+        m_choose->Enable( false );
         m_stockButton->Enable( false );
         wrap( m_warnings, wxEmptyString, m_orderCol );
         m_lineKey.clear();
@@ -503,6 +528,7 @@ void FAB_PAGE::showOverview( const nlohmann::json& aEvent )
 
     m_boardLine->SetForegroundColour( theme.Muted() );
     m_prepare->Enable( !m_preparing );
+    m_choose->Enable( !m_preparing );
     m_stockButton->Enable( true );
     m_bomList->SetEmptyText( T( "La placa no tiene piezas para montar." ) );
     showOrder();
@@ -554,6 +580,7 @@ void FAB_PAGE::showOrder()
     const wxString out = W( Str( m_overview, "out_dir" ) );
     m_folder->Enable( !out.IsEmpty() && wxFileName::DirExists( out ) );
     m_folder->SetToolTip( out );
+    m_choose->SetToolTip( wxString::Format( T( "Ahora se guardan en %s" ), out ) );
 }
 
 
@@ -655,7 +682,12 @@ void FAB_PAGE::prepare()
     m_preparing = true;
     m_prepare->SetLabel( T( "Preparando…" ) );
     m_prepare->Enable( false );
-    setNote( m_result, T( "Revisando la placa con el DRC y generando los archivos…" ), false );
+    setNote( m_result, T( "Revisando la placa y comparando cada pieza con la biblioteca de la "
+                          "fábrica. La primera vez tarda unos minutos." ), false );
+    m_fix->Hide();
+    wrap( m_broken, wxEmptyString, m_orderCol );
+    wrap( m_checked, wxEmptyString, m_orderCol );
+    m_choose->Enable( false );
 
     nlohmann::json args = { { "boards", m_boards } };
 
@@ -687,71 +719,85 @@ void FAB_PAGE::showPrepared( const nlohmann::json& aPrepared )
         list << ( i == 0 ? wxString() : i + 1 == made.size() ? T( " y " ) : wxString( wxS( ", " ) ) )
              << made[i];
 
-    wxString text = wxString::Format( T( "Archivos listos en %s (%s)." ),
-                                      ShortFolder( W( Str( aPrepared, "out_dir" ) ) ), list );
+    const std::vector<std::string> fix = Strings( aPrepared, "fix" );
+    const std::vector<std::string> look = Strings( aPrepared, "look" );
+    wxString                       details;
 
-    const nlohmann::json drc = aPrepared.value( "drc", nlohmann::json::object() );
-    bool                 problems = false;
-
-    if( drc.contains( "violations" ) && drc["violations"].is_number() )
+    // En la columna caben unos pocos; el resto, en la ayuda emergente.
+    auto add = [&]( wxString& text, const std::vector<std::string>& aLines, const wxString& aTitle,
+                    size_t aRoom )
     {
-        const long long errors = Int( drc, "errors" ) + Int( drc, "unconnected" );
-        const long long notices = Int( drc, "violations" ) - Int( drc, "errors" );
-        const wxString  some = Plural( notices, T( "aviso" ), T( "avisos" ) );
-        problems = errors > 0;
-        text << wxS( "\n" );
+        if( aLines.empty() )
+            return;
 
-        if( problems )
+        if( aRoom )
+            text << ( text.IsEmpty() ? wxString() : wxString( wxS( "\n\n" ) ) ) << aTitle;
+
+        details << ( details.IsEmpty() ? wxString() : wxString( wxS( "\n\n" ) ) ) << aTitle;
+
+        for( size_t i = 0; i < aLines.size(); ++i )
         {
-            text << T( "DRC de la fábrica: " ) << Plural( errors, T( "error" ), T( "errores" ) );
+            const wxString line = wxS( "\n• " ) + W( aLines[i] );
+            details << line;
 
-            if( notices > 0 )
-                text << T( " y " ) << some;
-
-            text << T( "; corrige los errores con el DRC de KiCad antes de pedir." );
+            if( i < aRoom )
+                text << line;
         }
-        else if( notices > 0 )
-            text << T( "El DRC de la fábrica no encontró errores, solo " ) << some
-                 << T( " para mirar en KiCad." );
-        else
-            text << T( "El DRC de la fábrica no encontró problemas." );
-    }
-    else
-    {
-        problems = true;
-        text << wxS( "\n" ) << T( "No pude correr el DRC con kicad-cli." );
-    }
+
+        if( aRoom && aLines.size() > aRoom )
+            text << wxS( "\n" ) << wxString::Format( T( "y %d más: pasa el ratón por aquí." ),
+                                                     (int) ( aLines.size() - aRoom ) );
+    };
+
+    wxString text, broken, checked;
+    text << ( fix.empty() ? T( "Listo para pedir." ) : T( "Todavía no lo pidas." ) ) << wxS( "\n" )
+         << wxString::Format( T( "Archivos en %s: %s." ),
+                              ShortFolder( W( Str( aPrepared, "out_dir" ) ) ), list );
+    add( broken, fix, T( "Por arreglar" ), 5 );
+    add( checked, look, T( "Conviene mirar" ), 4 );
+    add( checked, Strings( aPrepared, "good" ), T( "Comprobado" ), 4 );
+    add( checked, Strings( aPrepared, "warnings" ), T( "Avisos" ), 0 );
+
+    if( const std::string err = Str( aPrepared, "stock_error" ); !err.empty() )
+        details << wxS( "\n\n" ) << T( "Stock: " ) << W( err );
 
     if( const size_t pending = Array( aPrepared, "pending_proposals" ).size(); pending > 0 )
-        text << wxS( "\n" )
+        checked << wxS( "\n\n" )
              << Plural( (long long) pending, T( "cambio de pieza espera" ),
                         T( "cambios de pieza esperan" ) )
              << T( " tu aprobación." );
 
-    wxString details;
-
-    for( const std::string& w : Strings( aPrepared, "warnings" ) )
-        details << ( details.IsEmpty() ? wxString() : wxString( wxS( "\n\n" ) ) ) << W( w );
-
-    if( const std::string err = Str( aPrepared, "stock_error" ); !err.empty() )
-        details << ( details.IsEmpty() ? wxString() : wxString( wxS( "\n\n" ) ) )
-                << T( "Stock: " ) << W( err );
-
-    const size_t notes = Strings( aPrepared, "warnings" ).size()
-                         + ( Str( aPrepared, "stock_error" ).empty() ? 0 : 1 );
-
-    if( notes )
-        text << wxS( "\n" )
-             << Plural( (long long) notes, T( "aviso más" ), T( "avisos más" ) )
-             << T( ": pasa el ratón por aquí." );
-
-    text << wxS( "\n" ) << T( "No subí nada ni hice pedidos." );
+    checked << wxS( "\n\n" ) << T( "No subí nada ni hice pedidos." );
+    m_fixText = Str( aPrepared, "ask" );
+    m_fix->Show( !m_fixText.empty() && OnAskAssistant );
     setNote( m_result, text, false );
-    m_result->SetForegroundColour( problems ? THEME::Get().Warn() : THEME::Get().Muted() );
-    m_result->SetToolTip( details );
+    m_result->SetForegroundColour( THEME::Get().Text() );
+    wrap( m_broken, broken, m_orderCol );
+    wrap( m_checked, checked, m_orderCol );
+    m_broken->SetToolTip( details );
+    m_checked->SetToolTip( details );
+    Layout();
 
     const wxString out = W( Str( aPrepared, "out_dir" ) );
     m_folder->Enable( !out.IsEmpty() && wxFileName::DirExists( out ) );
+}
+
+
+void FAB_PAGE::chooseFolder()
+{
+    wxString start = W( Str( m_overview, "out_dir" ) );
+
+    while( !start.IsEmpty() && !wxFileName::DirExists( start ) )
+    {
+        const wxString up = wxPathOnly( start );
+        start = up == start ? wxString() : up;
+    }
+
+    wxDirDialog dialog( this, T( "Dónde guardar los archivos de fabricación" ), start,
+                        wxDD_DEFAULT_STYLE );
+
+    if( dialog.ShowModal() == wxID_OK )
+        send( "folder", { { "path", U( dialog.GetPath() ) } } );
 }
 
 

@@ -12,6 +12,7 @@ import platform
 import re
 import shutil
 import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Callable
@@ -102,21 +103,21 @@ def export_gerbers(board_path: str, out_dir: str, copper_layers: int, fab: FabPr
     if not cli:
         raise FileNotFoundError("No encontré kicad-cli. Instala KiCad 10 o pon su ruta en KICAD_CLI.")
     runner = runner or _run
-    gdir = Path(out_dir) / "gerbers"
-    gdir.mkdir(parents=True, exist_ok=True)
-    logs = []
-    for cmd in gerber_commands(cli, board_path, str(gdir), copper_layers, fab, use_aux_origin):
-        res = runner(cmd)
-        logs.append({"cmd": cmd[1:4], "code": res.returncode,
-                     "stderr": (res.stderr or "")[-2000:]})
-        if res.returncode != 0:
-            raise RuntimeError(f"kicad-cli falló ({' '.join(cmd[1:4])}): {res.stderr.strip()[-500:]}")
-    stem = Path(board_path).stem
+    stem, logs = Path(board_path).stem, []
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
     zip_path = Path(out_dir) / f"{stem}-{fab.id}-gerbers.zip"
-    files = sorted(p for p in gdir.iterdir() if p.is_file())
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for p in files:
-            zf.write(p, p.name)
+    # Aparte y de cero: en la carpeta queda solo el zip, sin capas de una vez anterior.
+    with tempfile.TemporaryDirectory(prefix="kicad-ai-gerbers-") as tmp:
+        for cmd in gerber_commands(cli, board_path, tmp, copper_layers, fab, use_aux_origin):
+            res = runner(cmd)
+            logs.append({"cmd": cmd[1:4], "code": res.returncode,
+                         "stderr": (res.stderr or "")[-2000:]})
+            if res.returncode != 0:
+                raise RuntimeError(f"kicad-cli falló ({' '.join(cmd[1:4])}): {res.stderr.strip()[-500:]}")
+        files = sorted(p for p in Path(tmp).iterdir() if p.is_file())
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for p in files:
+                zf.write(p, p.name)
     return {"zip": str(zip_path), "files": [p.name for p in files], "log": logs}
 
 

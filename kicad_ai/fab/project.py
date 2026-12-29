@@ -62,6 +62,21 @@ class FabProject:
         self.data["configured"] = True
         self.save()
 
+    @property
+    def out_dir(self) -> Path:
+        """Donde se dejan los tres archivos: la carpeta que eligió la persona o la del proyecto."""
+        chosen = self.data.get("folder")
+        return Path(chosen) if chosen else self.board_path.parent / "fabricacion" / self.fab_id
+
+    def set_out_dir(self, folder: str) -> None:
+        """Vacío, la del proyecto."""
+        if folder and not Path(folder).is_dir():
+            raise ValueError("Esa carpeta no existe.")
+        self.data.pop("folder", None)
+        if folder:
+            self.data["folder"] = str(Path(folder))
+        self.save()
+
     # ---------------------------------------------------------------- sustitutos
     def overrides(self) -> dict[str, str]:
         return {ref: v["lcsc"] for ref, v in self.data["approved"].items()}

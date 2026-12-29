@@ -74,7 +74,7 @@ de subidas a la base comunitaria: solo el panel las manda, cuando la persona
 pulsa Subir, Descartar o elige qué hacer con sus piezas; el modelo de IA no
 puede aprobar una subida.
 "fab" lleva la pestaña Fabricación (ver kicad_ai/fab/panel.py) con "action":
-overview, option (key, value), stock (boards), substitutes (part, needed),
+overview, option (key, value), folder (path), stock (boards), substitutes (part, needed),
 use_substitute (part, candidate), decide (proposal, approve), revert (refs) y
 prepare (boards, kicad_cli). Todo corre en otro hilo; prepare, de uno en uno.
 Nada de esto sube archivos ni hace pedidos.
@@ -664,6 +664,8 @@ class PanelBridge:
                                  request.get("approve") is True)
             elif action == "revert":
                 out = fab.revert(board, [str(r) for r in request.get("refs") or []])
+            elif action == "folder":
+                out = fab.set_folder(board, str(request.get("path") or ""))
             elif action == "prepare":
                 out = fab.prepare(board, int(request.get("boards") or 5),
                                   request.get("kicad_cli") or None)

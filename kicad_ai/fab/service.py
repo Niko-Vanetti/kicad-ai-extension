@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
-from . import assembly, drc_rules, gerbers
+from . import assembly, drc_rules, gerbers, review
 from .impedance import line_parameters, width_for_impedance
 from .pcbfile import read_board
 from .profile import FabOptions, available_fabs, load_fab
@@ -54,8 +55,8 @@ def board_path_from(bridge, given: str | None) -> str:
     raise FileNotFoundError("No sé dónde está la placa. Guarda la PCB y dime la ruta del .kicad_pcb.")
 
 
-def out_dir_for(board_path: str, fab_id: str) -> Path:
-    return Path(board_path).parent / "fabricacion" / fab_id
+def out_dir_for(board_path: str) -> Path:
+    return FabProject(board_path).out_dir
 
 
 def setup(board_path: str, fab_id: str, opts: FabOptions, write_rules: bool = True) -> dict:
@@ -95,20 +96,25 @@ def current(board_path: str):
     return project, load_fab(project.fab_id), project.options
 
 
-def bom_and_cpl(board_path: str, use_aux_origin: bool = False, write: bool = True) -> dict:
+def bom_and_cpl(board_path: str, use_aux_origin: bool = False, write: bool = True, check: bool = False) -> dict:
+    """check: comparar cada pieza con la biblioteca de la fábrica (necesita internet) y usar su giro y su centro."""
     project, fab, opts = current(board_path)
     board = read_board(board_path)
     rows, report = assembly.build_bom(board, fab, project.overrides())
-    cpl, warnings = assembly.build_cpl(board, fab, use_aux_origin)
+    seen = review.check_parts(board, fab, project.overrides()) if check else {}
+    fits = seen.pop("fits", None)
+    cpl, warnings = assembly.build_cpl(board, fab, use_aux_origin, fits=fits)
     result = {"fab": fab.id, "bom_report": report, "cpl_parts": len(cpl), "warnings": warnings,
               "bom": [{"comment": r.comment, "designators": r.designators,
                        "footprint": r.footprint, "part": r.part} for r in rows],
               "cpl": [r.__dict__ for r in cpl]}
+    if check:
+        result["placement"] = seen
     if board.copper_layers and board.copper_layers != opts.layers:
         result["warnings"].append(f"La placa tiene {board.copper_layers} capas de cobre y el pedido "
                                   f"dice {opts.layers}. Revisa las opciones de fabricación.")
     if write:
-        out = out_dir_for(board_path, fab.id)
+        out = out_dir_for(board_path)
         out.mkdir(parents=True, exist_ok=True)
         stem = Path(board_path).stem
         bom_path, cpl_path = out / f"{stem}-BOM-{fab.id}.csv", out / f"{stem}-CPL-{fab.id}.csv"
@@ -168,20 +174,26 @@ def propose(board_path: str, part: str, candidate: str, review_notes: str = "",
 
 def export_all(board_path: str, boards: int = 5, use_aux_origin: bool = False,
                run_drc: bool = True, runner=None, cli: str | None = None) -> dict:
-    """DRC, gerbers, BOM, CPL y stock. No sube nada ni hace pedidos."""
+    """DRC, gerbers, BOM, CPL y stock, y la revisión de todo ello. No sube nada ni hace pedidos."""
     project, fab, opts = current(board_path)
-    out = out_dir_for(board_path, fab.id)
+    out = out_dir_for(board_path)
     result: dict = {"fab": fab.id, "out_dir": str(out)}
     if run_drc:
-        result["drc"] = gerbers.run_drc(board_path, str(out), runner=runner, cli=cli)
+        with tempfile.TemporaryDirectory(prefix="kicad-ai-drc-") as tmp:
+            result["drc"] = gerbers.run_drc(board_path, tmp, runner=runner, cli=cli)
+        result["drc"].pop("report", None)
     board = read_board(board_path)
     result["gerbers"] = gerbers.export_gerbers(board_path, str(out), board.copper_layers or opts.layers,
                                                fab, use_aux_origin, runner=runner, cli=cli)
-    result["assembly"] = bom_and_cpl(board_path, use_aux_origin)
+    result["assembly"] = asm = bom_and_cpl(board_path, use_aux_origin, check=True)
     try:
         result["stock"] = stock(board_path, boards)
     except Exception as exc:
         result["stock"] = {"error": str(exc)}
+    rows, _ = assembly.build_bom(board, fab, project.overrides())
+    asm["placement"]["problems"] += review.check_sizes(rows, result["stock"])
+    result["file_problems"] = review.check_files(Path(result["gerbers"]["zip"]), Path(asm["files"]["bom"]),
+                                                 Path(asm["files"]["cpl"]), board.copper_layers or opts.layers)
     pend = project.pending()
     if pend:
         result["pending_proposals"] = list(pend)

@@ -122,7 +122,9 @@ def register_fab_tools(tool, bridge) -> None:
 
     @tool("fab_export",
           "Prepara todo para fabricar: DRC con las reglas de la fábrica, gerbers y taladros "
-          "(zip), BOM, CPL y revisión de stock, en la carpeta fabricacion/<fábrica>. "
+          "(zip), BOM, CPL y revisión de stock. Compara la huella, el giro y la polaridad de cada "
+          "pieza con la biblioteca de la fábrica: placement.problems y file_problems hay que "
+          "arreglarlos en el diseño y volver a exportar; unsure y unchecked se le dicen a la persona. "
           "No sube archivos ni hace pedidos.",
           {**_PCB, "boards": {"type": "integer", "description": "Placas a montar"},
            "use_aux_origin": {"type": "boolean", "description": "Usar el origen de taladros"},

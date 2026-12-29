@@ -11,8 +11,10 @@
  *
  * - Pedido: la fábrica y sus opciones (capas, grosor, cobre, acabado, máscara,
  *   control de impedancia, cuántas placas). Cambiar una opción reescribe las
- *   reglas de DRC de la fábrica para esta placa. «Preparar archivos» corre el DRC
- *   y deja gerbers, taladros, BOM y CPL en <proyecto>/fabricacion/<fábrica>.
+ *   reglas de DRC de la fábrica para esta placa. «Preparar archivos» corre el DRC,
+ *   compara cada pieza con la biblioteca de la fábrica (huella, giro y polaridad)
+ *   y deja los tres archivos (gerbers, BOM y CPL) en <proyecto>/fabricacion/<fábrica>
+ *   o en la carpeta que elija la persona.
  * - Lista de materiales: cada línea con su número de LCSC y, tras «Revisar
  *   stock», un punto de color con el stock para las placas pedidas.
  * - La línea elegida: pieza, stock, precio y tipo de montaje; sustitutos
@@ -90,6 +92,7 @@ private:
     void askAssistant();
     void prepare();
     void openFolder();
+    void chooseFolder();
     void setNote( wxStaticText* aLabel, const wxString& aText, bool aError );
     void wrap( wxStaticText* aLabel, const wxString& aText, wxWindow* aColumn );
 
@@ -103,7 +106,11 @@ private:
     wxStaticText* m_warnings;
     FLAT_BUTTON*  m_prepare;
     FLAT_BUTTON*  m_folder;
+    FLAT_BUTTON*  m_choose;
+    FLAT_BUTTON*  m_fix;
     wxStaticText* m_result;
+    wxStaticText* m_broken;       ///< lo que hay que arreglar antes de pedir
+    wxStaticText* m_checked;      ///< lo que conviene mirar y lo que se comprobó
 
     // Lista de materiales
     wxStaticText* m_bomCount;
@@ -148,6 +155,7 @@ private:
     /// Textos que se vuelven a partir en líneas cuando cambia el ancho.
     std::map<wxStaticText*, std::pair<wxString, wxWindow*>> m_wrapped;
     bool           m_preparing = false;
+    std::string    m_fixText;     ///< lo que se le pide a la IA para dejar el pedido listo
 };
 
 } // namespace AI_DOCK
