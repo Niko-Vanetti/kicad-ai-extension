@@ -1157,7 +1157,7 @@ def squeeze(sheet: LiveSheet, refs: Iterable[str] | None = None, plan: Plan | No
         if s not in moved and s not in lettered:
             continue
         done = sheet.link.do("edit", id=s["id"], **({"x": s["at"][0], "y": s["at"][1]} if s in moved else {}),
-                             **({"rot": s["rot"]} if s["rot"] != was[s["id"]]["rot"] else {}),
+                             **({"rot": s["rot"], **({"mirror": s["mirror"]} if s["mirror"] else {})} if s["rot"] != was[s["id"]]["rot"] else {}),
                              **({"names": _names_at(s, spot[s["id"]])} if s["id"] in spot else {}))
         sheet.link.ours[s["id"]] = tuple(done["at"])
         sheet.link.named[s["id"]] = names.mark(done)

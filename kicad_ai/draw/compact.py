@@ -105,7 +105,7 @@ def far(state: dict) -> list[str]:
     """Lo que cuelga de un pin y quedó lejos de él."""
     return [f"{ref} tiene la masa arriba: va abajo, y la señal o la alimentación arriba; arréglalo con compact"
             for ref in upside_down(state)] + [f"{', '.join(p['ref'] for p in parts)} {'está' if len(parts) == 1 else 'están'} lejos de {pin}: júntalo con compact"
-            for pin, _to, parts, away in groups(state) if away > FAR + EACH * len(parts)]
+            for pin, _to, parts, away in groups(state, {s["id"] for s in state["symbols"]} - state.get("fixed", set())) if away > FAR + EACH * len(parts)]
 
 
 def upside_down(state: dict) -> list[str]:
@@ -134,7 +134,7 @@ def stand_up(sheet: LiveSheet, can: set[str]) -> list[str]:
         if not all(s["id"] in can for s in sheet.symbols(ref)):
             continue
         try:
-            sheet.keeping_nets(lambda: sheet.move(ref, None, None, None, "x"))
+            sheet.keeping_nets(lambda ref=ref: sheet.move(ref, None, None, None, "x"))
             done.append(ref)
         except SheetError:
             continue
@@ -248,6 +248,9 @@ def compact(sheet: LiveSheet, refs: list[str] | None = None, only_ours: bool = F
         left = {r.lower() for some in blocks if by_hand(sheet, some) for r in some}
         can -= {s["id"] for s in state["symbols"] if s["ref"].lower() in left} | state.get("hand", set())
         blocks = [some for some in blocks if not left & {r.lower() for r in some}]
+    fixed = state["fixed"]
+    can -= fixed
+    blocks = [some for some in blocks if not any(s["id"] in fixed for r in some for s in sheet.symbols(r))]
     # Los circuitos repetidos de un bloque, cada uno por su cuenta: con su propia alimentación y su cuadro.
     from . import cells
     split: list[list[str]] = []

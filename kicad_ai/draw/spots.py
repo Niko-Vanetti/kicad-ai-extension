@@ -65,7 +65,7 @@ def is_ground(name: str) -> bool:
 def is_rail(name: str) -> bool:
     """Un nombre que en un esquema va con su símbolo, no con una etiqueta."""
     name = name.upper()
-    return is_ground(name) or name in ("VCC", "VDD", "VBUS") \
+    return is_ground(name) or name in ("VCC", "VDD", "VBUS", "+BATT", "+VDC", "+VSW") \
         or (name.startswith("+") and any(c.isdigit() for c in name))
 
 

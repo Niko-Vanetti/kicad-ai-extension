@@ -74,6 +74,7 @@ class EditorLink:
         self.name = "La persona"                    # cómo se la nombra en el chat; a la IA, siempre «la persona»
         self.fast = False                           # la persona pulsó «Saltar»: se dibuja sin pausas
         self._turn_at: float | None = None          # respuesta recién empezada, sin ninguna orden aún
+        self.figures: list[set[str]] = []           # piezas (en minúscula) de cada figura de libro: no se reordenan
         self.refused = 0                            # veces seguidas que se le pidió ordenar antes de seguir
 
     def recall(self) -> None:
