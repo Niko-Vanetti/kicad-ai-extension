@@ -60,8 +60,10 @@ public:
     void Work( bool aReads, const std::string& aKind, const wxString& aText, const wxString& aDetail );
     void Add( const READ_PAGE& aPage );
 
-    /// Terminó de enseñar lo que tenía pendiente.
-    bool Idle() const;
+    /// La IA acabó: el collage se queda para revisarlo, hasta que la persona lo cierra.
+    void Finish();
+
+    bool Any() const { return !m_pinned.empty() || !m_coming.empty() || !m_queue.empty(); }
 
     /// Acaba de aparecer: lo que flota encima tiene que volver a ponerse delante.
     std::function<void()> OnShown;
@@ -72,6 +74,7 @@ private:
         wxBitmap       bitmap;      ///< ya a su tamaño en el collage
         wxImage        image;
         wxRect2DDouble box;         ///< de dónde salió
+        wxString       title;
         int            slot = 0;
         double         angle = 0;
     };
@@ -84,8 +87,8 @@ private:
     struct GRID
     {
         wxRect2DDouble sheet, clips;
-        int            cols = 1, rows = 2;
-        bool           tall = false;
+        int            cols = 2;
+        double         high = 0;    ///< lo que ocupa cada fila
     };
 
     GRID           grid() const;
@@ -96,9 +99,12 @@ private:
     double         clipStart( int aIndex ) const;
     double         pageLasts() const;
     wxRect2DDouble pageRect() const;
-    int            slots() const;
     PLACE          place( const PINNED& aPin ) const;
-    PINNED         pin( const PAGE_CLIP& aClip, int aSlot ) const;
+    PINNED         pin( const PAGE_CLIP& aClip, int aSlot, const wxString& aTitle ) const;
+    double         bottom() const;              ///< hasta dónde se puede bajar
+    wxRect2DDouble closeBox() const;
+    void           press( const wxPoint& aAt );
+    void           drawZoom( wxGraphicsContext* aGc );
     void           settle();
     void           drawPin( wxGraphicsContext* aGc, const PINNED& aPin, const PLACE& aAt, double aAngle, double aLift ) const;
     void           rebuild();
@@ -116,6 +122,13 @@ private:
     std::string             m_kind;
     wxString                m_text, m_detail;
     wxLongLong              m_since = 0, m_turned = 0;
+    wxBitmap                m_sheet;        ///< la página a su tamaño
+    double                  m_scroll = 0;
+    bool                    m_stick = true;  ///< baja sola, salvo que la persona haya subido a mirar
+    bool                    m_done = false;
+    wxImage                 m_zoom;         ///< la captura que se está mirando de cerca
+    wxBitmap                m_zoomed;
+    wxString                m_zoomTitle;
     bool                    m_reads = false, m_up = false, m_hidden = false;
 };
 

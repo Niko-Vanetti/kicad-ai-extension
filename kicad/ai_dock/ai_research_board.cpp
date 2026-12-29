@@ -79,15 +79,108 @@ RESEARCH_BOARD::RESEARCH_BOARD( wxWindow* aCanvas, std::function<wxRect()> aArea
 #endif
     Bind( wxEVT_PAINT, [this]( wxPaintEvent& ) { paint(); } );
     Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { step(); } );
+    Bind( wxEVT_LEFT_DOWN, [this]( wxMouseEvent& e ) { press( e.GetPosition() ); } );
+    Bind( wxEVT_MOUSEWHEEL,
+          [this]( wxMouseEvent& e )
+          {
+              if( m_zoom.IsOk() )
+                  return;
+
+              m_scroll = std::clamp( m_scroll - e.GetWheelRotation() * FromDIP( 80 ) / 120.0, 0.0, bottom() );
+              m_stick = m_scroll >= bottom() - 2;
+              m_layer = wxBitmap();
+              Refresh( false );
+          } );
+    Bind( wxEVT_MOTION,
+          [this]( wxMouseEvent& e )
+          {
+              const wxPoint2DDouble at( e.GetPosition() );
+              bool                  hand = m_zoom.IsOk() || closeBox().Contains( at )
+                            || ( m_page.image.IsOk() && pageRect().Contains( at ) );
+
+              for( const PINNED& p : m_pinned )
+              {
+                  const PLACE q = place( p );
+                  hand = hand || wxRect2DDouble( q.x - q.w / 2, q.y - q.h / 2, q.w, q.h ).Contains( at );
+              }
+
+              SetCursor( hand ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
+          } );
+}
+
+
+double RESEARCH_BOARD::bottom() const
+{
+    const GRID g = grid();
+    const int  last = m_landed < m_coming.size() ? m_coming[m_landed].slot : m_next - 1;
+    return std::max( 0.0, ( std::max( 0, last ) / g.cols + 1 ) * g.high - g.clips.m_height );
+}
+
+
+wxRect2DDouble RESEARCH_BOARD::closeBox() const
+{
+    const double side = FromDIP( 28 );
+    return wxRect2DDouble( GetClientSize().x - side - FromDIP( 10 ), FromDIP( 8 ), side, side );
+}
+
+
+/// Una captura se amplía; otro clic la devuelve a su sitio.
+void RESEARCH_BOARD::press( const wxPoint& aAt )
+{
+    const wxPoint2DDouble at( aAt );
+
+    if( m_zoom.IsOk() )
+    {
+        m_zoom = wxImage();
+    }
+    else if( closeBox().Contains( at ) )
+    {
+        Leave();
+        return;
+    }
+    else if( m_page.image.IsOk() && pageRect().Contains( at ) )
+    {
+        m_zoom = m_page.image;
+        m_zoomTitle = m_page.title;
+    }
+    else
+    {
+        for( const PINNED& p : m_pinned )
+        {
+            const PLACE q = place( p );
+
+            if( wxRect2DDouble( q.x - q.w / 2, q.y - q.h / 2, q.w, q.h ).Contains( at ) && grid().clips.Contains( at ) )
+            {
+                m_zoom = p.image;       // el último pintado es el de encima
+                m_zoomTitle = p.title;
+            }
+        }
+    }
+
+    m_zoomed = wxBitmap();
+    Refresh( false );
+}
+
+
+void RESEARCH_BOARD::Finish()
+{
+    m_reads = false;
+    m_done = true;
 }
 
 
 void RESEARCH_BOARD::Open()
 {
+    m_done = false;
+
     if( m_up )
         return;
 
     m_up = true;
+    m_scroll = 0;
+    m_stick = true;
+    m_zoom = wxImage();
+    m_sheet = wxBitmap();
     m_hidden = false;
     m_since = m_turned = wxGetUTCTimeMillis();
     m_pinned.clear();
@@ -137,12 +230,6 @@ void RESEARCH_BOARD::Add( const READ_PAGE& aPage )
 }
 
 
-bool RESEARCH_BOARD::Idle() const
-{
-    return m_queue.empty() && ( !m_page.image.IsOk() || now() > pageLasts() );
-}
-
-
 double RESEARCH_BOARD::now() const
 {
     // Con páginas esperando, todo va más rápido.
@@ -162,28 +249,27 @@ double RESEARCH_BOARD::pageLasts() const
 }
 
 
-/// En un hueco ancho, la página va en el centro y los recortes a los lados; en uno alto, arriba y debajo.
+/// La página a la izquierda y las capturas a la derecha; en un hueco alto, unas debajo de la otra.
 RESEARCH_BOARD::GRID RESEARCH_BOARD::grid() const
 {
     const wxSize size = GetClientSize();
-    const double edge = FromDIP( 20 ), foot = FromDIP( 88 );
+    const double edge = FromDIP( 16 ), top = FromDIP( 46 ), foot = FromDIP( 88 );
     GRID         g;
-    g.tall = size.x < size.y * 1.15;
 
-    if( g.tall )
+    if( size.x < size.y * 1.15 )
     {
-        const double top = size.y * 0.5;
-        g.sheet = wxRect2DDouble( size.x * 0.1, FromDIP( 46 ), size.x * 0.8, top - FromDIP( 46 ) );
-        g.clips = wxRect2DDouble( edge, top + edge, size.x - 2 * edge, size.y - top - edge - foot );
+        const double half = size.y * 0.45;
+        g.sheet = wxRect2DDouble( size.x * 0.1, top, size.x * 0.8, half - top );
+        g.clips = wxRect2DDouble( edge, half + edge, size.x - 2 * edge, size.y - half - edge - foot );
     }
     else
     {
-        g.sheet = wxRect2DDouble( size.x * 0.32, FromDIP( 46 ), size.x * 0.36, size.y - FromDIP( 46 ) - foot );
-        g.clips = wxRect2DDouble( edge, edge, size.x * 0.32 - edge, size.y - edge - foot );       // el de la izquierda
+        g.sheet = wxRect2DDouble( edge, top, size.x * 0.36, size.y - top - foot );
+        g.clips = wxRect2DDouble( size.x * 0.36 + 2 * edge, top, size.x * 0.64 - 3 * edge, size.y - top - edge );
     }
 
-    g.cols = std::max( g.tall ? 2 : 1, static_cast<int>( std::lround( g.clips.m_width / FromDIP( g.tall ? 200 : 235 ) ) ) );
-    g.rows = std::max( 2, static_cast<int>( std::lround( g.clips.m_height / FromDIP( g.tall ? 118 : 150 ) ) ) );
+    g.cols = std::max( 2, static_cast<int>( std::lround( g.clips.m_width / FromDIP( 270 ) ) ) );
+    g.high = g.clips.m_width / g.cols * 0.62;
     return g;
 }
 
@@ -197,51 +283,27 @@ wxRect2DDouble RESEARCH_BOARD::pageRect() const
 }
 
 
-int RESEARCH_BOARD::slots() const
-{
-    const GRID g = grid();
-    return g.cols * g.rows * ( g.tall ? 1 : 2 );
-}
-
-
-/// Los sitios se reparten empezando junto a la página.
 RESEARCH_BOARD::PLACE RESEARCH_BOARD::place( const PINNED& aPin ) const
 {
     const GRID   g = grid();
-    const double cw = g.clips.m_width / g.cols, ch = g.clips.m_height / g.rows;
+    const double cw = g.clips.m_width / g.cols;
     PLACE        at;
-
-    if( g.tall )
-    {
-        at.x = g.clips.m_x + ( aPin.slot % g.cols + 0.5 ) * cw;
-        at.y = g.clips.m_y + ( aPin.slot / g.cols % g.rows + 0.5 ) * ch;
-    }
-    else
-    {
-        // Alterna los lados; de arriba abajo en una columna y de abajo arriba en la siguiente.
-        const int    k = aPin.slot / 2, col = k / g.rows, row = col % 2 ? g.rows - 1 - k % g.rows : k % g.rows;
-        const double in = g.clips.m_x + g.clips.m_width - ( col + 0.5 ) * cw;
-        at.x = aPin.slot % 2 ? GetClientSize().x - in : in;
-        at.y = g.clips.m_y + ( row + 0.5 ) * ch;
-    }
-
-    at.x += std::sin( aPin.slot * 2.4 ) * cw * 0.06;
-    at.y += std::sin( aPin.slot * 3.7 + 1 ) * ch * 0.08;
-    const double fit = std::min( { cw * 0.97 / aPin.image.GetWidth(), ch * 0.9 / aPin.image.GetHeight(), 1.0 } );
+    const double fit = std::min( { cw * 0.92 / aPin.image.GetWidth(), g.high * 0.84 / aPin.image.GetHeight(), 1.0 } );
     at.w = aPin.image.GetWidth() * fit;
     at.h = aPin.image.GetHeight() * fit;
-    const double side = at.w / 2 + FromDIP( 14 );       // girado y con su margen, sin salirse
-    at.x = std::clamp( at.x, side, std::max( side, GetClientSize().x - side ) );
+    at.x = g.clips.m_x + ( aPin.slot % g.cols + 0.5 + std::sin( aPin.slot * 2.4 ) * 0.03 ) * cw;
+    at.y = g.clips.m_y + ( aPin.slot / g.cols + 0.5 + std::sin( aPin.slot * 3.7 + 1 ) * 0.05 ) * g.high - m_scroll;
     return at;
 }
 
 
-RESEARCH_BOARD::PINNED RESEARCH_BOARD::pin( const PAGE_CLIP& aClip, int aSlot ) const
+RESEARCH_BOARD::PINNED RESEARCH_BOARD::pin( const PAGE_CLIP& aClip, int aSlot, const wxString& aTitle ) const
 {
     PINNED out;
     out.image = aClip.image;
     out.box = aClip.box;
     out.slot = aSlot;
+    out.title = aTitle;
     out.angle = std::sin( aSlot * 5.1 + 0.7 ) * 0.045;
     const PLACE at = place( out );
     out.bitmap = wxBitmap( aClip.image.Scale( std::max( 1, static_cast<int>( at.w ) ), std::max( 1, static_cast<int>( at.h ) ),
@@ -252,9 +314,7 @@ RESEARCH_BOARD::PINNED RESEARCH_BOARD::pin( const PAGE_CLIP& aClip, int aSlot ) 
 
 void RESEARCH_BOARD::settle()
 {
-    PINNED& done = m_coming[m_landed++];
-    std::erase_if( m_pinned, [&]( const PINNED& p ) { return p.slot == done.slot; } );      // sin sitio, tapa al más viejo
-    m_pinned.push_back( done );
+    m_pinned.push_back( m_coming[m_landed++] );
     m_layer = wxBitmap();
 }
 
@@ -269,12 +329,11 @@ void RESEARCH_BOARD::turn()
     m_turned = wxGetUTCTimeMillis();
     m_coming.clear();
     m_landed = 0;
-    m_layer = wxBitmap();
+    m_layer = m_sheet = wxBitmap();
 
     for( const PAGE_CLIP& clip : m_page.clips )
     {
-        m_coming.push_back( pin( clip, m_next ) );
-        m_next = ( m_next + 1 ) % slots();
+        m_coming.push_back( pin( clip, m_next++, m_page.title ) );
     }
 }
 
@@ -303,13 +362,12 @@ void RESEARCH_BOARD::step()
         if( GetSize() != area.GetSize() )
         {
             SetSize( at.x, at.y, area.width, area.height );
-            m_next %= slots();
-            m_layer = wxBitmap();
+            m_layer = m_sheet = m_zoomed = wxBitmap();
 
             for( std::vector<PINNED>* some : { &m_pinned, &m_coming } )
             {
                 for( PINNED& p : *some )
-                    p = pin( { p.box, p.image }, p.slot % slots() );
+                    p = pin( { p.box, p.image }, p.slot, p.title );
             }
         }
         else
@@ -320,7 +378,7 @@ void RESEARCH_BOARD::step()
 
     if( !m_queue.empty() && ( !m_page.image.IsOk() || now() > pageLasts() ) )
         turn();
-    else if( m_page.image.IsOk() && !m_reads && now() > pageLasts() + STAY_S )
+    else if( m_page.image.IsOk() && !m_reads && !m_done && now() > pageLasts() + STAY_S )
     {
         m_page = {};        // ya no lee: se ve lo que hace ahora, con lo que sacó alrededor
         m_layer = wxBitmap();
@@ -328,6 +386,13 @@ void RESEARCH_BOARD::step()
 
     while( m_landed < m_coming.size() && now() >= clipStart( static_cast<int>( m_landed ) ) + MARK_S + FLY_S )
         settle();
+
+    // Baja con lo nuevo, despacio, si la persona no está mirando algo de más arriba.
+    if( m_stick && std::abs( bottom() - m_scroll ) > 1 )
+    {
+        m_scroll += ( bottom() - m_scroll ) * 0.18;
+        m_layer = wxBitmap();
+    }
 
     if( !IsShown() )
     {
@@ -337,7 +402,8 @@ void RESEARCH_BOARD::step()
             OnShown();
     }
 
-    Refresh( false );
+    if( !m_done || !m_layer.IsOk() || m_landed < m_coming.size() )
+        Refresh( false );
 }
 
 
@@ -390,8 +456,21 @@ void RESEARCH_BOARD::rebuild()
 
     gc->SetInterpolationQuality( wxINTERPOLATION_BEST );
 
+    const wxRect2DDouble view = grid().clips;
+    gc->PushState();
+    gc->Clip( 0, view.m_y - FromDIP( 12 ), GetClientSize().x, view.m_height + FromDIP( 12 ) );
+
     for( const PINNED& p : m_pinned )
-        drawPin( gc.get(), p, place( p ), p.angle, 0 );
+    {
+        const PLACE at = place( p );
+
+        if( at.y + at.h > view.m_y - FromDIP( 40 ) && at.y - at.h < view.m_y + view.m_height + FromDIP( 40 ) )
+            drawPin( gc.get(), p, at, p.angle, 0 );
+    }
+
+    gc->PopState();
+    DrawIcon( gc.get(), ICON::CLOSE, wxRect2DDouble( closeBox().m_x + FromDIP( 7 ), closeBox().m_y + FromDIP( 7 ), FromDIP( 14 ), FromDIP( 14 ) ),
+              theme.Muted() );
 
     if( !m_page.image.IsOk() )
         return;
@@ -404,11 +483,38 @@ void RESEARCH_BOARD::rebuild()
                        FromDIP( 4 ) + 2 * i, wxColour( 0, 0, 0, 9 ) );
     }
 
-    wxImage sheet = m_page.image.Scale( static_cast<int>( page.m_width ), static_cast<int>( page.m_height ), wxIMAGE_QUALITY_HIGH );
-    RoundCorners( sheet, FromDIP( 4 ) );
-    gc->DrawBitmap( wxBitmap( sheet ), page.m_x, page.m_y, sheet.GetWidth(), sheet.GetHeight() );
+    if( !m_sheet.IsOk() )
+    {
+        wxImage sheet = m_page.image.Scale( static_cast<int>( page.m_width ), static_cast<int>( page.m_height ), wxIMAGE_QUALITY_HIGH );
+        RoundCorners( sheet, FromDIP( 4 ) );
+        m_sheet = wxBitmap( sheet );
+    }
+
+    gc->DrawBitmap( m_sheet, page.m_x, page.m_y, m_sheet.GetWidth(), m_sheet.GetHeight() );
     Centered( gc.get(), this, m_page.title, theme.Font(), theme.Muted(), page.m_x + page.m_width / 2, FromDIP( 24 ),
               grid().sheet.m_width );
+}
+
+
+void RESEARCH_BOARD::drawZoom( wxGraphicsContext* aGc )
+{
+    const wxSize size = GetClientSize();
+    aGc->SetPen( *wxTRANSPARENT_PEN );
+    aGc->SetBrush( wxBrush( wxColour( 0, 0, 0, 170 ) ) );
+    aGc->DrawRectangle( 0, 0, size.x, size.y );
+
+    if( !m_zoomed.IsOk() )
+    {
+        const double fit = std::min( { size.x * 0.94 / m_zoom.GetWidth(), ( size.y - FromDIP( 150 ) ) * 1.0 / m_zoom.GetHeight(), 2.0 } );
+        wxImage      big = m_zoom.Scale( static_cast<int>( m_zoom.GetWidth() * fit ), static_cast<int>( m_zoom.GetHeight() * fit ),
+                                         wxIMAGE_QUALITY_HIGH );
+        RoundCorners( big, FromDIP( 6 ) );
+        m_zoomed = wxBitmap( big );
+    }
+
+    const double w = m_zoomed.GetWidth(), h = m_zoomed.GetHeight();
+    aGc->DrawBitmap( m_zoomed, ( size.x - w ) / 2, ( size.y - h ) / 2 - FromDIP( 16 ), w, h );
+    Centered( aGc, this, m_zoomTitle, THEME::Get().Font(), wxColour( 235, 235, 235 ), size.x / 2.0, FromDIP( 26 ), size.x * 0.8 );
 }
 
 
@@ -427,6 +533,12 @@ void RESEARCH_BOARD::paint()
     const THEME&         theme = THEME::Get();
     const wxRect2DDouble page = pageRect();
     const double         t = now();
+
+    if( m_zoom.IsOk() )
+    {
+        drawZoom( gc.get() );
+        return;
+    }
 
     if( !m_page.image.IsOk() )
     {

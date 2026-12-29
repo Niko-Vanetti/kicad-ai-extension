@@ -655,7 +655,9 @@ WORK_VIEW::~WORK_VIEW()
 void WORK_VIEW::Begin( bool aCover )
 {
     m_page->Begin();
-    m_board->Leave();
+
+    if( !m_beside )
+        m_board->Leave();
 
     if( aCover )
     {
@@ -684,7 +686,17 @@ void WORK_VIEW::End()
 {
     m_chip->Leave();
     m_page->Begin();
-    m_board->Leave();
+
+    // En la ventana principal, lo que investigó se queda para repasarlo.
+    if( m_beside && m_board->Up() && m_board->Any() )
+    {
+        m_board->Finish();
+        m_board->SetHidden( false );
+    }
+    else
+    {
+        m_board->Leave();
+    }
 }
 
 
@@ -697,7 +709,7 @@ void WORK_VIEW::Step( const std::string& aKind, const wxString& aText, const wxS
     m_chip->SetText( aText, aDetail );
 
     // En la ventana principal no hay dibujo que tapar: al empezar a investigar se abre la mesa.
-    if( reads && m_beside && !m_board->Up() )
+    if( reads && m_beside )
     {
         m_board->Open();
         m_board->SetHidden( !m_following );

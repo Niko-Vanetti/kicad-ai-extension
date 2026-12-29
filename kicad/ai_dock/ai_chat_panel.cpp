@@ -1634,8 +1634,9 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
                 return at.x > right ? wxRect( 0, at.y, at.x, GetSize().y ) : wxRect( end, at.y, right, GetSize().y );
             };
 
-            // Lo que hace un editor ya se ve en él, salvo para quien solo quiere el chat.
-            m_work = m_mirroring && CurrentLook() != LOOK::CHAT ? nullptr : std::make_unique<WORK_VIEW>( whole, beside );
+            // El mismo de una respuesta a otra: guarda lo que se investigó.
+            if( !m_work || m_work->Gone() )
+                m_work = std::make_unique<WORK_VIEW>( whole, beside );
         }
 
         follow( watched, false );
@@ -2666,7 +2667,8 @@ void AI_CHAT_PANEL::showWork( const nlohmann::json& aEvent )
     if( m_work && m_work->Gone() )      // se cambió de modo a media respuesta
         m_work.reset();
 
-    if( !m_work )
+    // Lo que hace un editor ya se ve en él, salvo para quien solo quiere el chat.
+    if( !m_work || ( m_manager && m_mirroring && CurrentLook() != LOOK::CHAT ) )
         return;
 
     if( type == "begin" )
