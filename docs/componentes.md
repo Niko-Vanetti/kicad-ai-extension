@@ -99,6 +99,14 @@ El simulador de la extensión puede usar estos modelos igual: `SpiceRunner` en
 - Si el servicio no está activo, la ventana Componentes ofrece «Abrir en
   GitHub»: la página de la base con el archivo ya escrito.
 
+### Dónde está cada cosa en la base
+
+Una carpeta por pieza, `Components/<PIEZA>/`: la ficha en la raíz, todo el 3D en
+`3D/` y toda la simulación en `Sim/`. `CommunityIndex.components()` las lista con
+sus archivos y `CommunityIndex.fetch(id)` baja un registro de su carpeta. `parts/<id>.json` es la ruta
+que usa la versión 1.0.0: la base la mantiene igual y la sigue aceptando, y esta
+versión recurre a ella si no sabe cuál es la carpeta.
+
 ## Sincronización
 
 Al rato de abrir KiCad y cada media hora (`components/sync.py`):
