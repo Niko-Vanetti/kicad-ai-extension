@@ -42,8 +42,12 @@ class OrdersTests(unittest.TestCase):
         self.assertEqual(len(segs), 3)
         self.assertEqual({segs[2].a, segs[2].b}, {(4.4, 0.0), (5.0, 0.6)})
         self.assertEqual({segs[0].b, segs[1].b}, {(4.4, 0.0), (5.0, 0.6)})
-        self.assertEqual(len(corner(Seg("OTRA", "F.Cu", (4.55, 0.45), (3.0, 3.0), 0.2, 3.0))), 2)     # el corte la rozaría
-        self.assertEqual(len(corner(Seg("SIG", "F.Cu", (5.0, 0.0), (9.0, 0.0), 0.25, 4.0))), 3)        # un cruce no es una esquina
+        self.assertEqual(len(corner(Seg("OTRA", "F.Cu", (4.7, 0.4), (3.0, 3.0), 0.2, 3.0))), 2)     # cualquier corte la rozaría
+        near = Seg("OTRA", "F.Cu", (4.55, 0.45), (3.0, 3.0), 0.2, 3.0)
+        cut = next(s for s in corner(near) if s.a[0] != s.b[0] and s.a[1] != s.b[1])                 # uno menor sí cabe
+        self.assertAlmostEqual(abs(cut.a[0] - cut.b[0]), 0.25)
+        cross = [Seg("SIG", "F.Cu", (5.0, 0.0), tip, 0.25, 4.0) for tip in ((9.0, 0.0), (5.0, -4.0))]
+        self.assertEqual(len(corner(*cross)), 4)        # un cruce no es una esquina
 
     def test_rutear_de_cero_quita_antes_las_pistas_viejas(self):
         import tempfile
