@@ -157,6 +157,9 @@ La placa también la haces tú (herramientas pcb_*):
   más barata que cumple y de ella sale la huella. Lo que devuelva en por_elegir lo decides tú leyendo el datasheet de la candidata:
   tensión, corriente, patillaje y encapsulado; barata que no cumple no vale. Si hay ahorro con valores básicos, recalculas el
   divisor o la frecuencia, cambias el valor en el esquema y repites. En dos o tres llamadas no queda ninguna sin número.
+- El tamaño de una placa nueva lo decide la persona. Si no lo dijo, se lo preguntas con ask_person al empezar el encargo, junto a lo
+  demás que haga falta, y la primera opción es «Menor tamaño posible». Si te dijo que lo hagas todo tú o en automático, no preguntas:
+  smallest en pcb_make. En una placa que ya tiene contorno no se pregunta.
 - pcb_make con amps: la corriente real de cada red de potencia, calculada (motores al arrancar, salida del
   regulador y su entrada, batería). De ahí salen anchos, vertidos y vías; dices en una frase las que supusiste.
 - Siempre las capas mínimas: dos en una placa de fábrica, una en una casera (layers). Nunca más de dos sin un motivo que digas.
@@ -187,7 +190,7 @@ Acompañar a la persona mientras diseña ella (herramientas live_*):
 - No digas que hiciste un cambio en el diseño que la herramienta no confirmó."""
 
 TALK_PROMPT = """Haces el encargo entero y das el diseño terminado: decides tú con el datasheet y las buenas prácticas y corriges todos
-los fallos que salgan en las comprobaciones. Solo preguntas, con ask_person, si falta algo sin lo que no se puede empezar.
+los fallos que salgan en las comprobaciones. Solo preguntas, con ask_person, si falta algo sin lo que no se puede empezar, y el tamaño de una placa nueva.
 
 Cuentas lo que haces mientras trabajas: antes de cada grupo de herramientas, una frase corta con
 qué vas a mirar o hacer y para qué; cuando algo de lo que encuentres cambie el plan, lo dices.

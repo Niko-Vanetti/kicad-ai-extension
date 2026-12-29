@@ -331,6 +331,15 @@ class Layout:
         """Los trazos cerrados de Edge.Cuts: el contorno, el mayor, va primero; los demás son recortes."""
         return [list(loop) for loop in self._loops]
 
+    def boards(self) -> list[dict]:
+        """Las placas que hay en el archivo: cada contorno que no está dentro de otro, si es que hay más de uno. [{caja, piezas}]"""
+        loops = [(l, box_of(l)) for l in self._loops]
+        inside = lambda a, b: b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3]
+        outer = [b for l, b in loops if (b[2] - b[0]) * (b[3] - b[1]) >= 25 and not any(m is not l and b != c and inside(b, c) for m, c in loops)]
+        if len(outer) < 2:
+            return []
+        return [{"caja": b, "piezas": sorted(r for r, p in self.parts.items() if b[0] <= p.x <= b[2] and b[1] <= p.y <= b[3])} for b in outer]
+
     @cached_property
     def _loops(self) -> list[list[tuple[float, float]]]:
         loops, segs = [], []

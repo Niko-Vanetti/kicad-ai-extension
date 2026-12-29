@@ -56,7 +56,8 @@ def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
           {"amps": {"type": "object", "description": "Amperios por red: {'+12V': 6, 'M1_OUT1': 2}",
                     "additionalProperties": {"type": "number"}},
            "size": {"type": "array", "items": {"type": "number"},
-                    "description": "[ancho, alto] en mm, solo si la persona o la caja lo fijan. Sin esto, lo más pequeña que quepa"},
+                    "description": "[ancho, alto] en mm, la que eligió la persona o fija la caja"},
+           "smallest": {"type": "boolean", "description": "La más pequeña que quepa: la persona lo eligió, o te dijo que decidas tú todo"},
            "blocks": {"type": "array", "description": "Solo si los bloques del esquema no sirven: qué piezas van juntas", "items": {
                "type": "object", "properties": {"title": {"type": "string"}, "refs": {"type": "array", "items": {"type": "string"}}},
                "required": ["title", "refs"]}},
@@ -78,7 +79,8 @@ def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
                 if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v <= 0:
                     raise ValueError(f"La corriente de «{k}» tiene que ser un número positivo.")
         return maker.make(tuple(args.get("stages") or STAGES), {b["title"]: b["refs"] for b in args.get("blocks") or []},
-                          amps, size, args.get("keep") or (), bool(args.get("again")), bool(args.get("unshopped")), args.get("layers"))
+                          amps, size, args.get("keep") or (), bool(args.get("again")), bool(args.get("unshopped")), args.get("layers"),
+                          bool(args.get("smallest")))
 
     @tool("pcb_move",
           "Mueve o gira unas piezas de la placa abierta, a la vista, para corregir un detalle. Después hay que rutear otra "

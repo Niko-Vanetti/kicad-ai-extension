@@ -206,7 +206,9 @@ class Maker:
             self._wait(PAUSE_BLOCK)
         return missing
 
-    def make(self, stages=STAGES, blocks=None, amps=None, size=None, keep=(), again=False, unshopped=False, layers: int | None = None) -> dict:
+    def make(self, stages=STAGES, blocks=None, amps=None, size=None, keep=(), again=False, unshopped=False, layers: int | None = None,
+             smallest=True) -> dict:
+        """smallest: sin medida ni contorno, la más pequeña que quepa. En falso no se empieza: la medida la decide la persona."""
         out: dict = {}
         self.start, self.kept, self.blocks = len(self.steps), None, blocks
         try:
@@ -221,6 +223,10 @@ class Maker:
             layout = self.read()
             if not layout.parts:
                 raise EditorError("La placa no tiene piezas: dibuja antes el esquema.")
+            if (many := several(layout)) and "colocar" in stages:
+                out |= many
+            if "colocar" in stages and not (size or smallest or layout.outline):
+                return out | {"falta_medida": True, "next": self.ask_size(layout)}
             from ..fab.service import refresh_rules
             refresh_rules(str(self.source))
             copper = copper_for(layout, amps)
@@ -369,6 +375,13 @@ class Maker:
                 out["_images"] = [image]
         return out
 
+    def ask_size(self, layout: Layout) -> str:
+        area = sum((p.court[2] - p.court[0]) * (p.court[3] - p.court[1]) for p in layout.parts.values())
+        side = 5 * math.ceil(math.sqrt(area * 2) / 5)
+        return (f"Falta la medida y la decide la persona. Pregúntala con ask_person: primero «Menor tamaño posible» (por lo que ocupan las piezas, unos "
+                f"{side:g} x {side:g} mm, o algo más), después una o dos medidas redondas mayores con lo que cambia (cuesta más; más fácil de soldar y de "
+                "atornillar) y «Tiene que caber en algo que ya tengo», para que diga la caja o sus medidas. Con lo que conteste: size, o smallest.")
+
     def look(self) -> dict:
         state = self.do("state")
         layout = self.read()
@@ -379,6 +392,7 @@ class Maker:
                "bloques": groups_of(layout, self.frames(layout)),
                "sin_colocar": sorted(r for r in layout.parts if r not in placed),
                "en": {r: [round(p.x, 2), round(p.y, 2), p.rot] for r, p in layout.parts.items()}}
+        out |= several(layout)
         copper = copper_for(layout)
         out["corrientes_supuestas_A"] = {leaf(n): round(a, 2) for n, a in copper.amps.items()}
         try:
@@ -388,6 +402,19 @@ class Maker:
         except EditorError as err:
             out["esquema"] = str(err)
         return out
+
+
+def several(layout: Layout) -> dict:
+    """Aviso de que en el archivo hay varias placas, con lo que lleva cada una."""
+    found = layout.boards()
+    if not found:
+        return {}
+    told = [{"mm": [round(b["caja"][2] - b["caja"][0], 1), round(b["caja"][3] - b["caja"][1], 1)],
+             "esquina": [round(b["caja"][0], 1), round(b["caja"][1], 1)], "cuantas": len(b["piezas"]), "piezas": b["piezas"][:40]} for b in found]
+    return {"varias_placas": told,
+            "sobre_varias_placas": "Hay más de un contorno en este archivo. Si la persona aún no dijo qué es cada una, pregúntaselo con ask_person antes de "
+                                   "cambiar nada: di qué crees que es cada una por sus piezas, y da como opciones que son placas distintas, copias de la misma "
+                                   "o que no lo sabe (entonces le pides la carpeta o el repositorio donde se explique)."}
 
 
 def saved_frames(path: Path, seen: set[Path] | None = None) -> dict[str, list[str]]:
