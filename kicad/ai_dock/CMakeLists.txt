@@ -29,8 +29,12 @@ add_library( ai_dock STATIC
     ai_research_board.cpp
     ai_work_view.cpp
     ai_result_view.cpp
+    ai_vector_picture.cpp
     ai_glide.cpp
     ai_sound.cpp
+    ai_ask_card.cpp
+    ai_choice_menu.cpp
+    ai_welcome.cpp
     ai_canvas_link.cpp
     )
 
@@ -43,6 +47,8 @@ target_link_libraries( ai_dock
         common
         kiplatform
         nlohmann_json
+        nanosvg
+        ${CAIRO_LIBRARIES}
         ${wxWidgets_LIBRARIES}
     )
 

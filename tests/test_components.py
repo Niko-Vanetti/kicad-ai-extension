@@ -297,7 +297,7 @@ class CommunityTests(unittest.TestCase):
         out = GitHubBackend("base/componentes", "tok", opener).submit(self.rec)
         self.assertEqual(out["pull_request"], "https://github.com/base/componentes/pull/7")
         put = [c for c in calls if c[0] == "PUT"][0]
-        self.assertIn("/contents/parts/nmos/ej/ej-n1.json", put[1])
+        self.assertIn("/contents/Components/EJ-N1/Sim/simulacion.json", put[1])
 
     def test_index_from_folder(self):
         with tempfile.TemporaryDirectory() as tmp:

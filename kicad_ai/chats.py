@@ -197,8 +197,9 @@ class Chat:
                                                "summary", "text", "fixes") if event.get(k) not in (None, "")})
         elif kind == "plan":
             self._write({"type": "plan", "steps": event.get("steps") or []})
-        elif kind == "result":
-            self._write({k: event.get(k) for k in ("type", "what", "title", "image", "depth", "first")})
+        elif kind == "ask":         # las opciones no vuelven a salir: quedan escritas
+            self._write({"type": "text", "text": "\n\n".join(
+                f"**{q['question']}**\n" + "\n".join(f"- {o['label']}" for o in q["options"]) for q in event["questions"])})
         elif kind == "done":
             self._write({"type": "done"}, safe=True)
             self.keep_view()
@@ -304,13 +305,8 @@ class Chat:
                     if row := steps.get((e.get("by"), step)):
                         row["fixed"] = True
         plan = next((e.get("steps") for e in reversed(entries) if e.get("type") == "plan"), None) or []
-        results: list[dict] = []                # las fotos de lo último que se terminó
-        for e in entries:
-            if e.get("type") == "result":
-                results = [e] if e.get("first") else [*results, e]
-        results = [{k: e.get(k) for k in ("what", "title", "image", "depth")} for e in results if Path(str(e.get("image"))).is_file()]
         last = entries[-1] if entries else {}
-        return {"results": results, "rows": [r for r in rows if r["text"]][-SHOWN:], "cut": self.cut(entries), "plan": plan,
+        return {"rows": [r for r in rows if r["text"]][-SHOWN:], "cut": self.cut(entries), "plan": plan,
                 "elsewhere": bool(last) and last.get("by") not in (None, self.me) and last.get("type") != "done"
                 and _alive(int(last.get("pid") or 0))}
 

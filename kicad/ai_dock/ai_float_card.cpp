@@ -5,6 +5,7 @@
  */
 
 #include "ai_float_card.h"
+#include "ai_opening.h"
 
 #include "ai_dock_theme.h"
 
@@ -190,7 +191,7 @@ void FLOAT_CARD::step()
 
     wxTopLevelWindow* top = m_canvas ? wxDynamicCast( wxGetTopLevelParent( m_canvas ), wxTopLevelWindow ) : nullptr;
 
-    if( !top || top->IsIconized() || !m_canvas->IsShownOnScreen() )
+    if( Unseen( top ) || !m_canvas->IsShownOnScreen() )
     {
         Hide();
         return;

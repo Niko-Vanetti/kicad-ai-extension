@@ -1,0 +1,331 @@
+diff --git a/eeschema/files-io.cpp b/eeschema/files-io.cpp
+index 25800530..ebbe1fdf 100644
+--- a/eeschema/files-io.cpp
++++ b/eeschema/files-io.cpp
+@@ -25,6 +25,7 @@
+  */
+ 
+ 
++#include <ai_opening.h>                // KiCad AI
+ #include <confirm.h>
+ #include <common.h>
+ #include <connection_graph.h>
+@@ -177,9 +178,7 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+     if( KISTATUSBAR* statusBar = dynamic_cast<KISTATUSBAR*>( GetStatusBar() ) )
+         statusBar->ClearWarningMessages( "load" );
+ 
+-    WX_PROGRESS_REPORTER progressReporter( this, is_new ? _( "Create Schematic" )
+-                                                        : _( "Load Schematic" ), 1,
+-                                           PR_CAN_ABORT );
++    AI_DOCK::QUIET_PROGRESS progressReporter;       // KiCad AI: no window in the way
+     WX_STRING_REPORTER loadReporter;
+     LOAD_INFO_REPORTER_SCOPE loadReporterScope( &loadReporter );
+ 
+diff --git a/kicad/dialogs/panel_kicad_launcher.cpp b/kicad/dialogs/panel_kicad_launcher.cpp
+index c054e9d8..3bf285e2 100644
+--- a/kicad/dialogs/panel_kicad_launcher.cpp
++++ b/kicad/dialogs/panel_kicad_launcher.cpp
+@@ -20,6 +20,7 @@
+ #include <ai_dock.h>                // KiCad AI
+ #include <ai_dock_widgets.h>
+ #include <ai_result_view.h>
++#include <ai_welcome.h>
+ #include <mesa/ai_bench_frame.h>
+ #include <bitmaps.h>
+ #include <bitmap_store.h>
+@@ -42,6 +43,15 @@ PANEL_KICAD_LAUNCHER::PANEL_KICAD_LAUNCHER( wxWindow* aParent ) :
+ {
+     CreateLaunchers();
+ 
++    // KiCad AI: how much to see is chosen on the first run and in Preferences
++    AI_DOCK::WhenLookChanges(
++            [this]()
++            {
++                CreateLaunchers();
++                m_scrolledWindow->Layout();
++                m_scrolledWindow->FitInside();
++            } );
++
+     Bind( wxEVT_SYS_COLOUR_CHANGED, wxSysColourChangedEventHandler( PANEL_KICAD_LAUNCHER::onThemeChanged ), this );
+ }
+ 
+@@ -49,6 +59,7 @@ PANEL_KICAD_LAUNCHER::PANEL_KICAD_LAUNCHER( wxWindow* aParent ) :
+ PANEL_KICAD_LAUNCHER::~PANEL_KICAD_LAUNCHER()
+ {
+     m_frame->SetPcmButton( nullptr );
++    AI_DOCK::WhenLookChanges( nullptr );
+ 
+     Unbind( wxEVT_SYS_COLOUR_CHANGED, wxSysColourChangedEventHandler( PANEL_KICAD_LAUNCHER::onThemeChanged ), this );
+ }
+@@ -97,207 +108,17 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+         }
+     }
+ 
+-    // KiCad AI: las herramientas van en tarjetas, según para qué sirven.
++    // KiCad AI: the whole project at a glance. The editors open from there and from the Tools menu.
+     AI_DOCK::THEME::Refresh();
+-    const AI_DOCK::THEME& theme = AI_DOCK::THEME::Get();
+-    AI_DOCK::CARD*        card = nullptr;
+-    wxFlexGridSizer*      rows = nullptr;
+-
+     m_toolsSizer->SetCols( 1 );
+-    m_toolsSizer->SetVGap( FromDIP( AI_DOCK::CARD_GAP ) );
+ 
+     if( !m_toolsSizer->IsColGrowable( 0 ) )
+         m_toolsSizer->AddGrowableCol( 0 );
+ 
+-    std::string key;
+-
+-    // Con todo dentro, se pliega si así quedó la última vez.
+-    auto foldLast =
+-            [&]()
+-            {
+-                if( !card )
+-                    return;
+-
+-                card->MakeFoldable( AI_DOCK::RememberedOpen( key, key != "gestor.tarjeta.mas" ),
+-                                    [this, key]( bool aOpen )
+-                                    {
+-                                        AI_DOCK::RememberOpen( key, aOpen );
+-                                        m_scrolledWindow->Layout();
+-                                        m_scrolledWindow->FitInside();
+-                                    } );
+-            };
+-
+-    auto addGroup =
+-            [&]( const char* aTitle, const std::string& aKey )
+-            {
+-                foldLast();
+-                key = "gestor.tarjeta." + aKey;
+-                card = new AI_DOCK::CARD( m_scrolledWindow, AI_DOCK::T( aTitle ), FromDIP( 200 ) );
+-                rows = new wxFlexGridSizer( 0, 2, FromDIP( 2 ), FromDIP( 8 ) );
+-                rows->AddGrowableCol( 1 );
+-                card->Body()->Add( rows, 0, wxEXPAND );
+-                m_toolsSizer->Add( card, 0, wxEXPAND );
+-            };
+-
+-    wxFont titleFont = wxSystemSettings::GetFont( wxSYS_DEFAULT_GUI_FONT );
+-#ifndef __WXGTK__
+-    titleFont.SetPointSize( titleFont.GetPointSize() + 2 );
+-#endif
+-    titleFont.SetWeight( wxFONTWEIGHT_BOLD );
+-
+-    wxFont helpFont = wxSystemSettings::GetFont( wxSYS_DEFAULT_GUI_FONT );
+-    helpFont.SetStyle( wxFONTSTYLE_ITALIC );
+-
+-    auto addLauncher =
+-            [&]( const TOOL_ACTION& aAction, BITMAPS aBitmaps, const wxString& aHelpText, bool enabled = true )
+-            {
+-                BITMAP_BUTTON* btn = new BITMAP_BUTTON( card, wxID_ANY );
+-                btn->SetBitmap( KiBitmapBundle( aBitmaps ) );
+-                btn->SetDisabledBitmap( KiDisabledBitmapBundle( aBitmaps ) );
+-                btn->SetPadding( 4 );
+-                btn->SetToolTip( aAction.GetTooltip() );
+-
+-                wxStaticText* label =
+-                        AI_DOCK::MakeLabel( card, aAction.GetFriendlyName(), theme.Text(), titleFont );
+-                label->SetToolTip( aAction.GetTooltip() );
+-
+-                // Si no cabe, acaba en puntos suspensivos; entero, al pasar el ratón.
+-                wxStaticText* help = new wxStaticText( card, wxID_ANY, aHelpText, wxDefaultPosition,
+-                                                       wxDefaultSize, wxST_ELLIPSIZE_END );
+-                help->SetFont( helpFont );
+-                help->SetForegroundColour( theme.Muted() );
+-                help->SetBackgroundColour( card->GetBackgroundColour() );
+-                help->SetMinSize( wxSize( FromDIP( 80 ), help->GetBestSize().y ) );
+-                help->SetToolTip( aHelpText );
+-
+-                btn->Bind( wxEVT_BUTTON, &PANEL_KICAD_LAUNCHER::onLauncherButtonClick, this );
+-                btn->SetClientData( (void*) &aAction );
+-
+-                // The bug fix below makes this handler active for the entire window width.  Without any visual
+-                // feedback that's a bit odd.  Disabling for now.
+-                // label->Bind( wxEVT_LEFT_UP, handler );
+-
+-                rows->Add( btn, 0, wxALIGN_CENTER_VERTICAL );
+-
+-                wxBoxSizer* textSizer = new wxBoxSizer( wxVERTICAL );
+-
+-                textSizer->Add( label );
+-                textSizer->Add( help, 0, wxEXPAND );
+-
+-                rows->Add( textSizer, 1, wxEXPAND | wxALIGN_CENTER_VERTICAL );
+-
+-                btn->Enable( enabled );
+-
+-                if( !enabled )
+-                {
+-                    help->Disable();
+-                    label->Disable();
+-                }
+-
+-                return btn;
+-            };
+-
+-    // KiCad AI: how much to see while the AI works
+-    const AI_DOCK::LOOK look = AI_DOCK::CurrentLook();
+-
+-    AI_DOCK::TAB_STRIP* looks = new AI_DOCK::TAB_STRIP( m_scrolledWindow, wxID_ANY,
+-                                                        { AI_DOCK::T( "Chat" ), AI_DOCK::T( "Chat y dibujo" ),
+-                                                          AI_DOCK::T( "KiCad" ) },
+-                                                        AI_DOCK::TAB_STRIP::STYLE::SEGMENTS );
+-    looks->SetSelection( static_cast<int>( look ) );
+-    looks->Bind( wxEVT_CHOICE,
+-                 [this]( wxCommandEvent& aEvent )
+-                 {
+-                     AI_DOCK::SetCurrentLook( static_cast<AI_DOCK::LOOK>( aEvent.GetInt() ) );
+-
+-                     // This strip is one of the things rebuilt
+-                     CallAfter(
+-                             [this]()
+-                             {
+-                                 CreateLaunchers();
+-                                 m_scrolledWindow->Layout();
+-                                 m_scrolledWindow->FitInside();
+-                             } );
+-                 } );
+-
+-    const char* const about[] = { "Hablas con la IA y ves el resultado", "Ves el dibujo hacerse mientras hablas",
+-                                  "Los editores con todas sus herramientas" };
+-    wxBoxSizer*       lookSizer = new wxBoxSizer( wxVERTICAL );
+-    lookSizer->Add( looks, 0, wxLEFT, FromDIP( 4 ) );
+-    lookSizer->Add( AI_DOCK::MakeLabel( m_scrolledWindow, AI_DOCK::T( about[static_cast<int>( look )] ),
+-                                        theme.Muted(), helpFont ),
+-                    0, wxLEFT | wxTOP, FromDIP( 6 ) );
+-    m_toolsSizer->Add( lookSizer, 0, wxEXPAND | wxTOP, FromDIP( 4 ) );
+-
+-    if( look == AI_DOCK::LOOK::CHAT )
+-    {
+-        AI_DOCK::RESULT_VIEW* result = new AI_DOCK::RESULT_VIEW( m_scrolledWindow );
+-        result->OnOpen =
+-                [this]( bool aBoard )
+-                {
+-                    m_frame->GetToolManager()->RunAction( aBoard ? KICAD_MANAGER_ACTIONS::editPCB
+-                                                                 : KICAD_MANAGER_ACTIONS::editSchematic );
+-                };
+-        m_toolsSizer->Add( result, 0, wxEXPAND );
+-        m_toolsSizer->AddGrowableRow( m_toolsSizer->GetItemCount() - 1 );      // todo el alto que sobre
+-    }
+-
+-    addGroup( "Diseño", "diseno" );
+-
+-    addLauncher( KICAD_MANAGER_ACTIONS::editSchematic, BITMAPS::icon_eeschema,
+-                 _( "Edit the project schematic" ) );
+-
+-    addLauncher( KICAD_MANAGER_ACTIONS::editPCB, BITMAPS::icon_pcbnew,
+-                 _( "Edit the project PCB design" ) );
+-
+-    // KiCad AI: the boards of the project working together, in 3D
+-    BITMAP_BUTTON* bench = addLauncher( AI_DOCK::AI_ACTIONS::realSimulation, BITMAPS::icon_pcbnew,
+-                                        AI_DOCK::T( "Probar juntas las placas, con motores y cables" ) );
+-    bench->SetBitmap( AI_DOCK::BenchIcon() );
+-    bench->Bind( wxEVT_BUTTON,
+-                 [this]( wxCommandEvent& )
+-                 {
+-                     if( m_frame->IsProjectActive() )
+-                         AI_DOCK::OpenBench( m_frame, m_frame->GetProjectFileName() );
+-                     else
+-                         wxMessageBox( AI_DOCK::T( "Abre antes un proyecto." ), AI_DOCK::T( "Simulación real" ),
+-                                       wxOK | wxICON_INFORMATION, m_frame );
+-                 } );
+-
+-    if( look == AI_DOCK::LOOK::FULL )
+-    {
+-        addGroup( "Fabricación y cálculo", "fabricacion" );
+-
+-        addLauncher( KICAD_MANAGER_ACTIONS::viewGerbers, BITMAPS::icon_gerbview,
+-                     _( "Preview Gerber files" ) );
+-
+-        addLauncher( KICAD_MANAGER_ACTIONS::showCalculator, BITMAPS::icon_pcbcalculator,
+-                     _( "Show tools for calculating resistance, current capacity, etc." ) );
+-
+-        // What the AI already does by itself: folded until someone wants it
+-        addGroup( "Más herramientas", "mas" );
+-
+-        addLauncher( KICAD_MANAGER_ACTIONS::editSymbols, BITMAPS::icon_libedit,
+-                     _( "Edit global and/or project schematic symbol libraries" ) );
+-
+-        addLauncher( KICAD_MANAGER_ACTIONS::editFootprints, BITMAPS::icon_modedit,
+-                     _( "Edit global and/or project PCB footprint libraries" ) );
+-
+-        addLauncher( KICAD_MANAGER_ACTIONS::convertImage, BITMAPS::icon_bitmap2component,
+-                     _( "Convert bitmap images to schematic symbols or PCB footprints" ) );
+-
+-        addLauncher( KICAD_MANAGER_ACTIONS::editDrawingSheet, BITMAPS::icon_pagelayout_editor,
+-                     _( "Edit drawing sheet borders and title blocks for use in schematics and PCB designs" ) );
+-
+-        BITMAP_BUTTON* bb = addLauncher( KICAD_MANAGER_ACTIONS::showPluginManager, BITMAPS::icon_pcm,
+-                                         _( "Manage downloadable packages from KiCad and 3rd party repositories" ),
+-                                         KIPLATFORM::POLICY::GetPolicyBool( POLICY_KEY_PCM )
+-                                                != KIPLATFORM::POLICY::PBOOL::DISABLED );
+-
+-        m_frame->SetPcmButton( bb );
+-    }
+-
+-    foldLast();
++    AI_DOCK::RESULT_VIEW* result = new AI_DOCK::RESULT_VIEW( m_scrolledWindow );
++    result->SetEditors( AI_DOCK::CurrentLook() == AI_DOCK::LOOK::SIDE );
++    m_toolsSizer->Add( result, 0, wxEXPAND );
++    m_toolsSizer->AddGrowableRow( m_toolsSizer->GetItemCount() - 1 );
+ 
+     Layout();
+ }
+diff --git a/kicad/menubar.cpp b/kicad/menubar.cpp
+index 220510c5..a0955942 100644
+--- a/kicad/menubar.cpp
++++ b/kicad/menubar.cpp
+@@ -25,6 +25,8 @@
+  */
+ 
+ #include <ai_dock.h>                // KiCad AI
++#include <ai_dock_theme.h>
++#include <ai_welcome.h>
+ #include <settings/common_settings.h>
+ #include <advanced_config.h>
+ #include <bitmaps.h>
+@@ -248,6 +250,10 @@ void KICAD_MANAGER_FRAME::doReCreateMenuBar()
+     prefsMenu->Add( ACTIONS::showDesignBlockLibTable );
+     prefsMenu->Add( ACTIONS::openPreferences );
+ 
++    prefsMenu->Add( AI_DOCK::T( "Forma de trabajar…" ),         // KiCad AI
++                    AI_DOCK::T( "Elegir la interfaz y si la IA decide sola o te consulta" ),
++                    AI_DOCK::CHOOSE_LOOK_ID, BITMAPS::preference );
++
+     prefsMenu->AppendSeparator();
+     AddMenuLanguageList( prefsMenu, controlTool );
+ 
+diff --git a/kicad/tools/kicad_manager_control.cpp b/kicad/tools/kicad_manager_control.cpp
+index 9a76ce86..9cf2daee 100644
+--- a/kicad/tools/kicad_manager_control.cpp
++++ b/kicad/tools/kicad_manager_control.cpp
+@@ -832,6 +832,8 @@ int KICAD_MANAGER_CONTROL::ShowPlayer( const TOOL_EVENT& aEvent )
+     if( player->IsIconized() )
+         player->Iconize( false );
+ 
++    AI_DOCK::Unveil( player );          // KiCad AI: the assistant may have opened it unseen
++
+     player->Raise();
+     opening.reset();
+ 
+diff --git a/pcbnew/files.cpp b/pcbnew/files.cpp
+index 0f4347dc..11da82cf 100644
+--- a/pcbnew/files.cpp
++++ b/pcbnew/files.cpp
+@@ -28,6 +28,7 @@
+ #include <vector>
+ 
+ #include <advanced_config.h>
++#include <ai_opening.h>                // KiCad AI
+ #include <confirm.h>
+ #include <kidialog.h>
+ #include <core/arraydim.h>
+@@ -560,8 +561,7 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+     if( KISTATUSBAR* statusBar = dynamic_cast<KISTATUSBAR*>( GetStatusBar() ) )
+         statusBar->ClearWarningMessages( "load" );
+ 
+-    WX_PROGRESS_REPORTER progressReporter( this, is_new ? _( "Create PCB" ) : _( "Load PCB" ), 1,
+-                                           PR_CAN_ABORT );
++    AI_DOCK::QUIET_PROGRESS progressReporter;       // KiCad AI: no window in the way
+     WX_STRING_REPORTER loadReporter;
+     LOAD_INFO_REPORTER_SCOPE loadReporterScope( &loadReporter );
+ 

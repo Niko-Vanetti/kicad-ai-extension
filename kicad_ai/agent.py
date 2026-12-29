@@ -212,6 +212,19 @@ etiquetas. Si no cabe, agrandas la hoja con page. Si la persona pide en su mensa
 jerárquicos, manda lo que pide: sch_hierarchy con requested: true."""}
 
 
+# Lo que se le dice según cuánto quiere decidir la persona.
+MODES = {
+    "decide": """[Modo automático] Haces el encargo entero y das el diseño terminado: decides tú con el datasheet y las buenas
+prácticas, corriges todos los fallos que salgan en las comprobaciones y al final dices en dos o tres líneas qué elegiste y
+por qué. Solo preguntas si falta algo sin lo que no se puede empezar.""",
+    "pregunta": """[Modo semiautomático: diseño asistido] La persona sabe de electrónica y quiere decidir contigo. Antes de cada
+parte importante (alimentación y corrientes, pieza principal, protecciones, conectores, medidas y capas de la placa) miras
+los datos y le consultas con ask_person lo que cambia el diseño: de una a cuatro preguntas juntas, cada una con dos a cuatro
+opciones reales, la que recomiendas primero y en about su ventaja y su coste con números. No preguntas lo que ya dijo, lo que
+se puede averiguar ni lo que tiene una respuesta única: eso lo haces. Con sus respuestas haces esa parte completa, corriges
+todos los fallos y sigues con la siguiente. Si algo de lo que eligió no va a funcionar, se lo dices con el dato."""}
+
+
 def system_prompt(manager: bool = False) -> str:
     """manager: en la ventana principal no hay hoja en la que dibujar, sino proyectos."""
     return "\n\n".join((SYSTEM_PROMPT, MANAGER_PROMPT if manager else EDITOR_PROMPT, PLAN_PROMPT, TALK_PROMPT))
@@ -245,6 +258,7 @@ class ChatController:
         self._prompt = system_prompt(manager)
         self.layout = "" if manager else "hojas"    # cómo se organiza el esquema (LAYOUTS)
         self._told = ""                             # el modo que ya sabe esta conversación
+        self._told_mode = ""
         self.editor.layout = lambda: self.layout
         self._session: Session | None = None
         self.chat = chats.Chat(chats.MANAGER if manager else "")
@@ -277,7 +291,7 @@ class ChatController:
         self.desk.forget()
         if self._session is not None:
             self._session.reset()
-            self._told = ""
+            self._told = self._told_mode = ""
 
     def _project_opened(self, board: str, schematic: str) -> None:
         """El chat de la ventana principal creó o abrió un proyecto: lo hablado sigue en el suyo."""
@@ -291,6 +305,11 @@ class ChatController:
         if layout in LAYOUTS and self.layout:
             self.layout = layout
 
+    def set_mode(self, mode: str) -> None:
+        """Si la IA decide sola o pregunta; vale desde el siguiente mensaje."""
+        if mode in MODES:
+            self.desk.mode = mode
+
     def configure(self, provider_id: str, model: str | None = None,
                   api_key: str | None = None) -> None:
         from .user_rules import system_rules
@@ -298,7 +317,7 @@ class ChatController:
                                  api_key=api_key or None, model=model or None)
         with self._lock:
             old, self._session = self._session, session
-            self._told, self._fresh = "", True      # otra IA: se le cuenta lo hablado
+            self._told, self._told_mode, self._fresh = "", "", True      # otra IA: se le cuenta lo hablado
             self.provider_id = provider_id
         if old is not None:
             old.close()
@@ -316,6 +335,8 @@ class ChatController:
             narrator, text = self.narrator, self._with_live_context(text)
             if self.layout and self.layout != self._told:
                 text, self._told = f"{text}\n\n{LAYOUTS[self.layout]}", self.layout
+            if self.desk.mode and self.desk.mode != self._told_mode:
+                text, self._told_mode = f"{text}\n\n{MODES[self.desk.mode]}", self.desk.mode
             if self._note:
                 text, self._note = f"{self._note}\n\n{text}", ""
             if self._past:

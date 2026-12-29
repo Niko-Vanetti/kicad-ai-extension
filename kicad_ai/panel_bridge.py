@@ -44,7 +44,8 @@ o error). Cada paso lleva "step", y al empezar "activity" (el tipo de trabajo, q
 anima), "label" y "detail"; al acabar, "summary" (ver kicad_ai/activity.py). Mientras responde, la IA puede pedir cambios en el lienzo: llega un
 evento {"type": "canvas", "call": 3, "order": {...}} y el panel lo hace y contesta
 con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
-Con "pictures": true, al acabar un esquema o una placa salen sus fotos como "result" (what, title, image, first).
+Con "pictures": true, al acabar un esquema o una placa sale una copia como "result" (what, path, first).
+Con "mode" la IA decide sola ("decide") o consulta ("pregunta"): lo que consulta sale como "ask" (questions).
 Mientras tanto salen también "plan" (steps: la lista de tareas de la IA), "progress" (part: cuánto lleva la que está en
 marcha, de 0 a 1), "show" (title, page, image: la página del datasheet que lee) y, al acabar, "made" (what: "sch" o "pcb").
 "chat_news" devuelve la conversación («chat») si otra ventana del mismo proyecto escribió algo, y si no "ok". "follow" con
@@ -291,6 +292,8 @@ class PanelBridge:
         self._set_project(request)
         if request.get("layout") and hasattr(self.controller(), "set_layout"):
             self.controller().set_layout(str(request["layout"]))
+        if request.get("mode") and hasattr(self.controller(), "set_mode"):
+            self.controller().set_mode(str(request["mode"]))
         editor = getattr(self.controller(), "editor", None)
         turn = object()
         self._turn, self._turn_id = turn, rid
@@ -349,7 +352,7 @@ class PanelBridge:
         self._worker.start()
 
     def _made(self, editor, say: Callable[[dict], None], pictures: bool = False) -> None:
-        """Se acabó un esquema o una placa: suena, y la placa se abre en 3D. Con pictures no se abre nada: van las fotos."""
+        """Se acabó un esquema o una placa: suena, y la placa se abre en 3D. Con pictures no se abre nada: se ve al lado del chat."""
         made = getattr(getattr(self.controller(), "desk", None), "made", None)
         if not made:
             return

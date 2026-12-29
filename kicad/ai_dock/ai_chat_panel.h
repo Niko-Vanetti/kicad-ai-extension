@@ -195,6 +195,8 @@ private:
     wxRect                    m_busyRect;      ///< sitio de la marca animada, sin desplazar
     bool                      m_follow = true; ///< la vista baja con lo nuevo; no, si se subió a leer
     wxTimer                   m_busyTimer;
+    wxTimer                   m_introTimer;         ///< la pantalla vacía entra poco a poco
+    wxLongLong                m_introAt = 0;
     wxLongLong                m_busySince;
     wxLongLong                m_quietSince;    ///< desde cuándo no llega nada: la IA piensa
     SLIM_SCROLL               m_scroll;
@@ -209,6 +211,7 @@ private:
 
 
 class AI_ENGINE;
+class ASK_CARD;
 class CANVAS_LINK;
 class MODEL_PICKER;
 class PROBLEM_LIST;
@@ -237,6 +240,9 @@ struct PROVIDER_INFO
 class AI_CHAT_PANEL : public wxPanel
 {
 public:
+    /// Cambió el proyecto o los ajustes: la conversación que toca, ya.
+    void Renew();
+
     /// aManager: es el de la ventana principal, sin lista de problemas y con manos para proyectos.
     explicit AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager = nullptr );
     ~AI_CHAT_PANEL() override;
@@ -380,6 +386,9 @@ private:
 
     /// Archivo del proyecto abierto, o vacío.
     wxString projectFile() const;
+    void     updateModeButton();
+    void     onModeMenu();
+    void     showQuestions( const nlohmann::json& aEvent );
     wxString boardPath() const;
     wxString  schematicPath() const; ///< vacío fuera del editor de esquemas
     long long reviewStamp( const wxString& aBoard ) const;
@@ -391,6 +400,8 @@ private:
 
     CHAT_VIEW*   m_view;
     PLAN_LIST*   m_plan;
+    ASK_CARD*    m_ask;
+    FLAT_BUTTON* m_modeButton;       ///< si la IA decide sola o pregunta
     double       m_part = 0.0;        ///< lo hecho de la tarea en marcha
     std::unique_ptr<WORK_VIEW> m_work;  ///< los cuadros sobre el dibujo
     bool         m_followAi = true;     ///< la persona quiere que la vista vaya detrás
@@ -412,6 +423,7 @@ private:
     wxString     m_urgent;          ///< lo que se envía en cuanto la IA suelte lo que hace
 
     wxString m_chatProject;         ///< de qué proyecto es la conversación que se ve
+    bool     m_blank = false;       ///< conversación nueva de la que la IA aún no sabe
     bool     m_chatLoaded = false;
 
     std::unique_ptr<AI_ENGINE> m_engine;

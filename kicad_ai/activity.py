@@ -35,6 +35,7 @@ _KINDS = (
     ("project_open", "read", "Abriendo el proyecto"),
     ("project_editor", "draw", "Preparando el dibujo"),
     ("work_plan", "check", "Apuntando la lista de tareas"),
+    ("ask_person", "check", "Consultándote"),
     ("sch_look", "read", "Mirando el esquema"),
     ("sch_find_symbol", "parts", "Buscando un símbolo"),
     ("sch_draw", "draw", "Dibujando en el esquema"),

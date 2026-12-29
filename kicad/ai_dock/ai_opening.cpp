@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <wx/msw/wrapwin.h>
+#include <dwmapi.h>
 #include <objidl.h>
 
 namespace Gdiplus
@@ -336,11 +337,178 @@ struct OPENING::SHOW
 };
 
 
+namespace
+{
+const wchar_t* VEIL_MARK = L"KiCadAiVeil";      // en la propia ventana: cada editor es una biblioteca aparte
+}
+
+
+void Veil( wxTopLevelWindow* aWindow, bool aHide )
+{
+    const HWND window = static_cast<HWND>( aWindow->GetHandle() );
+    const BOOL on = TRUE, hide = aHide;
+    DwmSetWindowAttribute( window, DWMWA_TRANSITIONS_FORCEDISABLED, &on, sizeof( on ) );
+
+    if( aHide )
+    {
+        SetPropW( window, VEIL_MARK, reinterpret_cast<HANDLE>( 1 ) );
+    }
+    else
+    {
+        RemovePropW( window, VEIL_MARK );
+        RedrawWindow( window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW );
+        DwmFlush();
+    }
+
+    DwmSetWindowAttribute( window, DWMWA_CLOAK, &hide, sizeof( hide ) );
+}
+
+
+bool Veiled( const wxWindow* aWindow )
+{
+    return aWindow && GetPropW( static_cast<HWND>( aWindow->GetHandle() ), VEIL_MARK );
+}
+
+
+void ShowVeiled( wxTopLevelWindow* aWindow )
+{
+    const HWND     window = static_cast<HWND>( aWindow->GetHandle() );
+    const LONG_PTR style = GetWindowLongPtrW( window, GWL_EXSTYLE );
+    Veil( aWindow, true );
+    SetWindowLongPtrW( window, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW );
+    aWindow->ShowWithoutActivating();
+}
+
+
+void Unveil( wxTopLevelWindow* aWindow )
+{
+    if( !Veiled( aWindow ) )
+        return;
+
+    // La barra de tareas solo se entera si la ventana sale de nuevo.
+    const HWND window = static_cast<HWND>( aWindow->GetHandle() );
+    ShowWindow( window, SW_HIDE );
+    SetWindowLongPtrW( window, GWL_EXSTYLE, GetWindowLongPtrW( window, GWL_EXSTYLE ) & ~static_cast<LONG_PTR>( WS_EX_TOOLWINDOW ) );
+    ShowWindow( window, SW_SHOWNA );
+    Veil( aWindow, false );
+}
+
+
+struct FADE::SHOW
+{
+    HWND              over = nullptr;
+    HBITMAP           photo = nullptr;
+    wxRect            at;
+    std::atomic<bool> up{ false };
+    std::atomic<bool> leave{ false };
+
+    ~SHOW() { DeleteObject( photo ); }
+
+    /// En su hilo: la ventana principal está cargando y no atiende a nada.
+    void run()
+    {
+        HWND window = CreateWindowExW( WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, L"STATIC", L"",
+                                       WS_POPUP, at.x, at.y, at.width, at.height, over, nullptr, GetModuleHandleW( nullptr ), nullptr );
+        HDC  screen = GetDC( nullptr ), memory = CreateCompatibleDC( screen );
+        HGDIOBJ old = SelectObject( memory, photo );
+        POINT   to{ at.x, at.y }, from{ 0, 0 };
+        SIZE    size{ at.width, at.height };
+
+        auto show = [&]( double aHow )
+        {
+            BLENDFUNCTION blend{ AC_SRC_OVER, 0, static_cast<BYTE>( 255 * aHow ), 0 };
+            UpdateLayeredWindow( window, screen, &to, &size, memory, &from, 0, &blend, ULW_ALPHA );
+        };
+
+        show( 1 );
+        ShowWindow( window, SW_SHOWNOACTIVATE );
+        DwmFlush();
+        up = true;
+
+        using clock = std::chrono::steady_clock;
+        const auto        born = clock::now();
+        clock::time_point since;
+        bool              leaving = false;
+        MSG               message;
+
+        for( ;; )
+        {
+            while( PeekMessageW( &message, nullptr, 0, 0, PM_REMOVE ) )
+                DispatchMessageW( &message );
+
+            if( !leaving && ( leave || clock::now() - born > std::chrono::seconds( 10 ) ) )
+            {
+                leaving = true;
+                since = clock::now();
+            }
+
+            if( leaving )
+            {
+                const double t = std::chrono::duration<double>( clock::now() - since ).count() / 0.17;
+
+                if( t >= 1 )
+                    break;
+
+                show( ( 1 - t ) * ( 1 - t ) );
+            }
+
+            DwmFlush();
+        }
+
+        DestroyWindow( window );
+        SelectObject( memory, old );
+        DeleteDC( memory );
+        ReleaseDC( nullptr, screen );
+    }
+};
+
+
+FADE::FADE( wxTopLevelWindow* aOver, const wxRect& aWhere, void* aFrom )
+{
+    const HWND from = aFrom ? static_cast<HWND>( aFrom ) : static_cast<HWND>( aOver->GetHandle() );
+    RECT       frame;
+
+    if( aWhere.IsEmpty() || !GetWindowRect( from, &frame ) || !IsWindowVisible( from ) || IsIconic( from ) )
+        return;
+
+    // De la propia ventana, no de la pantalla: puede haber otra encima.
+    m_show = std::make_shared<SHOW>();
+    m_show->over = static_cast<HWND>( aOver->GetHandle() );
+    m_show->at = aWhere;
+    HDC screen = GetDC( nullptr ), source = GetWindowDC( from ), memory = CreateCompatibleDC( screen );
+    m_show->photo = CreateCompatibleBitmap( screen, aWhere.width, aWhere.height );
+    HGDIOBJ    old = SelectObject( memory, m_show->photo );
+    const BOOL taken = BitBlt( memory, 0, 0, aWhere.width, aWhere.height, source, aWhere.x - frame.left, aWhere.y - frame.top, SRCCOPY );
+    SelectObject( memory, old );
+    DeleteDC( memory );
+    ReleaseDC( from, source );
+    ReleaseDC( nullptr, screen );
+
+    if( !taken )
+    {
+        m_show.reset();
+        return;
+    }
+
+    std::thread( [show = m_show]() { show->run(); } ).detach();
+
+    for( int i = 0; i < 40 && !m_show->up; ++i )
+        std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) );
+}
+
+
+FADE::~FADE()
+{
+    if( m_show )
+        m_show->leave = true;
+}
+
+
 OPENING::OPENING( wxWindow* aOver, bool aBoard, const wxString& aName )
 {
     wxTopLevelWindow* top = wxDynamicCast( wxGetTopLevelParent( aOver ), wxTopLevelWindow );
 
-    if( !top || !top->IsShown() || top->IsIconized() )
+    if( Unseen( top ) )
         return;
 
     auto tone = []( const wxColour& aColour ) { return RGB( aColour.Red(), aColour.Green(), aColour.Blue() ); };
@@ -384,6 +552,41 @@ struct OPENING::SHOW
 {
 };
 
+struct FADE::SHOW
+{
+};
+
+FADE::FADE( wxTopLevelWindow*, const wxRect&, void* )
+{
+}
+
+FADE::~FADE() = default;
+
+
+void Veil( wxTopLevelWindow* aWindow, bool aHide )
+{
+    aWindow->Iconize( aHide );
+}
+
+
+bool Veiled( const wxWindow* )
+{
+    return false;
+}
+
+
+void ShowVeiled( wxTopLevelWindow* aWindow )
+{
+    aWindow->Iconize( true );
+    aWindow->Show( true );
+}
+
+
+void Unveil( wxTopLevelWindow* )
+{
+}
+
+
 OPENING::OPENING( wxWindow*, bool, const wxString& )
 {
 }
@@ -393,3 +596,14 @@ OPENING::~OPENING() = default;
 } // namespace AI_DOCK
 
 #endif
+
+
+namespace AI_DOCK
+{
+
+bool Unseen( const wxTopLevelWindow* aWindow )
+{
+    return !aWindow || !aWindow->IsShown() || aWindow->IsIconized() || Veiled( aWindow );
+}
+
+} // namespace AI_DOCK

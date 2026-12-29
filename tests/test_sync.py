@@ -192,7 +192,7 @@ def test_relay_speaks_like_the_service():
         return io.BytesIO(b'{"status": "received", "pull_request": "https://github.com/x/pull/1"}')
     out = RelayBackend("https://s.example/", opener).submit(record())
     assert out["status"] == "received" and seen[0][0] == "https://s.example/v1/piezas"
-    assert list(seen[0][1]["files"]) == [f"parts/{record().id}.json"]
+    assert list(seen[0][1]["files"]) == ["Components/EJ-N1/Sim/simulacion.json"]
 
     def failing(code, body=b'{"error": "motivo"}'):
         def opener(req):

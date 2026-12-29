@@ -59,6 +59,15 @@ class ChatsTests(unittest.TestCase):
         [out] = run([{"id": 1, "cmd": "chat", "project": str(project or self.project)}], controller)
         return out
 
+    def test_the_ai_is_told_once_how_much_to_decide(self):
+        controller = self.window()
+        for mode, text in (("", "Hola"), ("pregunta", "Hazme una radio"), ("pregunta", "Sigue"), ("raro", "Sigue"),
+                           ("decide", "Acaba tú")):
+            controller.set_mode(mode)
+            self.say(controller, text)
+        told = ["semi" if "[Modo semiautomático" in t else "auto" if "[Modo automático]" in t else "" for t in controller._session.heard]
+        self.assertEqual(told, ["", "semi", "", "", "auto"])
+
     def test_it_comes_back_and_the_new_ai_knows_it(self):
         self.say(self.window(STEP), "Hazme una radio")
         later = self.window()
@@ -201,14 +210,6 @@ class ChatsTests(unittest.TestCase):
         kept = json.loads(path.with_suffix(".vista").read_text(encoding="utf-8"))
         self.assertEqual(kept["rows"], shown["rows"])
         self.assertEqual(kept["size"], path.stat().st_size)         # si no coincide, el panel no la usa
-
-    def test_the_result_comes_back_with_its_hierarchy(self):
-        image = self.project.with_name("hoja.png")
-        image.write_bytes(b"png")
-        chat = chats.Chat(str(self.project))
-        chat.said("Hazlo")
-        chat.add({"type": "result", "what": "sch", "title": "Placa", "image": str(image), "depth": 1, "first": True})
-        self.assertEqual([r["depth"] for r in chats.Chat(str(self.project)).view()["results"]], [1])
 
 
 if __name__ == "__main__":

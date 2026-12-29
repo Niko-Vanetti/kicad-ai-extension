@@ -5,6 +5,7 @@
  */
 
 #include "ai_research_board.h"
+#include "ai_opening.h"
 
 #include "ai_activity.h"
 #include "ai_dock_theme.h"
@@ -590,7 +591,7 @@ void RESEARCH_BOARD::step()
 {
     wxTopLevelWindow* top = m_canvas ? wxDynamicCast( wxGetTopLevelParent( m_canvas ), wxTopLevelWindow ) : nullptr;
 
-    if( !m_up || m_hidden || !top || top->IsIconized() || !m_canvas->IsShownOnScreen() )
+    if( !m_up || m_hidden || Unseen( top ) || !m_canvas->IsShownOnScreen() )
     {
         Hide();
         return;

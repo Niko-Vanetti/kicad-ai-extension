@@ -7,8 +7,8 @@
 /**
  * @file ai_projects_panel.h
  * Los proyectos de la persona, a la izquierda de la ventana principal: una fila cada uno, con hace cuánto se tocó,
- * agrupados por las carpetas que ha ido añadiendo, que se contraen. El abierto enseña debajo sus placas: cada
- * una con su PCB y sus esquemáticos, sin mezclarse. También se renombran, duplican, juntan y borran, y desde
+ * agrupados por las carpetas que ha ido añadiendo, que se contraen. Al pulsar uno se abre su chat; sus placas y sus
+ * hojas se ven en el visor (ai_result_view.h). También se renombran, duplican, juntan y borran, y desde
  * un proyecto se trae un bloque de otro. Los busca el motor
  * (kicad_ai/proyectos.py). Se compila dentro del ejecutable kicad.
  */
@@ -51,9 +51,6 @@ struct PROJECT_ROW
     {
         FOLDER,     ///< una carpeta de la lista: el título de una sección
         PROJECT,
-        PART,       ///< una de sus carpetas: una placa con sus esquemáticos debajo
-        SHEET,
-        BOARD,
         BLOCK,
         NOTE
     };
@@ -66,9 +63,6 @@ struct PROJECT_ROW
     std::string id;        ///< el bloque o el archivo
     double      changed = 0;        ///< cuándo, en segundos
     bool        open = false;       ///< desplegado
-    int         depth = 0;          ///< cuánto cuelga una hoja
-    bool        kids = false;       ///< una hoja con otras dentro: se contrae
-    bool        loose = false;      ///< una hoja que no cuelga del esquema del proyecto
     bool        current = false;    ///< el proyecto abierto en KiCad
 
     /// Lo que la distingue de las demás al rehacer la lista.
@@ -90,6 +84,7 @@ private:
         std::string name;
         std::string folder;
         double      changed = 0;
+        std::vector<std::string> names;     ///< cómo se llama cada placa
         std::vector<std::string> boards;    ///< el proyecto de KiCad de cada placa; el primero es path
     };
 
@@ -118,17 +113,16 @@ private:
 
     enum class VIEW
     {
-        HOME,       ///< los proyectos, con el abierto desplegado
+        HOME,       ///< los proyectos
         BLOCKS      ///< los bloques de los demás, para traer uno
     };
 
     void go( VIEW aView );
-    void loadFiles();
-    std::string filesStamp() const;
+    void tellParts();
     void rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& aTyped );
-    void rowsProject( std::vector<PROJECT_ROW>& aRows );
     void rowsBlocks( std::vector<PROJECT_ROW>& aRows );
     void contextMenu( const PROJECT_ROW* aRow );
+    void partMenu( const std::string& aPath, const wxString& aFile );
     void moreMenu();
 
     void openPath( const std::string& aPath );
@@ -162,8 +156,6 @@ private:
     wxTimer                               m_typing;
     std::vector<PROJECT>                  m_projects;
     VIEW                                  m_view = VIEW::HOME;
-    nlohmann::json                        m_files;       ///< las placas del proyecto abierto, con sus hojas
-    std::string                           m_filesStamp;
     nlohmann::json                        m_found;       ///< bloques que casan con lo que se busca
     std::vector<std::string>              m_places;      ///< las carpetas de la lista
     std::string                           m_root;        ///< la de proyectos de KiCad
@@ -176,7 +168,6 @@ private:
     wxTimer                               m_beat;        ///< mira si la IA trabaja
     wxString                              m_note;
     std::string                           m_lastOpen;
-    std::string                           m_reveal;      ///< la carpeta recién creada, para enseñarla
     bool                                  m_byName = false;
     int                                   m_waiting = 0;
     int                                   m_searchTurn = 0;

@@ -15,8 +15,12 @@
 
 #include <memory>
 
+#include <wx/gdicmn.h>
 #include <wx/string.h>
 
+#include <widgets/progress_reporter_base.h>
+
+class wxTopLevelWindow;
 class wxWindow;
 
 namespace AI_DOCK
@@ -36,6 +40,51 @@ private:
     struct SHOW;
     std::unique_ptr<SHOW> m_show;
 };
+
+
+/**
+ * Cambiar de conversación sin saltos: una foto de lo que se veía queda encima y se desvanece al destruirla, cuando
+ * lo nuevo ya está pintado debajo.
+ */
+class FADE
+{
+public:
+    /// aWhere, en la pantalla; aFrom, la ventana de Windows de la que se toma la foto: la misma, o la de otro KiCad.
+    FADE( wxTopLevelWindow* aOver, const wxRect& aWhere, void* aFrom = nullptr );
+    ~FADE();
+    FADE( const FADE& ) = delete;
+    FADE& operator=( const FADE& ) = delete;
+
+private:
+    struct SHOW;
+    std::shared_ptr<SHOW> m_show;
+};
+
+
+/// En vez del cuadro «Cargando…» de KiCad: la carga avanza igual, sin una ventana delante.
+class QUIET_PROGRESS : public PROGRESS_REPORTER_BASE
+{
+public:
+    QUIET_PROGRESS() : PROGRESS_REPORTER_BASE( 1 ) {}
+    void Hide() {}
+
+private:
+    bool updateUI() override { return true; }
+};
+
+
+/// Existe y se pinta, pero nadie la ve: ni en la pantalla ni en la barra de tareas. Fuera de Windows, minimizada.
+void Veil( wxTopLevelWindow* aWindow, bool aHide );
+bool Veiled( const wxWindow* aWindow );
+
+/// La primera vez, sin ponerse delante ni quitar el foco: el editor en el que trabaja la IA para quien no lo mira.
+void ShowVeiled( wxTopLevelWindow* aWindow );
+
+/// Y al abrirla la persona, sale como cualquier otra.
+void Unveil( wxTopLevelWindow* aWindow );
+
+/// No hay nadie mirándola: minimizada, escondida o cerrada.
+bool Unseen( const wxTopLevelWindow* aWindow );
 
 } // namespace AI_DOCK
 

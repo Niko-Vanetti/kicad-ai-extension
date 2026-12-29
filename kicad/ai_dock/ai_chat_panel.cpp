@@ -13,6 +13,10 @@
 #include "ai_canvas_link.h"
 #include "ai_engine.h"
 #include "ai_problem_list.h"
+#include "ai_ask_card.h"
+#include "ai_choice_menu.h"
+#include "ai_opening.h"
+#include "ai_welcome.h"
 #include "ai_result_view.h"
 #include "ai_sound.h"
 
@@ -147,6 +151,17 @@ CHAT_VIEW::CHAT_VIEW( wxWindow* aParent ) :
               Refresh();
           },
           m_copiedTimer.GetId() );
+
+    m_introTimer.SetOwner( this, wxWindow::NewControlId() );
+    Bind( wxEVT_TIMER,
+          [this]( wxTimerEvent& )
+          {
+              if( !m_messages.empty() || wxGetUTCTimeMillis() - m_introAt > 900 )
+                  m_introTimer.Stop();
+
+              Refresh();
+          },
+          m_introTimer.GetId() );
 
     m_busyTimer.SetOwner( this );
     Bind( wxEVT_TIMER,
@@ -384,6 +399,8 @@ void CHAT_VIEW::ClearMessages()
     m_copied = -1;
     relayout();
     Scroll( 0, 0 );
+    m_introAt = wxGetUTCTimeMillis();
+    m_introTimer.Start( 15 );
     Refresh();
 }
 
@@ -579,18 +596,37 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
 
     int iconSide = FromDIP( 34 );
 
+    // Cada cosa sube y aparece un poco después que la de encima.
+    const double since = ( wxGetUTCTimeMillis() - m_introAt ).ToDouble() - 120;     // mientras acaba el fundido
+    auto         in = [since]( int aStep )
+    {
+        const double t = std::clamp( ( since - 55 * aStep ) / 320, 0.0, 1.0 );
+        return 1 - std::pow( 1 - t, 3 );
+    };
+    auto tint = [&theme]( const wxColour& aColour, double aIn )
+    {
+        const wxColour back = theme.Bg0();
+        auto           mix = [aIn]( int aTo, int aFrom ) { return static_cast<unsigned char>( aFrom + ( aTo - aFrom ) * aIn ); };
+        return wxColour( mix( aColour.Red(), back.Red() ), mix( aColour.Green(), back.Green() ), mix( aColour.Blue(), back.Blue() ) );
+    };
+    const double rise = FromDIP( 16 );
+    aGc->PushState();
+    aGc->Translate( 0, ( 1 - in( 0 ) ) * rise );
+
     if( top >= iconSide + FromDIP( 14 ) )
         DrawIcon( aGc, ICON::TRACE,
                   wxRect2DDouble( ( aSize.x - iconSide ) / 2.0, top - iconSide - FromDIP( 10 ), iconSide,
                                   iconSide ),
-              theme.Text() );
+              tint( theme.Text(), in( 0 ) ) );
 
+    aGc->SetFont( title, tint( theme.Text(), in( 0 ) ) );
     aGc->DrawText( T( "¿Qué diseñamos hoy?" ), ( aSize.x - tw ) / 2.0, top );
     top += static_cast<int>( th ) + FromDIP( 6 );
 
-    aGc->SetFont( theme.Font(), theme.Muted() );
+    aGc->SetFont( theme.Font(), tint( theme.Muted(), in( 1 ) ) );
     aGc->GetTextExtent( m_subtitle, &tw, &th );
     aGc->DrawText( m_subtitle, std::max( 0.0, ( aSize.x - tw ) / 2.0 ), top );
+    aGc->PopState();
     top += subtitleH + FromDIP( 14 );
 
     wxClientDC dc( this );
@@ -604,16 +640,19 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
         // Guarda la posición real para el ratón.
         m_exampleRects[i].y = rc.y;
 
+        const double here = in( 2 + static_cast<int>( i ) );
+        aGc->PushState();
+        aGc->Translate( 0, ( 1 - here ) * rise );
         bool hover = static_cast<int>( i ) == m_hoverExample;
         FillRoundRect( aGc, wxRect2DDouble( rc.x, rc.y, rc.width, rc.height ), FromDIP( 7 ),
-                       hover ? theme.Bg3() : theme.Bg2(), hover ? theme.Dim() : theme.Line() );
+                       tint( hover ? theme.Bg3() : theme.Bg2(), here ), tint( hover ? theme.Dim() : theme.Line(), here ) );
 
         int side = FromDIP( 13 );
         DrawIcon( aGc, ICON::SPARKLE,
                   wxRect2DDouble( rc.x + FromDIP( 11 ), rc.y + FromDIP( 9 ), side, side ),
-                  theme.Accent() );
+                  tint( theme.Accent(), here ) );
 
-        aGc->SetFont( theme.Font(), theme.Text() );
+        aGc->SetFont( theme.Font(), tint( theme.Text(), here ) );
         int ty = rc.y + FromDIP( 8 );
 
         for( const wxString& line : Wrap( dc, m_examples[i], rc.width - FromDIP( 40 ) ) )
@@ -621,6 +660,8 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
             aGc->DrawText( line, rc.x + FromDIP( 32 ), ty );
             ty += lineH;
         }
+
+        aGc->PopState();
     }
 }
 
@@ -1197,6 +1238,8 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
 
     m_view = new CHAT_VIEW( chat );
     m_plan = new PLAN_LIST( chat );
+    m_ask = new ASK_CARD( chat );
+    m_ask->OnAnswer = [this]( const wxString& aText ) { Ask( aText ); };
 
     if( aManager )
     {
@@ -1204,7 +1247,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
                             { T( "Hazme una placa con un ESP32 y un sensor de temperatura" ),
                               T( "Crea un proyecto para un cargador USB-C de una celda de litio" ),
                               T( "Abre el último proyecto en el que trabajé" ),
-                              T( "Revisa la placa del proyecto abierto y dime qué está mal" ) } );
+                              T( "Diseña un puente H para un motor de 12 V" ) } );
     }
     else
     {
@@ -1236,6 +1279,10 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
                                      FLAT_BUTTON::KIND::GHOST, ICON::NONE, ICON::CHEVRON_DOWN );
     m_modelButton->SetToolTip( T( "Elegir con qué IA hablar y su modelo" ) );
 
+    m_modeButton = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST, ICON::NONE, ICON::CHEVRON_DOWN );
+    m_modeButton->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { onModeMenu(); } );
+    updateModeButton();
+
     // Cómo se organiza el esquema lo decide la persona, no la IA.
     m_layoutButton = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST,
                                       ICON::NONE, ICON::CHEVRON_DOWN );
@@ -1244,6 +1291,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
 
     wxSizer* footer = m_input->GetFooterSizer();
     footer->Add( m_modelButton, 0, wxALIGN_CENTER_VERTICAL );
+    footer->Add( m_modeButton, 0, wxALIGN_CENTER_VERTICAL );
     footer->Add( m_layoutButton, 0, wxALIGN_CENTER_VERTICAL );
     footer->AddStretchSpacer();
     footer->Add( m_stop, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
@@ -1278,6 +1326,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     problems->Show( !aManager );
     chat->Body()->Add( m_view, 1, wxEXPAND );
     chat->Body()->Add( m_plan, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 7 ) );
+    chat->Body()->Add( m_ask, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 7 ) );
     chat->Body()->Add( m_queueBox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 7 ) );
     chat->Body()->Add( m_input, 0, wxEXPAND | wxALL, FromDIP( 7 ) );
     SetSizer( top );
@@ -1365,6 +1414,12 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     {
         m_drawer = MakeDrawer( MANAGER_NAME, aManager );
         m_boardTimer.Start( 1000 );
+        RESULT_VIEW::SetAsk(
+                [panel = wxWeakRef<AI_CHAT_PANEL>( this )]( const wxString& aText )
+                {
+                    if( panel )
+                        panel->Ask( aText );
+                } );
 
         Bind( wxEVT_MENU,
               [this]( wxCommandEvent& aEvent )
@@ -1518,8 +1573,7 @@ nlohmann::json AI_CHAT_PANEL::otherEditor( const wxString& aEditor, const nlohma
 
         if( CurrentLook() == LOOK::CHAT )
         {
-            player->Iconize( true );
-            player->Show( true );
+            ShowVeiled( player );
         }
         else
         {
@@ -1645,7 +1699,7 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
     {
         // Sin nadie mirando el editor, la IA dibuja sin pausas.
         wxTopLevelWindow* top = wxDynamicCast( wxGetTopLevelParent( this ), wxTopLevelWindow );
-        const bool        watched = m_followAi && !( top && ( top->IsIconized() || !top->IsShown() ) );
+        const bool        watched = m_followAi && !( top && Unseen( top ) );
 
         if( m_manager )
         {
@@ -2516,13 +2570,18 @@ void AI_CHAT_PANEL::loadChat()
     {
         m_view->ClearMessages();
         m_plan->SetPlan( {} );
-
-        if( m_manager )
-            RESULT_VIEW::Clear( m_manager );
+        m_ask->SetQuestions( {} );
     }
 
+    const bool arrived = m_chatProject != project;
     m_chatLoaded = true;
     m_chatProject = project;
+
+    // Sin proyecto se empieza de cero: lo que se habló otro día no viene a cuento. A la IA se le dice al escribirle.
+    m_blank = project == wxS( "gestor" ) && !m_busy && ( m_blank || arrived );
+
+    if( m_blank )
+        return;
 
     // En la ventana principal el motor no se arranca si no hay nada que traer.
     const bool idle = m_manager && !m_busy && !m_engine->IsRunning();
@@ -2558,6 +2617,15 @@ void AI_CHAT_PANEL::loadChat()
 }
 
 
+void AI_CHAT_PANEL::Renew()
+{
+    updateModeButton();
+
+    if( !m_busy )
+        loadChat();
+}
+
+
 void AI_CHAT_PANEL::showChat( const nlohmann::json& aChat, bool aAll )
 {
     std::vector<CHAT_MESSAGE> older;
@@ -2590,15 +2658,6 @@ void AI_CHAT_PANEL::showChat( const nlohmann::json& aChat, bool aAll )
         }
 
         older.push_back( std::move( msg ) );
-    }
-
-    if( m_manager )
-    {
-        RESULT_VIEW::Clear( m_manager );
-
-        for( const nlohmann::json& shot : aChat.value( "results", nlohmann::json::array() ) )
-            RESULT_VIEW::Add( m_manager, { Str( shot, "what" ) == "pcb", WStr( shot, "title" ), WStr( shot, "image" ),
-                                          shot.contains( "depth" ) && shot["depth"].is_number() ? shot["depth"].get<int>() : 0 }, false );
     }
 
     if( older.empty() )
@@ -2811,6 +2870,11 @@ void AI_CHAT_PANEL::showWork( const nlohmann::json& aEvent )
 void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
 {
     loadChat();     // antes que el mensaje nuevo, o saldría dos veces
+
+    if( std::exchange( m_blank, false ) )
+        m_engine->Request( { { "cmd", "reset" }, { "project", std::string( projectFile().ToUTF8() ) } }, nullptr );
+
+    m_ask->SetQuestions( {} );
     m_answering = true;
     m_stopped = false;
     m_failed = false;
@@ -2840,7 +2904,8 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
                          { "schematic_path", std::string( schematic.GetFullPath().ToUTF8() ) },
                          { "project", std::string( projectFile().ToUTF8() ) },
                          { "layout", m_sheets ? "hojas" : "bloques" },
-                         { "pictures", CurrentLook() == LOOK::CHAT },
+                         { "mode", AiAsks() ? "pregunta" : "decide" },
+                         { "pictures", true },
                          { "canvas", static_cast<bool>( m_drawer ) } },
             [this]( const nlohmann::json& aEvent ) { onTurn( aEvent ); } );
 }
@@ -2926,10 +2991,12 @@ void AI_CHAT_PANEL::onTurn( const nlohmann::json& aEvent )
                                           } );
             }
 
-            RESULT_VIEW::Add( m_manager, { Str( aEvent, "what" ) == "pcb", WStr( aEvent, "title" ), WStr( aEvent, "image" ),
-                                            aEvent.value( "depth", 0 ) },
-                              aEvent.value( "first", false ) );
+            RESULT_VIEW::ShowMade( m_manager, Str( aEvent, "what" ) == "pcb", WStr( aEvent, "path" ), aEvent.value( "first", false ) );
         }
+    }
+    else if( type == "ask" )
+    {
+        showQuestions( aEvent );
     }
     else if( type == "canvas" )
     {
@@ -3172,26 +3239,64 @@ void AI_CHAT_PANEL::updateLayoutButton()
 }
 
 
+void AI_CHAT_PANEL::updateModeButton()
+{
+    const wxString label = AiAsks() ? T( "Semiautomática" ) : T( "Automática" );
+    m_modeButton->SetToolTip( AiAsks() ? T( "Diseño asistido: la IA te consulta las decisiones importantes" )
+                                       : T( "La IA lo hace todo y te da el diseño terminado" ) );
+
+    if( m_modeButton->GetLabel() != label )
+    {
+        m_modeButton->SetLabel( label );
+        m_modeButton->GetParent()->Layout();
+    }
+}
+
+
+void AI_CHAT_PANEL::onModeMenu()
+{
+    ShowChoices( m_modeButton,
+                 { { T( "Automática" ), T( "Lo hace todo y te da el diseño terminado" ) },
+                   { T( "Semiautomática" ), T( "Te consulta las decisiones importantes" ) } },
+                 AiAsks() ? 1 : 0,
+                 [this]( int aPicked )
+                 {
+                     SetAiAsks( aPicked == 1 );
+                     updateModeButton();
+                 } );
+}
+
+
+void AI_CHAT_PANEL::showQuestions( const nlohmann::json& aEvent )
+{
+    std::vector<ASK_QUESTION> questions;
+
+    for( const nlohmann::json& one : aEvent.value( "questions", nlohmann::json::array() ) )
+    {
+        ASK_QUESTION question{ WStr( one, "question" ), {} };
+
+        for( const nlohmann::json& option : one.value( "options", nlohmann::json::array() ) )
+            question.options.push_back( { WStr( option, "label" ), WStr( option, "about" ) } );
+
+        questions.push_back( std::move( question ) );
+    }
+
+    m_ask->SetQuestions( std::move( questions ) );
+}
+
+
 void AI_CHAT_PANEL::onLayoutMenu( wxCommandEvent& )
 {
-    wxMenu         menu;
-    const MENU_IDS ids( 2 );
-
-    menu.AppendRadioItem( ids[0], T( "Hojas jerárquicas, con el cuadro Placa" ) );
-    menu.AppendRadioItem( ids[1], T( "Bloques con marco en una sola hoja" ) );
-    menu.Check( ids[m_sheets ? 0 : 1], true );
-
-    // PopupMenu espera a que el menú se cierre; la elección llega por el evento.
-    int picked = wxID_NONE;
-    menu.Bind( wxEVT_MENU, [&picked]( wxCommandEvent& aEvent ) { picked = aEvent.GetId(); } );
-    m_layoutButton->PopupMenu( &menu, 0, m_layoutButton->GetSize().y );
-
-    if( !ids.Contains( picked ) || ( ids.Index( picked ) == 0 ) == m_sheets )
-        return;
-
-    m_sheets = !m_sheets;
-    updateLayoutButton();
-    saveSettings();
+    ShowChoices( m_layoutButton,
+                 { { T( "Hojas" ), T( "Una hoja por función, dentro del cuadro Placa" ) },
+                   { T( "Bloques" ), T( "Todo en una sola hoja, con un marco por función" ) } },
+                 m_sheets ? 0 : 1,
+                 [this]( int aPicked )
+                 {
+                     m_sheets = aPicked == 0;
+                     updateLayoutButton();
+                     saveSettings();
+                 } );
 }
 
 
@@ -3764,6 +3869,8 @@ void AI_CHAT_PANEL::onBoardTimer( wxTimerEvent& )
         m_stopped = true;
         onTurn( { { "type", "done" } } );
     }
+
+    updateModeButton();     // pudo cambiarse en otra ventana
 
     if( !m_busy )
         loadChat();

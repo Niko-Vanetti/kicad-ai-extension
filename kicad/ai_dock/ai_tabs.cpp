@@ -8,6 +8,9 @@
 
 #include "ai_dock_theme.h"
 #include "ai_dock_widgets.h"
+#include "ai_chat_panel.h"
+#include "ai_opening.h"
+#include "ai_result_view.h"
 
 #include <eda_base_frame.h>
 #include <kiway.h>
@@ -32,7 +35,6 @@
 
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
-#include <dwmapi.h>
 #endif
 
 namespace AI_DOCK
@@ -185,20 +187,7 @@ bool TABS::StartsHidden() const
 void TABS::cloak( bool aHide )
 {
     m_cloaked = aHide;
-
-#ifdef __WXMSW__
-    const HWND window = static_cast<HWND>( m_frame->GetHandle() );
-    const BOOL on = TRUE, hide = aHide;
-    DwmSetWindowAttribute( window, DWMWA_TRANSITIONS_FORCEDISABLED, &on, sizeof( on ) );
-
-    if( !aHide )
-    {
-        RedrawWindow( window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW );
-        DwmFlush();
-    }
-
-    DwmSetWindowAttribute( window, DWMWA_CLOAK, &hide, sizeof( hide ) );
-#endif
+    Veil( m_frame, aHide );
 }
 
 
@@ -233,7 +222,11 @@ bool TABS::rests() const
     for( FRAME_T type : { FRAME_SCH, FRAME_PCB_EDITOR } )
     {
         if( KIWAY_PLAYER* player = m_frame->Kiway().Player( type, false ); player && player->IsShown() )
-            return false;
+        {
+            // El que abrió la IA sin enseñarlo no lo está usando nadie.
+            if( !Veiled( player ) || player->IsContentModified() )
+                return false;
+        }
     }
 
     return true;
@@ -265,7 +258,8 @@ void TABS::keep( const std::vector<std::string>& aPaths ) const
 json TABS::place() const
 {
     const wxRect at = m_frame->GetRect();
-    return { { "x", at.x }, { "y", at.y }, { "w", at.width }, { "h", at.height }, { "max", m_frame->IsMaximized() } };
+    return { { "x", at.x }, { "y", at.y }, { "w", at.width }, { "h", at.height }, { "max", m_frame->IsMaximized() },
+             { "photo", static_cast<long long>( reinterpret_cast<intptr_t>( m_frame->GetHandle() ) ) } };
 }
 
 
@@ -297,6 +291,7 @@ void TABS::showAt( const json& aPlace )
     m_leaving = 0;
     m_closeAfter = false;
     m_fresh = false;
+    m_photo = aPlace.value( "photo", 0LL );
     m_reveal = 3;       // unas vueltas para que se coloque y se pinte todo antes de verse
 }
 
@@ -455,10 +450,21 @@ void TABS::tick()
 
     if( m_reveal > 0 && --m_reveal == 0 )
     {
+        // Lo del otro KiCad se queda encima un momento y se desvanece.
+        if( m_photo )
+        {
+            m_fade = std::make_unique<FADE>( m_frame, wxRect( m_frame->ClientToScreen( wxPoint( 0, 0 ) ), m_frame->GetClientSize() ),
+                                             reinterpret_cast<void*>( static_cast<intptr_t>( std::exchange( m_photo, 0 ) ) ) );
+            m_fading = 2;
+        }
+
         cloak( false );
         m_frame->Raise();
         tell();
     }
+
+    if( m_fading > 0 && --m_fading == 0 )
+        m_fade.reset();
 
     const std::string now = project();
 
@@ -662,7 +668,23 @@ void TABS::Open( std::string aPath )      // copia: gather() rehace la lista de 
         CallAfter(
                 [this, aPath]()
                 {
+                    // La pestaña cambia ya; la conversación y el dibujo, fundiéndose cuando estén los nuevos.
+                    if( auto* bar = dynamic_cast<TAB_BAR*>( wxWindow::FindWindowByName( TAB_BAR_NAME, m_frame ) ) )
+                    {
+                        bar->Now();
+                        const wxPoint from = bar->ClientToScreen( wxPoint( 0, bar->GetClientSize().y ) );
+                        const wxPoint to = m_frame->ClientToScreen( wxPoint( m_frame->GetClientSize().x, m_frame->GetClientSize().y ) );
+                        m_fade = std::make_unique<FADE>( m_frame, wxRect( from.x, from.y, to.x - from.x, to.y - from.y ) );
+                    }
+
                     load( aPath );
+
+                    if( auto* chat = dynamic_cast<AI_CHAT_PANEL*>( wxWindow::FindWindowByName( CHAT_WINDOW_NAME, m_frame ) ) )
+                        chat->Renew();
+
+                    RESULT_VIEW::ShowProject( m_frame, wxString::FromUTF8( aPath ) );
+                    m_frame->Update();
+                    m_fading = 4;
                     m_loading = false;
                     m_last = "?";
                     gather();
@@ -778,7 +800,8 @@ void DrawTabState( wxGraphicsContext* aGc, PROJECT_TAB::STATE aState, double aX,
 
 
 TAB_BAR::TAB_BAR( wxWindow* aParent ) :
-        wxWindow( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE | wxFULL_REPAINT_ON_RESIZE )
+        wxWindow( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE | wxFULL_REPAINT_ON_RESIZE,
+                  TAB_BAR_NAME )
 {
     SetBackgroundStyle( wxBG_STYLE_PAINT );
     SetMinSize( FromDIP( wxSize( 100, 38 ) ) );

@@ -7,6 +7,7 @@
 #include "ai_columns.h"
 #include "ai_tabs.h"
 #include "ai_dock.h"
+#include "ai_welcome.h"
 
 #include "ai_chat_panel.h"
 #include "ai_canvas_link.h"
@@ -630,7 +631,7 @@ static void ApplyLook( EDA_BASE_FRAME* aFrame )
         return;
 
     wxAuiManager& mgr = *it->second.auiMgr;
-    const bool    bars = CurrentLook() == LOOK::FULL;
+    const bool    bars = CurrentLook() != LOOK::CHAT;
     bool          changed = false;
 
     // Las barras de dibujar y de ver: con la IA dibujando sobran, y todo está también en los menús.
@@ -969,6 +970,8 @@ void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
                                    .Show( shown ) );
     Frames()[aFrame].columns = std::make_shared<COLUMNS>( aFrame, aAuiMgr );
 
+    WELCOME_PAGE::Install( aFrame );
+
     if( DRAWER hands = MakeDrawer( MANAGER_NAME, aFrame ) )
         Frames()[aFrame].tabs = std::make_shared<TABS>( aFrame, hands );
 
@@ -1099,16 +1102,13 @@ void RememberOpen( const std::string& aKey, bool aOpen )
 
 LOOK CurrentLook()
 {
-    return RememberedOpen( "ver.chat", false )    ? LOOK::CHAT
-           : RememberedOpen( "ver.kicad", false ) ? LOOK::FULL
-                                                  : LOOK::SIDE;
+    return RememberedOpen( "ver.chat", false ) ? LOOK::CHAT : LOOK::SIDE;
 }
 
 
 void SetCurrentLook( LOOK aLook )
 {
     RememberOpen( "ver.chat", aLook == LOOK::CHAT );
-    RememberOpen( "ver.kicad", aLook == LOOK::FULL );
 }
 
 } // namespace AI_DOCK

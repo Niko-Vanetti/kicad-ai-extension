@@ -14,6 +14,8 @@
 #ifndef AI_TABS_H
 #define AI_TABS_H
 
+#include "ai_opening.h"
+
 #include "ai_canvas_ops.h"
 
 #include <functional>
@@ -122,8 +124,13 @@ private:
     int                      m_alone = 0;
     int                      m_turn = 0;
     wxLongLong               m_leavingSince = 0;
+    std::unique_ptr<FADE>    m_fade;            ///< lo que se veía, mientras entra lo otro
+    int                      m_fading = 0;      ///< vueltas que faltan para que se desvanezca
+    long long                m_photo = 0;       ///< la ventana del otro KiCad que se deja atrás
 };
 
+
+inline const wxString TAB_BAR_NAME = wxS( "KiCadAI_Tabs" );
 
 /// La fila de pestañas, encima del chat.
 class TAB_BAR : public wxWindow
@@ -133,6 +140,9 @@ public:
 
     /// Una conversación nueva: con la que hay sin proyecto, si es la que se está viendo.
     std::function<void()> OnNew;
+
+    /// Pinta ya la pestaña a la que se va, sin esperar a su turno.
+    void Now() { beat(); Update(); }
 
 private:
     void   beat();

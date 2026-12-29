@@ -164,6 +164,7 @@ def test_folders_have_the_name_you_want(two):
     P.join(two[0], [two[1]])
     P.rename(two[1], "Control", whole=False)
     only, = P.listing()["projects"]
+    assert only["names"] == ["Dron: principal", "Control"]
     assert only["path"] == two[0] and only["name"] == "viejo" and only["boards"] == list(two)
     assert names(two[1]) == ["Dron: principal", "Control"]
     with pytest.raises(P.ProjectError):

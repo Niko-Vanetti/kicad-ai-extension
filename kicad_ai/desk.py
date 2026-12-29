@@ -30,10 +30,15 @@ apuntas con datasheet_note los que te quedas, todos los de esa pieza en una llam
 la página y el renglón de donde sale."""
 
 
+def _line(text: Any, most: int) -> str:
+    return " ".join(str(text or "").split())[:most]
+
+
 class Desk:
     def __init__(self) -> None:
         self.say: Callable[[dict], None] = lambda event: None
         self.plan: list[dict] = []
+        self.mode = ""                          # si la IA decide sola o pregunta (agent.MODES)
         self.made: set[str] = set()             # lo que se terminó en esta respuesta: "sch", "pcb"
         self._names: dict[str, str] = {}        # archivo del datasheet -> pieza
         self._asked = False
@@ -66,6 +71,19 @@ class Desk:
         self.plan, self._part, self._asked = plan, 0.0, True
         self.say({"type": "plan", "steps": plan})
         return {"done": sum(s["state"] == "done" for s in plan), "total": len(plan)}
+
+    def ask(self, questions: list[dict]) -> dict:
+        clean = []
+        for q in questions[:4]:
+            options = [{"label": _line(o.get("label"), 70), "about": _line(o.get("about"), 160)} for o in q.get("options") or []]
+            options = [o for o in options if o["label"]][:4]
+            if _line(q.get("question"), 240) and len(options) > 1:
+                clean.append({"question": _line(q["question"], 240), "options": options})
+        if not clean:
+            raise ValueError("Cada pregunta lleva question y al menos dos opciones con label.")
+        self.say({"type": "ask", "questions": clean})
+        return {"asked": len(clean), "next": "La persona ya las tiene delante, con sus opciones. Termina aquí tu respuesta, "
+                                             "sin repetirlas: lo que elija llega en su próximo mensaje."}
 
     def progress(self, detail: str) -> None:
         """Lo que lleva la tarea en marcha, si el detalle lo dice («Cable · 3 de 12»)."""
@@ -191,6 +209,20 @@ def register_desk_tools(tool: Callable, desk: Desk) -> None:
                              "state": {"type": "string", "enum": list(STATES)}}}}}, ["steps"])
     def _(args) -> Any:
         return desk.set_plan(args["steps"])
+
+    @tool("ask_person",
+          "Consulta a la persona decisiones del diseño: las contesta con un clic. Úsala solo cuando lo que elija cambia lo "
+          "que haces. Después de llamarla terminas la respuesta y esperas.",
+          {"questions": {"type": "array", "items": {
+              "type": "object", "required": ["question", "options"], "additionalProperties": False, "properties": {
+                  "question": {"type": "string", "description": "Corta y concreta"},
+                  "options": {"type": "array", "description": "De dos a cuatro, primero la que recomiendas", "items": {
+                      "type": "object", "required": ["label", "about"], "additionalProperties": False, "properties": {
+                          "label": {"type": "string", "description": "La opción, en pocas palabras"},
+                          "about": {"type": "string", "description": "Su ventaja y su coste, con números"}}}}}}}},
+          ["questions"])
+    def _(args) -> Any:
+        return desk.ask(args["questions"])
 
     @tool("datasheet_note",
           "Apunta los datos que te quedas de un datasheet: la persona los ve debajo de la captura de donde salen. Solo se "

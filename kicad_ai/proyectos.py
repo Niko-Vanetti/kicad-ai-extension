@@ -135,7 +135,8 @@ def listing(root: str = "", recent: Iterable[str] = ()) -> dict:
         name, others = crews.get(k, (p.stem, []))
         every = [p, *others]
         projects.append({"path": str(p), "name": name, "folder": str(p.parent), "changed": max(map(_changed, every)),
-                         "board": any(map(_has_board, every)), "boards": [str(b) for b in every]})
+                         "board": any(map(_has_board, every)), "boards": [str(b) for b in every],
+                         "names": [label(b) for b in every] if len(every) > 1 else [p.stem]})
     projects.sort(key=lambda p: -p["changed"])
     return {"places": [str(p) for p in _where(data)], "root": data["root"], "last": data["last"], "projects": projects}
 

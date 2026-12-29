@@ -109,8 +109,7 @@ void RememberOpen( const std::string& aKey, bool aOpen );
 enum class LOOK
 {
     CHAT,       ///< solo la conversación y el resultado, en la ventana principal
-    SIDE,       ///< el chat y, al lado, el dibujo haciéndose
-    FULL        ///< los editores con todas sus barras
+    SIDE        ///< además, los editores de KiCad completos
 };
 
 LOOK CurrentLook();

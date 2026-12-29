@@ -11,6 +11,7 @@
  */
 
 #include "ai_canvas_ops.h"
+#include "ai_opening.h"
 #include "ai_chat_panel.h"
 #include "ai_dock.h"
 #include "ai_dock_logic.h"
@@ -334,8 +335,7 @@ private:
             return;
         }
 
-        player->Iconize( true );
-        player->Show( true );
+        AI_DOCK::ShowVeiled( player );
     }
 
     /// Abre el editor y devuelve su chat.

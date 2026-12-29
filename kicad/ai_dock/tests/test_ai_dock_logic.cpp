@@ -21,6 +21,7 @@
 #include "ai_fp_pack.h"
 #include "ai_dock_logic.h"
 #include "ai_model_list.h"
+#include "ai_sheet_logic.h"
 #include "mesa/ai_bench_mesh.h"
 
 #include <cstdio>
@@ -1198,6 +1199,43 @@ static void TestWorkView()
 }
 
 
+static void TestReadSheet()
+{
+    const std::string text = R"((kicad_sch (version 20250114)
+  (lib_symbols (symbol "Device:R"
+    (symbol "R_0_1" (rectangle (start -1 -2.5) (end 1 2.5)))
+    (symbol "R_1_1" (pin passive line (at 0 3.8 270) (length 1.3)) (pin passive line (at 0 -3.8 90) (length 1.3)))
+    (symbol "R_2_1" (rectangle (start -50 -50) (end 50 50)))))
+  (symbol (lib_id "Device:R") (at 100 50 0) (unit 1)
+    (property "Reference" "R1") (property "Value" "10k") (property "Description" "Resistencia \"fina\""))
+  (symbol (lib_id "Device:R") (at 20 30 90) (unit 1) (property "Reference" "R2") (property "Value" "1k"))
+  (symbol (lib_id "Device:R") (at 1 1 0) (unit 1) (property "Reference" "#PWR01"))
+  (sheet (at 120 40) (size 30 20) (property "Sheetname" "Radio") (property "Sheetfile" "Radio.kicad_sch"))
+  (sheet (at 60 40) (size 30 20) (property "Sheetname" "Motores") (property "Sheetfile" "hojas/Motores.kicad_sch"))))";
+    const SHEET_INFO info = ReadSheet( text );
+
+    CHECK( info.links.size() == 2 );
+    CHECK( info.links.size() == 2 && info.links[0].name == "Motores" && info.links[0].file == "hojas/Motores.kicad_sch" );
+    CHECK( info.links.size() == 2 && info.links[1].box.Has( 135, 50 ) && !info.links[1].box.Has( 100, 50 ) );
+
+    // Sin los símbolos de alimentación ni los dibujos de otra unidad.
+    CHECK( info.parts.size() == 2 );
+
+    if( info.parts.size() == 2 )
+    {
+        CHECK( info.parts[0].ref == "R1" && info.parts[0].value == "10k" && info.parts[0].about == "Resistencia \"fina\"" );
+        CHECK( info.parts[0].box.Has( 100, 53 ) && !info.parts[0].box.Has( 103, 50 ) );
+        CHECK( info.parts[1].box.Has( 23, 30 ) && !info.parts[1].box.Has( 20, 33 ) );   // girada 90°
+    }
+
+    // Un archivo a medio escribir o que no es una hoja no rompe nada.
+    CHECK( ReadSheet( "" ).links.empty() );
+    CHECK( ReadSheet( "(kicad_pcb (sheet (at 1 1) (size 2 2)))" ).links.empty() );
+    CHECK( ReadSheet( text.substr( 0, text.size() / 2 ) ).links.empty() );
+    CHECK( ReadSheet( ")))(kicad_sch (symbol) (sheet (at)) \"" ).parts.empty() );
+}
+
+
 int main()
 {
     TestBench();
@@ -1249,6 +1287,7 @@ int main()
     TestProjects();
     TestPushOut();
     TestWorkView();
+    TestReadSheet();
 
     if( g_failures )
     {

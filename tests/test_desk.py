@@ -58,6 +58,15 @@ class DeskTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.desk.set_plan([])
 
+    def test_it_asks_with_options_to_choose(self):
+        good = {"question": " ¿Qué  regulador? ", "options": [{"label": "Buck", "about": "90 %"}, {"label": "LDO"}, {"label": " "}]}
+        out = self.desk.ask([good, {"question": "Sin nada que elegir", "options": [{"label": "Sí"}]}])
+        self.assertEqual(out["asked"], 1)
+        self.assertEqual(self.seen, [{"type": "ask", "questions": [{"question": "¿Qué regulador?", "options": [
+            {"label": "Buck", "about": "90 %"}, {"label": "LDO", "about": ""}]}]}])
+        with self.assertRaises(ValueError):
+            self.desk.ask([])
+
     def test_an_unfinished_plan_survives_and_a_finished_one_does_not(self):
         self.desk.set_plan([{"text": "Dibujar", "state": "doing"}])
         self.desk.begin()

@@ -240,6 +240,10 @@ void FLAT_BUTTON::onPaint( wxPaintEvent& )
     double x = ( size.x - contentW ) / 2.0;
     wxColour iconColour = ( m_iconColour.IsOk() && enabled ) ? m_iconColour : fg;
 
+    // Solo con el ícono, el gris de lo apagado se confunde con el de siempre.
+    if( !enabled && m_label.IsEmpty() )
+        iconColour = wxColour( iconColour.Red(), iconColour.Green(), iconColour.Blue(), 90 );
+
     if( m_icon != ICON::NONE )
     {
         DrawIcon( gc.get(), m_icon,
