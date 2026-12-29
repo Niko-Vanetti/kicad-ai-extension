@@ -28,9 +28,11 @@
 #include <wx/process.h>
 #include <wx/stdpaths.h>
 #include <wx/utils.h>
+#include <wx/wupdlock.h>
 
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
+#include <dwmapi.h>
 #endif
 
 namespace AI_DOCK
@@ -41,7 +43,8 @@ namespace
 
 using nlohmann::json;
 
-constexpr int TICK_MS = 150;
+constexpr int TICK_MS = 50;
+constexpr int REST_TICKS = 2 * 60 * 1000 / TICK_MS;        ///< lo que aguanta escondido un KiCad que no hace falta
 constexpr int MOST_AT_ONCE = 4;             ///< cada KiCad con su IA ocupa memoria
 const char*   ARRIVE_ENV = "KICAD_AI_PESTANA";
 TABS*         g_tabs = nullptr;
@@ -67,6 +70,7 @@ wxString SharedPath( const wxString& aName )
 }
 
 
+/// Un objeto vacío si no está o no se entiende.
 json ReadShared( const wxString& aPath )
 {
     wxLogNull hush;
@@ -74,10 +78,10 @@ json ReadShared( const wxString& aPath )
     wxString  text;
 
     if( !wxFileName::FileExists( aPath ) || !file.Open( aPath, wxS( "rb" ) ) || !file.ReadAll( &text, wxConvUTF8 ) )
-        return json();
+        return json::object();
 
     json out = json::parse( U( text ), nullptr, false );
-    return out.is_object() ? out : json();
+    return out.is_object() ? out : json::object();
 }
 
 
@@ -112,6 +116,18 @@ wxString TabName( const std::string& aPath )
 } // namespace
 
 
+json Shared( const wxString& aName )
+{
+    return ReadShared( SharedPath( aName ) );
+}
+
+
+void KeepShared( const wxString& aName, const json& aData )
+{
+    WriteShared( SharedPath( aName ), aData );
+}
+
+
 TABS* TABS::Get()
 {
     return g_tabs;
@@ -129,11 +145,66 @@ TABS::TABS( EDA_BASE_FRAME* aFrame, DRAWER aHands ) :
         wxUnsetEnv( ARRIVE_ENV );       // no es para lo que se lance desde aquí
         m_arrive = json::parse( U( text ), nullptr, false );
         m_empty = m_arrive.is_object() && m_arrive.value( "empty", false );
+        m_spare = m_arrive.is_object() && m_arrive.value( "spare", false );
     }
 
     m_timer.SetOwner( this );
-    Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { tick(); }, m_timer.GetId() );
+    Bind( wxEVT_TIMER,
+          [this]( wxTimerEvent& )
+          {
+              // Cargar un proyecto o preguntar algo deja pasar eventos: una vuelta no entra en otra.
+              if( m_ticking )
+                  return;
+
+              m_ticking = true;
+
+              try
+              {
+                  tick();
+              }
+              catch( const std::exception& err )
+              {
+                  // Un archivo de ajustes estropeado no puede llenar la pantalla de avisos.
+                  wxLogTrace( wxS( "KICAD_AI" ), wxS( "pestañas: %s" ), wxString::FromUTF8( err.what() ) );
+              }
+
+              m_ticking = false;
+          },
+          m_timer.GetId() );
     m_timer.Start( TICK_MS );
+}
+
+
+bool TABS::StartsHidden() const
+{
+    return m_arrive.is_object();
+}
+
+
+/// Existe y se pinta, pero Windows no la enseña: así entra ya dibujada, sin el destello blanco.
+void TABS::cloak( bool aHide )
+{
+    m_cloaked = aHide;
+
+#ifdef __WXMSW__
+    const HWND window = static_cast<HWND>( m_frame->GetHandle() );
+    const BOOL on = TRUE, hide = aHide;
+    DwmSetWindowAttribute( window, DWMWA_TRANSITIONS_FORCEDISABLED, &on, sizeof( on ) );
+
+    if( !aHide )
+    {
+        RedrawWindow( window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW );
+        DwmFlush();
+    }
+
+    DwmSetWindowAttribute( window, DWMWA_CLOAK, &hide, sizeof( hide ) );
+#endif
+}
+
+
+bool TABS::shown() const
+{
+    return m_frame->IsShown() && !m_cloaked;
 }
 
 
@@ -173,7 +244,9 @@ std::vector<std::string> TABS::kept() const
 {
     std::vector<std::string> out;
 
-    for( const json& path : ReadShared( SharedPath( wxS( "abiertas.json" ) ) ).value( "open", json::array() ) )
+    const json               open = ReadShared( SharedPath( wxS( "abiertas.json" ) ) ).value( "open", json::array() );
+
+    for( const json& path : open )
     {
         if( path.is_string() && wxFileName::FileExists( wxString::FromUTF8( path.get<std::string>() ) ) )
             out.push_back( path.get<std::string>() );
@@ -198,6 +271,8 @@ json TABS::place() const
 
 void TABS::showAt( const json& aPlace )
 {
+    cloak( true );
+
     if( m_frame->IsIconized() )
         m_frame->Iconize( false );
 
@@ -219,10 +294,10 @@ void TABS::showAt( const json& aPlace )
     }
 
     m_frame->Show( true );
-    m_frame->Raise();
     m_leaving = 0;
     m_closeAfter = false;
     m_fresh = false;
+    m_reveal = 3;       // unas vueltas para que se coloque y se pinte todo antes de verse
 }
 
 
@@ -249,7 +324,7 @@ void TABS::look()
 
         const json said = ReadShared( file );
 
-        if( said.is_object() )
+        if( !said.empty() )
         {
             now.push_back( { pid, said.value( "project", "" ), said.value( "working", false ), said.value( "fresh", false ),
                              said.value( "visible", false ), said.value( "rests", false ) } );
@@ -263,7 +338,7 @@ void TABS::look()
 void TABS::tell()
 {
     const json now = { { "project", project() }, { "working", ManagerWorking() }, { "fresh", m_fresh },
-                       { "visible", m_frame->IsShown() }, { "rests", rests() } };
+                       { "visible", shown() }, { "rests", rests() } };
 
     if( std::string text = now.dump( -1, ' ', false, json::error_handler_t::replace ); text != m_told )
     {
@@ -283,7 +358,7 @@ void TABS::obey()
     const json order = ReadShared( path );
     wxRemoveFile( path );
 
-    if( !order.is_object() )
+    if( order.empty() )
         return;
 
     if( order.value( "close", false ) )
@@ -302,6 +377,7 @@ void TABS::obey()
 void TABS::gather()
 {
     std::vector<PROJECT_TAB>       all;
+    const bool                     going = m_leaving || m_loading;
     const std::string              own = project();
     const long                     pid = static_cast<long>( wxGetProcessId() );
     const std::vector<std::string> paths = kept();
@@ -313,7 +389,6 @@ void TABS::gather()
 
         if( Same( aPath, own ) )
         {
-            tab.current = m_frame->IsShown();
             tab.pid = pid;
             tab.state = ManagerWorking() ? PROJECT_TAB::STATE::WORKING : PROJECT_TAB::STATE::OPEN;
         }
@@ -330,6 +405,8 @@ void TABS::gather()
             }
         }
 
+        // Al pulsar una se marca ya, aunque su ventana tarde un momento.
+        tab.current = Same( aPath, going ? m_going : own );
         all.push_back( tab );
     };
 
@@ -348,8 +425,11 @@ void TABS::gather()
             add( peer.project );
     }
 
-    if( !has( own ) )
+    if( !has( own ) && shown() )
         add( own );
+
+    if( going && !has( m_going ) )
+        add( m_going );
 
     m_all = std::move( all );
 }
@@ -357,7 +437,7 @@ void TABS::gather()
 
 void TABS::tick()
 {
-    if( m_frame->IsBeingDeleted() || ( !m_seen && !m_frame->IsShown() ) )
+    if( m_frame->IsBeingDeleted() || ( !m_seen && !m_frame->IsShown() && !StartsHidden() ) )
         return;
 
     if( !m_seen )
@@ -367,8 +447,17 @@ void TABS::tick()
         if( m_empty )
             load( std::string() );
 
-        if( m_arrive.is_object() )
+        if( m_arrive.is_object() && !m_spare )
             showAt( m_arrive );
+
+        m_arrive = json();
+    }
+
+    if( m_reveal > 0 && --m_reveal == 0 )
+    {
+        cloak( false );
+        m_frame->Raise();
+        tell();
     }
 
     const std::string now = project();
@@ -385,10 +474,10 @@ void TABS::tick()
         }
     }
 
-    if( m_wasWorking && !ManagerWorking() && !m_frame->IsShown() )
+    if( m_wasWorking && !ManagerWorking() && !shown() )
         m_fresh = true;
 
-    if( m_frame->IsShown() )
+    if( shown() )
         m_fresh = false;
 
     m_wasWorking = ManagerWorking();
@@ -397,7 +486,7 @@ void TABS::tick()
     if( m_frame->IsBeingDeleted() )
         return;
 
-    if( ++m_turn % 4 == 0 || m_leaving || !m_frame->IsShown() )
+    if( ++m_turn % 12 == 0 || m_leaving )
         look();
 
     auto other = [&]( long aPid )
@@ -428,11 +517,11 @@ void TABS::tick()
     }
 
     // La ventana que se veía ya no está: esta sale si tiene algo entre manos, y si no se cierra también.
-    const bool watched = m_frame->IsShown()
+    const bool watched = m_frame->IsShown()     // también mientras se prepara para salir
                          || std::any_of( m_peers.begin(), m_peers.end(), []( const PEER& p ) { return p.visible; } );
     m_alone = watched ? 0 : m_alone + 1;
 
-    if( m_alone > 10 )
+    if( m_alone > 40 )
     {
         m_alone = 0;
 
@@ -445,7 +534,50 @@ void TABS::tick()
         showAt( json::object() );
     }
 
-    tell();
+    // Escondida y sin nada que hacer, no se queda ocupando memoria.
+    const bool useless = !m_frame->IsShown() && rests() && !m_fresh
+                         && std::any_of( m_peers.begin(), m_peers.end(), []( const PEER& p ) { return p.visible && p.rests; } );
+    m_idle = useless ? m_idle + 1 : 0;
+
+    if( m_idle > REST_TICKS )
+    {
+        m_frame->Close();
+        return;
+    }
+
+    if( m_turn % 3 == 0 )
+    {
+        tell();
+        gather();
+    }
+
+    // Con este ocupado, otro espera ya abierto: cambiar de proyecto no hace esperar a que arranque.
+    const bool ready = std::any_of( m_peers.begin(), m_peers.end(), []( const PEER& p ) { return p.rests && !p.visible; } );
+    m_busy = shown() && !m_leaving && !ready && !rests() ? m_busy + 1 : 0;
+
+    if( m_busy == 40 && m_peers.size() + 1 < MOST_AT_ONCE )
+        start( std::string(), true );
+}
+
+
+void TABS::Arrange( const std::vector<std::string>& aOrder )
+{
+    std::vector<std::string> paths;
+    const std::vector<std::string> now = kept();
+
+    for( const std::string& path : aOrder )
+    {
+        if( std::find( now.begin(), now.end(), path ) != now.end() )
+            paths.push_back( path );
+    }
+
+    for( const std::string& path : now )        // otra ventana pudo añadir alguna mientras tanto
+    {
+        if( std::find( paths.begin(), paths.end(), path ) == paths.end() )
+            paths.push_back( path );
+    }
+
+    keep( paths );
     gather();
 }
 
@@ -469,7 +601,9 @@ void TABS::handTo( long aPid, json aOrder )
 
 bool TABS::load( const std::string& aPath )
 {
-    const json done = m_hands( aPath.empty() ? json{ { "op", "project_close" } }
+    // De una vez: sin enseñar la ventana a medio cambiar.
+    const wxWindowUpdateLocker still( m_frame );
+    const json                 done = m_hands( aPath.empty() ? json{ { "op", "project_close" } }
                                              : json{ { "op", "project_open" }, { "project", aPath } } );
 
     if( !done.value( "ok", false ) )
@@ -479,10 +613,11 @@ bool TABS::load( const std::string& aPath )
 }
 
 
-void TABS::start( const std::string& aPath )
+void TABS::start( const std::string& aPath, bool aSpare )
 {
     json arrive = place();
     arrive["empty"] = aPath.empty();
+    arrive["spare"] = aSpare;
 
     wxExecuteEnv env;
     wxGetEnvMap( &env.env );
@@ -491,7 +626,7 @@ void TABS::start( const std::string& aPath )
     wxString command = wxS( "\"" ) + wxStandardPaths::Get().GetExecutablePath() + wxS( "\"" );
     command += aPath.empty() ? wxString( wxS( " -n" ) ) : wxS( " \"" ) + wxString::FromUTF8( aPath ) + wxS( "\"" );
 
-    if( const long pid = wxExecute( command, wxEXEC_ASYNC, nullptr, &env ); pid > 0 )
+    if( const long pid = wxExecute( command, wxEXEC_ASYNC, nullptr, &env ); pid > 0 && !aSpare )
     {
 #ifdef __WXMSW__
         AllowSetForegroundWindow( static_cast<DWORD>( pid ) );
@@ -502,11 +637,12 @@ void TABS::start( const std::string& aPath )
 }
 
 
-void TABS::Open( const std::string& aPath )
+void TABS::Open( std::string aPath )      // copia: gather() rehace la lista de donde suele venir
 {
-    if( m_leaving || Same( aPath, project() ) )
+    if( m_leaving || m_loading || Same( aPath, project() ) )
         return;
 
+    m_going = aPath;
     look();
 
     for( const PEER& peer : m_peers )
@@ -520,7 +656,17 @@ void TABS::Open( const std::string& aPath )
 
     if( rests() )
     {
-        load( aPath );
+        // La pestaña se marca antes de cargar.
+        m_loading = true;
+        gather();
+        CallAfter(
+                [this, aPath]()
+                {
+                    load( aPath );
+                    m_loading = false;
+                    m_last = "?";
+                    gather();
+                } );
         return;
     }
 
@@ -545,7 +691,7 @@ void TABS::Open( const std::string& aPath )
 }
 
 
-void TABS::Close( const std::string& aPath )
+void TABS::Close( std::string aPath )
 {
     const auto found = std::find_if( m_all.begin(), m_all.end(), [&]( const PROJECT_TAB& t ) { return Same( t.path, aPath ); } );
 
@@ -591,12 +737,11 @@ void TABS::Close( const std::string& aPath )
         return;
     }
 
-    const bool here = rests();
     Open( m_all[at + 1 < m_all.size() ? at + 1 : at - 1].path );
 
     if( m_leaving )
-        m_closeAfter = !here || !aPath.empty();
-    else if( Same( aPath, project() ) )
+        m_closeAfter = true;
+    else if( !m_loading )
         return;             // no se pudo cambiar: la pestaña se queda
 
     keep( paths );
@@ -636,76 +781,178 @@ TAB_BAR::TAB_BAR( wxWindow* aParent ) :
         wxWindow( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE | wxFULL_REPAINT_ON_RESIZE )
 {
     SetBackgroundStyle( wxBG_STYLE_PAINT );
-    SetMinSize( FromDIP( wxSize( 100, 34 ) ) );
+    SetMinSize( FromDIP( wxSize( 100, 38 ) ) );
     Bind( wxEVT_PAINT, [this]( wxPaintEvent& ) { onPaint(); } );
+    Bind( wxEVT_SIZE, [this]( wxSizeEvent& e ) { e.Skip(); reveal(); } );
+    Bind( wxEVT_MOUSE_CAPTURE_LOST, [this]( wxMouseCaptureLostEvent& ) { drop(); } );
 
-    for( const auto& type : { wxEVT_MOTION, wxEVT_LEFT_UP, wxEVT_MIDDLE_UP, wxEVT_LEAVE_WINDOW, wxEVT_MOUSEWHEEL } )
+    for( const auto& type : { wxEVT_MOTION, wxEVT_LEFT_DOWN, wxEVT_LEFT_DCLICK, wxEVT_LEFT_UP, wxEVT_MIDDLE_UP,
+                              wxEVT_LEAVE_WINDOW, wxEVT_MOUSEWHEEL } )
         Bind( type, &TAB_BAR::onMouse, this );
 
     m_timer.SetOwner( this );
-    Bind( wxEVT_TIMER,
-          [this]( wxTimerEvent& )
-          {
-              if( !TABS::Get() || !IsShownOnScreen() )
-                  return;
-
-              const std::vector<PROJECT_TAB>& now = TABS::Get()->All();
-              const bool changed = now != m_tabs;
-              const bool working = std::any_of( now.begin(), now.end(), []( const PROJECT_TAB& t )
-                                                { return t.state == PROJECT_TAB::STATE::WORKING; } );
-
-              if( changed )
-              {
-                  m_tabs = now;
-
-                  // La que se ve, siempre a la vista.
-                  for( int i = 0; i < static_cast<int>( m_tabs.size() ); ++i )
-                  {
-                      if( !m_tabs[i].current )
-                          continue;
-
-                      const wxRect at = box( i );
-                      const int    room = GetClientSize().x - FromDIP( 34 );
-
-                      if( at.x < 0 )
-                          m_shift += at.x;
-                      else if( at.GetRight() > room )
-                          m_shift += at.GetRight() - room;
-                  }
-              }
-
-              if( working )
-                  m_beat += 0.7;
-
-              if( changed || working )
-                  Refresh( false );
-          },
-          m_timer.GetId() );
-    m_timer.Start( 120 );
+    Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { beat(); }, m_timer.GetId() );
+    m_timer.Start( 60 );
 }
 
 
-int TAB_BAR::tabWidth() const
+void TAB_BAR::beat()
 {
-    const int count = std::max( static_cast<int>( m_tabs.size() ), 1 );
-    return std::clamp( ( GetClientSize().x - FromDIP( 40 ) ) / count, FromDIP( 96 ), FromDIP( 200 ) );
+    if( !TABS::Get() || !IsShownOnScreen() )
+        return;
+
+    bool       paint = false;
+    const auto working = []( const PROJECT_TAB& aTab ) { return aTab.state == PROJECT_TAB::STATE::WORKING; };
+
+    // Mientras se arrastra una, el orden es el que se está viendo.
+    if( m_drag < 0 && TABS::Get()->All() != m_tabs )
+    {
+        m_tabs = TABS::Get()->All();
+        reveal();
+        paint = true;
+    }
+
+    if( std::any_of( m_tabs.begin(), m_tabs.end(), working ) )
+    {
+        m_beat += 0.35;
+        paint = true;
+    }
+
+    // Arrastrando junto a un borde, la fila corre hacia ese lado.
+    if( m_dragging )
+    {
+        const int edge = FromDIP( 28 );
+
+        if( m_mouse < edge )
+            m_goal -= FromDIP( 10 );
+        else if( m_mouse > room() - edge )
+            m_goal += FromDIP( 10 );
+    }
+
+    m_goal = std::clamp( m_goal, 0.0, static_cast<double>( most() ) );
+
+    auto ease = [&]( double& aNow, double aWant )
+    {
+        if( std::abs( aNow - aWant ) < 0.5 )
+        {
+            if( aNow != aWant )
+            {
+                aNow = aWant;
+                return true;
+            }
+
+            return false;
+        }
+
+        aNow += ( aWant - aNow ) * 0.35;
+        return true;
+    };
+
+    bool moving = ease( m_shift, m_goal );
+
+    for( int i = 0; i < static_cast<int>( m_tabs.size() ); ++i )
+    {
+        auto [it, fresh] = m_at.try_emplace( m_tabs[i].path, place( i ) );
+        moving = ease( it->second, place( i ) ) || moving;
+    }
+
+    if( moving && m_dragging )
+        follow();
+
+    if( paint || moving )
+        Refresh( false );
+
+    const int pace = moving || m_dragging ? 15 : 60;
+
+    if( m_timer.GetInterval() != pace )
+        m_timer.Start( pace );
+}
+
+
+int TAB_BAR::width( int aTab ) const
+{
+    const wxFont font = THEME::Get().Font();
+    int          text = 0;
+    GetTextExtent( TabName( m_tabs[aTab].path ), &text, nullptr, nullptr, nullptr, &font );
+    return std::clamp( text + FromDIP( 60 ), FromDIP( 100 ), FromDIP( 230 ) );
+}
+
+
+int TAB_BAR::place( int aTab ) const
+{
+    int x = FromDIP( 6 );
+
+    for( int i = 0; i < aTab; ++i )
+        x += width( i );
+
+    return x;
+}
+
+
+/// Lo que queda para las pestañas: el «+» no se va de la vista.
+int TAB_BAR::room() const
+{
+    return GetClientSize().x - FromDIP( 38 );
+}
+
+
+int TAB_BAR::most() const
+{
+    return std::max( 0, place( static_cast<int>( m_tabs.size() ) ) - room() );
+}
+
+
+/// La que se ve, siempre a la vista.
+void TAB_BAR::reveal()
+{
+    for( int i = 0; i < static_cast<int>( m_tabs.size() ); ++i )
+    {
+        if( !m_tabs[i].current )
+            continue;
+
+        if( place( i ) - FromDIP( 6 ) < m_goal )
+            m_goal = place( i ) - FromDIP( 6 );
+        else if( place( i ) + width( i ) - m_goal > room() )
+            m_goal = place( i ) + width( i ) - room();
+    }
+
+    m_goal = std::clamp( m_goal, 0.0, static_cast<double>( most() ) );
 }
 
 
 wxRect TAB_BAR::box( int aTab ) const
 {
-    const int w = tabWidth(), count = static_cast<int>( m_tabs.size() ), h = GetClientSize().y;
+    const int count = static_cast<int>( m_tabs.size() ), h = GetClientSize().y;
 
-    if( aTab >= count )     // el «+» no se va de la vista
-        return wxRect( std::min( w * count - m_shift + FromDIP( 8 ), GetClientSize().x - FromDIP( 32 ) ), 0, FromDIP( 28 ), h );
+    if( aTab >= count )     // el «+»
+        return wxRect( std::min( place( count ) + FromDIP( 2 ), room() + FromDIP( 6 ) ), 0, FromDIP( 28 ), h );
 
-    return wxRect( FromDIP( 6 ) + w * aTab - m_shift, 0, w, h );
+    const auto   it = m_at.find( m_tabs[aTab].path );
+    const double x = m_dragging && aTab == m_drag ? m_mouse - m_grab : ( it == m_at.end() ? place( aTab ) : it->second ) - m_shift;
+    return wxRect( static_cast<int>( std::lround( x ) ), 0, width( aTab ), h );
+}
+
+
+/// La barra fina de arriba, si no caben todas.
+wxRect TAB_BAR::thumb() const
+{
+    if( most() <= 0 )
+        return wxRect();
+
+    const double whole = place( static_cast<int>( m_tabs.size() ) );
+    return wxRect( static_cast<int>( m_shift / whole * room() ), 0, static_cast<int>( room() / whole * room() ), FromDIP( 3 ) );
 }
 
 
 int TAB_BAR::tabAt( const wxPoint& aAt ) const
 {
-    for( int i = static_cast<int>( m_tabs.size() ); i >= 0; --i )
+    if( box( static_cast<int>( m_tabs.size() ) ).Contains( aAt ) )
+        return static_cast<int>( m_tabs.size() );
+
+    if( aAt.x > room() )
+        return -1;
+
+    for( int i = 0; i < static_cast<int>( m_tabs.size() ); ++i )
     {
         if( box( i ).Contains( aAt ) )
             return i;
@@ -715,21 +962,102 @@ int TAB_BAR::tabAt( const wxPoint& aAt ) const
 }
 
 
+/// La arrastrada cambia de sitio en cuanto pasa la mitad de su vecina.
+void TAB_BAR::follow()
+{
+    const double middle = m_mouse - m_grab + width( m_drag ) / 2.0 + m_shift;
+
+    auto swap = [&]( int aOther )
+    {
+        std::swap( m_tabs[m_drag], m_tabs[aOther] );
+        m_drag = aOther;
+        m_moved = true;
+    };
+
+    while( m_drag > 0 && middle < place( m_drag - 1 ) + width( m_drag - 1 ) / 2.0 )
+        swap( m_drag - 1 );
+
+    while( m_drag + 1 < static_cast<int>( m_tabs.size() ) && middle > place( m_drag ) + width( m_drag + 1 ) + width( m_drag ) - width( m_drag + 1 ) / 2.0 )
+        swap( m_drag + 1 );
+}
+
+
+void TAB_BAR::drop()
+{
+    if( HasCapture() )
+        ReleaseMouse();
+
+    if( m_dragging )
+    {
+        m_at[m_tabs[m_drag].path] = m_mouse - m_grab + m_shift;     // se desliza hasta su sitio
+
+        if( m_moved && TABS::Get() )
+        {
+            std::vector<std::string> order;
+
+            for( const PROJECT_TAB& tab : m_tabs )
+                order.push_back( tab.path );
+
+            TABS::Get()->Arrange( order );
+        }
+    }
+
+    m_drag = -1;
+    m_dragging = m_moved = m_sliding = false;
+    m_timer.Start( 15 );
+    Refresh( false );
+}
+
+
 void TAB_BAR::onMouse( wxMouseEvent& aEvent )
 {
-    const int  count = static_cast<int>( m_tabs.size() );
-    const int  at = aEvent.Leaving() ? -1 : tabAt( aEvent.GetPosition() );
-    const bool close = at >= 0 && at < count && aEvent.GetX() > box( at ).GetRight() - FromDIP( 26 );
+    const int     count = static_cast<int>( m_tabs.size() );
+    const wxPoint pos = aEvent.GetPosition();
+    m_mouse = pos.x;
 
     if( aEvent.GetWheelRotation() )
     {
-        const int most = std::max( 0, tabWidth() * count + FromDIP( 40 ) - GetClientSize().x );
-        m_shift = std::clamp( m_shift - aEvent.GetWheelRotation() / 2, 0, most );
+        m_goal = std::clamp( m_goal - aEvent.GetWheelRotation(), 0.0, static_cast<double>( most() ) );
+        m_timer.Start( 15 );
+        return;
+    }
+
+    if( m_sliding && aEvent.Dragging() )
+    {
+        m_goal = std::clamp( ( pos.x - m_grab ) * place( count ) / static_cast<double>( std::max( room(), 1 ) ), 0.0, static_cast<double>( most() ) );
+        m_shift = m_goal;
         Refresh( false );
         return;
     }
 
-    if( at != m_hover || close != m_onClose )
+    if( m_drag >= 0 && aEvent.Dragging() && HasCapture() )
+    {
+        if( !m_dragging && count > 1 && std::abs( pos.x - m_from ) > FromDIP( 6 ) )
+        {
+            m_dragging = true;
+            m_timer.Start( 15 );
+        }
+
+        if( m_dragging )
+        {
+            follow();
+            Refresh( false );
+        }
+
+        return;
+    }
+
+    if( aEvent.LeftUp() && ( m_dragging || m_sliding ) )
+    {
+        drop();
+        return;
+    }
+
+    const int  at = aEvent.Leaving() ? -1 : tabAt( pos );
+    const bool close = at >= 0 && at < count && pos.x > box( at ).GetRight() - FromDIP( 26 );
+    const bool over = !aEvent.Leaving();
+
+    if( at != m_hover || close != m_onClose || over != m_over )
     {
         if( at != m_hover )
         {
@@ -742,10 +1070,46 @@ void TAB_BAR::onMouse( wxMouseEvent& aEvent )
 
         m_hover = at;
         m_onClose = close;
+        m_over = over;
         Refresh( false );
     }
 
-    if( at < 0 || !TABS::Get() || !( aEvent.LeftUp() || aEvent.MiddleUp() ) )
+    if( aEvent.LeftDown() || aEvent.LeftDClick() )
+    {
+        const wxRect bar = thumb();
+
+        if( !bar.IsEmpty() && pos.y < FromDIP( 6 ) && pos.x < room() )
+        {
+            m_sliding = true;
+            m_grab = pos.x >= bar.x && pos.x <= bar.GetRight() ? pos.x - bar.x : bar.width / 2;
+            CaptureMouse();
+        }
+        else if( at >= 0 && at <= count )
+        {
+            m_drag = at < count && !close ? at : -1;
+            m_pressed = at;
+            m_from = pos.x;
+            m_grab = at < count ? pos.x - box( at ).x : 0;
+
+            // Se elige al pulsar, sin esperar a que se suelte.
+            if( m_drag >= 0 )
+                CaptureMouse();
+        }
+
+        return;
+    }
+
+    if( !( aEvent.LeftUp() || aEvent.MiddleUp() ) )
+        return;
+
+    const bool same = aEvent.MiddleUp() || at == m_pressed;
+    m_pressed = -1;
+    m_drag = -1;
+
+    if( HasCapture() )
+        ReleaseMouse();
+
+    if( at < 0 || !same || !TABS::Get() )
         return;
 
     // Cambiar de proyecto rehace la ventana: mejor fuera de este clic.
@@ -781,26 +1145,28 @@ void TAB_BAR::onPaint()
 
     const int    count = static_cast<int>( m_tabs.size() );
     const wxRect plus = box( count );
-    gc->Clip( 0, 0, plus.x, GetClientSize().y );
 
-    for( int i = 0; i < count; ++i )
+    auto draw = [&]( int aTab )
     {
-        const PROJECT_TAB& tab = m_tabs[i];
-        const wxRect       at = box( i );
-        const double       middle = at.y + at.height / 2.0 + FromDIP( 2 );
+        const PROJECT_TAB& tab = m_tabs[aTab];
+        const wxRect       at = box( aTab );
+        const double       middle = at.y + at.height / 2.0 + FromDIP( 3 );
+        const bool         held = m_dragging && aTab == m_drag;
 
-        if( tab.current || i == m_hover )
+        if( at.GetRight() < 0 || at.x > room() )
+            return;
+
+        if( tab.current || held || aTab == m_hover )
         {
-            FillRoundRect( gc.get(), wxRect2DDouble( at.x + FromDIP( 2 ), at.y + FromDIP( 5 ), at.width - FromDIP( 4 ), at.height - FromDIP( 6 ) ),
-                           FromDIP( 7 ), tab.current ? theme.Bg3() : theme.Bg1() );
+            FillRoundRect( gc.get(), wxRect2DDouble( at.x + FromDIP( 2 ), at.y + FromDIP( 7 ), at.width - FromDIP( 4 ), at.height - FromDIP( 8 ) ),
+                           FromDIP( 7 ), tab.current || held ? theme.Bg3() : theme.Bg1(), held ? theme.Dim() : wxNullColour );
         }
 
         DrawTabState( gc.get(), tab.state, at.x + FromDIP( 16 ), middle, FromDIP( 4 ), m_beat );
 
-        const bool cross = tab.current || i == m_hover;
-        const int  room = at.width - FromDIP( cross ? 56 : 36 );
+        const bool cross = tab.current || held || aTab == m_hover;
         dc.SetFont( theme.Font() );
-        const wxString name = wxControl::Ellipsize( TabName( tab.path ), dc, wxELLIPSIZE_END, std::max( room, 1 ) );
+        const wxString name = wxControl::Ellipsize( TabName( tab.path ), dc, wxELLIPSIZE_END, std::max( at.width - FromDIP( 56 ), 1 ) );
         gc->SetFont( theme.Font(), tab.current ? theme.Text() : theme.Muted() );
         gc->DrawText( name, at.x + FromDIP( 28 ), middle - dc.GetTextExtent( name ).y / 2.0 );
 
@@ -808,13 +1174,31 @@ void TAB_BAR::onPaint()
         {
             const double s = FromDIP( 12 );
             DrawIcon( gc.get(), ICON::CLOSE, wxRect2DDouble( at.GetRight() - FromDIP( 21 ), middle - s / 2, s, s ),
-                      i == m_hover && m_onClose ? theme.Text() : theme.Dim() );
+                      aTab == m_hover && m_onClose ? theme.Text() : theme.Dim() );
         }
+    };
+
+    gc->Clip( 0, 0, most() > 0 ? room() : GetClientSize().x, GetClientSize().y );
+
+    for( int i = 0; i < count; ++i )
+    {
+        if( !m_dragging || i != m_drag )
+            draw( i );
     }
 
+    if( m_dragging )
+        draw( m_drag );     // por encima de las demás
+
     gc->ResetClip();
+
+    if( const wxRect bar = thumb(); !bar.IsEmpty() )
+    {
+        FillRoundRect( gc.get(), wxRect2DDouble( bar.x, bar.y, bar.width, bar.height ), FromDIP( 1.5 ),
+                       m_over || m_sliding ? theme.Muted() : theme.Bg3() );
+    }
+
     const double s = FromDIP( 15 );
-    DrawIcon( gc.get(), ICON::PLUS, wxRect2DDouble( plus.x + ( plus.width - s ) / 2, plus.height / 2.0 + FromDIP( 2 ) - s / 2, s, s ),
+    DrawIcon( gc.get(), ICON::PLUS, wxRect2DDouble( plus.x + ( plus.width - s ) / 2, plus.height / 2.0 + FromDIP( 3 ) - s / 2, s, s ),
               m_hover == count ? theme.Text() : theme.Muted() );
 }
 

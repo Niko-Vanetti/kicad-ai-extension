@@ -198,9 +198,10 @@ class Chat:
         elif kind == "plan":
             self._write({"type": "plan", "steps": event.get("steps") or []})
         elif kind == "result":
-            self._write({k: event.get(k) for k in ("type", "what", "title", "image", "first")})
+            self._write({k: event.get(k) for k in ("type", "what", "title", "image", "depth", "first")})
         elif kind == "done":
             self._write({"type": "done"}, safe=True)
+            self.keep_view()
 
     def new(self) -> None:
         """Conversación nueva: lo anterior deja de contar."""
@@ -257,6 +258,23 @@ class Chat:
             self._shown, self._count = stamp, len(entries)
             return None
         return self.view()
+
+    def keep_view(self) -> None:
+        """Lo que se enseña, listo al lado del chat: el panel lo pinta al instante, sin encender este motor."""
+        if self._path is None or not self._path.exists():
+            return
+        shown, count = self._shown, self._count
+        view = self.view()
+        self._shown, self._count = shown, count
+        if view["cut"] or view["elsewhere"]:
+            return                          # depende de quién siga vivo: eso se mira cada vez
+        fresh = self._path.with_suffix(f".{self.me}")
+        try:
+            fresh.write_text(json.dumps({"type": "chat", "project": self.project, "size": self._path.stat().st_size, **view},
+                                        ensure_ascii=False, default=str), encoding="utf-8", errors="replace")
+            fresh.replace(self._path.with_suffix(".vista"))
+        except OSError:
+            fresh.unlink(missing_ok=True)
 
     def view(self) -> dict:
         """Lo que el panel vuelve a enseñar, y si la última respuesta se quedó a medias."""

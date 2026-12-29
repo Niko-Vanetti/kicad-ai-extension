@@ -17,6 +17,7 @@
 #include "ai_canvas_ops.h"
 
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -59,8 +60,14 @@ public:
     const std::vector<PROJECT_TAB>& All() const { return m_all; }
 
     /// Lo enseña: aquí mismo si no se pierde nada, o en otro KiCad. Vacío, una conversación sin proyecto.
-    void Open( const std::string& aPath );
-    void Close( const std::string& aPath );
+    void Open( std::string aPath );
+    void Close( std::string aPath );
+
+    /// El orden en que las dejó la persona.
+    void Arrange( const std::vector<std::string>& aOrder );
+
+    /// Lo abrió otra ventana: se enseña cuando esté pintado, no al arrancar.
+    bool StartsHidden() const;
 
 private:
     struct PEER
@@ -79,7 +86,9 @@ private:
     void              obey();
     void              gather();
     void              handTo( long aPid, nlohmann::json aOrder );
-    void              start( const std::string& aPath );
+    void              start( const std::string& aPath, bool aSpare = false );
+    void              cloak( bool aHide );
+    bool              shown() const;
     void              showAt( const nlohmann::json& aPlace );
     nlohmann::json    place() const;
     std::string       project() const;
@@ -97,10 +106,18 @@ private:
     std::string              m_told;
     nlohmann::json           m_arrive;          ///< el sitio que deja libre la ventana que nos abrió
     bool                     m_empty = false;   ///< nos abrieron para una conversación sin proyecto
+    bool                     m_spare = false;   ///< nos abrieron para tenernos listos
+    bool                     m_cloaked = false;
+    int                      m_reveal = 0;      ///< vueltas que faltan para dejarse ver
+    int                      m_busy = 0;
+    int                      m_idle = 0;
+    bool                     m_loading = false;
+    std::string              m_going;           ///< la pestaña a la que se va
     long                     m_leaving = 0;     ///< se esconde en cuanto se vea ese
     bool                     m_closeAfter = false;
     bool                     m_wasWorking = false;
     bool                     m_fresh = false;
+    bool                     m_ticking = false;
     bool                     m_seen = false;    ///< la ventana llegó a verse
     int                      m_alone = 0;
     int                      m_turn = 0;
@@ -118,19 +135,42 @@ public:
     std::function<void()> OnNew;
 
 private:
-    int    tabWidth() const;
-    wxRect box( int aTab ) const;       ///< la que va después de la última es el «+»
+    void   beat();
+    int    width( int aTab ) const;
+    int    place( int aTab ) const;     ///< dónde le toca, sin contar lo desplazado
+    int    room() const;
+    int    most() const;                ///< cuánto se puede desplazar la fila
+    void   reveal();
+    wxRect box( int aTab ) const;
+    wxRect thumb() const;
     int    tabAt( const wxPoint& aAt ) const;
+    void   follow();
+    void   drop();
     void   onMouse( wxMouseEvent& aEvent );
     void   onPaint();
 
-    std::vector<PROJECT_TAB> m_tabs;
-    int                      m_hover = -1;
-    bool                     m_onClose = false;
-    int                      m_shift = 0;       ///< cuánto se corrieron, si no caben
-    double                   m_beat = 0;
-    wxTimer                  m_timer;
+    std::vector<PROJECT_TAB>      m_tabs;
+    std::map<std::string, double> m_at;             ///< dónde está cada una: se deslizan hasta su sitio
+    int                           m_hover = -1;
+    int                           m_pressed = -1;
+    int                           m_drag = -1;      ///< la que se tiene cogida
+    int                           m_from = 0;
+    int                           m_grab = 0;
+    int                           m_mouse = 0;
+    bool                          m_dragging = false;
+    bool                          m_moved = false;
+    bool                          m_sliding = false;    ///< moviendo la barra fina
+    bool                          m_onClose = false;
+    bool                          m_over = false;
+    double                        m_shift = 0;
+    double                        m_goal = 0;
+    double                        m_beat = 0;
+    wxTimer                       m_timer;
 };
+
+/// Lo que las ventanas de KiCad AI comparten, por nombre de archivo. Un objeto vacío si no está.
+nlohmann::json Shared( const wxString& aName );
+void           KeepShared( const wxString& aName, const nlohmann::json& aData );
 
 /// El punto de estado de un proyecto, igual en las pestañas y en la lista.
 void DrawTabState( wxGraphicsContext* aGc, PROJECT_TAB::STATE aState, double aX, double aY, double aRadius, double aBeat );

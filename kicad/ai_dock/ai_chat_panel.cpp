@@ -1288,7 +1288,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     m_send->Bind( wxEVT_BUTTON,
                   [this]( wxCommandEvent& )
                   {
-                      if( m_busy && ( !m_answering || m_input->GetTextCtrl()->IsEmpty() ) )
+                      if( m_busy && ( !m_answering || !hasText() ) )
                           stopAnswer();
                       else
                           Send();
@@ -1681,9 +1681,16 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
 }
 
 
+/// Solo espacios o saltos de línea no son un mensaje.
+bool AI_CHAT_PANEL::hasText() const
+{
+    return !m_input->GetTextCtrl()->GetValue().Strip( wxString::both ).IsEmpty();
+}
+
+
 void AI_CHAT_PANEL::updateSend()
 {
-    const bool queues = m_busy && m_answering && !m_input->GetTextCtrl()->IsEmpty();
+    const bool queues = m_busy && m_answering && hasText();
     const bool stops = m_busy && !queues;
 
     m_send->SetIcon( stops ? ICON::STOP : ICON::SEND );
@@ -2424,9 +2431,8 @@ void AI_CHAT_PANEL::stopAnswer()
 }
 
 
-/// Si hay algo guardado de ese proyecto en kicad_ai/chats.py. Con mirar el nombre basta: de sobra, solo se
-/// enciende el motor para nada.
-static bool HasChat( const wxString& aProject )
+/// Los archivos de kicad_ai/chats.py que pueden ser de ese proyecto. Con mirar el nombre basta.
+static wxArrayString ChatFiles( const wxString& aProject, const wxString& aExt )
 {
     wxString home;
 
@@ -2439,9 +2445,44 @@ static bool HasChat( const wxString& aProject )
     for( wxUniChar c : stem )
         name << ( wxIsalnum( c ) || c == '_' || c == '-' ? wxString( c ) : wxString( wxS( "?" ) ) );
 
-    wxDir dir;
-    return wxDir::Exists( home + wxS( "/chats" ) ) && dir.Open( home + wxS( "/chats" ) )
-           && dir.HasFiles( name.Left( 40 ) + wxS( "*.jsonl" ) );
+    wxArrayString out;
+
+    if( wxDir::Exists( home + wxS( "/chats" ) ) )
+        wxDir::GetAllFiles( home + wxS( "/chats" ), &out, name.Left( 40 ) + wxS( "*" ) + aExt, wxDIR_FILES );
+
+    return out;
+}
+
+
+/// La conversación tal como la dejó el motor, sin encenderlo. Un objeto vacío si cambió desde entonces.
+static nlohmann::json ReadyChat( const wxString& aProject )
+{
+    wxLogNull hush;
+
+    for( const wxString& path : ChatFiles( aProject, wxS( ".vista" ) ) )
+    {
+        wxFFile  file;
+        wxString text;
+
+        if( !file.Open( path, wxS( "rb" ) ) || !file.ReadAll( &text, wxConvUTF8 ) )
+            continue;
+
+        const nlohmann::json view = nlohmann::json::parse( std::string( text.ToUTF8() ), nullptr, false );
+
+        if( !view.is_object() )
+            continue;
+
+        const wxString   whose = WStr( view, "project" );
+        const wxFileName chat( path.BeforeLast( '.' ) + wxS( ".jsonl" ) );
+
+        if( ( whose == aProject || wxFileName( whose ).SameAs( wxFileName( aProject ) ) )
+                && chat.FileExists() && chat.GetSize() == wxULongLong( view.value( "size", 0ULL ) ) )
+        {
+            return view;
+        }
+    }
+
+    return nlohmann::json::object();
 }
 
 
@@ -2486,12 +2527,17 @@ void AI_CHAT_PANEL::loadChat()
     // En la ventana principal el motor no se arranca si no hay nada que traer.
     const bool idle = m_manager && !m_busy && !m_engine->IsRunning();
 
-    if( idle && !HasChat( project ) )
+    const nlohmann::json ready = ReadyChat( project );
+
+    if( !ready.empty() )
+        showChat( ready, false );
+
+    if( idle && ( !ready.empty() || ChatFiles( project, wxS( ".jsonl" ) ).empty() ) )
         return;
 
     m_engine->Request( { { "cmd", "chat" }, { "window", m_manager ? "manager" : "editor" },
                          { "project", std::string( project.ToUTF8() ) } },
-            [this, project, idle]( const nlohmann::json& aEvent )
+            [this, project, idle, rows = ready.value( "rows", nlohmann::json() )]( const nlohmann::json& aEvent )
             {
                 // Solo se encendió para esto: hasta que se escriba, no ocupa memoria.
                 if( idle )
@@ -2504,7 +2550,7 @@ void AI_CHAT_PANEL::loadChat()
                             } );
                 }
 
-                if( Str( aEvent, "type" ) != "chat" || project != m_chatProject )
+                if( Str( aEvent, "type" ) != "chat" || project != m_chatProject || aEvent.value( "rows", nlohmann::json() ) == rows )
                     return;
 
                 showChat( aEvent, false );

@@ -214,6 +214,8 @@ class PanelBridge:
                 self._set_project(request)
                 chat = getattr(self.controller(), "chat", None)
                 self._reply(rid, {"type": "chat", **(chat.view() if chat else {"rows": [], "cut": False})})
+                if chat:
+                    chat.keep_view()
             elif cmd == "reset":
                 if self.busy():
                     raise RuntimeError("Espera a que termine la respuesta anterior.")

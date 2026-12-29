@@ -328,12 +328,16 @@ public:
                                           { return aTab.state == PROJECT_TAB::STATE::WORKING; } );
 
         if( working )
-            m_beat += 0.7;
+            m_beat += 0.35;
 
-        if( working || aTabs != m_tabs )
+        if( aTabs != m_tabs )
         {
             m_tabs = aTabs;
             Refresh();
+        }
+        else if( working )
+        {
+            RefreshRect( wxRect( 0, 0, FromDIP( 32 ), GetClientSize().y ), false );     // solo los puntos
         }
     }
 
@@ -1091,7 +1095,7 @@ PROJECTS_PANEL::PROJECTS_PANEL( KICAD_MANAGER_FRAME* aFrame ) :
     Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { search(); }, m_typing.GetId() );
     m_beat.SetOwner( this, wxWindow::NewControlId() );
     Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { if( TABS::Get() ) m_list->SetTabs( TABS::Get()->All() ); }, m_beat.GetId() );
-    m_beat.Start( 120 );
+    m_beat.Start( 60 );
     Bind( wxEVT_TIMER,
           [this]( wxTimerEvent& )
           {
@@ -1132,6 +1136,9 @@ PROJECTS_PANEL::PROJECTS_PANEL( KICAD_MANAGER_FRAME* aFrame ) :
 
     go( VIEW::HOME );
     say( T( "Buscando tus proyectos…" ) );
+
+    // La última que se vio; la de ahora llega enseguida y la sustituye.
+    take( Shared( wxS( "proyectos.lista" ) ) );
 }
 
 
@@ -1373,6 +1380,7 @@ void PROJECTS_PANEL::take( const json& aEvent )
 
     m_loaded = true;
     m_listedAt = wxGetUTCTimeMillis();
+    KeepShared( wxS( "proyectos.lista" ), aEvent );
     m_note.clear();
 
     rebuild();

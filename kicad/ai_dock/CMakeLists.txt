@@ -8,6 +8,7 @@
 add_library( ai_dock STATIC
     ai_dock.cpp
     ai_columns.cpp
+    ai_opening.cpp
     ai_tabs.cpp
     ai_dock_theme.cpp
     ai_dock_widgets.cpp
@@ -44,6 +45,10 @@ target_link_libraries( ai_dock
         nlohmann_json
         ${wxWidgets_LIBRARIES}
     )
+
+if( WIN32 )
+    target_link_libraries( ai_dock PRIVATE gdiplus dwmapi )
+endif()
 
 # Las cabeceras de Windows borran las palabras «near» y «far». Aquí también, para que una variable
 # con ese nombre falle en la compilación rápida de Linux y no una hora después en la de Windows.

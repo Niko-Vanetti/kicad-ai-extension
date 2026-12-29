@@ -29,6 +29,22 @@ class DeskTests(unittest.TestCase):
                 t.join(5)
         return [(e["title"], e["page"], e["first"]) for e in self.seen if e["type"] == "show"]
 
+    def test_the_person_can_turn_the_pages(self):
+        import pypdfium2
+        from kicad_ai import desk
+        pdf = self.home / "hoja.pdf"
+        doc = pypdfium2.PdfDocument.new()
+        for _ in range(3):
+            doc.new_page(200, 100)
+        doc.save(str(pdf))
+        doc.close()
+        for asked, given in ((2, 2), (9, 3), (0, 1)):
+            page = desk.page_of(str(pdf), asked)
+            self.assertEqual((page["page"], page["pages"]), (given, 3))
+            self.assertTrue(Path(page["image"]).is_file())
+        with self.assertRaises(FileNotFoundError):
+            desk.page_of(str(self.home / "otra.pdf"), 1)
+
     def test_the_plan_reaches_the_panel_and_moves(self):
         out = self.desk.set_plan([{"text": " Leer  el datasheet ", "state": "done"}, {"text": "Dibujar", "state": "doing"},
                                   {"text": "", "state": "todo"}, {"text": "Revisar", "state": "raro"}])

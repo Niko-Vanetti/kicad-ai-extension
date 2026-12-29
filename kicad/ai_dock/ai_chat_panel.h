@@ -305,6 +305,7 @@ private:
     void sendNow( int aIndex );
 
     /// Parar mientras haya respuesta; enviar o poner en la cola si hay algo escrito.
+    bool hasText() const;
     void updateSend();
     void onKeyDown( wxKeyEvent& aEvent );
 

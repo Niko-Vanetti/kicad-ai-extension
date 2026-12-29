@@ -193,6 +193,23 @@ class ChatsTests(unittest.TestCase):
         self.assertEqual(rows[-1]["text"], "Último")
         self.assertLess(chats._path(str(self.project)).stat().st_size, 41_000)
 
+    def test_the_copy_to_paint_at_once_matches_the_chat(self):
+        window = self.window(STEP)
+        self.say(window, "Hazme una radio")
+        shown = self.view(window)
+        path = chats._path(str(self.project))
+        kept = json.loads(path.with_suffix(".vista").read_text(encoding="utf-8"))
+        self.assertEqual(kept["rows"], shown["rows"])
+        self.assertEqual(kept["size"], path.stat().st_size)         # si no coincide, el panel no la usa
+
+    def test_the_result_comes_back_with_its_hierarchy(self):
+        image = self.project.with_name("hoja.png")
+        image.write_bytes(b"png")
+        chat = chats.Chat(str(self.project))
+        chat.said("Hazlo")
+        chat.add({"type": "result", "what": "sch", "title": "Placa", "image": str(image), "depth": 1, "first": True})
+        self.assertEqual([r["depth"] for r in chats.Chat(str(self.project)).view()["results"]], [1])
+
 
 if __name__ == "__main__":
     unittest.main()
