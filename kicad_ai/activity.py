@@ -221,6 +221,10 @@ def summarize(name: str, args: Any, result: Any) -> str:
             return "no salió" if failed == 1 else "no salió ningún paso"
         text = "1 paso hecho" if count == 1 else f"{count} pasos hechos"
         return text + (f" · {failed} sin hacer" if failed else "")
+    if name == "sch_check" and "errors" in result:
+        counts = [(len(result.get(k) or []), one, many) for k, one, many in
+                  (("errors", "error", "errores"), ("warnings", "aviso", "avisos"))]
+        return " · ".join(f"{n} {one if n == 1 else many}" for n, one, many in counts if n) or "sin errores"
     for key, one, many in _COUNTED:
         value = result.get(key)
         if isinstance(value, (list, dict)):

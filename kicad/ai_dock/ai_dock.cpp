@@ -628,7 +628,7 @@ static void ApplyLook( EDA_BASE_FRAME* aFrame )
         return;
 
     wxAuiManager& mgr = *it->second.auiMgr;
-    const bool    bars = CurrentLook() == LOOK::KICAD;
+    const bool    bars = CurrentLook() == LOOK::FULL;
     bool          changed = false;
 
     // Las barras de dibujar y de ver: con la IA dibujando sobran, y todo está también en los menús.
@@ -1095,7 +1095,7 @@ void RememberOpen( const std::string& aKey, bool aOpen )
 LOOK CurrentLook()
 {
     return RememberedOpen( "ver.chat", false )    ? LOOK::CHAT
-           : RememberedOpen( "ver.kicad", false ) ? LOOK::KICAD
+           : RememberedOpen( "ver.kicad", false ) ? LOOK::FULL
                                                   : LOOK::SIDE;
 }
 
@@ -1103,7 +1103,7 @@ LOOK CurrentLook()
 void SetCurrentLook( LOOK aLook )
 {
     RememberOpen( "ver.chat", aLook == LOOK::CHAT );
-    RememberOpen( "ver.kicad", aLook == LOOK::KICAD );
+    RememberOpen( "ver.kicad", aLook == LOOK::FULL );
 }
 
 } // namespace AI_DOCK

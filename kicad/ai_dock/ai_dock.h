@@ -110,7 +110,7 @@ enum class LOOK
 {
     CHAT,       ///< solo la conversación y el resultado, en la ventana principal
     SIDE,       ///< el chat y, al lado, el dibujo haciéndose
-    KICAD       ///< los editores con todas sus barras
+    FULL        ///< los editores con todas sus barras
 };
 
 LOOK CurrentLook();

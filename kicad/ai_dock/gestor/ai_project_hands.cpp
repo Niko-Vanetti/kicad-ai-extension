@@ -12,6 +12,7 @@
 
 #include "ai_canvas_ops.h"
 #include "ai_chat_panel.h"
+#include "ai_dock.h"
 #include "ai_dock_logic.h"
 
 #include <file_history.h>
