@@ -436,6 +436,42 @@ void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
         path.AddLineToPoint( P( 0.28, 0.72 ) );
         break;
 
+    case ICON::PLUS:
+        path.MoveToPoint( P( 0.50, 0.16 ) );
+        path.AddLineToPoint( P( 0.50, 0.84 ) );
+        path.MoveToPoint( P( 0.16, 0.50 ) );
+        path.AddLineToPoint( P( 0.84, 0.50 ) );
+        break;
+
+    case ICON::SEARCH:
+        path.AddCircle( x + 0.43 * s, y + 0.43 * s, 0.29 * s );
+        path.MoveToPoint( P( 0.64, 0.64 ) );
+        path.AddLineToPoint( P( 0.88, 0.88 ) );
+        break;
+
+    case ICON::FOLDER_PLUS:
+        path.MoveToPoint( P( 0.92, 0.46 ) );
+        path.AddLineToPoint( P( 0.92, 0.30 ) );
+        path.AddLineToPoint( P( 0.50, 0.30 ) );
+        path.AddLineToPoint( P( 0.40, 0.18 ) );
+        path.AddLineToPoint( P( 0.08, 0.18 ) );
+        path.AddLineToPoint( P( 0.08, 0.80 ) );
+        path.AddLineToPoint( P( 0.50, 0.80 ) );
+        path.MoveToPoint( P( 0.77, 0.58 ) );
+        path.AddLineToPoint( P( 0.77, 0.94 ) );
+        path.MoveToPoint( P( 0.59, 0.76 ) );
+        path.AddLineToPoint( P( 0.95, 0.76 ) );
+        break;
+
+    case ICON::MORE:
+        aGc->SetBrush( wxBrush( aColor ) );
+        aGc->SetPen( *wxTRANSPARENT_PEN );
+
+        for( double at : { 0.20, 0.50, 0.80 } )
+            aGc->DrawEllipse( x + ( at - 0.08 ) * s, y + 0.42 * s, 0.16 * s, 0.16 * s );
+
+        return;
+
     case ICON::NONE:
         return;
     }

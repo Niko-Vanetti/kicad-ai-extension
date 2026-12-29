@@ -24,7 +24,10 @@ PLAN_PROMPT = """La persona ve tu lista de tareas en el chat (work_plan) y la va
 - En cuanto sepas qué pide, si lleva más de un par de pasos, la apuntas entera, de tres a ocho tareas cortas en lenguaje
   llano («Leer los datasheets», «Dibujar la alimentación», «Pasar el ERC»), con la primera en doing.
 - Al acabar cada una la vuelves a mandar con esa en done y la siguiente en doing. Solo va en done lo que está hecho y
-  comprobado. Terminas la respuesta con todas en done, o dices por qué quedó alguna."""
+  comprobado. Terminas la respuesta con todas en done, o dices por qué quedó alguna.
+También ve la hoja que lees y las capturas que salen de ella. Después de leer un datasheet, y antes de usar sus datos,
+apuntas con datasheet_note los que te quedas, todos los de esa pieza en una llamada: el valor que mandó en el diseño, con
+la página y el renglón de donde sale."""
 
 
 class Desk:
@@ -44,6 +47,10 @@ class Desk:
         self._asked, self._part = False, 0.0
         if self.plan and all(s["state"] == "done" for s in self.plan):
             self.plan = []
+
+    def halt(self) -> None:
+        """La persona paró la respuesta: no se dibuja ni una página más."""
+        self._show += 1
 
     def forget(self) -> None:
         self.plan = []
@@ -71,7 +78,15 @@ class Desk:
     # ---- lo que lee ----
 
     def title(self, path: Any) -> str:
-        return self._names.get(Path(str(path or "")).name.lower(), "")
+        """La pieza de ese PDF. Si no se bajó en esta conversación, lo que pone en su primera página."""
+        path = Path(str(path or ""))
+        key = path.name.lower()
+        if not self._names.get(key):
+            self._names[key] = clips.part_in(path) or ("Datasheet" if re.fullmatch(r"[0-9a-f]{12,}", path.stem) else path.stem)
+        return self._names[key]
+
+    def name(self, path: Any, part: str) -> None:
+        self._names[Path(str(path)).name.lower()] = part
 
     def before(self, name: str, args: dict) -> None:
         if name == "datasheet_read":
@@ -86,7 +101,7 @@ class Desk:
         self._found(args, result)
         if name == "datasheet_download" and result.get("path"):
             if args.get("part"):
-                self._names[Path(result["path"]).name.lower()] = str(args["part"])
+                self.name(result["path"], str(args["part"]))
             self.show(result["path"], [1])
         elif name == "sch_draw" and result.get("done"):
             self.made.add("sch")
@@ -105,7 +120,7 @@ class Desk:
         if quotes:
             self.show(path, sorted(quotes), quotes=quotes)
 
-    def show(self, path: Any, pages, region=None, quotes: dict[int, list[str]] | None = None) -> None:
+    def show(self, path: Any, pages, region=None, quotes: dict[int, list[tuple[str, str]]] | None = None) -> None:
         """Dibuja esas páginas con sus recortes y las enseña. En su hilo: la lectura no espera por ellas."""
         path = Path(str(path or "")).expanduser()
         pages = list(pages)
@@ -117,7 +132,7 @@ class Desk:
 
         def run() -> None:
             from .components.pdf_image import page_image
-            shown = 0
+            title, shown = self.title(path), 0
             for page in pages[:MAX_PAGES]:
                 if turn != self._show:          # ya lee otra cosa
                     return
@@ -126,10 +141,26 @@ class Desk:
                     cuts = clips.cut(path, page, image.parent, image.stem, (quotes or {}).get(page), region)
                 except Exception:  # noqa: BLE001  (es solo para mirar: sin ella se sigue igual)
                     return
+                if turn != self._show:
+                    return
                 shown += 1
-                say({"type": "show", "title": self.title(path) or path.stem, "page": page, "image": str(image),
-                     "first": shown == 1, "clips": cuts})
+                say({"type": "show", "title": title, "page": page, "image": str(image),
+                     "first": shown == 1, "clips": cuts, "path": str(path)})
         threading.Thread(target=run, daemon=True, name="ver-datasheet").start()
+
+
+def page_of(path: str, page: int) -> dict:
+    """Una página cualquiera de ese PDF, para quien quiere comprobarlo por su cuenta."""
+    from .components import pdf_image
+    file = Path(path).expanduser()
+    if not file.is_file():
+        raise FileNotFoundError("Ese PDF ya no está en el equipo.")
+    with pdf_image._lock:
+        doc = pdf_image._pdfium().PdfDocument(str(file))
+        total = len(doc)
+        doc.close()
+    page = max(1, min(int(page), total))
+    return {"type": "page", "page": page, "pages": total, "image": str(_keep(file, page, None, pdf_image.page_image))}
 
 
 def _keep(path: Path, page: int, region, draw: Callable) -> Path:
@@ -160,3 +191,22 @@ def register_desk_tools(tool: Callable, desk: Desk) -> None:
                              "state": {"type": "string", "enum": list(STATES)}}}}}, ["steps"])
     def _(args) -> Any:
         return desk.set_plan(args["steps"])
+
+    @tool("datasheet_note",
+          "Apunta los datos que te quedas de un datasheet: la persona los ve debajo de la captura de donde salen. Solo se "
+          "enseñan los que llevan una cita que está de verdad en esa página.",
+          {"path": {"type": "string", "description": "La ruta del PDF"},
+           "part": {"type": "string", "description": "Número de pieza"},
+           "notes": {"type": "array", "items": {
+               "type": "object", "required": ["page", "quote", "says"], "additionalProperties": False, "properties": {
+                   "page": {"type": "integer", "description": "Página del PDF, contando desde 1"},
+                   "quote": {"type": "string", "description": "Texto literal de esa página, copiado de datasheet_read"},
+                   "says": {"type": "string", "description": "El dato y para qué lo usas, en una frase corta: «Aguanta 30 V: "
+                                                             "sobra para el motor de 12 V»"}}}}}, ["path", "part", "notes"])
+    def _(args) -> Any:
+        from .layout.rules import quote_in_pdf
+        path = str(Path(str(args["path"])).expanduser())
+        desk.name(path, args["part"])
+        lost = [n["quote"] for n in args["notes"] if not quote_in_pdf(path, int(n["page"]), str(n["quote"]))]
+        return {"noted": len(args["notes"]) - len(lost),
+                **({"not_found": lost, "next": "Esas citas no están en su página: cópialas tal cual."} if lost else {})}

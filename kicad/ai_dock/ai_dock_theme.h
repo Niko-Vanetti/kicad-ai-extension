@@ -130,7 +130,11 @@ enum class ICON
     SWITCH_OPEN,
     SWITCH_CLOSED,
     COPY,
-    CHECK
+    CHECK,
+    PLUS,
+    SEARCH,
+    FOLDER_PLUS,
+    MORE           ///< tres puntos
 };
 
 

@@ -5,6 +5,7 @@
  */
 
 #include "ai_columns.h"
+#include "ai_tabs.h"
 #include "ai_dock.h"
 
 #include "ai_chat_panel.h"
@@ -95,6 +96,7 @@ struct FRAME_INFO
 
     /// Ventana principal: el orden y el ancho de sus columnas.
     std::shared_ptr<COLUMNS> columns;
+    std::shared_ptr<TABS>    tabs;
 
     /// La pestaña activa de la columna es Propiedades (y no la IA).
     bool propertiesTab = false;
@@ -966,6 +968,9 @@ void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
                                    .BestSize( aFrame->FromDIP( wxSize( 420, 600 ) ) )
                                    .Show( shown ) );
     Frames()[aFrame].columns = std::make_shared<COLUMNS>( aFrame, aAuiMgr );
+
+    if( DRAWER hands = MakeDrawer( MANAGER_NAME, aFrame ) )
+        Frames()[aFrame].tabs = std::make_shared<TABS>( aFrame, hands );
 
     aFrame->Bind( wxEVT_SIZE,
                   [aFrame]( wxSizeEvent& aEvent )

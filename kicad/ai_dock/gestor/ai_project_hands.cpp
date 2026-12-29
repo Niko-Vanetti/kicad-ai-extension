@@ -344,8 +344,9 @@ private:
         if( !m_frame->IsProjectActive() )
             throw PROJECT_ERROR{ T( "No hay ningún proyecto abierto: crea uno o ábrelo antes." ) };
 
-        // Quien solo mira el chat no quiere una ventana delante: el editor trabaja minimizado.
-        if( aForTheAi && CurrentLook() == LOOK::CHAT )
+        // Quien solo mira el chat, o está en la pestaña de otro proyecto, no quiere una ventana delante: el editor
+        // trabaja minimizado.
+        if( aForTheAi && ( CurrentLook() == LOOK::CHAT || !m_frame->IsShown() ) )
         {
             openQuiet( aBoard );
         }

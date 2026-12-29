@@ -79,7 +79,11 @@ public:
 
     /// El lienzo ya no está: no queda nada donde pintar.
     bool Gone() const { return !m_canvas; }
-    void End();
+    void End( bool aStopped = false );
+
+    /// Lo que investigó sigue guardado: se aparta para ver el resultado y vuelve cuando se pide.
+    bool HasResearch() const;
+    void ShowResearch( bool aShow );
 
     bool Covering() const;
     void Uncover();
@@ -95,6 +99,9 @@ public:
 
     /// Si la vista va detrás de la IA; cambia el botón.
     void SetFollowing( bool aOn );
+
+    /// Para hojear el PDF que leyó la IA (ver RESEARCH_BOARD::AskPage).
+    void SetPages( std::function<void( const wxString&, int, std::function<void( const wxImage&, int, int )> )> aAsk );
 
     /// «Seguir trabajando» (false) o «Ver a la IA» (true).
     std::function<void( bool )> OnFollow;

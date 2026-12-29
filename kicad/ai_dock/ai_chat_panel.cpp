@@ -5,6 +5,8 @@
  */
 
 #include "ai_chat_panel.h"
+
+#include "ai_tabs.h"
 #include "ai_dock.h"
 #include "ai_model_picker.h"
 #include "ai_activity.h"
@@ -1187,11 +1189,11 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     m_engine->OnClosed( [this]() { m_configured = false; } );
     loadSettings();
 
-    FLAT_BUTTON* newChat = new FLAT_BUTTON( chat, wxID_ANY, wxEmptyString,
+    FLAT_BUTTON* again = new FLAT_BUTTON( chat, wxID_ANY, wxEmptyString,
                                             FLAT_BUTTON::KIND::GHOST, ICON::NEW_CHAT );
-    newChat->SetSquare( FromDIP( 28 ) );
-    newChat->SetToolTip( T( "Conversación nueva" ) );
-    chat->Head()->Add( newChat, 0, wxALIGN_CENTER_VERTICAL );
+    again->SetSquare( FromDIP( 28 ) );
+    again->SetToolTip( T( "Conversación nueva" ) );
+    chat->Head()->Add( again, 0, wxALIGN_CENTER_VERTICAL );
 
     m_view = new CHAT_VIEW( chat );
     m_plan = new PLAN_LIST( chat );
@@ -1253,6 +1255,24 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     m_queueBox->Hide();
 
     wxBoxSizer* top = new wxBoxSizer( wxVERTICAL );
+
+    if( aManager )
+    {
+        TAB_BAR* tabs = new TAB_BAR( this );
+        tabs->OnNew = [this]()
+        {
+            // Si ya se está en una sin proyecto, se vacía; si no, se abre otra pestaña.
+            if( !TABS::Get() )
+                return;
+
+            if( !m_busy && ( projectFile().IsEmpty() || !wxFileName::FileExists( projectFile() ) ) )
+                newChat();
+            else
+                TABS::Get()->Open( std::string() );
+        };
+        top->Add( tabs, 0, wxEXPAND );
+    }
+
     top->Add( problems, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( CARD_GAP ) );
     top->Add( chat, 1, wxEXPAND | wxALL, FromDIP( CARD_GAP ) );
     problems->Show( !aManager );
@@ -1262,7 +1282,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     chat->Body()->Add( m_input, 0, wxEXPAND | wxALL, FromDIP( 7 ) );
     SetSizer( top );
 
-    newChat->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onNewChat, this );
+    again->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onNewChat, this );
     m_modelButton->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onModelMenu, this );
     m_layoutButton->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onLayoutMenu, this );
     m_send->Bind( wxEVT_BUTTON,
@@ -1613,6 +1633,10 @@ void AI_CHAT_PANEL::updateChip()
 void AI_CHAT_PANEL::setBusy( bool aBusy )
 {
     m_busy = aBusy;
+
+    if( m_manager )
+        ManagerWorking() = aBusy;
+
     m_view->SetBusy( aBusy );
     m_plan->SetWorking( aBusy );
     m_modelButton->Enable( !aBusy );
@@ -1621,17 +1645,17 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
     {
         // Sin nadie mirando el editor, la IA dibuja sin pausas.
         wxTopLevelWindow* top = wxDynamicCast( wxGetTopLevelParent( this ), wxTopLevelWindow );
-        const bool        watched = m_followAi && !( top && top->IsIconized() );
+        const bool        watched = m_followAi && !( top && ( top->IsIconized() || !top->IsShown() ) );
 
         if( m_manager )
         {
-            // El lado más ancho que deja libre el chat, y a su misma altura.
+            // Lo que queda a la derecha del chat.
             wxWindow* whole = wxGetTopLevelParent( this );
             auto      beside = [this, whole]()
             {
                 const wxPoint at = whole->ScreenToClient( GetScreenPosition() );
-                const int     end = at.x + GetSize().x, right = whole->GetClientSize().x - end;
-                return at.x > right ? wxRect( 0, at.y, at.x, GetSize().y ) : wxRect( end, at.y, right, GetSize().y );
+                const int     end = at.x + GetSize().x;
+                return wxRect( end, at.y, whole->GetClientSize().x - end, GetSize().y );
             };
 
             // El mismo de una respuesta a otra: guarda lo que se investigó.
@@ -2375,6 +2399,7 @@ void AI_CHAT_PANEL::stopAnswer()
     {
         m_stopped = true;
         HandOver( m_remote, { { "op", "stop" } } );
+        showWork( { { "type", "end" }, { "stopped", true } } );
         return;
     }
 
@@ -2391,6 +2416,8 @@ void AI_CHAT_PANEL::stopAnswer()
 
     m_stopped = true;
     m_engine->Request( { { "cmd", "stop" } }, nullptr );    // el «done» llega enseguida
+    showWork( { { "type", "end" }, { "stopped", true } } ); // y desde ya no se analiza ni una página más
+    tellOthers( { { "op", "work" }, { "event", { { "type", "end" }, { "stopped", true } } } } );
 
     if( m_drawer )
         m_drawer( { { "op", "finish" } } );                 // quita lo iluminado
@@ -2524,7 +2551,8 @@ void AI_CHAT_PANEL::showChat( const nlohmann::json& aChat, bool aAll )
         RESULT_VIEW::Clear( m_manager );
 
         for( const nlohmann::json& shot : aChat.value( "results", nlohmann::json::array() ) )
-            RESULT_VIEW::Add( m_manager, { Str( shot, "what" ) == "pcb", WStr( shot, "title" ), WStr( shot, "image" ) }, false );
+            RESULT_VIEW::Add( m_manager, { Str( shot, "what" ) == "pcb", WStr( shot, "title" ), WStr( shot, "image" ),
+                                          shot.contains( "depth" ) && shot["depth"].is_number() ? shot["depth"].get<int>() : 0 }, false );
     }
 
     if( older.empty() )
@@ -2679,7 +2707,7 @@ void AI_CHAT_PANEL::showWork( const nlohmann::json& aEvent )
     }
     else if( type == "end" )
     {
-        m_work->End();
+        m_work->End( aEvent.value( "stopped", false ) );
     }
     else if( type == "tool_call" )
     {
@@ -2694,10 +2722,27 @@ void AI_CHAT_PANEL::showWork( const nlohmann::json& aEvent )
     {
         wxLogNull quiet;
         READ_PAGE page;
-        page.title = wxString::Format( T( "%s · página %d" ), WStr( aEvent, "title" ), aEvent.value( "page", 1 ) );
+        page.part = WStr( aEvent, "title" );
+        page.page = aEvent.value( "page", 1 );
+        page.path = WStr( aEvent, "path" );
+        page.title = page.part + wxString::Format( T( " · página %d" ), page.page );
 
         if( !page.image.LoadFile( WStr( aEvent, "image" ), wxBITMAP_TYPE_PNG ) )
             return;
+
+        m_work->SetPages(
+                [this]( const wxString& aPdf, int aPage, std::function<void( const wxImage&, int, int )> aDone )
+                {
+                    m_engine->Request( { { "cmd", "page" }, { "path", std::string( aPdf.ToUTF8() ) }, { "page", aPage } },
+                                       [aDone]( const nlohmann::json& aAnswer )
+                                       {
+                                           wxLogNull hush;
+                                           wxImage   image;
+
+                                           if( Str( aAnswer, "type" ) == "page" && image.LoadFile( WStr( aAnswer, "image" ), wxBITMAP_TYPE_PNG ) )
+                                               aDone( image, aAnswer.value( "page", 1 ), aAnswer.value( "pages", 1 ) );
+                                       } );
+                } );
 
         for( const nlohmann::json& one : aEvent.value( "clips", nlohmann::json::array() ) )
         {
@@ -2708,6 +2753,7 @@ void AI_CHAT_PANEL::showWork( const nlohmann::json& aEvent )
                 continue;
 
             clip.box = wxRect2DDouble( box[0], box[1], box[2] - box[0], box[3] - box[1] );
+            clip.note = WStr( one, "note" );
             page.clips.push_back( clip );
         }
 
@@ -2822,7 +2868,20 @@ void AI_CHAT_PANEL::onTurn( const nlohmann::json& aEvent )
     {
         if( m_manager )
         {
-            RESULT_VIEW::Add( m_manager, { Str( aEvent, "what" ) == "pcb", WStr( aEvent, "title" ), WStr( aEvent, "image" ) },
+            // El resultado se ve al momento; lo que investigó queda a un botón.
+            if( aEvent.value( "first", false ) && m_work && !m_work->Gone() && m_work->HasResearch() )
+            {
+                m_work->ShowResearch( false );
+                RESULT_VIEW::SetResearch( m_manager,
+                                          [panel = wxWeakRef<AI_CHAT_PANEL>( this )]()
+                                          {
+                                              if( panel && panel->m_work && !panel->m_work->Gone() )
+                                                  panel->m_work->ShowResearch( true );
+                                          } );
+            }
+
+            RESULT_VIEW::Add( m_manager, { Str( aEvent, "what" ) == "pcb", WStr( aEvent, "title" ), WStr( aEvent, "image" ),
+                                            aEvent.value( "depth", 0 ) },
                               aEvent.value( "first", false ) );
         }
     }
@@ -3029,6 +3088,12 @@ void AI_CHAT_PANEL::onCanvasOrder( const nlohmann::json& aEvent )
 
 
 void AI_CHAT_PANEL::onNewChat( wxCommandEvent& )
+{
+    newChat();
+}
+
+
+void AI_CHAT_PANEL::newChat()
 {
     if( m_busy )
         return;

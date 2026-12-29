@@ -2481,90 +2481,6 @@ inline std::string SafeProjectName( const std::string& aName )
 
 // ------------------------------------------------ columnas de la ventana principal
 
-enum class COLUMN { CHAT, PROJECTS, LAUNCHER };
-
-
-/// El orden de las tres columnas y el ancho que eligió la persona, en DIP (0 = sin elegir).
-struct COLUMN_LAYOUT
-{
-    /// Los lanzadores son el centro; los demás van a un lado, más afuera cuanto mayor es la capa.
-    struct SIDE
-    {
-        bool left;
-        int  layer;
-    };
-
-    std::array<COLUMN, 3> order{ COLUMN::CHAT, COLUMN::PROJECTS, COLUMN::LAUNCHER };
-    int                   chat = 0;
-    int                   projects = 0;
-
-    int IndexOf( COLUMN aColumn ) const
-    {
-        return static_cast<int>( std::find( order.begin(), order.end(), aColumn ) - order.begin() );
-    }
-
-    SIDE SideOf( COLUMN aColumn ) const
-    {
-        const int away = IndexOf( aColumn ) - IndexOf( COLUMN::LAUNCHER );
-        return { away < 0, std::abs( away ) };
-    }
-
-    void Move( COLUMN aColumn, int aTo )
-    {
-        const int from = IndexOf( aColumn ), to = std::clamp( aTo, 0, 2 );
-
-        if( from < to )
-            std::rotate( order.begin() + from, order.begin() + from + 1, order.begin() + to + 1 );
-        else
-            std::rotate( order.begin() + to, order.begin() + from, order.begin() + from + 1 );
-    }
-
-    /// Por ejemplo «orden=CPL chat=420 proyectos=250».
-    std::string Text() const
-    {
-        std::string out = "orden=";
-
-        for( COLUMN column : order )
-            out += "CPL"[static_cast<int>( column )];
-
-        return out + " chat=" + std::to_string( chat ) + " proyectos=" + std::to_string( projects ) + "\n";
-    }
-
-    /// Lo que no se entienda se queda como de fábrica.
-    static COLUMN_LAYOUT Parse( const std::string& aText )
-    {
-        COLUMN_LAYOUT      out;
-        std::istringstream in( aText );
-        std::string        word;
-
-        while( in >> word )
-        {
-            const size_t      eq = word.find( '=' );
-            const std::string key = word.substr( 0, eq ), value = eq == std::string::npos ? "" : word.substr( eq + 1 );
-
-            if( key == "orden" )
-            {
-                std::string sorted = value;
-                std::sort( sorted.begin(), sorted.end() );
-
-                if( sorted == "CLP" )
-                {
-                    for( int k = 0; k < 3; ++k )
-                        out.order[k] = static_cast<COLUMN>( std::string( "CPL" ).find( value[k] ) );
-                }
-            }
-            else if( ( key == "chat" || key == "proyectos" ) && !value.empty() && value.size() < 6
-                     && value.find_first_not_of( "0123456789" ) == std::string::npos )
-            {
-                ( key == "chat" ? out.chat : out.projects ) = std::stoi( value );
-            }
-        }
-
-        return out;
-    }
-};
-
-
 struct COLUMN_WIDTHS
 {
     int chat;
@@ -2572,16 +2488,13 @@ struct COLUMN_WIDTHS
 };
 
 
-/// Reparte aRoom. Los lanzadores se quedan con lo que sobra y ninguna columna baja de su mínimo mientras quepan.
-inline COLUMN_WIDTHS FitColumns( int aRoom, bool aChatShown, int aChat, int aProjects )
+/// Reparte aRoom, en DIP: una lista estrecha y, del resto, algo más de la mitad para el chat. La derecha es lo que sobra.
+inline COLUMN_WIDTHS FitColumns( int aRoom, bool aChatShown )
 {
-    constexpr int LAUNCHER = 530, LEAST_LAUNCHER = 240, LEAST_CHAT = 300, LEAST_PROJECTS = 250, MOST_CHAT = 1000;
-    const int     chatLeast = aChatShown ? LEAST_CHAT : 0;
     COLUMN_WIDTHS out;
-    out.projects = std::clamp( aProjects, LEAST_PROJECTS, std::max( LEAST_PROJECTS, aRoom - LEAST_LAUNCHER - chatLeast ) );
+    out.projects = aRoom < 1000 ? 210 : 270;
     const int left = aRoom - out.projects;
-    out.chat = std::clamp( aChat ? aChat : std::min( left - LAUNCHER, MOST_CHAT ), LEAST_CHAT,
-                           std::max( LEAST_CHAT, left - LEAST_LAUNCHER ) );
+    out.chat = aChatShown ? std::max( std::min( left * 52 / 100, 900 ), 300 ) : 300;
     return out;
 }
 

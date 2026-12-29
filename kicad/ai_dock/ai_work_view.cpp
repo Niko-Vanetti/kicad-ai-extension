@@ -676,13 +676,34 @@ bool WORK_VIEW::Covering() const
 }
 
 
+bool WORK_VIEW::HasResearch() const
+{
+    return m_beside && m_board->Any();
+}
+
+
+void WORK_VIEW::ShowResearch( bool aShow )
+{
+    if( aShow )
+        m_board->Return();
+    else
+        m_board->Leave();
+}
+
+
+void WORK_VIEW::SetPages( std::function<void( const wxString&, int, std::function<void( const wxImage&, int, int )> )> aAsk )
+{
+    m_board->AskPage = std::move( aAsk );
+}
+
+
 void WORK_VIEW::Uncover()
 {
     m_board->Leave();
 }
 
 
-void WORK_VIEW::End()
+void WORK_VIEW::End( bool aStopped )
 {
     m_chip->Leave();
     m_page->Begin();
@@ -690,7 +711,7 @@ void WORK_VIEW::End()
     // En la ventana principal, lo que investigó se queda para repasarlo.
     if( m_beside && m_board->Up() && m_board->Any() )
     {
-        m_board->Finish();
+        m_board->Finish( aStopped );
         m_board->SetHidden( false );
     }
     else

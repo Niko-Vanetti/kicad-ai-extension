@@ -29,6 +29,13 @@ namespace AI_DOCK
 /// La ventana principal de KiCad, entre los editores con chat.
 inline const wxString MANAGER_NAME = wxS( "kicad" );
 
+/// Si la IA de la ventana principal está trabajando: lo pone su chat y lo mira la lista de proyectos.
+inline bool& ManagerWorking()
+{
+    static bool working = false;
+    return working;
+}
+
 /// Hace una orden ({"op": "wire", ...}) y devuelve {"ok": true, ...} o {"ok": false,
 /// "error": "...", "busy": true si la persona está a media acción}. Las medidas van en mm.
 using DRAWER = std::function<nlohmann::json( const nlohmann::json& aOrder )>;

@@ -290,7 +290,7 @@ class Chat:
         for e in entries:
             if e.get("type") == "result":
                 results = [e] if e.get("first") else [*results, e]
-        results = [{k: e.get(k) for k in ("what", "title", "image")} for e in results if Path(str(e.get("image"))).is_file()]
+        results = [{k: e.get(k) for k in ("what", "title", "image", "depth")} for e in results if Path(str(e.get("image"))).is_file()]
         last = entries[-1] if entries else {}
         return {"results": results, "rows": [r for r in rows if r["text"]][-SHOWN:], "cut": self.cut(entries), "plan": plan,
                 "elsewhere": bool(last) and last.get("by") not in (None, self.me) and last.get("type") != "done"

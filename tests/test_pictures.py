@@ -13,15 +13,15 @@ class Editor:
 
 def test_la_placa_primero_y_sin_las_fotos_viejas(tmp_path, monkeypatch):
     monkeypatch.setenv("KICAD_AI_HOME", str(tmp_path))
-    monkeypatch.setattr(pictures, "board", lambda e, f: [b"placa"])
-    monkeypatch.setattr(pictures, "sheets", lambda e, f: [b"uno", b"dos"])
+    monkeypatch.setattr(pictures, "board", lambda e, f: [("Placa", 0, b"placa")])
+    monkeypatch.setattr(pictures, "sheets", lambda e, f: [("Robot", 0, b"uno"), ("Motores", 1, b"dos")])
     said = []
     pictures.take(Editor(), {"sch", "pcb"}, "C:/x/Robot.kicad_pro", said.append)
-    assert [(s["title"], s["first"]) for s in said] == [("Placa", True), ("Esquema · 1 de 2", False), ("Esquema · 2 de 2", False)]
-    monkeypatch.setattr(pictures, "sheets", lambda e, f: [b"otro"])
+    assert [(s["title"], s["depth"], s["first"]) for s in said] == [("Placa", 0, True), ("Robot", 0, False), ("Motores", 1, False)]
+    monkeypatch.setattr(pictures, "sheets", lambda e, f: [("Robot", 0, b"otro")])
     pictures.take(Editor(), {"sch"}, "C:/x/Robot.kicad_pro", said.append)
     assert len(list(pictures.folder_of("C:/x/Robot.kicad_pro").glob("sch-*.png"))) == 1
-    assert said[-1]["title"] == "Esquema" and said[-1]["first"]
+    assert said[-1]["title"] == "Robot" and said[-1]["first"]
 
 
 def test_si_no_hay_foto_no_pasa_nada(tmp_path, monkeypatch):

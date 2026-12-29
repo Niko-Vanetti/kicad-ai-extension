@@ -6,10 +6,10 @@
 
 /**
  * @file ai_projects_panel.h
- * Los proyectos de la persona, a la izquierda de la ventana principal, por las carpetas que ha ido añadiendo.
- * Una con muchos proyectos se abre y enseña los suyos; la que es uno solo lleva una «S». Al pulsar uno se abre y queda
- * solo él, con sus placas: cada una con su PCB y sus esquemáticos, sin mezclarse. También se renombran,
- * duplican, juntan y borran, y desde un proyecto se trae un bloque de otro. Los busca el motor
+ * Los proyectos de la persona, a la izquierda de la ventana principal: una fila cada uno, con hace cuánto se tocó,
+ * agrupados por las carpetas que ha ido añadiendo, que se contraen. El abierto enseña debajo sus placas: cada
+ * una con su PCB y sus esquemáticos, sin mezclarse. También se renombran, duplican, juntan y borran, y desde
+ * un proyecto se trae un bloque de otro. Los busca el motor
  * (kicad_ai/proyectos.py). Se compila dentro del ejecutable kicad.
  */
 
@@ -29,7 +29,6 @@
 #include <wx/timer.h>
 
 class KICAD_MANAGER_FRAME;
-class wxSizerItem;
 class wxStaticText;
 
 namespace AI_DOCK
@@ -50,9 +49,8 @@ struct PROJECT_ROW
 {
     enum class KIND
     {
-        FOLDER,     ///< una carpeta del disco con varios proyectos dentro
+        FOLDER,     ///< una carpeta de la lista: el título de una sección
         PROJECT,
-        TITLE,      ///< el proyecto en el que se está
         PART,       ///< una de sus carpetas: una placa con sus esquemáticos debajo
         SHEET,
         BOARD,
@@ -64,16 +62,14 @@ struct PROJECT_ROW
     std::string text;
     std::string detail;    ///< a la derecha; en un proyecto, cuándo cambió
     std::string count;     ///< cuántos proyectos hay en esa carpeta
-    std::string place;     ///< en qué carpeta del disco está
     std::string path;      ///< el proyecto; en un bloque, el suyo
     std::string id;        ///< el bloque o el archivo
-    double      changed = 0;        ///< lo mismo que detail, para ordenar
-    bool        listed = false;     ///< la añadió la persona a la lista
+    double      changed = 0;        ///< cuándo, en segundos
     bool        open = false;       ///< desplegado
     int         depth = 0;          ///< cuánto cuelga una hoja
     bool        kids = false;       ///< una hoja con otras dentro: se contrae
     bool        loose = false;      ///< una hoja que no cuelga del esquema del proyecto
-    bool        current = false;    ///< el proyecto abierto en KiCad; en una carpeta, que es la única
+    bool        current = false;    ///< el proyecto abierto en KiCad
 
     /// Lo que la distingue de las demás al rehacer la lista.
     std::string Key() const { return std::to_string( static_cast<int>( kind ) ) + path + "|" + id; }
@@ -122,8 +118,7 @@ private:
 
     enum class VIEW
     {
-        HOME,       ///< las carpetas de la lista o, en m_dir, lo que hay en una
-        PROJECT,    ///< el abierto, con sus archivos
+        HOME,       ///< los proyectos, con el abierto desplegado
         BLOCKS      ///< los bloques de los demás, para traer uno
     };
 
@@ -137,7 +132,7 @@ private:
     void moreMenu();
 
     void openPath( const std::string& aPath );
-    void create();
+    void create( const std::string& aFolder = std::string() );     ///< vacía, la de proyectos de KiCad
     void addBoard();
     void rename( const std::string& aPath, bool aWhole = true );
     void duplicate( const std::string& aPath );
@@ -146,8 +141,7 @@ private:
     void join( const std::string& aInto, const std::vector<std::string>& aPaths );
     void addFolder();
     void listFolder( const std::string& aPath, bool aListed );
-    void enter( const std::string& aFolder );
-    bool listed( const std::string& aPath ) const;
+    void showSearch( bool aShow );
     void showFiles( bool aShow );
     bool filesShown() const;
     void reuse( const PROJECT_ROW& aBlock, bool aNewProject );
@@ -173,20 +167,17 @@ private:
     nlohmann::json                        m_found;       ///< bloques que casan con lo que se busca
     std::vector<std::string>              m_places;      ///< las carpetas de la lista
     std::string                           m_root;        ///< la de proyectos de KiCad
-    std::string                           m_dir;         ///< en cuál se está; vacío, en la lista
-    FLAT_BUTTON*                          m_up;
-    wxStaticText*                         m_here;
+    wxStaticText*                         m_title;
     FLAT_BUTTON*                          m_place;       ///< añadir una carpeta a la lista
     FLAT_BUTTON*                          m_back;
-    wxSizerItem*                          m_gap;
     FLAT_BUTTON*                          m_new;
-    FLAT_BUTTON*                          m_add;         ///< otra placa en este proyecto
-    FLAT_BUTTON*                          m_bring;       ///< traer un bloque de otro proyecto
+    FLAT_BUTTON*                          m_find;
+    FLAT_BUTTON*                          m_more;
+    wxTimer                               m_beat;        ///< mira si la IA trabaja
     wxString                              m_note;
     std::string                           m_lastOpen;
     std::string                           m_reveal;      ///< la carpeta recién creada, para enseñarla
-    int                                   m_sort = 0;    ///< la columna que ordena la lista
-    bool                                  m_down = true;
+    bool                                  m_byName = false;
     int                                   m_waiting = 0;
     int                                   m_searchTurn = 0;
     bool                                  m_asked  = false;

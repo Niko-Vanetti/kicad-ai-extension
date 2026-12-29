@@ -279,6 +279,7 @@ public:
 
 private:
     void onNewChat( wxCommandEvent& aEvent );
+    void newChat();
     void onModelMenu( wxCommandEvent& aEvent );
 
     /// Abre el selector con el grupo de aFocus primero, o con el que está en uso.

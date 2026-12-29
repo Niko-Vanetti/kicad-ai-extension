@@ -6,8 +6,8 @@
 
 /**
  * @file ai_research_board.h
- * La mesa de investigación: la página que lee la IA en el centro y, alrededor, los recortes que va
- * sacando de ella (figuras, tablas, cifras), pegados como un collage.
+ * La mesa de investigación: a la izquierda, la página que lee la IA; a la derecha, lo que va sacando de ella
+ * (figuras, tablas, renglones), pegado con cinta por componente, y debajo de cada captura el dato que se queda.
  */
 
 #ifndef AI_RESEARCH_BOARD_H
@@ -33,11 +33,15 @@ struct PAGE_CLIP
 {
     wxRect2DDouble box;
     wxImage        image;
+    wxString       note;        ///< el dato que la IA saca de ahí
 };
 
 struct READ_PAGE
 {
-    wxString               title;
+    wxString               title;       ///< el componente y su página
+    wxString               part;        ///< el componente
+    int                    page = 0;
+    wxString               path;        ///< el PDF
     wxImage                image;
     std::vector<PAGE_CLIP> clips;
 };
@@ -52,6 +56,9 @@ public:
 
     void Open();
     void Leave();
+
+    /// Se vuelve a ver lo que ya había, sin empezar de cero.
+    void Return();
     bool Up() const { return m_up; }
 
     /// Se guarda sin perder el collage, o vuelve.
@@ -61,9 +68,14 @@ public:
     void Add( const READ_PAGE& aPage );
 
     /// La IA acabó: el collage se queda para revisarlo, hasta que la persona lo cierra.
-    void Finish();
+    /// Si la paró la persona, nada más se analiza: lo que no estaba pegado no sale.
+    void Finish( bool aStopped = false );
 
-    bool Any() const { return !m_pinned.empty() || !m_coming.empty() || !m_queue.empty(); }
+    bool Any() const { return !m_pins.empty() || !m_queue.empty(); }
+
+    /// Pide otra página de un PDF; contesta con su imagen, cuál es y cuántas hay.
+    using PAGE_DONE = std::function<void( const wxImage&, int, int )>;
+    std::function<void( const wxString&, int, PAGE_DONE )> AskPage;
 
     /// Acaba de aparecer: lo que flota encima tiene que volver a ponerse delante.
     std::function<void()> OnShown;
@@ -71,24 +83,26 @@ public:
 private:
     struct PINNED
     {
-        wxBitmap       bitmap;      ///< ya a su tamaño en el collage
-        wxImage        image;
-        wxRect2DDouble box;         ///< de dónde salió
-        wxString       title;
-        int            slot = 0;
-        double         angle = 0;
+        wxImage               image;
+        wxBitmap              card;         ///< la tarjeta ya pintada, con su sombra y su cinta: después solo se mueve
+        wxRect2DDouble        box;          ///< de dónde salió
+        wxString              part;
+        int                   page = 0;
+        wxString              path;
+        std::vector<wxString> notes;
+        std::vector<wxString> lines;        ///< las notas, partidas al ancho de la tarjeta
+        wxRect2DDouble        at;           ///< la tarjeta, desde arriba del todo
     };
 
-    struct PLACE
+    struct HEADING
     {
-        double x = 0, y = 0, w = 0, h = 0;      ///< centro y tamaño
+        wxString part;
+        double   y = 0;
     };
 
     struct GRID
     {
         wxRect2DDouble sheet, clips;
-        int            cols = 2;
-        double         high = 0;    ///< lo que ocupa cada fila
     };
 
     GRID           grid() const;
@@ -99,14 +113,19 @@ private:
     double         clipStart( int aIndex ) const;
     double         pageLasts() const;
     wxRect2DDouble pageRect() const;
-    PLACE          place( const PINNED& aPin ) const;
-    PINNED         pin( const PAGE_CLIP& aClip, int aSlot, const wxString& aTitle ) const;
+    void           arrange();                   ///< coloca las tarjetas, por componente
+    wxRect2DDouble seen( const PINNED& aPin ) const;    ///< dónde se ve, según lo que se ha bajado
+    double         goal() const;                ///< hasta dónde baja sola: que se vea lo último
     double         bottom() const;              ///< hasta dónde se puede bajar
     wxRect2DDouble closeBox() const;
     void           press( const wxPoint& aAt );
     void           drawZoom( wxGraphicsContext* aGc );
+    void           leaf( int aStep );           ///< pasa páginas en la vista ampliada
+    wxRect2DDouble arrow( bool aNext ) const;
+    void           look( const wxImage& aImage, const wxString& aPart, int aPage, const wxString& aPath );
     void           settle();
-    void           drawPin( wxGraphicsContext* aGc, const PINNED& aPin, const PLACE& aAt, double aAngle, double aLift ) const;
+    wxBitmap       paintCard( const PINNED& aPin, const wxSize& aImage, int aIndex ) const;
+    wxRect2DDouble latest() const;              ///< el botón que vuelve a lo último
     void           rebuild();
 
     wxWeakRef<wxWindow>     m_canvas;
@@ -114,11 +133,17 @@ private:
     wxTimer                 m_timer;
     std::deque<READ_PAGE>   m_queue;
     READ_PAGE               m_page;
-    std::vector<PINNED>     m_pinned;
-    std::vector<PINNED>     m_coming;       ///< los de esta página, en orden
-    size_t                  m_landed = 0;   ///< cuántos de ellos ya están pegados
-    int                     m_next = 0;     ///< el sitio del siguiente
-    wxBitmap                m_layer;        ///< todo lo que ya no se mueve
+    READ_PAGE               m_before;       ///< la última que se leyó, para volver a enseñarla al acabar
+    std::vector<PINNED>     m_pins;         ///< todas las capturas; las últimas pueden estar aún en camino
+    std::vector<HEADING>    m_heads;
+    size_t                  m_landed = 0;   ///< cuántas están ya en su sitio
+    size_t                  m_fresh = 0;    ///< la primera de esta página
+    std::vector<wxRect2DDouble> m_marks;    ///< en esta página, de dónde salen datos ya capturados
+    double                  m_full = 0;     ///< lo que ocupa todo
+    double                  m_last = 0;     ///< hasta dónde llega lo último que cambió
+    wxBitmap                m_layer;        ///< la página, que no se mueve
+    wxGraphicsBitmap        m_flying;       ///< la tarjeta que va en camino
+    size_t                  m_flyer = 0;
     std::string             m_kind;
     wxString                m_text, m_detail;
     wxLongLong              m_since = 0, m_turned = 0;
@@ -126,9 +151,13 @@ private:
     double                  m_scroll = 0;
     bool                    m_stick = true;  ///< baja sola, salvo que la persona haya subido a mirar
     bool                    m_done = false;
+    int                     m_beat = 0;
     wxImage                 m_zoom;         ///< la captura que se está mirando de cerca
     wxBitmap                m_zoomed;
-    wxString                m_zoomTitle;
+    wxString                m_zoomPart, m_zoomNote, m_zoomPath;
+    int                     m_zoomPage = 0, m_zoomPages = 0, m_zoomTurn = 0;
+    bool                    m_close = false;        ///< a tamaño de leer
+    wxPoint2DDouble         m_eye;                  ///< qué parte se ve, en fracciones
     bool                    m_reads = false, m_up = false, m_hidden = false;
 };
 

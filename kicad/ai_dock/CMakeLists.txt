@@ -8,6 +8,7 @@
 add_library( ai_dock STATIC
     ai_dock.cpp
     ai_columns.cpp
+    ai_tabs.cpp
     ai_dock_theme.cpp
     ai_dock_widgets.cpp
     ai_activity.cpp

@@ -32,6 +32,7 @@ Peticiones (entrada):
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew"}
     {"id": 15, "cmd": "modules", "action": "overview", "board_path": "proyecto.kicad_pcb",
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew", "instance": "..."}
+    {"id": 24, "cmd": "page", "path": "hoja.pdf", "page": 4}   (la imagen de esa página y cuántas hay)
     {"cmd": "canvas_result", "call": 3, "result": {"ok": true}}
     {"cmd": "quit"}
 
@@ -200,6 +201,9 @@ class PanelBridge:
                 chat = None if self.busy() else getattr(self.controller(), "chat", None)
                 news = chat.news() if chat and chat.project == request.get("project") else None
                 self._reply(rid, {"type": "chat", **news} if news else {"type": "ok"})
+            elif cmd == "page":                 # la persona hojea el PDF que leyó la IA
+                from .desk import page_of
+                self._reply(rid, page_of(str(request.get("path") or ""), int(request.get("page") or 1)))
             elif cmd == "follow":               # «Seguir trabajando»: sin pausas para mirar
                 if (editor := getattr(self.controller(), "editor", None)) is not None:
                     editor.fast = not request.get("on")
@@ -382,6 +386,8 @@ class PanelBridge:
             if self._turn is None or not self.busy():
                 return
             self._turn, self._worker = None, None
+            if (desk := getattr(self.controller(), "desk", None)) is not None:
+                desk.halt()
             if (chat := getattr(self.controller(), "chat", None)) is not None:
                 chat.add({"type": "done"})
             self._reply(self._turn_id, {"type": "done"})

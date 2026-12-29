@@ -7,7 +7,8 @@
 /**
  * @file ai_result_view.h
  * Al lado del chat de la ventana principal: mientras la IA trabaja, lo que investiga y hace; al acabar, la
- * placa y las hojas del esquema en fotos. Para quien no quiere ver los editores.
+ * placa y las hojas del esquema en fotos, con la jerarquía a la izquierda y zoom. Para quien no quiere ver los
+ * editores.
  */
 
 #ifndef AI_RESULT_VIEW_H
@@ -32,6 +33,7 @@ struct RESULT_SHOT
     bool     board = false;
     wxString title;
     wxString file;
+    int      depth = 0;      ///< cuánto cuelga la hoja
 
     bool operator==( const RESULT_SHOT& ) const = default;
 };
@@ -52,15 +54,32 @@ public:
     /// Doble clic en una foto: abrir ese editor.
     std::function<void( bool aBoard )> OnOpen;
 
-private:
-    void show( int aIndex );
-    void onPaint();
+    /// Con lo que investigó a mano, un botón que lo vuelve a enseñar encima; vacío, sin botón.
+    static void SetResearch( wxWindow* aFrame, std::function<void()> aShow );
 
-    wxImage      m_image;
-    wxBitmap     m_scaled;
-    int          m_index = 0;
-    FLAT_BUTTON* m_back;
-    FLAT_BUTTON* m_next;
+private:
+    void   show( int aIndex );
+    void   onPaint();
+    void   onMouse( wxMouseEvent& aEvent );
+    wxRect tree() const;                    ///< las hojas, a la izquierda
+    wxRect stage() const;                   ///< el dibujo
+    int    rowAt( const wxPoint& aAt ) const;
+    double whole() const;                   ///< la escala a la que cabe entero
+    void   zoom( double aTimes, const wxPoint& aAt );
+    void   hold();                          ///< que el dibujo no se vaya de la vista
+
+    wxImage         m_image;
+    wxBitmap        m_scaled;               ///< lo que se ve de él, a su tamaño
+    int             m_index = 0;
+    int             m_hover = -1;
+    double          m_zoom = 1;             ///< sobre la escala a la que cabe entero
+    wxPoint2DDouble m_middle;               ///< qué punto de la imagen está en el centro
+    wxPoint         m_grab;
+    bool            m_moving = false;
+    FLAT_BUTTON*    m_research;
+    FLAT_BUTTON*    m_less;
+    FLAT_BUTTON*    m_fit;
+    FLAT_BUTTON*    m_plus;
 };
 
 } // namespace AI_DOCK
