@@ -57,7 +57,8 @@ class DeskTests(unittest.TestCase):
     def test_the_pages_it_reads_are_shown_with_the_name_of_the_part(self):
         pdf = self.home / "589f43.pdf"
         pdf.write_bytes(b"%PDF")
-        with mock.patch("kicad_ai.components.pdf_image.page_image", return_value=PNG) as draw:
+        with mock.patch("kicad_ai.components.pdf_image.page_image", return_value=PNG) as draw, \
+                mock.patch("kicad_ai.clips.cut", return_value=[]):
             self.desk.after("datasheet_download", {"part": "AO3400A"}, {"path": str(pdf)})
             self.pages()
             self.desk.before("datasheet_read", {"path": str(pdf), "first_page": 1, "last_page": 40})

@@ -1625,8 +1625,17 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
 
         if( m_manager )
         {
-            RESULT_VIEW* place = RESULT_VIEW::Find( m_manager );
-            m_work = place ? std::make_unique<WORK_VIEW>( place, false ) : nullptr;
+            // El lado más ancho que deja libre el chat, y a su misma altura.
+            wxWindow* whole = wxGetTopLevelParent( this );
+            auto      beside = [this, whole]()
+            {
+                const wxPoint at = whole->ScreenToClient( GetScreenPosition() );
+                const int     end = at.x + GetSize().x, right = whole->GetClientSize().x - end;
+                return at.x > right ? wxRect( 0, at.y, at.x, GetSize().y ) : wxRect( end, at.y, right, GetSize().y );
+            };
+
+            // Lo que hace un editor ya se ve en él, salvo para quien solo quiere el chat.
+            m_work = m_mirroring && CurrentLook() != LOOK::CHAT ? nullptr : std::make_unique<WORK_VIEW>( whole, beside );
         }
 
         follow( watched, false );
@@ -2619,7 +2628,7 @@ void AI_CHAT_PANEL::follow( bool aOn, bool aKeep )
     if( m_work && !m_work->Gone() )
         m_work->SetFollowing( aOn );
 
-    // «Saltar» también quita las pausas del dibujo; mover la vista a mano, no.
+    // «Seguir trabajando» también quita las pausas del dibujo; mover la vista a mano, no.
     if( m_engine->IsRunning() && !m_manager )
         m_engine->Request( { { "cmd", "follow" }, { "on", aOn } }, nullptr );
 }
@@ -2662,7 +2671,7 @@ void AI_CHAT_PANEL::showWork( const nlohmann::json& aEvent )
 
     if( type == "begin" )
     {
-        m_work->Begin( m_manager || nothingDrawn() );
+        m_work->Begin( m_manager ? CurrentLook() == LOOK::CHAT : nothingDrawn() );
         m_work->SetFollowing( aEvent.value( "on", true ) );
         updateProgress();
     }
@@ -2681,8 +2690,26 @@ void AI_CHAT_PANEL::showWork( const nlohmann::json& aEvent )
     }
     else if( type == "show" )
     {
-        m_work->Page( WStr( aEvent, "title" ), aEvent.value( "page", 1 ), WStr( aEvent, "image" ),
-                      aEvent.value( "first", false ) );
+        wxLogNull quiet;
+        READ_PAGE page;
+        page.title = wxString::Format( T( "%s · página %d" ), WStr( aEvent, "title" ), aEvent.value( "page", 1 ) );
+
+        if( !page.image.LoadFile( WStr( aEvent, "image" ), wxBITMAP_TYPE_PNG ) )
+            return;
+
+        for( const nlohmann::json& one : aEvent.value( "clips", nlohmann::json::array() ) )
+        {
+            const std::vector<double> box = one.value( "box", std::vector<double>() );
+            PAGE_CLIP                 clip;
+
+            if( box.size() != 4 || !clip.image.LoadFile( WStr( one, "image" ), wxBITMAP_TYPE_PNG ) )
+                continue;
+
+            clip.box = wxRect2DDouble( box[0], box[1], box[2] - box[0], box[3] - box[1] );
+            page.clips.push_back( clip );
+        }
+
+        m_work->Page( page, aEvent.value( "first", false ) );
     }
 }
 

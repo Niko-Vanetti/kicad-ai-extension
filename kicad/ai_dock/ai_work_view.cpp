@@ -9,6 +9,7 @@
 #include "ai_activity.h"
 #include "ai_dock_theme.h"
 #include "ai_dock_widgets.h"
+#include "ai_float_card.h"
 
 #include <algorithm>
 #include <cmath>
@@ -258,34 +259,10 @@ void PLAN_LIST::onPaint()
 
 // ---- abajo a la izquierda del dibujo ----
 
-class WORK_CHIP : public wxWindow
+class WORK_CHIP : public FLOAT_CARD
 {
 public:
-    WORK_CHIP( wxWindow* aCanvas, bool aSkip ) : wxWindow( aCanvas, wxID_ANY ), m_timer( this )
-    {
-        SetBackgroundStyle( wxBG_STYLE_PAINT );
-        SetBackgroundColour( THEME::Get().Bg1() );
-        SetFont( THEME::Get().Font() );
-        m_button = new FLAT_BUTTON( this, wxID_ANY, T( "Saltar" ), FLAT_BUTTON::KIND::SECONDARY );
-        SetFollowing( true );
-        m_button->Show( aSkip );
-
-        Bind( wxEVT_PAINT, [this]( wxPaintEvent& ) { onPaint(); } );
-        Bind( wxEVT_TIMER,
-              [this]( wxTimerEvent& )
-              {
-                  m_shown = Toward( m_shown, m_share );
-                  Refresh( false );
-              } );
-        Bind( wxEVT_SIZE, [this]( wxSizeEvent& e ) { seat(); e.Skip(); } );
-        m_button->Bind( wxEVT_BUTTON,
-                        [this]( wxCommandEvent& )
-                        {
-                            if( OnFollow )
-                                OnFollow( !m_following );
-                        } );
-        Hide();
-    }
+    WORK_CHIP( wxWindow* aCanvas, bool aFollow ) : FLOAT_CARD( aCanvas, 33 ), m_button( aFollow ) {}
 
     void Begin()
     {
@@ -293,16 +270,8 @@ public:
         m_text = T( "Pensando…" );
         m_detail.clear();
         m_share = m_shown = -1;
-        Place();
-        Show();
-        Raise();
-        m_timer.Start( 33 );
-    }
-
-    void End()
-    {
-        m_timer.Stop();
-        Hide();
+        m_wide = 0;
+        Appear();
     }
 
     void SetText( const wxString& aText, const wxString& aDetail )
@@ -321,138 +290,145 @@ public:
             m_shown = aShare;
     }
 
-    void SetFollowing( bool aOn )
-    {
-        m_following = aOn;
-        m_button->SetLabel( aOn ? T( "Saltar" ) : T( "Seguir a la IA" ) );
-        m_button->SetToolTip( aOn ? T( "Dibuja de una vez, sin mover la vista" )
-                                  : T( "La vista vuelve a ir donde trabaja la IA" ) );
-        seat();
-    }
-
-    /// En su esquina, sin salirse de un dibujo estrecho.
-    void Place()
-    {
-        const wxSize area = GetParent()->GetClientSize();
-        const int    gap = FromDIP( 14 );
-        const wxSize size( std::min( FromDIP( 420 ), area.x - 2 * gap ), FromDIP( 58 ) );
-        SetSize( gap, area.y - size.y - gap, size.x, size.y );
-    }
+    void SetFollowing( bool aOn ) { m_following = aOn; }
+    void SetButton( bool aOn ) { m_button = aOn; }
 
     std::function<void( bool )> OnFollow;
 
-private:
-    void seat()
+protected:
+    void Tick() override
     {
-        const wxSize size = GetClientSize(), want = m_button->GetBestSize();
-        m_button->SetSize( size.x - want.x - FromDIP( 10 ), ( size.y - FromDIP( 6 ) - want.y ) / 2, want.x, want.y );
+        m_shown = Toward( m_shown, m_share );
+
+        // El ancho sigue al texto, sin saltos.
+        const double want = left() + std::max( wide( m_text, THEME::Get().BoldFont() ), wide( m_detail, THEME::Get().SmallFont() ) )
+                            + FromDIP( 20 ) + ( m_button ? button() + FromDIP( 6 ) : 0 );
+        const double goal = std::clamp( want, static_cast<double>( FromDIP( 210 ) ), static_cast<double>( FromDIP( 480 ) ) );
+        m_wide = m_wide <= 0 || std::abs( goal - m_wide ) < 1 ? goal : m_wide + ( goal - m_wide ) * 0.2;
     }
 
-    void onPaint()
+    double Radius() const override { return FromDIP( 26 ); }
+
+    /// En su esquina, sin salirse de un dibujo estrecho.
+    wxRect Seat() override
     {
-        wxAutoBufferedPaintDC dc( this );
-        const THEME&          theme = THEME::Get();
-        dc.SetBackground( wxBrush( theme.Bg1() ) );
-        dc.Clear();
-        std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+        const wxRect area = Area();
+        const int    gap = FromDIP( 20 ), high = FromDIP( 52 );
+        return wxRect( area.x + gap, area.GetBottom() + 1 - high - gap,
+                       std::min( static_cast<int>( std::lround( m_wide ) ), area.width - 2 * gap ), high );
+    }
 
-        if( !gc )
-            return;
-
-        const wxSize size = GetClientSize();
+    void Draw( wxGraphicsContext* aGc, const wxRect2DDouble& aBox ) override
+    {
+        const THEME& theme = THEME::Get();
         const double t = Seconds( m_since );
-        gc->SetPen( wxPen( theme.Line() ) );
-        gc->SetBrush( *wxTRANSPARENT_BRUSH );
-        gc->DrawRectangle( 0, 0, size.x - 1, size.y - 1 );
+        const double mid = aBox.m_y + aBox.m_height / 2;
 
-        const double side = FromDIP( 28 );
-        const double mid = ( size.y - FromDIP( 6 ) ) / 2.0;
-        DrawTraceMark( gc.get(), wxRect2DDouble( FromDIP( 13 ), mid - side / 2 + FromDIP( 2 ), side, side ), theme.Text(),
-                       TraceLoaderFrame( t ) );
+        // El logo, con lo que lleva hecho en un anillo fino a su alrededor.
+        const double r = FromDIP( 17 ), cx = aBox.m_x + FromDIP( 27 );
+        ring( aGc, cx, mid, r, 0, 1, theme.Line() );
 
-        const int left = FromDIP( 56 );
-        const int room = ( m_button->IsShown() ? m_button->GetPosition().x : size.x ) - FromDIP( 10 ) - left;
-        double    w = 0, h = 0, h2 = 0;
+        if( m_shown < 0 )
+            ring( aGc, cx, mid, r, t * 0.55, 0.22, theme.Accent() );
+        else if( m_shown > 0 )
+            ring( aGc, cx, mid, r, 0, std::max( 0.02, std::min( 1.0, m_shown ) ), theme.Accent() );
 
-        dc.SetFont( theme.BoldFont() );
-        const wxString head = wxControl::Ellipsize( m_text, dc, wxELLIPSIZE_END, room, wxELLIPSIZE_FLAGS_NONE );
-        dc.SetFont( theme.SmallFont() );
-        const wxString more = wxControl::Ellipsize( m_detail, dc, wxELLIPSIZE_END, room, wxELLIPSIZE_FLAGS_NONE );
+        const double side = FromDIP( 20 );
+        const wxRect2DDouble mark( cx - side / 2, mid - side / 2, side, side );
+        TRACE_FRAME          still;
+        still.via = 0;
+        const wxColour       ink = theme.Text();
+        DrawTraceMark( aGc, mark, wxColour( ink.Red(), ink.Green(), ink.Blue(), 50 ), still );     // siempre se reconoce
+        DrawTraceMark( aGc, mark, ink, TraceLoaderFrame( t ) );
 
-        gc->SetFont( theme.SmallFont(), theme.Muted() );
-        gc->GetTextExtent( more.IsEmpty() ? wxString( wxS( "X" ) ) : more, &w, &h2 );
-        gc->SetFont( theme.BoldFont(), theme.Text() );
-        gc->GetTextExtent( head, &w, &h );
-        const double top = more.IsEmpty() ? mid - h / 2 : mid - ( h + h2 ) / 2;
-        gc->DrawText( head, left, top );
-        gc->SetFont( theme.SmallFont(), theme.Muted() );
-        gc->DrawText( more, left, top + h );
+        double end = aBox.m_x + aBox.m_width - FromDIP( 20 );
 
-        Bar( gc.get(), wxRect2DDouble( 1, size.y - FromDIP( 5 ), size.x - 3, FromDIP( 4 ) ), m_shown, t );
+        if( m_button )
+        {
+            const double         high = FromDIP( 32 );
+            const wxRect2DDouble pill( aBox.m_x + aBox.m_width - button() - FromDIP( 10 ), mid - high / 2, button(), high );
+            FillRoundRect( aGc, pill, high / 2, wxColour( ink.Red(), ink.Green(), ink.Blue(), Over( pill ) ? 38 : 18 ) );
+            aGc->SetFont( theme.Font(), ink );
+            double w = 0, h = 0;
+            aGc->GetTextExtent( label(), &w, &h );
+            aGc->DrawText( label(), pill.m_x + ( pill.m_width - w ) / 2, mid - h / 2 );
+            m_spots.push_back( { pill, [this]() { if( OnFollow ) OnFollow( !m_following ); } } );
+            end = pill.m_x - FromDIP( 12 );
+        }
+
+        const double x = aBox.m_x + left(), room = end - x;
+        double       w = 0, h = 0, h2 = 0;
+        aGc->SetFont( theme.SmallFont(), theme.Muted() );
+        aGc->GetTextExtent( wxS( "X" ), &w, &h2 );
+        aGc->SetFont( theme.BoldFont(), theme.Text() );
+        aGc->GetTextExtent( wxS( "X" ), &w, &h );
+        const double top = m_detail.IsEmpty() ? mid - h / 2 : mid - ( h + h2 ) / 2;
+        DrawShimmer( aGc, shorten( m_text, theme.BoldFont(), room ), theme.BoldFont(), x, top, t );
+
+        if( !m_detail.IsEmpty() )
+        {
+            aGc->SetFont( theme.SmallFont(), theme.Muted() );
+            aGc->DrawText( shorten( m_detail, theme.SmallFont(), room ), x, top + h );
+        }
     }
 
-    FLAT_BUTTON* m_button;
-    wxTimer      m_timer;
-    wxLongLong   m_since = 0;
-    wxString     m_text, m_detail;
-    double       m_share = -1, m_shown = -1;
-    bool         m_following = true;
+private:
+    /// Lo que se hace al pulsar: la persona sigue a lo suyo, o vuelve a mirar a la IA.
+    wxString label() const { return m_following ? T( "Seguir trabajando" ) : T( "Ver a la IA" ); }
+
+    double left() const { return FromDIP( 56 ); }
+
+    double wide( const wxString& aText, const wxFont& aFont ) const
+    {
+        int w = 0, h = 0;
+        GetTextExtent( aText, &w, &h, nullptr, nullptr, &aFont );
+        return w * 1.04;        // el texto suavizado ocupa algo más
+    }
+
+    double button() const { return wide( label(), THEME::Get().Font() ) + FromDIP( 28 ); }
+
+    wxString shorten( const wxString& aText, const wxFont& aFont, double aRoom ) const
+    {
+        wxClientDC dc( const_cast<WORK_CHIP*>( this ) );
+        dc.SetFont( aFont );
+        return wxControl::Ellipsize( aText, dc, wxELLIPSIZE_END, static_cast<int>( aRoom / 1.04 ) + 1, wxELLIPSIZE_FLAGS_NONE );
+    }
+
+    /// Un arco desde arriba; aFrom y aShare, en vueltas.
+    void ring( wxGraphicsContext* aGc, double aX, double aY, double aRadius, double aFrom, double aShare, const wxColour& aColor )
+    {
+        const double   start = 2 * M_PI * ( std::fmod( aFrom, 1.0 ) - 0.25 );
+        wxGraphicsPath path = aGc->CreatePath();
+
+        if( aShare >= 1 )
+            path.AddCircle( aX, aY, aRadius );
+        else
+            path.AddArc( aX, aY, aRadius, start, start + 2 * M_PI * aShare, true );
+
+        aGc->SetPen( aGc->CreatePen( wxGraphicsPenInfo( aColor ).Width( FromDIP( 20 ) / 10.0 ).Cap( wxCAP_ROUND ) ) );
+        aGc->StrokePath( path );
+    }
+
+    wxLongLong m_since = 0;
+    wxString   m_text, m_detail;
+    double     m_share = -1, m_shown = -1;
+    double     m_wide = 0;
+    bool       m_button;
+    bool       m_following = true;
 };
 
 
 // ---- lo que lee ----
 
-class PAGE_CARD : public wxWindow
+class PAGE_CARD : public FLOAT_CARD
 {
 public:
-    explicit PAGE_CARD( wxWindow* aCanvas ) : wxWindow( aCanvas, wxID_ANY ), m_timer( this )
-    {
-        SetBackgroundStyle( wxBG_STYLE_PAINT );
-        SetBackgroundColour( THEME::Get().Bg1() );
-        SetFont( THEME::Get().Font() );
-        m_close = new FLAT_BUTTON( this, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST, ICON::CLOSE );
-        m_close->SetSquare( FromDIP( 24 ) );
-        m_close->SetToolTip( T( "Ocultar lo que lee la IA" ) );
-        m_close->Bind( wxEVT_BUTTON,
-                       [this]( wxCommandEvent& )
-                       {
-                           m_away = true;
-                           m_cover = false;
-                           leave();
-                       } );
-        Bind( wxEVT_PAINT, [this]( wxPaintEvent& ) { onPaint(); } );
-        Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { step(); } );
-        Hide();
-    }
+    explicit PAGE_CARD( wxWindow* aCanvas ) : FLOAT_CARD( aCanvas, 50 ) {}
 
-    void Begin( bool aCover )
+    void Begin()
     {
         m_away = false;
-        m_cover = false;
-        leave();
-        m_cover = aCover;
-
-        if( aCover )
-        {
-            m_kind = "think";
-            m_text = T( "Preparando el trabajo" );
-            m_detail.clear();
-            appear();
-        }
-    }
-
-    bool Covering() const { return m_cover; }
-
-    /// Ya hay algo dibujado: la hoja queda a la vista.
-    void Uncover()
-    {
-        m_cover = false;
-        m_scaled = wxBitmap();
-
-        if( m_reads && IsShown() )
-            Place();
-        else
-            leave();
+        away();
     }
 
     /// Investigando se ve qué busca aunque todavía no haya página; dibujando, la última se retira.
@@ -463,24 +439,21 @@ public:
         m_text = aText;
         m_detail = aDetail;
 
-        if( aReads || m_cover )
+        if( aReads )
             appear();
-        else if( IsShown() && !m_until )
+        else if( Up() && !m_until )
             m_until = wxGetUTCTimeMillis().GetValue() + LINGER_MS + PAGE_MS * static_cast<long long>( m_queue.size() );
     }
 
-    void Add( const wxString& aTitle, int aPage, const wxString& aFile, bool aFirst )
+    void Add( const READ_PAGE& aPage, bool aFirst )
     {
+        if( m_away )
+            return;
+
         if( aFirst )
             m_queue.clear();
 
-        wxLogNull quiet;
-        wxImage   image;
-
-        if( m_away || !image.LoadFile( aFile, wxBITMAP_TYPE_PNG ) )
-            return;
-
-        m_queue.push_back( { wxString::Format( T( "%s · página %d" ), aTitle, aPage ), image } );
+        m_queue.push_back( aPage );
 
         if( !m_reads && !m_until )
             m_until = wxGetUTCTimeMillis().GetValue() + LINGER_MS;
@@ -488,81 +461,8 @@ public:
         appear();
     }
 
-    void leave()
-    {
-        m_timer.Stop();
-        m_queue.clear();
-        m_page = {};
-        m_scaled = wxBitmap();
-        m_until = 0;
-        m_turned = 0;
-        Hide();
-    }
-
-    void Place()
-    {
-        const wxSize area = GetParent()->GetClientSize();
-        const int    gap = FromDIP( 14 );
-
-        if( m_cover )
-        {
-            SetSize( 0, 0, area.x, area.y );
-            m_close->SetPosition( wxPoint( area.x - FromDIP( 28 ), ( head() - FromDIP( 24 ) ) / 2 ) );
-            return;
-        }
-
-        wxSize       size( std::min( FromDIP( 300 ), area.x - 2 * gap ), FromDIP( 190 ) );
-
-        if( m_page.image.IsOk() )
-        {
-            // La hoja entera, tan grande como se pueda dejando ver dónde se dibuja.
-            const double wide = area.x * 0.46, high = area.y - 3 * gap - FromDIP( 58 ) - head();
-            const double fit = std::min( wide / m_page.image.GetWidth(), high / m_page.image.GetHeight() );
-            size = wxSize( std::max( FromDIP( 220 ), static_cast<int>( m_page.image.GetWidth() * fit ) + 2 ),
-                           static_cast<int>( m_page.image.GetHeight() * fit ) + head() + 1 );
-        }
-
-        SetSize( area.x - size.x - gap, gap, size.x, size.y );
-        m_close->SetPosition( wxPoint( size.x - FromDIP( 28 ), ( head() - FromDIP( 24 ) ) / 2 ) );
-    }
-
-private:
-    struct PAGE
-    {
-        wxString title;
-        wxImage  image;
-    };
-
-    int head() const { return FromDIP( 32 ); }
-
-    void appear()
-    {
-        if( m_away )
-            return;
-
-        if( m_reads || m_cover )
-            m_until = 0;
-
-        if( !IsShown() )
-        {
-            const wxSize area = GetParent()->GetClientSize();
-
-            if( !m_cover && ( area.x < FromDIP( 420 ) || area.y < FromDIP( 320 ) ) )
-                return;             // no hay sitio: taparía el dibujo
-
-            m_since = wxGetUTCTimeMillis();
-            step();
-            Place();
-            Show();
-
-            if( !m_cover )
-                Raise();
-        }
-
-        m_timer.Start( 33 );
-    }
-
-    void step()
+protected:
+    void Tick() override
     {
         const long long now = wxGetUTCTimeMillis().GetValue();
 
@@ -572,123 +472,164 @@ private:
             m_queue.pop_front();
             m_scaled = wxBitmap();
             m_turned = now;
-            Place();
-        }
-        else if( m_cover && !m_reads && m_page.image.IsOk() && m_queue.empty() && now - m_turned >= PAGE_MS + LINGER_MS )
-        {
-            m_page = {};        // ya no lee: se ve lo que hace ahora
         }
 
         if( m_until && now > m_until && m_queue.empty() )
-            leave();
-        else
-            Refresh( false );
+            away();
     }
 
-    void onPaint()
+    wxRect Seat() override
     {
-        wxAutoBufferedPaintDC dc( this );
-        const THEME&          theme = THEME::Get();
-        dc.SetBackground( wxBrush( theme.Bg1() ) );
-        dc.Clear();
+        const wxSize area = Canvas()->GetClientSize();
+        const int    gap = FromDIP( 20 ), in = FromDIP( 10 );
 
-        const wxSize size = GetClientSize();
-        wxPoint      at( 1, head() );
-        wxSize       sheet( size.x - 2, size.y - head() - 1 );
+        if( area.x < FromDIP( 420 ) || area.y < FromDIP( 320 ) )
+            return wxRect();        // no hay sitio: taparía el dibujo
 
-        if( m_cover && m_page.image.IsOk() )
-        {
-            // Centrada y entera, con sitio abajo para el cuadro de lo que hace.
-            const int    gap = FromDIP( 14 );
-            const double high = size.y - head() - gap;
-            const double fit = std::min( ( size.x - 2.0 * gap ) / m_page.image.GetWidth(), high / m_page.image.GetHeight() );
-            sheet = wxSize( static_cast<int>( m_page.image.GetWidth() * fit ),
-                            static_cast<int>( m_page.image.GetHeight() * fit ) );
-            at.x = ( size.x - sheet.x ) / 2;
-        }
-
-        if( m_page.image.IsOk() && sheet.x > 0 && sheet.y > 0 )
-        {
-            if( !m_scaled.IsOk() || m_scaled.GetWidth() != sheet.x )
-                m_scaled = wxBitmap( m_page.image.Scale( sheet.x, sheet.y, wxIMAGE_QUALITY_HIGH ) );
-
-            dc.DrawBitmap( m_scaled, at.x, at.y );
-        }
-
-        std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
-
-        if( !gc )
-            return;
-
-        const double t = Seconds( m_since );
-        const double icon = FromDIP( 16 );
-        DrawActivity( gc.get(), m_page.image.IsOk() ? "sheet" : m_kind,
-                      wxRect2DDouble( FromDIP( 10 ), ( head() - icon ) / 2.0, icon, icon ), t, theme.Text(), theme.Accent() );
-
-        dc.SetFont( theme.BoldFont() );
-        const wxString title = wxControl::Ellipsize( m_page.image.IsOk() ? m_page.title : m_text, dc, wxELLIPSIZE_END,
-                                                     size.x - FromDIP( 68 ), wxELLIPSIZE_FLAGS_NONE );
-        double         w = 0, h = 0;
-        gc->SetFont( theme.BoldFont(), theme.Text() );
-        gc->GetTextExtent( title, &w, &h );
-        gc->DrawText( title, FromDIP( 34 ), ( head() - h ) / 2 );
+        wxSize size( FromDIP( 280 ), FromDIP( 180 ) );
 
         if( m_page.image.IsOk() )
         {
-            // Una franja baja por la hoja: por ahí va leyendo.
-            const double part = std::min( 1.0, ( wxGetUTCTimeMillis().GetValue() - m_turned ) / static_cast<double>( PAGE_MS ) );
+            // La hoja entera, tan grande como se pueda dejando ver dónde se dibuja.
+            const double wide = area.x * 0.44, high = area.y - 3 * gap - FromDIP( 52 ) - head() - in;
+            const double fit = std::min( wide / m_page.image.GetWidth(), high / m_page.image.GetHeight() );
+            size = wxSize( std::max( FromDIP( 220 ), static_cast<int>( m_page.image.GetWidth() * fit ) + 2 * in ),
+                           static_cast<int>( m_page.image.GetHeight() * fit ) + head() + in );
+        }
 
-            if( m_reads && part < 1.0 )
-            {
-                const wxColour a = theme.Accent();
-                const double   high = FromDIP( 46 );
-                const double   y = head() + ( sheet.y - high ) * part;
-                gc->SetPen( *wxTRANSPARENT_PEN );
-                gc->SetBrush( gc->CreateLinearGradientBrush( 0, y, 0, y + high, wxColour( a.Red(), a.Green(), a.Blue(), 0 ),
-                                                             wxColour( a.Red(), a.Green(), a.Blue(), 90 ) ) );
-                gc->DrawRectangle( at.x, y, sheet.x, high );
-            }
+        return wxRect( area.x - size.x - gap, gap, size.x, size.y );
+    }
+
+    void Draw( wxGraphicsContext* aGc, const wxRect2DDouble& aBox ) override
+    {
+        const THEME& theme = THEME::Get();
+        const double t = Seconds( m_began );
+        const double icon = FromDIP( 16 ), in = FromDIP( 10 ), mid = aBox.m_y + head() / 2.0;
+        const bool   page = m_page.image.IsOk();
+        DrawActivity( aGc, page ? "sheet" : m_kind, wxRect2DDouble( aBox.m_x + FromDIP( 14 ), mid - icon / 2, icon, icon ), t,
+                      theme.Text(), theme.Accent() );
+        title( aGc, page ? m_page.title : m_text, aBox.m_x + FromDIP( 38 ), mid, aBox.m_width - FromDIP( 78 ), false );
+
+        // La equis: solo se marca al pasar por encima.
+        const double         c = FromDIP( 26 );
+        const wxRect2DDouble close( aBox.m_x + aBox.m_width - c - FromDIP( 6 ), mid - c / 2, c, c );
+        const wxColour       ink = theme.Text();
+
+        if( Over( close ) )
+            FillRoundRect( aGc, close, c / 2, wxColour( ink.Red(), ink.Green(), ink.Blue(), 30 ) );
+
+        const double x = FromDIP( 14 );
+        DrawIcon( aGc, ICON::CLOSE, wxRect2DDouble( close.m_x + ( c - x ) / 2, close.m_y + ( c - x ) / 2, x, x ), theme.Muted() );
+        m_spots.push_back( { close, [this]() { m_away = true; away(); } } );
+
+        if( page )
+        {
+            sheet( aGc, wxRect2DDouble( aBox.m_x + in, aBox.m_y + head(), aBox.m_width - 2 * in, aBox.m_height - head() - in ) );
         }
         else
         {
-            const double big = FromDIP( m_cover ? 110 : 74 );
-            const double top = m_cover ? ( size.y - big ) / 2 - FromDIP( 24 ) : head() + FromDIP( 14 );
-            DrawActivity( gc.get(), m_kind, wxRect2DDouble( ( size.x - big ) / 2, top, big, big ), t, theme.Text(),
-                          theme.Accent() );
-            dc.SetFont( theme.Font() );
-            const wxString more = wxControl::Ellipsize( m_detail, dc, wxELLIPSIZE_END, size.x - FromDIP( 28 ),
-                                                        wxELLIPSIZE_FLAGS_NONE );
-            gc->SetFont( theme.Font(), theme.Muted() );
-            gc->GetTextExtent( more, &w, &h );
-            gc->DrawText( more, ( size.x - w ) / 2, m_cover ? top + big + FromDIP( 14 ) : size.y - FromDIP( 26 ) - h / 2 );
+            const double big = FromDIP( 74 );
+            DrawActivity( aGc, m_kind, wxRect2DDouble( aBox.m_x + ( aBox.m_width - big ) / 2, aBox.m_y + head() + FromDIP( 8 ), big, big ),
+                          t, theme.Text(), theme.Accent() );
+            title( aGc, m_detail, aBox.m_x + FromDIP( 14 ), aBox.m_y + aBox.m_height - FromDIP( 26 ), aBox.m_width - FromDIP( 28 ), true );
         }
-
-        gc->SetPen( wxPen( theme.Line() ) );
-        gc->SetBrush( *wxTRANSPARENT_BRUSH );
-        gc->DrawRectangle( 0, 0, size.x - 1, size.y - 1 );
     }
 
-    FLAT_BUTTON*     m_close;
-    wxTimer          m_timer;
-    std::deque<PAGE> m_queue;
-    PAGE             m_page;
-    wxBitmap         m_scaled;
-    std::string      m_kind;
-    wxString         m_text, m_detail;
-    wxLongLong       m_since = 0;
-    long long        m_turned = 0;      ///< cuándo se pasó a esta página
-    long long        m_until = 0;       ///< cuándo se retira; 0 si sigue leyendo
-    bool             m_reads = false;
-    bool             m_cover = false;   ///< ocupa el lienzo entero: todavía no hay nada dibujado
-    bool             m_away = false;    ///< la persona la cerró en esta respuesta
+private:
+    int head() const { return FromDIP( 42 ); }
+
+    void away()
+    {
+        Leave();
+        m_queue.clear();
+        m_page = {};
+        m_scaled = wxBitmap();
+        m_until = 0;
+        m_turned = 0;
+    }
+
+    void appear()
+    {
+        if( m_away || !Canvas() )
+            return;
+
+        if( m_reads )
+            m_until = 0;
+
+        if( !Up() )
+            m_began = wxGetUTCTimeMillis();
+
+        Appear();
+    }
+
+    /// Una línea centrada en aMid; aCenter la centra también a lo ancho.
+    void title( wxGraphicsContext* aGc, const wxString& aText, double aX, double aMid, double aRoom, bool aCenter )
+    {
+        const THEME& theme = THEME::Get();
+        const wxFont font = aCenter ? theme.Font() : theme.BoldFont();
+        wxClientDC   dc( this );
+        dc.SetFont( font );
+        const wxString text = wxControl::Ellipsize( aText, dc, aCenter ? wxELLIPSIZE_END : wxELLIPSIZE_MIDDLE, static_cast<int>( aRoom / 1.04 ), wxELLIPSIZE_FLAGS_NONE );
+        double         w = 0, h = 0;
+        aGc->SetFont( font, aCenter ? theme.Muted() : theme.Text() );
+        aGc->GetTextExtent( text, &w, &h );
+        aGc->DrawText( text, aCenter ? aX + ( aRoom - w ) / 2 : aX, aMid - h / 2 );
+    }
+
+    /// La página centrada en aRoom, con las esquinas suaves y la franja por donde va leyendo.
+    void sheet( wxGraphicsContext* aGc, const wxRect2DDouble& aRoom )
+    {
+        const double fit = std::min( aRoom.m_width / m_page.image.GetWidth(), aRoom.m_height / m_page.image.GetHeight() );
+        const wxSize size( static_cast<int>( m_page.image.GetWidth() * fit ), static_cast<int>( m_page.image.GetHeight() * fit ) );
+
+        if( size.x < 8 || size.y < 8 )
+            return;
+
+        if( !m_scaled.IsOk() || m_scaled.GetWidth() != size.x )
+        {
+            wxImage fitted = m_page.image.Scale( size.x, size.y, wxIMAGE_QUALITY_HIGH );
+            RoundCorners( fitted, FromDIP( 8 ) );
+            m_scaled = wxBitmap( fitted );
+        }
+
+        const double x = std::floor( aRoom.m_x + ( aRoom.m_width - size.x ) / 2 ), y = std::floor( aRoom.m_y );
+        aGc->DrawBitmap( m_scaled, x, y, size.x, size.y );
+
+        const double part = std::min( 1.0, ( wxGetUTCTimeMillis().GetValue() - m_turned ) / static_cast<double>( PAGE_MS ) );
+
+        if( m_reads && part < 1.0 )
+        {
+            const wxColour a = THEME::Get().Accent();
+            const double   high = FromDIP( 46 ), at = y + ( size.y - high ) * part;
+            aGc->SetPen( *wxTRANSPARENT_PEN );
+            aGc->SetBrush( aGc->CreateLinearGradientBrush( 0, at, 0, at + high, wxColour( a.Red(), a.Green(), a.Blue(), 0 ),
+                                                           wxColour( a.Red(), a.Green(), a.Blue(), 90 ) ) );
+            aGc->DrawRectangle( x, at, size.x, high );
+        }
+    }
+
+    std::deque<READ_PAGE> m_queue;
+    READ_PAGE             m_page;
+    wxBitmap              m_scaled;
+    std::string           m_kind;
+    wxString              m_text, m_detail;
+    wxLongLong            m_began = 0;
+    long long             m_turned = 0;      ///< cuándo se pasó a esta página
+    long long             m_until = 0;       ///< cuándo se retira; 0 si sigue leyendo
+    bool                  m_reads = false;
+    bool                  m_away = false;    ///< la persona la cerró en esta respuesta
 };
 
 
-WORK_VIEW::WORK_VIEW( wxWindow* aCanvas, bool aSkip ) :
+WORK_VIEW::WORK_VIEW( wxWindow* aCanvas, std::function<wxRect()> aBeside ) :
         m_canvas( aCanvas ),
-        m_chip( new WORK_CHIP( aCanvas, aSkip ) ),
-        m_page( new PAGE_CARD( aCanvas ) )
+        m_chip( new WORK_CHIP( aCanvas, !aBeside ) ),
+        m_page( new PAGE_CARD( aCanvas ) ),
+        m_board( new RESEARCH_BOARD( aCanvas, aBeside ? aBeside : [aCanvas]() { return wxRect( aCanvas->GetClientSize() ); } ) ),
+        m_beside( static_cast<bool>( aBeside ) )
 {
+    m_chip->Where = aBeside;
+    m_board->OnShown = [this]() { m_chip->Front(); };
     m_chip->OnFollow = [this]( bool aOn )
     {
         SetFollowing( aOn );
@@ -696,19 +637,6 @@ WORK_VIEW::WORK_VIEW( wxWindow* aCanvas, bool aSkip ) :
         if( OnFollow )
             OnFollow( aOn );
     };
-
-    // Vive lo mismo que el lienzo: los dos cuadros son hijos suyos.
-    aCanvas->Bind( wxEVT_SIZE,
-                   [chip = wxWeakRef<WORK_CHIP>( m_chip ), page = wxWeakRef<PAGE_CARD>( m_page )]( wxSizeEvent& aEvent )
-                   {
-                       aEvent.Skip();
-
-                       if( chip )
-                           chip->Place();
-
-                       if( page && page->IsShown() )
-                           page->Place();
-                   } );
 }
 
 
@@ -717,45 +645,69 @@ WORK_VIEW::~WORK_VIEW()
     if( !m_canvas || m_canvas->IsBeingDeleted() )
         return;
 
+    m_board->OnShown = nullptr;
     m_chip->Destroy();
     m_page->Destroy();
+    m_board->Destroy();
 }
 
 
 void WORK_VIEW::Begin( bool aCover )
 {
-    m_page->Begin( aCover );
+    m_page->Begin();
+    m_board->Leave();
+
+    if( aCover )
+    {
+        m_board->Work( false, "think", T( "Preparando el trabajo" ), wxEmptyString );
+        m_board->Open();
+    }
+
+    m_chip->SetButton( !m_beside || aCover );
     m_chip->Begin();
-    m_chip->Raise();        // por encima de lo que investiga
 }
 
 
 bool WORK_VIEW::Covering() const
 {
-    return m_page->Covering();
+    return m_board->Up();
 }
 
 
 void WORK_VIEW::Uncover()
 {
-    m_page->Uncover();
+    m_board->Leave();
 }
 
 
 void WORK_VIEW::End()
 {
-    m_chip->End();
-    m_page->Begin( false );
+    m_chip->Leave();
+    m_page->Begin();
+    m_board->Leave();
 }
 
 
 void WORK_VIEW::Step( const std::string& aKind, const wxString& aText, const wxString& aDetail )
 {
-    if( !m_chip->IsShown() )
+    if( !m_chip->Up() )
         Begin( false );
 
+    const bool reads = aKind == "web" || aKind == "sheet" || aKind == "parts";
     m_chip->SetText( aText, aDetail );
-    m_page->Work( aKind == "web" || aKind == "sheet" || aKind == "parts", aKind, aText, aDetail );
+
+    // En la ventana principal no hay dibujo que tapar: al empezar a investigar se abre la mesa.
+    if( reads && m_beside && !m_board->Up() )
+    {
+        m_board->Open();
+        m_board->SetHidden( !m_following );
+        m_chip->SetButton( true );
+    }
+
+    m_board->Work( reads, aKind, aText, aDetail );
+
+    if( !m_board->Up() )
+        m_page->Work( reads, aKind, aText, aDetail );
 }
 
 
@@ -771,15 +723,22 @@ void WORK_VIEW::Progress( double aShare )
 }
 
 
-void WORK_VIEW::Page( const wxString& aTitle, int aPage, const wxString& aImage, bool aFirst )
+void WORK_VIEW::Page( const READ_PAGE& aPage, bool aFirst )
 {
-    m_page->Add( aTitle, aPage, aImage, aFirst );
+    if( m_board->Up() )
+        m_board->Add( aPage );
+    else if( !m_beside )
+        m_page->Add( aPage, aFirst );
 }
 
 
 void WORK_VIEW::SetFollowing( bool aOn )
 {
+    m_following = aOn;
     m_chip->SetFollowing( aOn );
+
+    if( m_beside )
+        m_board->SetHidden( !aOn );
 }
 
 } // namespace AI_DOCK

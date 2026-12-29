@@ -72,7 +72,7 @@ class EditorLink:
         self._settled: dict[str, set[str]] = {}
         self.layout: Callable[[], str] = lambda: "hojas"    # el modo que eligió la persona
         self.name = "La persona"                    # cómo se la nombra en el chat; a la IA, siempre «la persona»
-        self.fast = False                           # la persona pulsó «Saltar»: se dibuja sin pausas
+        self.fast = False                           # la persona pulsó «Seguir trabajando»: se dibuja sin pausas
         self._turn_at: float | None = None          # respuesta recién empezada, sin ninguna orden aún
         self.refused = 0                            # veces seguidas que se le pidió ordenar antes de seguir
 

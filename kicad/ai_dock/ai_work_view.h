@@ -14,6 +14,7 @@
 #define AI_WORK_VIEW_H
 
 #include "ai_dock_logic.h"
+#include "ai_research_board.h"
 
 #include <deque>
 #include <functional>
@@ -68,8 +69,9 @@ class PAGE_CARD;
 class WORK_VIEW
 {
 public:
-    /// aSkip: con el botón «Saltar», donde hay un dibujo que seguir.
-    explicit WORK_VIEW( wxWindow* aCanvas, bool aSkip = true );
+    /// aBeside: en la ventana principal, el sitio que queda junto al chat. Ahí la mesa de investigación se abre en
+    /// cuanto la IA busca o lee algo, y «Seguir trabajando» la guarda.
+    explicit WORK_VIEW( wxWindow* aCanvas, std::function<wxRect()> aBeside = nullptr );
     ~WORK_VIEW();
 
     /// aCover: no hay nada dibujado; en vez de la hoja vacía se ve lo que investiga, a lienzo completo.
@@ -89,18 +91,21 @@ public:
     /// De 0 a 1; negativo si no se sabe.
     void Progress( double aShare );
 
-    void Page( const wxString& aTitle, int aPage, const wxString& aImage, bool aFirst );
+    void Page( const READ_PAGE& aPage, bool aFirst );
 
     /// Si la vista va detrás de la IA; cambia el botón.
     void SetFollowing( bool aOn );
 
-    /// «Saltar» (false) o «Seguir a la IA» (true).
+    /// «Seguir trabajando» (false) o «Ver a la IA» (true).
     std::function<void( bool )> OnFollow;
 
 private:
     wxWeakRef<wxWindow> m_canvas;
     WORK_CHIP*          m_chip;
     PAGE_CARD*          m_page;
+    RESEARCH_BOARD*     m_board;
+    bool                m_beside;
+    bool                m_following = true;
 };
 
 } // namespace AI_DOCK

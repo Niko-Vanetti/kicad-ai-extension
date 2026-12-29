@@ -984,7 +984,7 @@ private:
 
     json view( const json& aOrder )
     {
-        // La vista va detrás de la IA hasta que la persona la mueve o pulsa «Saltar». Si está
+        // La vista va detrás de la IA hasta que la persona la mueve o pulsa «Seguir trabajando». Si está
         // trabajando ella, ni la vista ni la hoja se le quitan.
         if( !m_follow || active() )
             return { { "moved", false } };

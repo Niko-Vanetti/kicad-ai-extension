@@ -200,7 +200,7 @@ class PanelBridge:
                 chat = None if self.busy() else getattr(self.controller(), "chat", None)
                 news = chat.news() if chat and chat.project == request.get("project") else None
                 self._reply(rid, {"type": "chat", **news} if news else {"type": "ok"})
-            elif cmd == "follow":               # «Saltar»: sin pausas para mirar
+            elif cmd == "follow":               # «Seguir trabajando»: sin pausas para mirar
                 if (editor := getattr(self.controller(), "editor", None)) is not None:
                     editor.fast = not request.get("on")
                 self._reply(rid, {"type": "ok"})

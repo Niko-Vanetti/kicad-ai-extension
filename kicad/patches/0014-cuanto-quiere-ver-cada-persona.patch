@@ -1,5 +1,5 @@
 diff --git a/kicad/dialogs/panel_kicad_launcher.cpp b/kicad/dialogs/panel_kicad_launcher.cpp
-index eb5a006..0d7b021 100644
+index eb5a006..fae7465 100644
 --- a/kicad/dialogs/panel_kicad_launcher.cpp
 +++ b/kicad/dialogs/panel_kicad_launcher.cpp
 @@ -19,6 +19,7 @@
@@ -75,7 +75,7 @@ index eb5a006..0d7b021 100644
                   } );
  
 -    addGroup( "Creación de piezas", "piezas" );
-+    if( look == AI_DOCK::LOOK::KICAD )
++    if( look == AI_DOCK::LOOK::FULL )
 +    {
 +        addGroup( "Fabricación y cálculo", "fabricacion" );
  

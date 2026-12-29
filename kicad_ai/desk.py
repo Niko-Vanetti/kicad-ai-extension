@@ -12,10 +12,12 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from . import clips
+
 STATES = ("todo", "doing", "done")
 MAX_STEPS = 12
 MAX_PAGES = 6           # de una lectura larga se enseñan las primeras
-KEEP_IMAGES = 60
+KEEP_IMAGES = 300
 _OF = re.compile(r"(\d+) de (\d+)")
 
 PLAN_PROMPT = """La persona ve tu lista de tareas en el chat (work_plan) y la va siguiendo:
@@ -34,6 +36,7 @@ class Desk:
         self._asked = False
         self._part = 0.0
         self._show = 0
+        self._last = ""                         # el último datasheet que se enseñó
 
     def begin(self) -> None:
         """Empieza una respuesta. Un plan a medias sigue valiendo: puede que solo pidan continuar."""
@@ -80,6 +83,7 @@ class Desk:
     def after(self, name: str, args: dict, result: Any) -> Any:
         if not isinstance(result, dict):
             return result
+        self._found(args, result)
         if name == "datasheet_download" and result.get("path"):
             if args.get("part"):
                 self._names[Path(result["path"]).name.lower()] = str(args["part"])
@@ -93,13 +97,22 @@ class Desk:
             return {**result, "plan": "Si esto lleva varios pasos, apunta ahora tu lista con work_plan: la persona la sigue."}
         return result
 
-    def show(self, path: Any, pages, region=None) -> None:
-        """Dibuja esas páginas y las enseña. En su hilo: la lectura no espera por ellas."""
+    def _found(self, args: dict, result: dict) -> None:
+        """Si la IA apunta un dato con su cita, se enseña de dónde salió."""
+        path = next((v for v in (args.get("path"), args.get("pdf"), result.get("path"), self._last)
+                     if str(v or "").lower().endswith(".pdf")), None)
+        quotes = clips.quotes_in(args) if path else {}
+        if quotes:
+            self.show(path, sorted(quotes), quotes=quotes)
+
+    def show(self, path: Any, pages, region=None, quotes: dict[int, list[str]] | None = None) -> None:
+        """Dibuja esas páginas con sus recortes y las enseña. En su hilo: la lectura no espera por ellas."""
         path = Path(str(path or "")).expanduser()
         pages = list(pages)
         if not path.is_file():
             return
         self._show += 1
+        self._last = str(path)
         turn, say = self._show, self.say
 
         def run() -> None:
@@ -109,12 +122,13 @@ class Desk:
                 if turn != self._show:          # ya lee otra cosa
                     return
                 try:
-                    image = _keep(path, page, region, page_image)
+                    image = _keep(path, page, None, page_image)
+                    cuts = clips.cut(path, page, image.parent, image.stem, (quotes or {}).get(page), region)
                 except Exception:  # noqa: BLE001  (es solo para mirar: sin ella se sigue igual)
                     return
                 shown += 1
                 say({"type": "show", "title": self.title(path) or path.stem, "page": page, "image": str(image),
-                     "first": shown == 1})
+                     "first": shown == 1, "clips": cuts})
         threading.Thread(target=run, daemon=True, name="ver-datasheet").start()
 
 

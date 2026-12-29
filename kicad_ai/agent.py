@@ -211,7 +211,7 @@ jerárquicos, manda lo que pide: sch_hierarchy con requested: true."""}
 
 def system_prompt(manager: bool = False) -> str:
     """manager: en la ventana principal no hay hoja en la que dibujar, sino proyectos."""
-    return "\n\n".join((SYSTEM_PROMPT, *((MANAGER_PROMPT,) if manager else (EDITOR_PROMPT, PLAN_PROMPT)), TALK_PROMPT))
+    return "\n\n".join((SYSTEM_PROMPT, MANAGER_PROMPT if manager else EDITOR_PROMPT, PLAN_PROMPT, TALK_PROMPT))
 
 
 STOPPED_NOTE = "[Paré tu respuesta anterior antes de que terminaras.]"
@@ -238,7 +238,7 @@ class ChatController:
             editor=None if manager else self.editor,
             project=lambda: self._open_files.get("Esquema") or self._open_files.get("Placa", ""),
             projects=(lambda tool: register_project_tools(tool, self.editor, self._project_opened))
-            if manager else None, desk=None if manager else self.desk)
+            if manager else None, desk=self.desk)
         self._prompt = system_prompt(manager)
         self.layout = "" if manager else "hojas"    # cómo se organiza el esquema (LAYOUTS)
         self._told = ""                             # el modo que ya sabe esta conversación
