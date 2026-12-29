@@ -147,7 +147,8 @@ enum class ICON
     PENCIL,        ///< cambiar el nombre
     TRASH,
     EYE,           ///< se ve
-    EYE_OFF        ///< escondida
+    EYE_OFF,       ///< escondida
+    BLANK          ///< una hoja sin nada
 };
 
 

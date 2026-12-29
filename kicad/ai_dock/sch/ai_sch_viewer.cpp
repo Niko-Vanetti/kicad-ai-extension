@@ -19,6 +19,7 @@
 #include <locale_io.h>
 #include <pgm_base.h>
 #include <project/project_file.h>
+#include <sch_edit_frame.h>
 #include <sch_io/sch_io.h>
 #include <sch_io/sch_io_mgr.h>
 #include <sch_painter.h>
@@ -33,7 +34,11 @@
 #include <settings/color_settings.h>
 #include <settings/common_settings.h>
 #include <settings/settings_manager.h>
+#include <tool/actions.h>
+#include <tool/tool_manager.h>
+#include <tools/sch_actions.h>
 #include <view/view_controls.h>
+#include <wx/weakref.h>
 #include <wx/log.h>
 #include <zoom_defines.h>
 
@@ -52,6 +57,8 @@ public:
     bool Open( const LIVE_SOURCE& aFrom, bool aKeep ) override;
     void Fit() override;
     void Zoom( bool aIn ) override;
+    void Lead( wxWindow* aEditor, const LIVE_SOURCE* aGo ) override;
+    std::vector<wxString> Where() const override;
 
 private:
     bool            read( const LIVE_SOURCE& aFrom );
@@ -70,7 +77,27 @@ private:
     SCH_SYMBOL*                       m_chosen = nullptr;
     BOX2I                             m_box;
     std::unique_ptr<LIVE_HAND>        m_hand;
+    wxWeakRef<SCH_EDIT_FRAME>         m_editor;         ///< el que se usa aquí mismo para editar
 };
+
+
+/// La hoja a la que se llega de cuadro en cuadro, por el nombre con el que se ven.
+SCH_SHEET_PATH SheetAt( const SCHEMATIC& aSchematic, const std::vector<wxString>& aPath )
+{
+    for( const SCH_SHEET_PATH& sheet : aSchematic.Hierarchy() )
+    {
+        const size_t skip = sheet.size() - std::min( sheet.size(), aPath.size() );
+        bool         match = skip == 1 || ( aPath.empty() && sheet.size() == 1 );
+
+        for( size_t i = 0; match && i < aPath.size(); ++i )
+            match = sheet.GetSheet( skip + i )->GetName() == aPath[i];
+
+        if( match )
+            return sheet;
+    }
+
+    return aSchematic.Hierarchy().at( 0 );
+}
 
 
 SHEET_CANVAS::SHEET_CANVAS( wxWindow* aParent ) :
@@ -249,27 +276,8 @@ bool SHEET_CANVAS::Open( const LIVE_SOURCE& aFrom, bool aKeep )
         return false;
     }
 
-    // De cuadro en cuadro, por el nombre con el que se ven.
     m_chosen = nullptr;
-    m_sheet.clear();
-
-    for( SCH_SHEET_PATH& sheet : m_schematic->Hierarchy() )
-    {
-        const size_t skip = sheet.size() - std::min( sheet.size(), aFrom.path.size() );
-        bool         match = skip == 1 || ( aFrom.path.empty() && sheet.size() == 1 );
-
-        for( size_t i = 0; match && i < aFrom.path.size(); ++i )
-            match = sheet.GetSheet( skip + i )->GetName() == aFrom.path[i];
-
-        if( match )
-        {
-            m_sheet = sheet;
-            break;
-        }
-    }
-
-    if( m_sheet.empty() )
-        m_sheet = m_schematic->Hierarchy().at( 0 );
+    m_sheet = SheetAt( *m_schematic, aFrom.path );
 
     m_schematic->SetCurrentSheet( m_sheet );
     m_sheet.UpdateAllScreenReferences();
@@ -294,8 +302,75 @@ bool SHEET_CANVAS::Open( const LIVE_SOURCE& aFrom, bool aKeep )
 }
 
 
+void SHEET_CANVAS::Lead( wxWindow* aEditor, const LIVE_SOURCE* aGo )
+{
+    // Se sigue mirando el mismo sitio, al entrar y al salir.
+    auto look = []( EDA_DRAW_PANEL_GAL* aFrom, EDA_DRAW_PANEL_GAL* aTo )
+    {
+        aTo->GetView()->SetScale( aFrom->GetView()->GetScale() );
+        aTo->GetView()->SetCenter( aFrom->GetView()->GetCenter() );
+    };
+
+    SCH_EDIT_FRAME* before = m_editor;
+    m_editor = dynamic_cast<SCH_EDIT_FRAME*>( aEditor );
+
+    if( !m_editor )
+    {
+        if( before )
+        {
+            look( before->GetCanvas(), m_panel );
+            m_hand->m_moved = true;
+        }
+
+        return;
+    }
+
+    if( aGo )
+    {
+        SCH_SHEET_PATH to = SheetAt( m_editor->Schematic(), aGo->path );
+
+        if( to != m_editor->GetCurrentSheet() )
+        {
+            m_editor->GetToolManager()->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, &to );
+
+            if( before )
+                m_editor->GetToolManager()->RunAction( ACTIONS::zoomFitObjects );
+        }
+    }
+
+    if( !before )
+    {
+        choose( nullptr );
+        look( m_panel, m_editor->GetCanvas() );
+        m_editor->GetCanvas()->Refresh();
+    }
+}
+
+
+std::vector<wxString> SHEET_CANVAS::Where() const
+{
+    std::vector<wxString> out;
+
+    if( m_editor )
+    {
+        const SCH_SHEET_PATH& at = m_editor->GetCurrentSheet();
+
+        for( size_t i = 1; i < at.size(); ++i )
+            out.push_back( at.GetSheet( i )->GetName() );
+    }
+
+    return out;
+}
+
+
 void SHEET_CANVAS::Fit()
 {
+    if( m_editor )
+    {
+        m_editor->GetToolManager()->RunAction( ACTIONS::zoomFitObjects );
+        return;
+    }
+
     m_hand->m_moved = false;
     BOX2I box = m_box;
 
@@ -309,6 +384,12 @@ void SHEET_CANVAS::Fit()
 
 void SHEET_CANVAS::Zoom( bool aIn )
 {
+    if( m_editor )
+    {
+        m_editor->GetToolManager()->RunAction( aIn ? ACTIONS::zoomInCenter : ACTIONS::zoomOutCenter );
+        return;
+    }
+
     m_hand->m_moved = true;
     view().SetScale( view().GetScale() * ( aIn ? 1.4 : 1 / 1.4 ) );
     m_panel->Refresh( true, nullptr );

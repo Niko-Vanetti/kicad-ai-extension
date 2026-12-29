@@ -104,6 +104,22 @@ public:
             return file( Arg( aOrder, "file" ), aOrder.value( "loose", false ) );
         }
 
+        // Para editarlo sin salir del visor del proyecto: abierto, sin ventana delante.
+        if( op == "project_edit" )
+        {
+            load( wxFileName( Arg( aOrder, "project" ) ) );
+            const bool    board = aOrder.value( "board", false );
+            KIWAY_PLAYER* ready = m_frame->Kiway().Player( board ? FRAME_PCB_EDITOR : FRAME_SCH, false );
+
+            if( !ready || !ready->IsShown() )
+            {
+                const OPENING show( m_frame, board, wxFileName( m_frame->GetProjectFileName() ).GetName() );
+                openQuiet( board );
+            }
+
+            return json::object();
+        }
+
         if( op == "project_reuse" )
             return reuse( Arg( aOrder, "file" ) );
 

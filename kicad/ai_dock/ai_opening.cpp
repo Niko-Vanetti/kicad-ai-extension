@@ -8,6 +8,10 @@
 
 #include "ai_dock_theme.h"
 
+#include <wx/aui/framemanager.h>
+#include <wx/frame.h>
+#include <wx/menu.h>
+#include <wx/statusbr.h>
 #include <wx/toplevel.h>
 #include <wx/window.h>
 
@@ -17,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -394,6 +399,145 @@ void Unveil( wxTopLevelWindow* aWindow )
 }
 
 
+namespace
+{
+const wchar_t* NEST_MARK = L"KiCadAiNest";
+
+/// Cómo era la ventana antes de meterla en otra.
+struct NEST
+{
+    LONG_PTR        style = 0;
+    LONG_PTR        ex = 0;
+    HMENU           menu = nullptr;
+    WINDOWPLACEMENT place{};
+    wxString        panes;
+    bool            status = false;
+    wxSize          least;
+};
+
+std::map<HWND, NEST> g_nests;
+}
+
+
+bool Nest( wxTopLevelWindow* aWindow, wxWindow* aHost )
+{
+    const HWND    window = static_cast<HWND>( aWindow->GetHandle() );
+    wxAuiManager* panes = wxAuiManager::GetManager( aWindow );
+
+    if( Nested( aWindow ) || !panes )
+        return false;
+
+    NEST was;
+    was.style = GetWindowLongPtrW( window, GWL_STYLE );
+    was.ex = GetWindowLongPtrW( window, GWL_EXSTYLE );
+    was.menu = GetMenu( window );
+    was.place.length = sizeof( was.place );
+    GetWindowPlacement( window, &was.place );
+    was.panes = panes->SavePerspective();
+
+    // Escondida de verdad mientras cambia; para wxWidgets sigue abierta.
+    ShowWindow( window, SW_HIDE );
+    RemovePropW( window, VEIL_MARK );
+    const BOOL seen = FALSE;
+    DwmSetWindowAttribute( window, DWMWA_CLOAK, &seen, sizeof( seen ) );
+
+    SetMenu( window, nullptr );
+    SetWindowLongPtrW( window, GWL_EXSTYLE, was.ex & ~static_cast<LONG_PTR>( WS_EX_TOOLWINDOW | WS_EX_APPWINDOW | WS_EX_WINDOWEDGE ) );
+    SetWindowLongPtrW( window, GWL_STYLE,
+                       ( was.style & ~static_cast<LONG_PTR>( WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+                                                             | WS_MAXIMIZE | WS_MINIMIZE | WS_VISIBLE ) ) | WS_CHILD | WS_CLIPSIBLINGS );
+
+    if( !SetParent( window, static_cast<HWND>( aHost->GetHandle() ) ) )
+    {
+        SetWindowLongPtrW( window, GWL_STYLE, was.style & ~static_cast<LONG_PTR>( WS_VISIBLE ) );
+        SetWindowLongPtrW( window, GWL_EXSTYLE, was.ex );
+        SetMenu( window, was.menu );
+        ShowVeiled( aWindow );
+        return false;
+    }
+
+    SetPropW( window, NEST_MARK, reinterpret_cast<HANDLE>( 1 ) );
+
+    for( size_t i = 0; i < panes->GetAllPanes().GetCount(); ++i )
+    {
+        wxAuiPaneInfo& pane = panes->GetAllPanes().Item( i );
+
+        if( pane.name != wxS( "DrawFrame" ) && pane.name != wxS( "RightToolbar" ) )
+            pane.Hide();
+    }
+
+    if( wxFrame* frame = dynamic_cast<wxFrame*>( aWindow ); frame && frame->GetStatusBar() )
+    {
+        was.status = frame->GetStatusBar()->IsShown();
+        frame->GetStatusBar()->Hide();
+    }
+
+    // El mínimo de una ventana suelta no cabe aquí, y sin esto dibuja más ancho de lo que se ve.
+    was.least = aWindow->GetMinSize();
+    aWindow->SetMinSize( wxSize( 1, 1 ) );
+    panes->Update();
+    g_nests[window] = was;
+    return true;
+}
+
+
+bool Nested( const wxWindow* aWindow )
+{
+    return aWindow && GetPropW( static_cast<HWND>( aWindow->GetHandle() ), NEST_MARK );
+}
+
+
+void FitNested( wxTopLevelWindow* aWindow, const wxRect& aWhere )
+{
+    // Por wxWidgets: si estaba maximizada, guarda aquel tamaño y dibujaría para él.
+    aWindow->SetSize( aWhere );
+    SetWindowPos( static_cast<HWND>( aWindow->GetHandle() ), HWND_TOP, aWhere.x, aWhere.y, aWhere.width, aWhere.height,
+                  SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED );
+
+    if( wxAuiManager* panes = wxAuiManager::GetManager( aWindow ) )
+        panes->Update();
+}
+
+
+void Unnest( wxTopLevelWindow* aWindow )
+{
+    const HWND window = static_cast<HWND>( aWindow->GetHandle() );
+    const auto found = g_nests.find( window );
+
+    if( found == g_nests.end() )
+        return;
+
+    const NEST was = found->second;
+    g_nests.erase( found );
+    ShowWindow( window, SW_HIDE );
+    RemovePropW( window, NEST_MARK );
+    SetParent( window, nullptr );
+    aWindow->SetMinSize( was.least );
+    SetWindowLongPtrW( window, GWL_STYLE, was.style & ~static_cast<LONG_PTR>( WS_VISIBLE | WS_MAXIMIZE | WS_MINIMIZE ) );
+    SetWindowLongPtrW( window, GWL_EXSTYLE, was.ex );
+
+    // KiCad puede haber rehecho sus menús entretanto.
+    wxFrame* frame = dynamic_cast<wxFrame*>( aWindow );
+    SetMenu( window, frame && frame->GetMenuBar() ? static_cast<HMENU>( frame->GetMenuBar()->GetHMenu() ) : was.menu );
+    ShowVeiled( aWindow );
+    SetWindowPos( window, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED );
+
+    WINDOWPLACEMENT place = was.place;
+    place.showCmd = place.showCmd == SW_SHOWMAXIMIZED ? SW_SHOWMAXIMIZED : SW_SHOWNOACTIVATE;
+    SetWindowPlacement( window, &place );
+
+    if( frame && frame->GetStatusBar() )
+        frame->GetStatusBar()->Show( was.status );
+
+    DrawMenuBar( window );
+
+    if( wxAuiManager* panes = wxAuiManager::GetManager( aWindow ) )
+        panes->LoadPerspective( was.panes, true );
+
+    aWindow->SendSizeEvent();
+}
+
+
 struct FADE::SHOW
 {
     HWND              over = nullptr;
@@ -583,6 +727,28 @@ void ShowVeiled( wxTopLevelWindow* aWindow )
 
 
 void Unveil( wxTopLevelWindow* )
+{
+}
+
+
+bool Nest( wxTopLevelWindow*, wxWindow* )
+{
+    return false;
+}
+
+
+bool Nested( const wxWindow* )
+{
+    return false;
+}
+
+
+void FitNested( wxTopLevelWindow*, const wxRect& )
+{
+}
+
+
+void Unnest( wxTopLevelWindow* )
 {
 }
 

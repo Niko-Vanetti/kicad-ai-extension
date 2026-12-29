@@ -16,6 +16,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import bibliotecas
 from ..install import own_share
 from . import sexpr
 
@@ -50,6 +51,10 @@ def config_dir() -> Path:
 
 def default_vars(project_dir: Path | None = None) -> dict[str, str]:
     env: dict[str, str] = {}
+    if bibliotecas.active():                    # no vienen instaladas: se bajan al usarlas
+        env = {"KICAD10_SYMBOL_DIR": str(bibliotecas.folder("symbols")),
+               "KICAD10_FOOTPRINT_DIR": str(bibliotecas.folder("footprints")),
+               "KICAD10_3DMODEL_DIR": str(bibliotecas.folder("models"))}
     for share in _platform_share():
         if share.exists():
             env.setdefault("KICAD10_SYMBOL_DIR", str(share / "symbols"))
@@ -99,6 +104,9 @@ def parse_lib_table(path: Path, variables: dict[str, str],
     return out
 
 
+_STOCK = {"symbols": "KICAD10_SYMBOL_DIR", "footprints": "KICAD10_FOOTPRINT_DIR"}
+
+
 @dataclass
 class FootprintInfo:
     lib_id: str
@@ -143,6 +151,10 @@ class LibIndex:
             self.fp.update(parse_lib_table(self.project_dir / "fp-lib-table", self.vars))
 
     def _scan_stock(self) -> None:
+        for kind, table in (("symbols", self.sym), ("footprints", self.fp)):
+            if bibliotecas.active() and self.vars.get(_STOCK[kind]) == str(bibliotecas.folder(kind)):
+                for name in bibliotecas.libraries(kind):
+                    table.setdefault(name, bibliotecas.path_of(kind, name))
         sdir = self.vars.get("KICAD10_SYMBOL_DIR")
         if sdir and Path(sdir).is_dir():
             for p in Path(sdir).iterdir():
@@ -157,6 +169,8 @@ class LibIndex:
     # ------------------------------------------------------- footprints --
     def footprint_names(self, lib: str) -> list[str]:
         d = self.fp.get(lib)
+        if d and not d.is_dir() and bibliotecas.locate(d):
+            return sorted(bibliotecas.names("footprints", lib))
         if not d or not d.is_dir():
             return []
         return sorted(p.stem for p in d.glob("*.kicad_mod"))
@@ -166,6 +180,10 @@ class LibIndex:
         d = self.fp.get(lib)
         if not d:
             return None
+        if bibliotecas.locate(d):
+            if name not in bibliotecas.names("footprints", d.stem):
+                return None
+            bibliotecas.use(d)
         p = d / f"{name}.kicad_mod"
         return p if p.exists() else None
 
@@ -179,6 +197,10 @@ class LibIndex:
     def symbol(self, lib_id: str) -> SymbolInfo | None:
         lib, _, name = lib_id.partition(":")
         p = self.sym.get(lib)
+        if p and bibliotecas.locate(p):
+            if name not in bibliotecas.names("symbols", p.stem):
+                return None
+            bibliotecas.use(p)
         if not p or not p.exists():
             return None
         node = load_symbol(p, name)

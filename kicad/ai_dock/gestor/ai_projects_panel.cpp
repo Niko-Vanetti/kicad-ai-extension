@@ -1020,6 +1020,11 @@ PROJECTS_PANEL::PROJECTS_PANEL( KICAD_MANAGER_FRAME* aFrame ) :
             {
                 if( alive )
                     partMenu( U( aProject ), aFile );
+            },
+            [this, alive]( const wxString& aProject, bool aBoard )
+            {
+                m_note.clear();
+                return alive && hands( { { "op", "project_edit" }, { "project", U( aProject ) }, { "board", aBoard } } );
             } );
     m_frame->Bind( wxEVT_AUI_PANE_CLOSE,
                    []( wxAuiManagerEvent& e )
@@ -1303,6 +1308,16 @@ void PROJECTS_PANEL::rebuild()
 }
 
 
+/// La carpeta que crea el programa, la de ahora o la «projects» que traía KiCad: su nombre en el disco no dice nada.
+static bool IsOurs( const std::string& aPlace, const std::string& aRoot )
+{
+    const wxFileName    folder( Folder( aPlace ) );
+    const wxArrayString dirs = wxFileName::DirName( W( aPlace ) ).GetDirs();
+    return Same( aPlace, aRoot ) || folder.GetFullName().IsSameAs( wxS( "KiCad AI" ), false )
+           || ( dirs.size() > 2 && dirs.back().IsSameAs( wxS( "projects" ), false ) && dirs[dirs.size() - 3].IsSameAs( wxS( "KiCad" ), false ) );
+}
+
+
 void PROJECTS_PANEL::rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& aTyped )
 {
     const PROJECT* current = find( openProject() );
@@ -1403,7 +1418,7 @@ void PROJECTS_PANEL::rowsHome( std::vector<PROJECT_ROW>& aRows, const wxString& 
         PROJECT_ROW      row;
         row.kind = KIND::FOLDER;
         row.path = place;
-        row.text = U( folder.GetFullName().IsEmpty() ? W( place ) : folder.GetFullName() );
+        row.text = U( IsOurs( place, m_root ) ? T( "Proyectos de KiCad AI" ) : folder.GetFullName().IsEmpty() ? W( place ) : folder.GetFullName() );
         row.count = std::to_string( inside.size() );
         row.open = !titled || !aTyped.IsEmpty() || RememberedOpen( foldKey( row ), true );
 

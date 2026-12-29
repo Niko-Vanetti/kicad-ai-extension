@@ -202,8 +202,11 @@ def keep_footprint(mpn: str, got: dict, description: str = "") -> str:
 
 
 def _exists(model: str, libs) -> bool:
+    from .. import bibliotecas
     from ..modules.kicad_libs import expand
     path = Path(expand(model, libs.vars))
+    if bibliotecas.locate(path.with_suffix(".step")):
+        return True
     return any(path.with_suffix(ext).is_file() for ext in (path.suffix, ".step", ".wrl", ".stp"))
 
 

@@ -188,6 +188,8 @@ class PanelBridge:
                 self._sim_live(rid, request)
             elif cmd == "real":
                 self._real(rid, request)
+            elif cmd == "libraries":
+                self._libraries(rid, request)
             elif cmd == "fab":
                 self._fab(rid, request)
             elif cmd == "firmware":
@@ -615,6 +617,21 @@ class PanelBridge:
         thread = threading.Thread(target=run, name=f"kicad-ai-{page}", daemon=True)
         self._lookups = [t for t in self._lookups if t.is_alive()]
         self._lookups.append(thread)
+        thread.start()
+
+    def _libraries(self, rid, request: dict) -> None:
+        """La ventana Bibliotecas (ver kicad_ai/bibliotecas.py)."""
+        from . import bibliotecas
+        action = str(request.get("action") or "browse")
+
+        def run() -> None:
+            try:
+                self._reply(rid, {"type": "libraries", "action": action, **bibliotecas.panel(action, request)})
+            except Exception as exc:
+                self._reply(rid, {"type": "error", "text": _message(exc)})
+
+        thread = threading.Thread(target=run, name=f"kicad-ai-bibliotecas-{action}", daemon=True)
+        self._lookups = [t for t in self._lookups if t.is_alive()] + [thread]
         thread.start()
 
     def _fab(self, rid, request: dict) -> None:

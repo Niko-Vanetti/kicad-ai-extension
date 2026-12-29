@@ -16,6 +16,7 @@
 #include "ai_fab_page.h"
 #include "ai_firmware_page.h"
 #include "ai_modules_page.h"
+#include "ai_libraries_window.h"
 
 #include <algorithm>
 #include <bitmaps.h>
@@ -945,6 +946,7 @@ void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
     Frames()[aFrame].columns = std::make_shared<COLUMNS>( aFrame, aAuiMgr );
 
     WELCOME_PAGE::Install( aFrame );
+    CleanLibraries();
 
     if( DRAWER hands = MakeDrawer( MANAGER_NAME, aFrame ) )
         Frames()[aFrame].tabs = std::make_shared<TABS>( aFrame, hands );

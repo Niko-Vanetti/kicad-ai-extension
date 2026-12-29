@@ -19,6 +19,9 @@
 #include <functional>
 #include <vector>
 
+#include <wx/timer.h>
+#include <wx/toplevel.h>
+#include <wx/weakref.h>
 #include <wx/window.h>
 
 namespace AI_DOCK
@@ -45,6 +48,7 @@ struct RESULT_SHOT
     bool                  solid = false;    ///< la placa en 3D
     bool                  fab = false;      ///< su archivo de fabricación
     wxString              title;
+    bool                  blank = false;    ///< una hoja que aún no tiene nada
     int                   depth = 0;        ///< cuánto cuelga la hoja
     wxString              source;           ///< el .kicad_sch o .kicad_pcb que se ve
     wxString              root;             ///< el esquema principal, o la misma placa
@@ -59,6 +63,7 @@ class RESULT_VIEW : public wxWindow
 {
 public:
     explicit RESULT_VIEW( wxWindow* aParent );
+    ~RESULT_VIEW() override;
 
     /// La que hay en la ventana principal, o nada si ese modo no la enseña.
     static RESULT_VIEW* Find( wxWindow* aFrame );
@@ -74,7 +79,11 @@ public:
 
     /// Abrir un archivo en su editor y el menú de una placa (sin archivo) o de un dibujo.
     static void SetHands( std::function<void( const wxString& aProject, const wxString& aFile )> aOpen,
-                          std::function<void( const wxString& aProject, const wxString& aFile )> aMenu );
+                          std::function<void( const wxString& aProject, const wxString& aFile )> aMenu,
+                          std::function<bool( const wxString& aProject, bool aBoard )> aEdit );
+
+    /// Se deja de editar aquí: se guarda y el editor queda abierto sin que se vea.
+    static void Rest( wxWindow* aFrame );
 
     /**
      * La IA acabó algo que aún puede no estar guardado: aPath es una copia, y vale hasta que se guarde.
@@ -103,6 +112,11 @@ private:
     void   load();                           ///< la abre en su lienzo
     void   onPaint();
     void   onMouse( wxMouseEvent& aEvent );
+    void   edit();                           ///< con el editor de KiCad, en el mismo sitio
+    void   rest();
+    void   follow();                         ///< lo que cambia en el editor, en la lista
+    void   onEditorClose( wxCloseEvent& aEvent );
+    LIVE_SOURCE source() const;
     void   seat();                           ///< los botones de arriba y el lienzo
     wxRect column() const;                   ///< la de la izquierda: la lista y, con la placa, sus capas
     wxRect tree() const;
@@ -135,6 +149,13 @@ private:
     bool         m_failed = false;
     FLAT_BUTTON* m_up;
     FLAT_BUTTON* m_research;
+    wxWeakRef<wxTopLevelWindow> m_nested;    ///< el editor, mientras se edita aquí
+    bool         m_nestBoard = false;
+    wxString     m_nestProject;
+    wxLongLong   m_shownAt = 0;
+    wxTimer      m_watch;
+    FLAT_BUTTON* m_edit;
+    FLAT_BUTTON* m_done;
     FLAT_BUTTON* m_editor;
     FLAT_BUTTON* m_flip;
     FLAT_BUTTON* m_less;

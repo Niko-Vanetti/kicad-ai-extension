@@ -26,6 +26,7 @@
 #include <locale_io.h>
 #include <pcb_display_options.h>
 #include <pcb_draw_panel_gal.h>
+#include <pcb_edit_frame.h>
 #include <pcb_io/pcb_io.h>
 #include <pcb_io/pcb_io_mgr.h>
 #include <pcb_painter.h>
@@ -36,7 +37,11 @@
 #include <pcb_track.h>
 #include <settings/common_settings.h>
 #include <settings/settings_manager.h>
+#include <tool/actions.h>
+#include <tool/tool_manager.h>
 #include <view/view_controls.h>
+#include <widgets/appearance_controls.h>
+#include <wx/weakref.h>
 #include <wx/log.h>
 #include <zone.h>
 
@@ -112,6 +117,7 @@ public:
     bool Open( const LIVE_SOURCE& aFrom, bool aKeep ) override;
     void Fit() override;
     void Zoom( bool aIn ) override;
+    void Lead( wxWindow* aEditor, const LIVE_SOURCE* aGo ) override;
 
     std::vector<LIVE_LAYER> Layers() const override;
     void                    ShowLayer( int aLayer, bool aShow ) override;
@@ -130,6 +136,7 @@ private:
     LSET                       m_hidden;                ///< las que la persona apagó en esta placa
     PCB_LAYER_ID               m_top = F_Cu;
     std::unique_ptr<LIVE_HAND> m_hand;
+    wxWeakRef<PCB_EDIT_FRAME>  m_editor;                ///< el que se usa aquí mismo para editar
 };
 
 
@@ -226,8 +233,40 @@ bool BOARD_CANVAS::Open( const LIVE_SOURCE& aFrom, bool aKeep )
 }
 
 
+void BOARD_CANVAS::Lead( wxWindow* aEditor, const LIVE_SOURCE* )
+{
+    // Se sigue mirando el mismo sitio, al entrar y al salir.
+    auto look = []( EDA_DRAW_PANEL_GAL* aFrom, EDA_DRAW_PANEL_GAL* aTo )
+    {
+        aTo->GetView()->SetScale( aFrom->GetView()->GetScale() );
+        aTo->GetView()->SetCenter( aFrom->GetView()->GetCenter() );
+    };
+
+    PCB_EDIT_FRAME* before = m_editor;
+    m_editor = dynamic_cast<PCB_EDIT_FRAME*>( aEditor );
+
+    if( m_editor && !before )
+    {
+        choose( nullptr );
+        look( m_panel, m_editor->GetCanvas() );
+        m_editor->GetCanvas()->Refresh();
+    }
+    else if( !m_editor && before )
+    {
+        look( before->GetCanvas(), m_panel );
+        m_hand->m_moved = true;
+    }
+}
+
+
 void BOARD_CANVAS::Fit()
 {
+    if( m_editor )
+    {
+        m_editor->GetToolManager()->RunAction( ACTIONS::zoomFitObjects );
+        return;
+    }
+
     m_hand->m_moved = false;
 
     if( !m_own )
@@ -260,10 +299,12 @@ std::vector<LIVE_LAYER> BOARD_CANVAS::Layers() const
 {
     std::vector<LIVE_LAYER> out;
 
-    if( !m_own )
+    if( !m_own && !m_editor )
         return out;
 
-    const BOARD& board = *m_own->board;
+    const BOARD&       board = m_editor ? *m_editor->GetBoard() : *m_own->board;
+    const LSET         hidden = m_editor ? LSET( ~board.GetVisibleLayers() ) : m_hidden;
+    const PCB_LAYER_ID top = m_editor ? m_editor->GetActiveLayer() : m_top;
     LSET         used, wired;
 
     for( const PCB_TRACK* track : board.Tracks() )
@@ -288,13 +329,13 @@ std::vector<LIVE_LAYER> BOARD_CANVAS::Layers() const
     for( const FOOTPRINT* part : board.Footprints() )
         part->RunOnChildren( [&]( BOARD_ITEM* item ) { used |= item->GetLayerSet(); }, RECURSE_MODE::RECURSE );
 
-    const KIGFX::RENDER_SETTINGS* colours = m_panel->GetView()->GetPainter()->GetSettings();
+    const KIGFX::RENDER_SETTINGS* colours = ( m_editor ? static_cast<EDA_DRAW_PANEL_GAL*>( m_editor->GetCanvas() ) : m_panel )->GetView()->GetPainter()->GetSettings();
     const LSET                    enabled = board.GetEnabledLayers();
 
     auto add = [&]( PCB_LAYER_ID aLayer, bool aCopper )
     {
         out.push_back( { aLayer, board.GetLayerName( aLayer ), colours->GetLayerColor( aLayer ).WithAlpha( 1.0 ).ToColour(), aCopper,
-                         aCopper && wired.Contains( aLayer ), !m_hidden.Contains( aLayer ), aLayer == m_top } );
+                         aCopper && wired.Contains( aLayer ), !hidden.Contains( aLayer ), aLayer == top } );
     };
 
     for( PCB_LAYER_ID layer : enabled.CuStack() )
@@ -309,6 +350,13 @@ std::vector<LIVE_LAYER> BOARD_CANVAS::Layers() const
 
 void BOARD_CANVAS::ShowLayer( int aLayer, bool aShow )
 {
+    if( m_editor )
+    {
+        m_editor->GetAppearancePanel()->SetLayerVisible( aLayer, aShow );
+        m_editor->GetCanvas()->Refresh();
+        return;
+    }
+
     m_hidden.set( aLayer, !aShow );
 
     if( m_own )
@@ -322,6 +370,12 @@ void BOARD_CANVAS::ShowLayer( int aLayer, bool aShow )
 
 void BOARD_CANVAS::TopLayer( int aLayer )
 {
+    if( m_editor )
+    {
+        m_editor->SetActiveLayer( static_cast<PCB_LAYER_ID>( aLayer ) );
+        return;
+    }
+
     m_top = static_cast<PCB_LAYER_ID>( aLayer );
     ShowLayer( aLayer, true );
 }
@@ -329,6 +383,12 @@ void BOARD_CANVAS::TopLayer( int aLayer )
 
 void BOARD_CANVAS::Zoom( bool aIn )
 {
+    if( m_editor )
+    {
+        m_editor->GetToolManager()->RunAction( aIn ? ACTIONS::zoomInCenter : ACTIONS::zoomOutCenter );
+        return;
+    }
+
     m_hand->m_moved = true;
     m_panel->GetView()->SetScale( m_panel->GetView()->GetScale() * ( aIn ? 1.4 : 1 / 1.4 ) );
     m_panel->Refresh();

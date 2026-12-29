@@ -123,6 +123,9 @@ public:
     /// Mientras la IA trabaja, la marca se dibuja y se borra al final de la conversación.
     void SetBusy( bool aBusy );
 
+    /// Mientras se trae una conversación: unos renglones que laten en lugar de la vista vacía.
+    void SetLoading( bool aLoading );
+
     const std::vector<CHAT_MESSAGE>& Messages() const { return m_messages; }
 
     /// Lo que se ve con la conversación vacía.
@@ -180,6 +183,7 @@ private:
     /// Botón redondo para bajar al final, en la vista; vacío si ya se ve.
     wxRect endButton() const;
     void paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize );
+    void paintLoading( wxGraphicsContext* aGc, const wxSize& aSize );
 
     wxString                  m_subtitle;
     std::vector<wxString>     m_examples;
@@ -195,6 +199,8 @@ private:
     wxRect                    m_busyRect;      ///< sitio de la marca animada, sin desplazar
     bool                      m_follow = true; ///< la vista baja con lo nuevo; no, si se subió a leer
     wxTimer                   m_busyTimer;
+    bool                      m_loading = false;
+    wxTimer                   m_loadTimer;
     wxTimer                   m_introTimer;         ///< la pantalla vacía entra poco a poco
     wxLongLong                m_introAt = 0;
     wxLongLong                m_busySince;
@@ -242,6 +248,9 @@ class AI_CHAT_PANEL : public wxPanel
 public:
     /// Cambió el proyecto o los ajustes: la conversación que toca, ya.
     void Renew();
+
+    /// La de otro proyecto antes de que KiCad acabe de cargarlo. Vacío, una sin proyecto.
+    void GoTo( const wxString& aProject );
 
     /// aManager: es el de la ventana principal, sin lista de problemas y con manos para proyectos.
     explicit AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager = nullptr );
@@ -346,7 +355,7 @@ private:
     void sendToEngine( const wxString& aText, bool aFromBox = true );
 
     /// Trae la conversación guardada del proyecto abierto, si no es la que ya se ve.
-    void loadChat();
+    void loadChat( wxString aProject = wxEmptyString );
 
     /// Enseña una conversación que llega del motor; aAll cambia lo que se ve por ella.
     void showChat( const nlohmann::json& aChat, bool aAll );
@@ -447,11 +456,13 @@ private:
     bool                       m_inOrder = false;   ///< cambiando de proyecto
     bool                       m_stopped = false;   ///< la persona paró esta respuesta
     bool                       m_failed = false;    ///< esta respuesta acabó en error
+    wxString                   m_asked;             ///< preguntado desde el dibujo mientras se preparaba otra cosa
     int                        m_sendTurn = 0;      ///< cambia al parar antes de enviar
     std::map<std::string, std::vector<std::string>> m_models; ///< modelos ya pedidos, por proveedor
     std::map<std::string, std::string> m_modelErrors;         ///< por qué no llegó una lista
     std::set<std::string>      m_loading;                     ///< listas pedidas y sin contestar
     RECENT_MODELS              m_recents;
+    RECENT_MODELS              m_hiddenModels;      ///< los que la persona apagó en la lista
     wxWeakRef<MODEL_PICKER>    m_picker;
     std::string                m_pickFocus;
     wxLongLong                 m_pickerClosed = 0;

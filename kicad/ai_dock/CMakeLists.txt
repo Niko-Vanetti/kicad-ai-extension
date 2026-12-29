@@ -35,6 +35,7 @@ add_library( ai_dock STATIC
     ai_ask_card.cpp
     ai_choice_menu.cpp
     ai_welcome.cpp
+    ai_libraries_window.cpp
     ai_canvas_link.cpp
     )
 

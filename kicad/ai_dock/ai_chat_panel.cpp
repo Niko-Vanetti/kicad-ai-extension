@@ -163,6 +163,9 @@ CHAT_VIEW::CHAT_VIEW( wxWindow* aParent ) :
           },
           m_introTimer.GetId() );
 
+    m_loadTimer.SetOwner( this );
+    Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { Refresh(); }, m_loadTimer.GetId() );
+
     m_busyTimer.SetOwner( this );
     Bind( wxEVT_TIMER,
           [this]( wxTimerEvent& )
@@ -195,6 +198,45 @@ CHAT_VIEW::CHAT_VIEW( wxWindow* aParent ) :
               }
           },
           m_busyTimer.GetId() );
+}
+
+
+void CHAT_VIEW::SetLoading( bool aLoading )
+{
+    if( std::exchange( m_loading, aLoading ) == aLoading )
+        return;
+
+    if( aLoading )
+        m_loadTimer.Start( 33 );
+    else
+        m_loadTimer.Stop();
+
+    Refresh();
+}
+
+
+void CHAT_VIEW::paintLoading( wxGraphicsContext* aGc, const wxSize& aSize )
+{
+    const THEME& theme = THEME::Get();
+    const double beat = wxGetUTCTimeMillis().ToDouble() / 1000.0;
+    const int    margin = FromDIP( 20 ), tall = FromDIP( 12 ), wide = std::min( aSize.x - 2 * margin, FromDIP( 620 ) );
+    const double parts[] = { 0.62, 0.0, 0.94, 0.88, 0.97, 0.54, 0.0, 0.90, 0.72 };
+    double       y = FromDIP( 28 );
+
+    for( size_t i = 0; i < std::size( parts ); ++i, y += tall + FromDIP( 10 ) )
+    {
+        if( parts[i] <= 0 )
+            continue;
+
+        // La luz baja de un renglón al siguiente.
+        const double   glow = 0.5 + 0.5 * std::sin( beat * 4.2 - i * 0.55 );
+        const wxColour base = theme.Bg2(), top = theme.Bg3();
+        auto           mix = [&]( unsigned char a, unsigned char b ) { return static_cast<unsigned char>( a + ( b - a ) * glow ); };
+        aGc->SetPen( *wxTRANSPARENT_PEN );
+        aGc->SetBrush( wxBrush( wxColour( mix( base.Red(), top.Red() ), mix( base.Green(), top.Green() ), mix( base.Blue(), top.Blue() ) ) ) );
+        const double long_ = wide * parts[i];
+        aGc->DrawRoundedRectangle( i ? ( aSize.x - wide ) / 2.0 : ( aSize.x + wide ) / 2.0 - long_, y, long_, tall, tall / 2.0 );
+    }
 }
 
 
@@ -760,6 +802,12 @@ void CHAT_VIEW::onPaint( wxPaintEvent& )
 
     if( m_messages.empty() )
     {
+        if( m_loading )
+        {
+            paintLoading( gc.get(), size );
+            return;
+        }
+
         relayout();
         paintEmpty( gc.get(), size );
         return;
@@ -1784,6 +1832,10 @@ void AI_CHAT_PANEL::updateSend()
     const bool queues = m_busy && m_answering && hasText();
     const bool stops = m_busy && !queues;
 
+    // Lo que se preguntó desde el dibujo, en cuanto se puede enviar.
+    if( !m_asked.IsEmpty() && ( !m_busy || m_answering ) )
+        CallAfter( [this]() { Ask( wxString( std::exchange( m_asked, wxString() ) ) ); } );
+
     m_send->SetIcon( stops ? ICON::STOP : ICON::SEND );
     m_send->SetToolTip( stops    ? T( "Parar la respuesta (Esc)" )
                         : queues ? T( "Poner en la cola (Intro)" )
@@ -2025,6 +2077,7 @@ void AI_CHAT_PANEL::loadSettings()
     m_provider = values["proveedor"];
     m_model = values["modelo"];
     m_recents = ParseRecents( values["recientes"] );
+    m_hiddenModels = ParseRecents( values["apagados"] );
     m_sheets = values["organizacion"] != "bloques";
     m_clickKey = ParseClickKey( values["tecla_recomendacion"] );
     m_followAi = values["seguir_a_la_ia"] != "no";
@@ -2046,6 +2099,7 @@ void AI_CHAT_PANEL::saveSettings() const
         std::string text = SerializeKeyValues( { { "proveedor", m_provider },
                                                  { "modelo", m_model },
                                                  { "recientes", SerializeRecents( m_recents ) },
+                                                 { "apagados", SerializeRecents( m_hiddenModels ) },
                                                  { "organizacion", m_sheets ? "hojas" : "bloques" },
                                                  { "tecla_recomendacion", ClickKeyId( m_clickKey ) },
                                                  { "seguir_a_la_ia", m_followAi ? "si" : "no" },
@@ -2591,10 +2645,10 @@ static std::vector<PLAN_STEP> PlanFrom( const nlohmann::json& aEvent )
 }
 
 
-void AI_CHAT_PANEL::loadChat()
+void AI_CHAT_PANEL::loadChat( wxString aProject )
 {
     // La misma en las tres ventanas del proyecto. Sin ninguno abierto, la principal tiene la suya.
-    wxString project = projectFile();
+    wxString project = aProject.IsEmpty() ? projectFile() : aProject;
 
     if( m_manager && ( !wxFileName( project ).IsOk() || !wxFileName::FileExists( project ) ) )
         project = wxS( "gestor" );
@@ -2618,7 +2672,10 @@ void AI_CHAT_PANEL::loadChat()
     m_blank = project == wxS( "gestor" ) && !m_busy && ( m_blank || arrived );
 
     if( m_blank )
+    {
+        m_view->SetLoading( false );
         return;
+    }
 
     // En la ventana principal el motor no se arranca si no hay nada que traer.
     const bool idle = m_manager && !m_busy && !m_engine->IsRunning();
@@ -2628,7 +2685,10 @@ void AI_CHAT_PANEL::loadChat()
     if( !ready.empty() )
         showChat( ready, false );
 
-    if( idle && ( !ready.empty() || ChatFiles( project, wxS( ".jsonl" ) ).empty() ) )
+    const bool none = ChatFiles( project, wxS( ".jsonl" ) ).empty();
+    m_view->SetLoading( ready.empty() && !none );
+
+    if( idle && ( !ready.empty() || none ) )
         return;
 
     m_engine->Request( { { "cmd", "chat" }, { "window", m_manager ? "manager" : "editor" },
@@ -2646,6 +2706,9 @@ void AI_CHAT_PANEL::loadChat()
                             } );
                 }
 
+                if( project == m_chatProject )
+                    m_view->SetLoading( false );
+
                 if( Str( aEvent, "type" ) != "chat" || project != m_chatProject || aEvent.value( "rows", nlohmann::json() ) == rows )
                     return;
 
@@ -2660,6 +2723,13 @@ void AI_CHAT_PANEL::Renew()
 
     if( !m_busy )
         loadChat();
+}
+
+
+void AI_CHAT_PANEL::GoTo( const wxString& aProject )
+{
+    if( !m_busy )
+        loadChat( aProject.IsEmpty() ? wxString( wxS( "gestor" ) ) : aProject );
 }
 
 
@@ -3505,6 +3575,40 @@ void AI_CHAT_PANEL::fillPicker()
             off.push_back( &provider );
     }
 
+    auto hidden = [this]( const std::string& aProvider, const std::string& aModel )
+    { return std::find( m_hiddenModels.begin(), m_hiddenModels.end(), std::make_pair( aProvider, aModel ) ) != m_hiddenModels.end(); };
+
+    // Cuáles salen en la lista: cada uno con su interruptor, y uno por proveedor para todos a la vez.
+    if( m_picker->Managing() )
+    {
+        add( KIND::ACTION, utf( T( "‹  Listo" ) ), "", m_provider, "managed" );
+
+        for( const PROVIDER_INFO* provider : on )
+        {
+            auto it = m_models.find( provider->id );
+
+            if( it == m_models.end() || it->second.empty() )
+                continue;
+
+            const auto seen = std::count_if( it->second.begin(), it->second.end(), [&]( const std::string& m ) { return !hidden( provider->id, m ); } );
+            add( KIND::HEADER, shortName( *provider ) );
+            add( KIND::ACTION, utf( T( "Todos" ) ), std::to_string( seen ) + " de " + std::to_string( it->second.size() ), provider->id, "all" );
+            rows.back().toggle = true;
+            rows.back().off = !seen;
+
+            for( const std::string& model : it->second )
+            {
+                add( KIND::MODEL, ModelName( model ), "", provider->id, model );
+                rows.back().toggle = true;
+                rows.back().off = hidden( provider->id, model );
+            }
+        }
+
+        m_picker->SetCustomTarget( "", "" );
+        m_picker->SetRows( std::move( rows ) );
+        return;
+    }
+
     // Con un solo proveedor y una lista corta los recientes estorban.
     if( m_pickFocus == m_provider && m_recents.size() > 1 )
     {
@@ -3514,7 +3618,7 @@ void AI_CHAT_PANEL::fillPicker()
         {
             const PROVIDER_INFO* provider = findProvider( id );
 
-            if( !provider || !connected( *provider ) )
+            if( !provider || !connected( *provider ) || hidden( id, model ) )
                 continue;
 
             if( !titled )
@@ -3533,6 +3637,9 @@ void AI_CHAT_PANEL::fillPicker()
 
         if( auto it = m_models.find( provider->id ); it != m_models.end() )
             models = it->second;
+
+        const size_t every = models.size();
+        std::erase_if( models, [&]( const std::string& m ) { return hidden( provider->id, m ); } );
 
         // El que está en uso se ve aunque la lista no haya llegado o ya no lo traiga.
         // y va primero, para que al abrir no haya que buscarlo.
@@ -3553,8 +3660,17 @@ void AI_CHAT_PANEL::fillPicker()
             add( KIND::NOTE, utf( T( "Pidiendo la lista de modelos…" ) ) );
         else if( auto it = m_modelErrors.find( provider->id ); it != m_modelErrors.end() )
             add( KIND::NOTE, it->second.empty() ? utf( T( "No pude pedir la lista de modelos." ) ) : it->second );
+        else if( models.empty() && every )
+            add( KIND::NOTE, utf( T( "Los apagaste todos." ) ) );
         else if( models.empty() )
             add( KIND::NOTE, utf( T( "Este proveedor no dio ningún modelo." ) ) );
+    }
+
+    if( std::any_of( m_models.begin(), m_models.end(), []( const auto& m ) { return !m.second.empty(); } ) )
+    {
+        add( KIND::ACTION, utf( T( "Elegir qué modelos salen…" ) ),
+             m_hiddenModels.empty() ? "" : std::to_string( m_hiddenModels.size() ) + utf( m_hiddenModels.size() == 1 ? T( " apagado" ) : T( " apagados" ) ),
+             m_provider, "manage" );
     }
 
     if( !off.empty() )
@@ -3595,6 +3711,34 @@ void AI_CHAT_PANEL::fillPicker()
 
 void AI_CHAT_PANEL::onPicked( const PICK_ROW& aRow )
 {
+    if( m_picker && ( aRow.toggle || aRow.value == "manage" || aRow.value == "managed" ) )
+    {
+        if( !aRow.toggle )
+        {
+            m_picker->SetManaging( aRow.value == "manage" );
+        }
+        else
+        {
+            std::vector<std::string> which{ aRow.value };
+
+            if( aRow.kind == PICK_ROW::KIND::ACTION )
+                which = m_models[aRow.provider];
+
+            for( const std::string& model : which )
+            {
+                std::erase( m_hiddenModels, std::make_pair( aRow.provider, model ) );
+
+                if( !aRow.off )
+                    m_hiddenModels.emplace_back( aRow.provider, model );
+            }
+
+            saveSettings();
+        }
+
+        fillPicker();
+        return;
+    }
+
     const PROVIDER_INFO* provider = findProvider( aRow.provider );
 
     if( m_busy || !provider )
@@ -4055,16 +4199,19 @@ void AI_CHAT_PANEL::Ask( const wxString& aText )
     if( OnNeedVisible )
         OnNeedVisible();
 
-    if( m_answering )
+    if( m_busy && !m_answering )
     {
-        enqueue( aText );
+        m_asked = aText;        // se está preparando otro mensaje: sale detrás
         return;
     }
 
+    // Lo que la persona estuviera escribiendo no se pierde.
+    const wxString draft = m_input->GetValue();
     m_input->SetValue( aText );
+    Send();
 
-    if( !m_busy )
-        Send();
+    if( !draft.IsEmpty() && m_input->GetValue().IsEmpty() )
+        m_input->SetValue( draft );
 }
 
 

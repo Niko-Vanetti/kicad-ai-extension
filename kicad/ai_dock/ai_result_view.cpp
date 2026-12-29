@@ -10,6 +10,7 @@
 #include "ai_dock_theme.h"
 #include "ai_dock_widgets.h"
 #include "ai_fab_page.h"
+#include "ai_opening.h"
 
 #include <algorithm>
 #include <climits>
@@ -20,6 +21,9 @@
 #include <bitmaps.h>
 #include <kiway.h>
 #include <kiway_holder.h>
+#include <kiway_player.h>
+#include <tool/actions.h>
+#include <tool/tool_manager.h>
 #include <wx/bmpbndl.h>
 #include <wx/dcbuffer.h>
 #include <wx/dir.h>
@@ -56,6 +60,7 @@ bool                                      g_solid = false;       ///< y verla en
 std::map<wxString, bool>                  g_open;                ///< qué está desplegado en la lista
 std::function<void( const wxString&, const wxString& )> g_hand;  ///< abrir en su editor
 std::function<void( const wxString&, const wxString& )> g_menu;
+std::function<bool( const wxString&, bool )> g_edit;             ///< abrir el editor sin enseñarlo
 std::function<void()>                     g_research;
 std::function<void( const wxString& )>    g_ask;
 wxWeakRef<wxWindow>                       g_frame;
@@ -168,9 +173,9 @@ void Walk( std::vector<RESULT_SHOT>& aOut, const RESULT_SHOT& aThis )
 
     const SHEET_INFO info = ReadSheet( ReadFile( aThis.source ) );
 
-    // La principal sale aunque aún no tenga nada: es la que se abre para empezar.
-    if( !aThis.depth || !info.links.empty() || !info.parts.empty() )
-        aOut.push_back( aThis );
+    // Una vacía también sale, dicho con su ícono: que falte sin explicación parece un error.
+    aOut.push_back( aThis );
+    aOut.back().blank = info.links.empty() && info.parts.empty();
 
     for( const SHEET_LINK& link : info.links )
     {
@@ -266,11 +271,20 @@ RESULT_VIEW::RESULT_VIEW( wxWindow* aParent ) :
     m_up = button( T( "‹" ), T( "Volver a la hoja de la que cuelga" ), [this]() { up(); } );
     m_research = button( T( "Investigación" ), T( "Volver a ver las hojas que leyó la IA y lo que sacó de ellas" ),
                          []() { if( g_research ) g_research(); } );
+    m_edit = button( T( "Editar" ), T( "Mover, cablear y cambiar cosas aquí mismo, con las teclas de KiCad. También con doble clic." ), [this]() { edit(); } );
+    m_done = new FLAT_BUTTON( this, wxID_ANY, T( "Listo" ), FLAT_BUTTON::KIND::PRIMARY );
+    m_done->SetToolTip( T( "Guardar y volver a solo mirar" ) );
+    m_done->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { rest(); } );
+    m_done->Hide();
+    m_watch.Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { follow(); } );
     m_editor = button( T( "Abrir en el editor" ), wxEmptyString,
                        [this]()
                        {
+                           const RESULT_SHOT shot = m_shot;
+                           rest();
+
                            if( g_hand && m_index < static_cast<int>( g_shots.size() ) )
-                               g_hand( m_shot.project, OnDisk( m_shot ) );
+                               g_hand( shot.project, OnDisk( shot ) );
                        } );
     m_flip = button( T( "Dar la vuelta" ), T( "Ver la placa por el otro lado" ), canvas( []( LIVE_CANVAS* c ) { c->Flip(); } ) );
     m_less = button( T( "−" ), T( "Alejar" ), canvas( []( LIVE_CANVAS* c ) { c->Zoom( false ); } ) );
@@ -304,6 +318,149 @@ RESULT_VIEW::RESULT_VIEW( wxWindow* aParent ) :
         Bind( type, &RESULT_VIEW::onMouse, this );
 
     show( 0 );
+}
+
+
+namespace
+{
+void Check();
+}
+
+
+RESULT_VIEW::~RESULT_VIEW()
+{
+    // La ventana del editor es de KiCad: que no se vaya con esta.
+    if( m_nested )
+    {
+        m_nested->Unbind( wxEVT_CLOSE_WINDOW, &RESULT_VIEW::onEditorClose, this );
+        Unnest( m_nested );
+    }
+}
+
+
+void RESULT_VIEW::Rest( wxWindow* aFrame )
+{
+    if( RESULT_VIEW* view = Find( aFrame ) )
+        view->rest();
+}
+
+
+LIVE_SOURCE RESULT_VIEW::source() const
+{
+    const wxFileName project( m_shot.project );
+    return { SettingsCopy( project ), project.GetPath(), m_shot.root, m_shot.stamp, m_shot.path };
+}
+
+
+void RESULT_VIEW::edit()
+{
+    // El segundo clic de entrar en una hoja no es para editarla.
+    if( m_nested || !m_canvas || m_shot.solid || m_shot.fab || !g_edit || wxGetUTCTimeMillis() - m_shownAt < 600 )
+        return;
+
+    const RESULT_SHOT shot = m_shot;
+    KIWAY_HOLDER*     holder = dynamic_cast<KIWAY_HOLDER*>( wxGetTopLevelParent( this ) );
+    const FRAME_T     type = shot.board ? FRAME_PCB_EDITOR : FRAME_SCH;
+
+    if( !holder || !g_edit( shot.project, shot.board ) || !m_canvas )
+        return;
+
+    KIWAY_PLAYER* player = holder->Kiway().Player( type, false );
+
+    // Ya lo tiene abierto en su propia ventana, o el sistema no deja traerlo aquí.
+    if( !player || !Veiled( player ) || !Nest( player, this ) )
+    {
+        if( g_hand )
+            g_hand( shot.project, OnDisk( shot ) );
+
+        return;
+    }
+
+    m_nested = player;
+    m_nestBoard = shot.board;
+    m_nestProject = shot.project;
+    m_part = {};
+    player->Bind( wxEVT_CLOSE_WINDOW, &RESULT_VIEW::onEditorClose, this );
+
+    const LIVE_SOURCE from = source();
+    seat();
+    m_canvas->Lead( player, &from );
+    m_canvas->Hide();
+    player->SetFocus();
+    m_watch.Start( 400 );
+    follow();
+    Refresh();
+}
+
+
+void RESULT_VIEW::rest()
+{
+    if( !m_nested )
+        return;
+
+    KIWAY_PLAYER*     player = static_cast<KIWAY_PLAYER*>( m_nested.get() );
+    LIVE_CANVAS*      canvas = m_canvases[m_nestBoard ? 1 : 0];
+    m_watch.Stop();
+
+    // Lo que tuviera a medias en la mano se suelta; lo hecho se guarda.
+    player->GetToolManager()->RunAction( ACTIONS::cancelInteractive );
+
+    if( player->IsContentModified() )
+        player->GetToolManager()->RunAction( ACTIONS::save );
+
+    if( canvas )
+        canvas->Lead( nullptr, nullptr );
+
+    m_nested = nullptr;
+    player->Unbind( wxEVT_CLOSE_WINDOW, &RESULT_VIEW::onEditorClose, this );
+    Unnest( player );
+
+    if( m_canvas )
+        m_canvas->Show();
+
+    if( !g_project.IsEmpty() )
+        Check();
+
+    show( m_index, true );
+}
+
+
+void RESULT_VIEW::onEditorClose( wxCloseEvent& aEvent )
+{
+    aEvent.Skip();
+    rest();
+}
+
+
+void RESULT_VIEW::follow()
+{
+    if( !m_nested || !m_canvas )
+        return;
+
+    if( m_nestBoard )
+    {
+        if( std::vector<LIVE_LAYER> now = m_canvas->Layers(); now != m_layers )
+        {
+            m_layers = std::move( now );
+            Refresh();
+        }
+
+        return;
+    }
+
+    const std::vector<wxString> at = m_canvas->Where();
+
+    for( size_t i = 0; at != m_shot.path && i < g_shots.size(); ++i )
+    {
+        if( g_shots[i].project == m_nestProject && !g_shots[i].board && !g_shots[i].fab && g_shots[i].path == at )
+        {
+            m_index = static_cast<int>( i );
+            m_shot = g_shots[i];
+            seat();
+            Refresh();
+            return;
+        }
+    }
 }
 
 
@@ -503,8 +660,9 @@ void RESULT_VIEW::SetParts( wxWindow* aFrame, std::vector<RESULT_PART> aParts )
 
 
 void RESULT_VIEW::SetHands( std::function<void( const wxString&, const wxString& )> aOpen,
-                            std::function<void( const wxString&, const wxString& )> aMenu )
+                            std::function<void( const wxString&, const wxString& )> aMenu, std::function<bool( const wxString&, bool )> aEdit )
 {
+    g_edit = std::move( aEdit );
     g_hand = std::move( aOpen );
     g_menu = std::move( aMenu );
 }
@@ -633,6 +791,8 @@ void RESULT_VIEW::seat()
     m_up->SetPosition( wxPoint( FromDIP( 4 ), ( FromDIP( 36 ) - m_up->GetSize().y ) / 2 ) );
     m_research->Show( any && g_research );
     m_flip->Show( any && m_shot.solid );
+    m_edit->Show( any && !m_nested && g_edit && !m_shot.solid && !m_shot.fab );
+    m_done->Show( !!m_nested );
 
     m_editor->Show( any );
     m_editor->SetLabel( m_shot.fab ? T( "Abrir en su ventana" ) : T( "Abrir en el editor" ) );
@@ -642,7 +802,7 @@ void RESULT_VIEW::seat()
 
     int x = GetClientSize().x - FromDIP( 6 );
 
-    for( FLAT_BUTTON* button : { m_plus, m_fit, m_less, m_flip, m_editor, m_research } )
+    for( FLAT_BUTTON* button : { m_plus, m_fit, m_less, m_flip, m_editor, m_edit, m_done, m_research } )
     {
         if( !button->IsShown() )
             continue;
@@ -657,6 +817,9 @@ void RESULT_VIEW::seat()
 
     if( m_fab )
         m_fab->SetSize( stage() );
+
+    if( m_nested )
+        FitNested( m_nested, stage() );
 }
 
 
@@ -667,6 +830,9 @@ void RESULT_VIEW::show( int aIndex, bool aKeep )
     m_shot = count ? g_shots[m_index] : RESULT_SHOT();
     m_part = {};
     m_failed = false;
+
+    if( !aKeep )
+        m_shownAt = wxGetUTCTimeMillis();
 
     if( !m_shot.board || m_shot.solid || m_shot.fab || !aKeep )
     {
@@ -696,6 +862,26 @@ void RESULT_VIEW::load()
 {
     if( !std::exchange( m_due, false ) || m_index >= static_cast<int>( g_shots.size() ) )
         return;
+
+    if( m_nested )
+    {
+        // Otra hoja del mismo esquema: se va a ella sin dejar de editar.
+        if( m_shot.project == m_nestProject && m_shot.board == m_nestBoard && !m_shot.solid && !m_shot.fab )
+        {
+            const LIVE_SOURCE from = source();
+            m_canvas->Lead( m_nested, m_keep ? nullptr : &from );
+            m_layers = m_canvas->Layers();
+            seat();
+            Refresh();
+            return;
+        }
+
+        const int  to = m_index;
+        const bool keep = m_keep;
+        rest();
+        show( to, keep );
+        m_due = false;
+    }
 
     if( m_shot.fab )
     {
@@ -738,6 +924,7 @@ void RESULT_VIEW::load()
         {
             canvas->Hide();
             canvas->OnUp = [this]() { up(); };
+            canvas->OnEdit = [this]() { edit(); };
             canvas->OnSheet = [this]( const wxString& aName )
             {
                 if( const int child = childOf( aName ); child >= 0 )
@@ -752,8 +939,7 @@ void RESULT_VIEW::load()
         }
     }
 
-    const wxFileName  project( m_shot.project );
-    const LIVE_SOURCE from{ SettingsCopy( project ), project.GetPath(), m_shot.root, m_shot.stamp, m_shot.path };
+    const LIVE_SOURCE from = source();
     LIVE_CANVAS*      before = m_canvas;
     m_canvas = canvas;
 
@@ -783,7 +969,7 @@ wxRect RESULT_VIEW::column() const
 
     // Lo que piden los nombres, sin comerse el dibujo. Contraer algo no la encoge.
     for( const RESULT_SHOT& shot : g_shots )
-        wide = std::max( wide, GetTextExtent( shot.title ).x + FromDIP( 62 + 14 * std::min( shot.depth + ( g_parts.size() > 1 ), 7 ) ) );
+        wide = std::max( wide, GetTextExtent( shot.title ).x + FromDIP( ( shot.blank ? 104 : 62 ) + 14 * std::min( shot.depth + ( g_parts.size() > 1 ), 7 ) ) );
 
     for( const PART& part : g_parts )
         wide = std::max( wide, g_parts.size() > 1 ? GetTextExtent( part.name ).x + FromDIP( 44 ) : 0 );
@@ -1052,7 +1238,7 @@ void RESULT_VIEW::onPaint()
     {
         int right = size.x;
 
-        for( FLAT_BUTTON* button : { m_research, m_editor, m_flip, m_less } )
+        for( FLAT_BUTTON* button : { m_research, m_done, m_edit, m_editor, m_flip, m_less } )
         {
             if( button->IsShown() )
                 right = std::min( right, button->GetPosition().x );
@@ -1147,6 +1333,23 @@ void RESULT_VIEW::onPaint()
             }
 
             const RESULT_SHOT& shot = g_shots[row.shot];
+
+            if( shot.blank && gc )
+            {
+                const wxString said = T( "vacía" );
+                DrawIcon( gc.get(), ICON::BLANK, wxRect2DDouble( x, y + ( tall - icon ) / 2.0, icon, icon ), theme.Dim() );
+                gc->Flush();
+                dc.SetFont( theme.SmallFont() );
+                const int wide = dc.GetTextExtent( said ).x, left = x + icon + FromDIP( 6 );
+                dc.SetTextForeground( theme.Dim() );
+                dc.DrawText( said, tree().width - wide - FromDIP( 8 ), y + ( tall - dc.GetCharHeight() ) / 2 );
+                dc.SetFont( theme.Font() );
+                dc.SetTextForeground( theme.Muted() );
+                dc.DrawText( wxControl::Ellipsize( shot.title, dc, wxELLIPSIZE_END, std::max( 1, tree().width - left - wide - FromDIP( 14 ) ), wxELLIPSIZE_FLAGS_NONE ),
+                             left, y + ( tall - dc.GetCharHeight() ) / 2 );
+                continue;
+            }
+
             dc.DrawBitmap( KiBitmapBundle( shot.fab ? BITMAPS::icon_gerbview_24 : shot.board ? BITMAPS::icon_pcbnew_24 : BITMAPS::icon_eeschema_24 ).GetBitmap( wxSize( icon, icon ) ),
                            x, y + ( tall - icon ) / 2, true );
             name( shot.title, x + icon + FromDIP( 6 ), theme.Text() );

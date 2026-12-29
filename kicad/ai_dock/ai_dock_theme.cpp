@@ -557,6 +557,27 @@ void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
         path.AddLineToPoint( P( 0.78, 0.66 ) );
         break;
 
+    case ICON::BLANK:
+        // El borde de una hoja a trazos: está, pero sin nada dentro.
+        for( int i = 0; i < 4; ++i )
+        {
+            const double from = 0.10 + i * 0.22, to = from + 0.12;
+            path.MoveToPoint( P( 0.16, from ) );
+            path.AddLineToPoint( P( 0.16, to ) );
+            path.MoveToPoint( P( 0.84, from ) );
+            path.AddLineToPoint( P( 0.84, to ) );
+        }
+
+        for( double x0 : { 0.26, 0.58 } )
+        {
+            path.MoveToPoint( P( x0, 0.06 ) );
+            path.AddLineToPoint( P( x0 + 0.16, 0.06 ) );
+            path.MoveToPoint( P( x0, 0.94 ) );
+            path.AddLineToPoint( P( x0 + 0.16, 0.94 ) );
+        }
+
+        break;
+
     case ICON::BLOCKS:
         for( double at : { 0.10, 0.56 } )
         {

@@ -132,6 +132,13 @@ private:
     {
         aEvent.Skip();
 
+        // La fila del pie es una sola: al salir el ratón deja de estar señalada.
+        if( aEvent.Leaving() && m_rows.size() == 1 )
+        {
+            m_selected = -1;
+            Refresh();
+        }
+
         if( m_scroll.OnMouse( aEvent ) || aEvent.Leaving() )
             return;
 
@@ -219,6 +226,16 @@ private:
 
             int right = room;
 
+            if( row.toggle )
+            {
+                const double w = FromDIP( 26 ), t = FromDIP( 14 ), knob = t - FromDIP( 4 );
+                const double x = left + room - w, at = top + ( h - t ) / 2.0;
+                FillRoundRect( gc.get(), wxRect2DDouble( x, at, w, t ), t / 2, row.off ? theme.Line() : theme.Accent() );
+                FillRoundRect( gc.get(), wxRect2DDouble( row.off ? x + FromDIP( 2 ) : x + w - knob - FromDIP( 2 ), at + FromDIP( 2 ), knob, knob ),
+                               knob / 2, row.off ? theme.Muted() : theme.OnAccent() );
+                right -= static_cast<int>( w ) + FromDIP( 10 );
+            }
+
             if( row.current )
             {
                 const int icon = FromDIP( 13 );
@@ -235,7 +252,7 @@ private:
                          + FromDIP( 8 );
             }
 
-            text( row.label, row.current ? theme.BoldFont() : theme.Font(), theme.Text(), left, right,
+            text( row.label, row.current ? theme.BoldFont() : theme.Font(), row.off ? theme.Dim() : theme.Text(), left, right,
                   top, h, false );
         }
 
@@ -262,9 +279,14 @@ MODEL_PICKER::MODEL_PICKER( wxWindow* aAnchor, std::function<void( const PICK_RO
     m_list = new PICK_LIST( this );
     m_list->OnPick = [this]( const PICK_ROW& aRow ) { pick( aRow ); };
 
+    m_foot = new PICK_LIST( this );
+    m_foot->OnPick = m_list->OnPick;
+    m_foot->Hide();
+
     wxBoxSizer* top = new wxBoxSizer( wxVERTICAL );
     top->Add( m_search, 0, wxEXPAND | wxALL, FromDIP( 8 ) );
     top->Add( m_list, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 1 );
+    top->Add( m_foot, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM | wxTOP, 1 );
     SetSizer( top );
 
     Bind( wxEVT_PAINT, &MODEL_PICKER::onPaint, this );
@@ -291,6 +313,13 @@ MODEL_PICKER::MODEL_PICKER( wxWindow* aAnchor, std::function<void( const PICK_RO
 }
 
 
+void MODEL_PICKER::SetManaging( bool aManaging )
+{
+    m_managing = aManaging;
+    m_search->Clear();
+}
+
+
 void MODEL_PICKER::SetCustomTarget( const std::string& aProvider, const std::string& aName )
 {
     m_customProvider = aProvider;
@@ -301,6 +330,17 @@ void MODEL_PICKER::SetCustomTarget( const std::string& aProvider, const std::str
 void MODEL_PICKER::SetRows( std::vector<PICK_ROW> aRows )
 {
     const bool first = m_rows.empty();
+    const auto foot = std::find_if( aRows.begin(), aRows.end(), []( const PICK_ROW& row )
+                                    { return row.value == "manage" || row.value == "managed"; } );
+    m_foot->Show( foot != aRows.end() );
+
+    if( foot != aRows.end() )
+    {
+        m_foot->SetRows( { *foot }, -1 );
+        m_foot->SetMinSize( wxSize( -1, m_foot->ContentHeight() ) );
+        aRows.erase( foot );
+    }
+
     m_rows = std::move( aRows );
     filter( !first );
     place();
@@ -373,7 +413,8 @@ void MODEL_PICKER::place()
     const int    below = area.GetBottom() - anchor.GetBottom() - 2 * gap;
     const bool   up = above >= FromDIP( 260 ) || above >= below;
     const int    width = std::min( FromDIP( 330 ), area.width );
-    const int    want = m_search->GetBestSize().y + FromDIP( 16 ) + m_list->ContentHeight() + 2;
+    const int    want = m_search->GetBestSize().y + FromDIP( 16 ) + m_list->ContentHeight() + 2
+                         + ( m_foot->IsShown() ? m_foot->ContentHeight() + 2 : 0 );
     const int    height = std::max( FromDIP( 120 ), std::min( { want, FromDIP( 430 ), up ? above : below } ) );
     const int    x = std::clamp( anchor.x, area.x, area.x + area.width - width );
 
@@ -390,6 +431,13 @@ void MODEL_PICKER::pick( const PICK_ROW& aRow )
 
     const PICK_ROW picked = aRow;
     auto           onPick = m_onPick;
+
+    if( picked.toggle || picked.value == "manage" || picked.value == "managed" )
+    {
+        onPick( picked );
+        return;
+    }
+
     dismiss();
     onPick( picked );
 }
@@ -451,6 +499,9 @@ void MODEL_PICKER::onPaint( wxPaintEvent& )
     dc.SetPen( wxPen( THEME::Get().Line() ) );
     dc.SetBrush( wxBrush( THEME::Get().Bg1() ) );
     dc.DrawRectangle( GetClientRect() );
+
+    if( m_foot->IsShown() )
+        dc.DrawLine( 0, m_foot->GetPosition().y - 1, GetClientSize().x, m_foot->GetPosition().y - 1 );
 }
 
 } // namespace AI_DOCK

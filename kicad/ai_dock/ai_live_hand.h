@@ -83,6 +83,13 @@ private:
             m_moving = false;
             m_from = m_last = at;
 
+            if( aEvent.LeftDClick() && m_owner->OnEdit )
+            {
+                m_down = false;
+                m_owner->CallAfter( [owner = m_owner]() { owner->OnEdit(); } );
+                return;
+            }
+
             if( !m_panel->HasCapture() )
                 m_panel->CaptureMouse();
         }
@@ -136,6 +143,8 @@ private:
             m_owner->Fit();
         else if( code == WXK_BACK && aEvent.AltDown() && m_owner->OnUp )
             m_owner->CallAfter( [owner = m_owner]() { owner->OnUp(); } );
+        else if( !aEvent.HasAnyModifiers() && m_owner->OnEdit && ( code == WXK_DELETE || ( code < 128 && wxString( wxS( "MGRXYEWALPVD" ) ).Contains( wxChar( code ) ) ) ) )
+            m_owner->CallAfter( [owner = m_owner]() { owner->OnEdit(); } );
         else
             aEvent.Skip();
     }

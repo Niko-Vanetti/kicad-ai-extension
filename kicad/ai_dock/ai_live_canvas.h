@@ -57,6 +57,8 @@ struct LIVE_LAYER
     bool     used = false;          ///< de cobre y con pistas o vertidos
     bool     shown = true;
     bool     top = false;           ///< la que se ve por encima
+
+    bool operator==( const LIVE_LAYER& ) const = default;
 };
 
 
@@ -78,6 +80,17 @@ public:
     virtual void                    ShowLayer( int aLayer, bool aShow ) {}
     virtual void                    TopLayer( int aLayer ) {}
 
+    /**
+     * Mientras se edita aquí mismo manda el editor de KiCad: las capas y los botones de ampliar son los suyos.
+     * @param aEditor nulo cuando se deja de editar
+     * @param aGo a qué hoja ir, o nulo para quedarse en la que está
+     */
+    virtual void Lead( wxWindow* aEditor, const LIVE_SOURCE* aGo ) {}
+
+    /// La hoja en la que está el editor, de cuadro en cuadro.
+    virtual std::vector<wxString> Where() const { return {}; }
+
+    std::function<void()>                         OnEdit;        ///< doble clic, o una tecla de las de editar
     std::function<void( const wxString& aSheet )> OnSheet;       ///< un clic en el cuadro de una hoja
     std::function<void( const LIVE_PART* )>       OnPart;        ///< un clic en una pieza, o en nada
     std::function<void()>                         OnUp;          ///< salir de la hoja, con el teclado

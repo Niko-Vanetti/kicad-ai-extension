@@ -83,6 +83,18 @@ void ShowVeiled( wxTopLevelWindow* aWindow );
 /// Y al abrirla la persona, sale como cualquier otra.
 void Unveil( wxTopLevelWindow* aWindow );
 
+/**
+ * Mete el editor de KiCad en aHost, sin marco, menús ni paneles: solo el dibujo y sus herramientas. Es el de verdad,
+ * con sus teclas y su deshacer. Ya tiene que estar abierto, aunque nadie lo vea. Falso donde no se puede (fuera de
+ * Windows).
+ */
+bool Nest( wxTopLevelWindow* aWindow, wxWindow* aHost );
+bool Nested( const wxWindow* aWindow );
+void FitNested( wxTopLevelWindow* aWindow, const wxRect& aWhere );
+
+/// Vuelve a ser una ventana como las demás, con lo que tenía; queda abierta sin que nadie la vea (ver Unveil).
+void Unnest( wxTopLevelWindow* aWindow );
+
 /// No hay nadie mirándola: minimizada, escondida o cerrada.
 bool Unseen( const wxTopLevelWindow* aWindow );
 

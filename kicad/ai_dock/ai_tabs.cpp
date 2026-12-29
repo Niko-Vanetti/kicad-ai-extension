@@ -224,7 +224,7 @@ bool TABS::rests() const
         if( KIWAY_PLAYER* player = m_frame->Kiway().Player( type, false ); player && player->IsShown() )
         {
             // El que abrió la IA sin enseñarlo no lo está usando nadie.
-            if( !Veiled( player ) || player->IsContentModified() )
+            if( !( Veiled( player ) || Nested( player ) ) || player->IsContentModified() )
                 return false;
         }
     }
@@ -650,6 +650,7 @@ void TABS::Open( std::string aPath )      // copia: gather() rehace la lista de 
 
     m_going = aPath;
     look();
+    RESULT_VIEW::Rest( m_frame );       // lo que se estaba editando ahí queda guardado
 
     for( const PEER& peer : m_peers )
     {
@@ -668,23 +669,25 @@ void TABS::Open( std::string aPath )      // copia: gather() rehace la lista de 
         CallAfter(
                 [this, aPath]()
                 {
-                    // La pestaña cambia ya; la conversación y el dibujo, fundiéndose cuando estén los nuevos.
-                    if( auto* bar = dynamic_cast<TAB_BAR*>( wxWindow::FindWindowByName( TAB_BAR_NAME, m_frame ) ) )
-                    {
+                    // La pestaña, la conversación y el dibujo cambian ya; cargar el proyecto en KiCad va después.
+                    auto* bar = dynamic_cast<TAB_BAR*>( wxWindow::FindWindowByName( TAB_BAR_NAME, m_frame ) );
+                    auto* chat = dynamic_cast<AI_CHAT_PANEL*>( wxWindow::FindWindowByName( CHAT_WINDOW_NAME, m_frame ) );
+
+                    if( bar )
                         bar->Now();
-                        const wxPoint from = bar->ClientToScreen( wxPoint( 0, bar->GetClientSize().y ) );
-                        const wxPoint to = m_frame->ClientToScreen( wxPoint( m_frame->GetClientSize().x, m_frame->GetClientSize().y ) );
-                        m_fade = std::make_unique<FADE>( m_frame, wxRect( from.x, from.y, to.x - from.x, to.y - from.y ) );
-                    }
 
-                    load( aPath );
-
-                    if( auto* chat = dynamic_cast<AI_CHAT_PANEL*>( wxWindow::FindWindowByName( CHAT_WINDOW_NAME, m_frame ) ) )
-                        chat->Renew();
+                    if( chat )
+                        chat->GoTo( wxString::FromUTF8( aPath ) );
 
                     RESULT_VIEW::ShowProject( m_frame, wxString::FromUTF8( aPath ) );
                     m_frame->Update();
-                    m_fading = 4;
+
+                    if( !load( aPath ) )
+                        RESULT_VIEW::ShowProject( m_frame, wxString::FromUTF8( project() ) );
+
+                    if( chat )
+                        chat->Renew();
+
                     m_loading = false;
                     m_last = "?";
                     gather();
