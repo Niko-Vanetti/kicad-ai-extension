@@ -405,6 +405,13 @@ void CHAT_VIEW::ClearMessages()
 }
 
 
+/// El margen de los lados: en una ventana ancha, la conversación es una columna centrada.
+static int Gutter( const wxWindow* aWindow, int aLeast )
+{
+    return std::max( aLeast, ( aWindow->GetClientSize().x - aWindow->FromDIP( 780 ) ) / 2 );
+}
+
+
 void CHAT_VIEW::relayout()
 {
     std::vector<LAYOUT_ITEM> before = std::move( m_layout );
@@ -422,12 +429,12 @@ void CHAT_VIEW::relayout()
     wxClientDC dc( this );
     dc.SetFont( THEME::Get().Font() );
 
-    const int margin = FromDIP( 12 );
+    const int margin = Gutter( this, FromDIP( 12 ) );
     const int padX = FromDIP( 11 );
     const int padY = FromDIP( 8 );
     const int lineH = dc.GetCharHeight() + FromDIP( 3 );
     const int copySide = FromDIP( 20 );
-    int       y = margin;
+    int       y = FromDIP( 12 );
 
     if( m_messages.empty() )
     {
@@ -435,7 +442,7 @@ void CHAT_VIEW::relayout()
         const int rowW = width - 2 * margin;
         const int textW = rowW - FromDIP( 40 );
         // Título y subtítulo de paintEmpty, con sus huecos.
-        const int room = GetClientSize().y - 2 * margin - lineH - FromDIP( 44 );
+        const int room = GetClientSize().y - FromDIP( 24 ) - lineH - FromDIP( 44 );
         y = 0;
 
         for( const wxString& example : m_examples )
@@ -1194,16 +1201,12 @@ void CHAT_VIEW::onRightUp( wxMouseEvent& aEvent )
 
     const wxString selected = selectedText();
     const wxString all = allText();
-    const MENU_IDS ids( 3 );
-    wxMenu         menu;
-    menu.Append( ids[0], T( "Copiar lo seleccionado" ) )->Enable( !selected.IsEmpty() );
-    menu.Append( ids[1], T( "Copiar este mensaje" ) )->Enable( !message.IsEmpty() );
-    menu.Append( ids[2], T( "Copiar toda la conversación" ) );
+    const int      picked = PickChoice( this, { { T( "Copiar lo seleccionado" ), {}, ICON::COPY, !selected.IsEmpty() },
+                                                { T( "Copiar este mensaje" ), {}, ICON::COPY, !message.IsEmpty() },
+                                                { T( "Copiar toda la conversación" ), {}, ICON::COPY } } );
 
-    const int picked = GetPopupMenuSelectionFromUser( menu, aEvent.GetPosition() );
-
-    if( ids.Contains( picked ) )
-        Copy( ids.Index( picked ) == 0 ? selected : ids.Index( picked ) == 1 ? message : all );
+    if( picked >= 0 )
+        Copy( picked == 0 ? selected : picked == 1 ? message : all );
 }
 
 
@@ -1230,11 +1233,24 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     m_engine->OnClosed( [this]() { m_configured = false; } );
     loadSettings();
 
+    m_sideButton = new FLAT_BUTTON( chat, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST, ICON::PANEL );
+    m_sideButton->SetSquare( FromDIP( 28 ) );
+    m_sideButton->Hide();
+    m_sideButton->Bind( wxEVT_BUTTON,
+                        [this]( wxCommandEvent& )
+                        {
+                            if( m_sideShown && Researching() )
+                                m_work->ShowResearch( false );
+
+                            WantSidePanel( !m_sideShown );
+                        } );
+
     FLAT_BUTTON* again = new FLAT_BUTTON( chat, wxID_ANY, wxEmptyString,
                                             FLAT_BUTTON::KIND::GHOST, ICON::NEW_CHAT );
     again->SetSquare( FromDIP( 28 ) );
     again->SetToolTip( T( "Conversación nueva" ) );
     chat->Head()->Add( again, 0, wxALIGN_CENTER_VERTICAL );
+    chat->Head()->Add( m_sideButton, 0, wxALIGN_CENTER_VERTICAL );
 
     m_view = new CHAT_VIEW( chat );
     m_plan = new PLAN_LIST( chat );
@@ -1243,11 +1259,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
 
     if( aManager )
     {
-        m_view->SetWelcome( T( "Creo el proyecto y empiezo el esquema." ),
-                            { T( "Hazme una placa con un ESP32 y un sensor de temperatura" ),
-                              T( "Crea un proyecto para un cargador USB-C de una celda de litio" ),
-                              T( "Abre el último proyecto en el que trabajé" ),
-                              T( "Diseña un puente H para un motor de 12 V" ) } );
+        // La bienvenida, según para qué se usa: updateOptions().
     }
     else
     {
@@ -1279,9 +1291,13 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
                                      FLAT_BUTTON::KIND::GHOST, ICON::NONE, ICON::CHEVRON_DOWN );
     m_modelButton->SetToolTip( T( "Elegir con qué IA hablar y su modelo" ) );
 
-    m_modeButton = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST, ICON::NONE, ICON::CHEVRON_DOWN );
-    m_modeButton->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { onModeMenu(); } );
-    updateModeButton();
+    // Para qué se usa y dónde dibuja la IA: en la ventana principal, que es donde se empieza.
+    m_goalButton = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST, ICON::BULB, ICON::CHEVRON_DOWN );
+    m_goalButton->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { onGoalMenu(); } );
+    m_goalButton->Show( aManager );
+    m_lookButton = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST, ICON::PANEL, ICON::CHEVRON_DOWN );
+    m_lookButton->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { onLookMenu(); } );
+    m_lookButton->Show( aManager );
 
     // Cómo se organiza el esquema lo decide la persona, no la IA.
     m_layoutButton = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST,
@@ -1291,9 +1307,10 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
 
     wxSizer* footer = m_input->GetFooterSizer();
     footer->Add( m_modelButton, 0, wxALIGN_CENTER_VERTICAL );
-    footer->Add( m_modeButton, 0, wxALIGN_CENTER_VERTICAL );
     footer->Add( m_layoutButton, 0, wxALIGN_CENTER_VERTICAL );
     footer->AddStretchSpacer();
+    footer->Add( m_goalButton, 0, wxALIGN_CENTER_VERTICAL );
+    footer->Add( m_lookButton, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
     footer->Add( m_stop, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
     footer->Add( m_send, 0, wxALIGN_CENTER_VERTICAL );
 
@@ -1325,11 +1342,27 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     top->Add( chat, 1, wxEXPAND | wxALL, FromDIP( CARD_GAP ) );
     problems->Show( !aManager );
     chat->Body()->Add( m_view, 1, wxEXPAND );
-    chat->Body()->Add( m_plan, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 7 ) );
-    chat->Body()->Add( m_ask, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 7 ) );
-    chat->Body()->Add( m_queueBox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 7 ) );
-    chat->Body()->Add( m_input, 0, wxEXPAND | wxALL, FromDIP( 7 ) );
+    wxBoxSizer* below = new wxBoxSizer( wxVERTICAL );
+    below->Add( m_plan, 0, wxEXPAND | wxTOP, FromDIP( 7 ) );
+    below->Add( m_ask, 0, wxEXPAND | wxTOP, FromDIP( 7 ) );
+    below->Add( m_queueBox, 0, wxEXPAND | wxTOP, FromDIP( 7 ) );
+    below->Add( m_input, 0, wxEXPAND | wxTOP | wxBOTTOM, FromDIP( 7 ) );
+    wxSizerItem* column = chat->Body()->Add( below, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP( 7 ) );
+
+    // Alineado con la conversación.
+    m_view->Bind( wxEVT_SIZE,
+                  [this, chat, column]( wxSizeEvent& aEvent )
+                  {
+                      aEvent.Skip();
+
+                      if( const int side = Gutter( m_view, FromDIP( 7 ) ); side != column->GetBorder() )
+                      {
+                          column->SetBorder( side );
+                          CallAfter( [chat]() { chat->Layout(); } );
+                      }
+                  } );
     SetSizer( top );
+    updateOptions();
 
     again->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onNewChat, this );
     m_modelButton->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onModelMenu, this );
@@ -1580,6 +1613,10 @@ nlohmann::json AI_CHAT_PANEL::otherEditor( const wxString& aEditor, const nlohma
             player->Show( true );
             player->Raise();
         }
+    }
+    else if( CurrentLook() == LOOK::SIDE && op != "snapshot" && op != "finish" && op != "rest" )
+    {
+        Unveil( player );       // se abrió escondido y después se eligió verlo
     }
 
     // Cada editor es una biblioteca aparte con su propio panel: se le habla con un evento.
@@ -2619,7 +2656,7 @@ void AI_CHAT_PANEL::loadChat()
 
 void AI_CHAT_PANEL::Renew()
 {
-    updateModeButton();
+    updateOptions();
 
     if( !m_busy )
         loadChat();
@@ -2800,13 +2837,13 @@ void AI_CHAT_PANEL::showWork( const nlohmann::json& aEvent )
     if( m_work && m_work->Gone() )      // se cambió de modo a media respuesta
         m_work.reset();
 
-    // Lo que hace un editor ya se ve en él, salvo para quien solo quiere el chat.
-    if( !m_work || ( m_manager && m_mirroring && CurrentLook() != LOOK::CHAT ) )
+    // Lo que hace un editor ya se ve en él, salvo que trabaje escondido.
+    if( !m_work || ( m_manager && m_mirroring && CurrentLook() == LOOK::SIDE ) )
         return;
 
     if( type == "begin" )
     {
-        m_work->Begin( m_manager ? CurrentLook() == LOOK::CHAT : nothingDrawn() );
+        m_work->Begin( nothingDrawn() );
         m_work->SetFollowing( aEvent.value( "on", true ) );
         updateProgress();
     }
@@ -2904,7 +2941,7 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
                          { "schematic_path", std::string( schematic.GetFullPath().ToUTF8() ) },
                          { "project", std::string( projectFile().ToUTF8() ) },
                          { "layout", m_sheets ? "hojas" : "bloques" },
-                         { "mode", AiAsks() ? "pregunta" : "decide" },
+                         { "goal", CurrentGoal() < 0 ? "" : Goals()[CurrentGoal()].id },
                          { "pictures", true },
                          { "canvas", static_cast<bool>( m_drawer ) } },
             [this]( const nlohmann::json& aEvent ) { onTurn( aEvent ); } );
@@ -3239,31 +3276,85 @@ void AI_CHAT_PANEL::updateLayoutButton()
 }
 
 
-void AI_CHAT_PANEL::updateModeButton()
+bool AI_CHAT_PANEL::Researching() const
 {
-    const wxString label = AiAsks() ? T( "Semiautomática" ) : T( "Automática" );
-    m_modeButton->SetToolTip( AiAsks() ? T( "Diseño asistido: la IA te consulta las decisiones importantes" )
-                                       : T( "La IA lo hace todo y te da el diseño terminado" ) );
+    return m_work && !m_work->Gone() && m_work->Covering();
+}
 
-    if( m_modeButton->GetLabel() != label )
+
+void AI_CHAT_PANEL::ShowSideButton( bool aUseful, bool aShown )
+{
+    m_sideShown = aShown;
+    m_sideButton->SetToolTip( aShown ? T( "Esconder el panel de la derecha" ) : T( "Enseñar el panel de la derecha" ) );
+    m_sideButton->SetIconColour( aShown ? THEME::Get().Text() : THEME::Get().Dim() );
+
+    if( m_sideButton->IsShown() != aUseful )
     {
-        m_modeButton->SetLabel( label );
-        m_modeButton->GetParent()->Layout();
+        m_sideButton->Show( aUseful );
+        m_sideButton->GetParent()->Layout();
     }
 }
 
 
-void AI_CHAT_PANEL::onModeMenu()
+void AI_CHAT_PANEL::updateOptions()
 {
-    ShowChoices( m_modeButton,
-                 { { T( "Automática" ), T( "Lo hace todo y te da el diseño terminado" ) },
-                   { T( "Semiautomática" ), T( "Te consulta las decisiones importantes" ) } },
-                 AiAsks() ? 1 : 0,
+    if( !m_manager )
+        return;
+
+    const int  goal = CurrentGoal();
+    const bool side = CurrentLook() == LOOK::SIDE;
+    const int  now = 2 * ( goal + 1 ) + side;
+
+    if( std::exchange( m_options, now ) == now )
+        return;
+
+    const GOAL& one = Goals()[goal < 0 ? 2 : goal];
+    m_goalButton->SetIcon( one.icon );
+    m_goalButton->SetLabel( goal < 0 ? T( "Para qué" ) : T( one.name ) );
+    m_goalButton->SetToolTip( T( "Para qué lo usas: la IA habla y diseña según eso" ) );
+    m_lookButton->SetIcon( side ? ICON::WINDOW : ICON::PANEL );
+    m_lookButton->SetLabel( side ? T( "Editor" ) : T( "Visor" ) );
+    m_lookButton->SetToolTip( T( "Dónde dibuja la IA" ) );
+    m_goalButton->GetParent()->Layout();
+
+    std::vector<wxString> examples;
+
+    for( const char* example : one.examples )
+        examples.push_back( T( example ) );
+
+    m_view->SetWelcome( T( "Creo el proyecto y empiezo el esquema." ), examples );
+}
+
+
+void AI_CHAT_PANEL::onGoalMenu()
+{
+    std::vector<CHOICE> choices;
+
+    for( const GOAL& goal : Goals() )
+        choices.push_back( { T( goal.title ), T( goal.brief ), goal.icon } );
+
+    ShowChoices( m_goalButton, choices, CurrentGoal(),
                  [this]( int aPicked )
                  {
-                     SetAiAsks( aPicked == 1 );
-                     updateModeButton();
-                 } );
+                     SetCurrentGoal( aPicked );
+                     updateOptions();
+                 },
+                 T( "Para qué lo usas" ) );
+}
+
+
+void AI_CHAT_PANEL::onLookMenu()
+{
+    ShowChoices( m_lookButton,
+                 { { T( "En el visor" ), T( "Lo ves al lado del chat, sin abrir más ventanas" ), ICON::PANEL },
+                   { T( "En el editor de KiCad" ), T( "Se abre el esquema o la placa y dibuja ahí, delante de ti" ), ICON::WINDOW } },
+                 CurrentLook() == LOOK::SIDE ? 1 : 0,
+                 [this]( int aPicked )
+                 {
+                     SetCurrentLook( aPicked == 1 ? LOOK::SIDE : LOOK::CHAT );
+                     updateOptions();
+                 },
+                 T( "Dónde dibuja la IA" ) );
 }
 
 
@@ -3288,15 +3379,16 @@ void AI_CHAT_PANEL::showQuestions( const nlohmann::json& aEvent )
 void AI_CHAT_PANEL::onLayoutMenu( wxCommandEvent& )
 {
     ShowChoices( m_layoutButton,
-                 { { T( "Hojas" ), T( "Una hoja por función, dentro del cuadro Placa" ) },
-                   { T( "Bloques" ), T( "Todo en una sola hoja, con un marco por función" ) } },
+                 { { T( "Hojas" ), T( "Una hoja por función, dentro del cuadro Placa" ), ICON::SHEETS },
+                   { T( "Bloques" ), T( "Todo en una sola hoja, con un marco por función" ), ICON::BLOCKS } },
                  m_sheets ? 0 : 1,
                  [this]( int aPicked )
                  {
                      m_sheets = aPicked == 0;
                      updateLayoutButton();
                      saveSettings();
-                 } );
+                 },
+                 T( "Organización del esquema" ) );
 }
 
 
@@ -3870,7 +3962,7 @@ void AI_CHAT_PANEL::onBoardTimer( wxTimerEvent& )
         onTurn( { { "type", "done" } } );
     }
 
-    updateModeButton();     // pudo cambiarse en otra ventana
+    updateOptions();        // pudo cambiarse en otra ventana
 
     if( !m_busy )
         loadChat();
@@ -3896,59 +3988,56 @@ void AI_CHAT_PANEL::onBoardTimer( wxTimerEvent& )
 }
 
 
-void AI_CHAT_PANEL::onProblemsMenu( const wxPoint& aPos )
+void AI_CHAT_PANEL::onProblemsMenu( const wxPoint& )
 {
-    wxMenu menu;
-
-    menu.Append( 1, T( "Revisar la placa otra vez" ) );
-    menu.AppendSeparator();
-
-    wxMenu* keys = new wxMenu;
+    CHOICE again{ T( "Revisar la placa otra vez" ), {}, ICON::RESET };
+    CHOICE restore{ wxString::Format( T( "Volver a mostrar los ignorados (%d)" ), static_cast<int>( m_ignored.size() ) ) };
+    CHOICE sound{ T( "Sonido cuando la IA termina" ) };
+    CHOICE along{ T( "La vista sigue a la IA" ) };
+    restore.enabled = !m_ignored.empty();
+    sound.checked = m_sound;
+    sound.line = true;
+    along.checked = m_followAi;
+    std::vector<CHOICE> choices = { again, restore, sound, along };
 
     for( CLICK_KEY key : { CLICK_KEY::ALT, CLICK_KEY::CTRL, CLICK_KEY::SHIFT } )
     {
-        int id = 10 + static_cast<int>( key );
-        keys->AppendRadioItem( id, wxString::Format( T( "%s + clic" ),
-                                                     wxString::FromUTF8( ClickKeyName( key ) ) ) );
-        keys->Check( id, key == m_clickKey );
+        CHOICE one{ wxString::Format( T( "%s + clic abre la recomendación" ), wxString::FromUTF8( ClickKeyName( key ) ) ) };
+        one.checked = key == m_clickKey;
+        one.line = key == CLICK_KEY::ALT;
+        choices.push_back( one );
     }
 
-    menu.AppendSubMenu( keys, T( "Tecla para abrir la recomendación en el lienzo" ) );
-
-    menu.AppendCheckItem( 3, T( "Sonido cuando la IA termina" ) )->Check( m_sound );
-    menu.AppendCheckItem( 4, T( "La vista sigue a la IA" ) )->Check( m_followAi );
-
-    wxMenuItem* restore = menu.Append( 2, wxString::Format( T( "Volver a mostrar los ignorados (%d)" ),
-                                                            static_cast<int>( m_ignored.size() ) ) );
-    restore->Enable( !m_ignored.empty() );
-
-    int choice = m_problemList->GetPopupMenuSelectionFromUser( menu, aPos );
-
-    if( choice == 1 )
+    switch( const int choice = PickChoice( m_problemList, choices ) )
     {
+    case -1:
+        break;
+
+    case 0:
         RefreshProblems();
-    }
-    else if( choice == 2 )
-    {
+        break;
+
+    case 1:
         m_ignored.clear();
         showProblems();
         showReviewNote();
-    }
-    else if( choice == 3 )
-    {
+        break;
+
+    case 2:
         m_sound = !m_sound;
         saveSettings();
 
         if( m_sound )
             Chime( false );
-    }
-    else if( choice == 4 )
-    {
+
+        break;
+
+    case 3:
         follow( !m_followAi, true );
-    }
-    else if( choice >= 10 && choice <= 12 )
-    {
-        m_clickKey = static_cast<CLICK_KEY>( choice - 10 );
+        break;
+
+    default:
+        m_clickKey = static_cast<CLICK_KEY>( choice - 4 );
 
         if( m_canvas )
             m_canvas->SetClickKey( m_clickKey );

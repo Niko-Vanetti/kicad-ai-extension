@@ -134,7 +134,18 @@ enum class ICON
     PLUS,
     SEARCH,
     FOLDER_PLUS,
-    MORE           ///< tres puntos
+    MORE,          ///< tres puntos
+    BOOK,          ///< aprender
+    BOX,           ///< un producto
+    BULB,          ///< un proyecto propio
+    CHIP,          ///< trabajo profesional
+    PANEL,         ///< el panel de la derecha
+    WINDOW,        ///< otra ventana: el editor
+    SHEETS,        ///< varias hojas
+    BLOCKS,        ///< bloques en una hoja
+    FOLDER,
+    PENCIL,        ///< cambiar el nombre
+    TRASH
 };
 
 

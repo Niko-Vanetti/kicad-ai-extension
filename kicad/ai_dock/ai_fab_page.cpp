@@ -5,6 +5,7 @@
  */
 
 #include "ai_fab_page.h"
+#include "ai_choice_menu.h"
 #include "ai_dock_logic.h"
 #include "ai_dock_theme.h"
 #include "ai_dock_widgets.h"
@@ -614,27 +615,24 @@ void FAB_PAGE::onOptionClicked( int aRow )
 
     m_options->SetSelected( aRow );
 
-    wxMenu         menu;
-    const MENU_IDS ids( static_cast<int>( choices.size() ) );
+    std::vector<CHOICE> rows;
+    int                 now = -1;
 
-    for( size_t i = 0; i < choices.size(); ++i )
+    for( const auto& [value, label] : choices )
     {
-        menu.AppendRadioItem( ids[static_cast<int>( i )], choices[i].second );
+        if( value == current )
+            now = static_cast<int>( rows.size() );
 
-        if( choices[i].first == current )
-            menu.Check( ids[static_cast<int>( i )], true );
+        rows.push_back( { label } );
     }
 
-    // PopupMenu espera a que el menú se cierre; la elección llega por el evento.
-    int picked = wxID_NONE;
-    menu.Bind( wxEVT_MENU, [&picked]( wxCommandEvent& aEvent ) { picked = aEvent.GetId(); } );
-    m_options->PopupMenu( &menu, m_options->ScreenToClient( wxGetMousePosition() ) );
+    const int picked = PickChoice( m_options, rows, now );
     m_options->SetSelected( -1 );
 
-    if( !ids.Contains( picked ) )
+    if( picked < 0 )
         return;
 
-    const nlohmann::json value = choices[ids.Index( picked )].first;
+    const nlohmann::json value = choices[picked].first;
 
     if( value == current )
         return;

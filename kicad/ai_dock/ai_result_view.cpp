@@ -697,10 +697,9 @@ void RESULT_VIEW::SetAsk( std::function<void( const wxString& )> aAsk )
 }
 
 
-void RESULT_VIEW::SetEditors( bool aShow )
+bool RESULT_VIEW::Any()
 {
-    m_editors = aShow;
-    seat();
+    return !g_shots.empty();
 }
 
 
@@ -768,7 +767,7 @@ void RESULT_VIEW::seat()
     m_up->SetSize( m_up->GetBestSize() );
     m_up->SetPosition( wxPoint( FromDIP( 4 ), ( FromDIP( 36 ) - m_up->GetSize().y ) / 2 ) );
     m_research->Show( any && g_research );
-    m_editor->Show( any && m_editors );
+    m_editor->Show( any );
 
     for( FLAT_BUTTON* button : { m_less, m_fit, m_plus } )
         button->Show( any );

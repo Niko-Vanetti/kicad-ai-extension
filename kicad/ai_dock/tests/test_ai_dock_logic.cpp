@@ -1068,6 +1068,7 @@ void TestProjects()
 
     // Las columnas: la lista estrecha, y el chat un poco más de la mitad de lo que queda.
     CHECK( FitColumns( 1451, true ).projects == 270 && FitColumns( 1451, true ).chat == 614 );
+    CHECK( FitColumns( 1451, true, false ).chat == 1181 );
     CHECK( FitColumns( 700, true ).chat == 300 && FitColumns( 2600, true ).chat == 900 );
 }
 

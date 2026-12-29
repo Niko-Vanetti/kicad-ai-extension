@@ -6,6 +6,7 @@
 
 #include "ai_bench_frame.h"
 
+#include "ai_choice_menu.h"
 #include "ai_dock_widgets.h"
 
 #include <wx/dcbuffer.h>
@@ -1179,54 +1180,44 @@ void BENCH_FRAME::toggleOff( const std::string& aName )
 }
 
 
-void BENCH_FRAME::menu( const wxPoint& aAt )
+void BENCH_FRAME::menu( const wxPoint& )
 {
     const std::string what = m_view->Selected();
-    enum { TURN, OFF, REMOVE, MOTOR, ESC, THING, FIT, COUNT };
-    const MENU_IDS ids( COUNT );
-    wxMenu         popup;
-    const bool     wire = what.compare( 0, 6, "cable:" ) == 0;
-    const json*    data = find( what );
-    const auto*    item = m_view->Item( what );
+    const bool        wire = what.compare( 0, 6, "cable:" ) == 0;
+    const json*       data = find( what );
+    const auto*       item = m_view->Item( what );
+    using DO = std::function<void()>;
+    std::vector<std::pair<CHOICE, DO>> all;
 
     if( data && item )
     {
-        popup.Append( ids[TURN], T( "Girar 90°\tR" ) );
+        all.push_back( { { T( "Girar 90°" ), {}, ICON::RESET }, [&]() { turn( what ); } } );
 
         if( item->kind == BENCH_ITEM::KIND::BOARD )
-            popup.Append( ids[OFF], data->value( "off", false ) ? T( "Volver a ponerla en la prueba" ) : T( "Dejarla fuera de la prueba" ) );
+            all.push_back( { { data->value( "off", false ) ? T( "Volver a ponerla en la prueba" ) : T( "Dejarla fuera de la prueba" ), {}, ICON::CHIP },
+                             [&]() { toggleOff( what ); } } );
         else
-            popup.Append( ids[REMOVE], T( "Quitar\tSupr" ) );
+            all.push_back( { { T( "Quitar" ), {}, ICON::TRASH }, [&]() { remove( what ); } } );
     }
     else if( wire )
     {
-        popup.Append( ids[REMOVE], T( "Quitar el cable\tSupr" ) );
+        all.push_back( { { T( "Quitar el cable" ), {}, ICON::TRASH }, [&]() { remove( what ); } } );
     }
     else
     {
-        popup.Append( ids[MOTOR], T( "Añadir un motor" ) );
-        popup.Append( ids[ESC], T( "Añadir un ESC para brushless" ) );
-        popup.Append( ids[THING], T( "Añadir un módulo o una carcasa…" ) );
-        popup.AppendSeparator();
-        popup.Append( ids[FIT], T( "Encuadrar todo\tF" ) );
+        all.push_back( { { T( "Añadir un motor" ), {}, ICON::PLUS }, [&]() { addMotor(); } } );
+        all.push_back( { { T( "Añadir un ESC para brushless" ), {}, ICON::PLUS }, [&]() { addEsc(); } } );
+        all.push_back( { { T( "Añadir un módulo o una carcasa…" ), {}, ICON::PLUS }, [&]() { addThing(); } } );
+        all.push_back( { { T( "Encuadrar todo" ), {}, ICON::NONE, true, false, true }, [&]() { m_view->Fit(); } } );
     }
 
-    const int picked = m_view->GetPopupMenuSelectionFromUser( popup, aAt );
+    std::vector<CHOICE> choices;
 
-    if( !ids.Contains( picked ) )
-        return;
+    for( const auto& [choice, run] : all )
+        choices.push_back( choice );
 
-    switch( ids.Index( picked ) )
-    {
-    case TURN:   turn( what );      break;
-    case OFF:    toggleOff( what ); break;
-    case REMOVE: remove( what );    break;
-    case MOTOR:  addMotor();        break;
-    case ESC:    addEsc();          break;
-    case THING:  addThing();        break;
-    case FIT:    m_view->Fit();     break;
-    default:                        break;
-    }
+    if( const int picked = PickChoice( m_view, choices ); picked >= 0 )
+        all[picked].second();
 }
 
 

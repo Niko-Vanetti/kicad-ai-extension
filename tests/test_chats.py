@@ -59,14 +59,14 @@ class ChatsTests(unittest.TestCase):
         [out] = run([{"id": 1, "cmd": "chat", "project": str(project or self.project)}], controller)
         return out
 
-    def test_the_ai_is_told_once_how_much_to_decide(self):
+    def test_the_ai_is_told_once_what_it_is_for(self):
         controller = self.window()
-        for mode, text in (("", "Hola"), ("pregunta", "Hazme una radio"), ("pregunta", "Sigue"), ("raro", "Sigue"),
-                           ("decide", "Acaba tú")):
-            controller.set_mode(mode)
+        for goal, text in (("", "Hola"), ("aprender", "Hazme una radio"), ("aprender", "Sigue"), ("raro", "Sigue"),
+                           ("producto", "Acaba tú")):
+            controller.set_goal(goal)
             self.say(controller, text)
-        told = ["semi" if "[Modo semiautomático" in t else "auto" if "[Modo automático]" in t else "" for t in controller._session.heard]
-        self.assertEqual(told, ["", "semi", "", "", "auto"])
+        told = ["aprender" if "usa: aprender]" in t else "producto" if "usa: un producto]" in t else "" for t in controller._session.heard]
+        self.assertEqual(told, ["", "aprender", "", "", "producto"])
 
     def test_it_comes_back_and_the_new_ai_knows_it(self):
         self.say(self.window(STEP), "Hazme una radio")

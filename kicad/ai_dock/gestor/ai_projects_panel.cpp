@@ -6,6 +6,7 @@
 
 #include "ai_projects_panel.h"
 
+#include "ai_choice_menu.h"
 #include "ai_tabs.h"
 
 #include "ai_dock.h"
@@ -185,77 +186,28 @@ wxString ShortFolder( const wxString& aFile )
 }
 
 
-/// Un menú emergente cuyas opciones ya llevan lo que hacen.
+/// Un menú cuyas opciones ya llevan lo que hacen. Show() espera a que se elija.
 class ACTIONS_MENU
 {
 public:
-    void Add( const wxString& aLabel, std::function<void()> aDo, bool aEnabled = true, int aCheck = -1 )
+    void Add( ICON aIcon, const wxString& aLabel, std::function<void()> aDo, bool aEnabled = true, bool aChecked = false )
     {
-        m_items.push_back( { aLabel, std::move( aDo ), aEnabled, aCheck, false } );
+        m_choices.push_back( { aLabel, {}, aIcon, aEnabled, aChecked, std::exchange( m_line, false ) && !m_choices.empty() } );
+        m_actions.push_back( std::move( aDo ) );
     }
 
-    void Line() { m_items.push_back( {} ); }
+    void Line() { m_line = true; }
 
-    /// Lo que se añada hasta EndSub() va dentro.
-    void Sub( const wxString& aLabel ) { m_items.push_back( { aLabel, nullptr, true, -1, true } ); }
-    void EndSub() { m_items.push_back( { wxEmptyString, nullptr, false, -1, true } ); }
-
-    void Show( wxWindow* aOwner, const wxPoint& aPos = wxDefaultPosition )
+    void Show( wxWindow* aOwner )
     {
-        const MENU_IDS ids( std::max<int>( 1, static_cast<int>( m_items.size() ) ) );
-        wxMenu         menu;
-        wxMenu*        into = &menu;
-
-        for( size_t i = 0; i < m_items.size(); ++i )
-        {
-            const ITEM& item = m_items[i];
-
-            if( item.sub && item.enabled )
-            {
-                wxMenu* child = new wxMenu;
-                menu.AppendSubMenu( child, item.label );
-                into = child;
-            }
-            else if( item.sub )
-            {
-                into = &menu;
-            }
-            else if( item.label.IsEmpty() )
-            {
-                into->AppendSeparator();
-            }
-            else
-            {
-                // Un nombre con «&» no es una tecla rápida.
-                wxString label = item.label;
-                label.Replace( wxS( "&" ), wxS( "&&" ) );
-                wxMenuItem* added = into->Append( ids[static_cast<int>( i )], label, wxEmptyString,
-                                                  item.check < 0 ? wxITEM_NORMAL : wxITEM_CHECK );
-
-                if( item.check >= 0 )
-                    added->Check( item.check > 0 );
-
-                added->Enable( item.enabled );
-            }
-        }
-
-        const int picked = aOwner->GetPopupMenuSelectionFromUser( menu, aPos );
-
-        if( ids.Contains( picked ) && m_items[ids.Index( picked )].run )
-            m_items[ids.Index( picked )].run();
+        if( const int picked = PickChoice( aOwner, m_choices ); picked >= 0 )
+            m_actions[picked]();
     }
 
 private:
-    struct ITEM
-    {
-        wxString              label;
-        std::function<void()> run;
-        bool                  enabled = true;
-        int                   check = -1;
-        bool                  sub = false;
-    };
-
-    std::vector<ITEM> m_items;
+    std::vector<CHOICE>                m_choices;
+    std::vector<std::function<void()>> m_actions;
+    bool                               m_line = false;
 };
 
 } // namespace
@@ -1873,18 +1825,18 @@ void PROJECTS_PANEL::partMenu( const std::string& aPath, const wxString& aFile )
 
     if( !aFile.IsEmpty() )
     {
-        menu.Add( T( "Abrir en el editor" ),
+        menu.Add( ICON::WINDOW, T( "Abrir en el editor" ),
                   [&]() { hands( { { "op", "project_file" }, { "project", aPath }, { "file", U( aFile ) } } ); } );
-        menu.Add( T( "Ver sus archivos en Windows" ), [&]() { wxLaunchDefaultApplication( wxPathOnly( aFile ) ); } );
+        menu.Add( ICON::FOLDER, T( "Ver sus archivos en Windows" ), [&]() { wxLaunchDefaultApplication( wxPathOnly( aFile ) ); } );
     }
     else
     {
-        menu.Add( T( "Cambiar el nombre…" ), [&]() { rename( aPath, false ); } );
-        menu.Add( T( "Ver sus archivos en Windows" ), [&]() { wxLaunchDefaultApplication( wxPathOnly( W( aPath ) ) ); } );
+        menu.Add( ICON::PENCIL, T( "Cambiar el nombre…" ), [&]() { rename( aPath, false ); } );
+        menu.Add( ICON::FOLDER, T( "Ver sus archivos en Windows" ), [&]() { wxLaunchDefaultApplication( wxPathOnly( W( aPath ) ) ); } );
         menu.Line();
-        menu.Add( T( "Dejarla como proyecto aparte" ),
+        menu.Add( ICON::BOX, T( "Dejarla como proyecto aparte" ),
                   [&]() { ask( { { "action", "part" }, { "path", aPath } }, [this]( const json& aEvent ) { take( aEvent ); } ); } );
-        menu.Add( T( "Borrar la carpeta…" ), [&]() { remove( { aPath }, false ); } );
+        menu.Add( ICON::TRASH, T( "Borrar la carpeta…" ), [&]() { remove( { aPath }, false ); } );
     }
 
     menu.Show( m_frame );
@@ -1906,23 +1858,23 @@ void PROJECTS_PANEL::contextMenu( const PROJECT_ROW* aRow )
     {
         if( const std::string open = openProject(); !open.empty() )
         {
-            menu.Add( T( "Usar en " ) + wxFileName( W( open ) ).GetName(),
+            menu.Add( ICON::BLOCKS, T( "Usar en " ) + wxFileName( W( open ) ).GetName(),
                       [this, row]() { reuse( row, false ); } );
         }
 
-        menu.Add( T( "Usar en un proyecto nuevo…" ), [this, row]() { reuse( row, true ); } );
-        menu.Add( T( "Abrir su proyecto" ), [this, row]() { openPath( row.path ); } );
+        menu.Add( ICON::PLUS, T( "Usar en un proyecto nuevo…" ), [this, row]() { reuse( row, true ); } );
+        menu.Add( ICON::BOX, T( "Abrir su proyecto" ), [this, row]() { openPath( row.path ); } );
         menu.Show( this );
         return;
     }
 
     if( row.kind == KIND::FOLDER )
     {
-        menu.Add( T( "Proyecto nuevo aquí…" ), [this, row]() { create( row.path ); } );
-        menu.Add( T( "Ver en Windows" ), [row]() { wxLaunchDefaultApplication( W( row.path ) ); } );
+        menu.Add( ICON::PLUS, T( "Proyecto nuevo aquí…" ), [this, row]() { create( row.path ); } );
+        menu.Add( ICON::FOLDER, T( "Ver en Windows" ), [row]() { wxLaunchDefaultApplication( W( row.path ) ); } );
         menu.Line();
 
-        menu.Add( T( "Quitar de la lista" ), [this, row]() { listFolder( row.path, false ); } );
+        menu.Add( ICON::CLOSE, T( "Quitar de la lista" ), [this, row]() { listFolder( row.path, false ); } );
         menu.Show( this );
         return;
     }
@@ -1938,19 +1890,19 @@ void PROJECTS_PANEL::contextMenu( const PROJECT_ROW* aRow )
         const std::string path = paths[0];
 
         if( !row.current )
-            menu.Add( T( "Abrir" ), [this, path]() { openPath( path ); } );
+            menu.Add( ICON::BOX, T( "Abrir" ), [this, path]() { openPath( path ); } );
 
-        menu.Add( T( "Cambiar el nombre…" ), [this, path]() { rename( path ); } );
+        menu.Add( ICON::PENCIL, T( "Cambiar el nombre…" ), [this, path]() { rename( path ); } );
 
         if( row.current )
         {
-            menu.Add( T( "Añadirle otra placa…" ), [this]() { addBoard(); } );
-            menu.Add( T( "Simulación real, con motores y cables…" ), [this]() { OpenBench( m_frame, m_frame->GetProjectFileName() ); } );
-            menu.Add( T( "Traer un bloque de otro proyecto…" ), [this]() { go( VIEW::BLOCKS ); } );
+            menu.Add( ICON::PLUS, T( "Añadirle otra placa…" ), [this]() { addBoard(); } );
+            menu.Add( ICON::PLAY, T( "Simulación real, con motores y cables…" ), [this]() { OpenBench( m_frame, m_frame->GetProjectFileName() ); } );
+            menu.Add( ICON::BLOCKS, T( "Traer un bloque de otro proyecto…" ), [this]() { go( VIEW::BLOCKS ); } );
         }
 
-        menu.Add( T( "Duplicar…" ), [this, path]() { duplicate( path ); } );
-        menu.Add( T( "Abrir la carpeta" ),
+        menu.Add( ICON::COPY, T( "Duplicar…" ), [this, path]() { duplicate( path ); } );
+        menu.Add( ICON::FOLDER, T( "Abrir la carpeta" ),
                   [path]() { wxLaunchDefaultApplication( wxPathOnly( W( path ) ) ); } );
 
         // Se guardó por su carpeta o, si estaba suelto entre otras cosas, por su archivo.
@@ -1959,7 +1911,7 @@ void PROJECTS_PANEL::contextMenu( const PROJECT_ROW* aRow )
             if( !Same( place, m_root )
                     && ( Same( place, path ) || Comparable( Folder( place ) ) == Comparable( wxPathOnly( W( path ) ) ) ) )
             {
-                menu.Add( T( "Quitar de la lista" ), [this, place]() { listFolder( place, false ); } );
+                menu.Add( ICON::CLOSE, T( "Quitar de la lista" ), [this, place]() { listFolder( place, false ); } );
                 break;
             }
         }
@@ -1969,19 +1921,19 @@ void PROJECTS_PANEL::contextMenu( const PROJECT_ROW* aRow )
 
     if( paths.size() > 1 )
     {
-        menu.Add( T( "Juntar en un solo proyecto" ), [this, paths]() { join( paths.front(), paths ); } );
+        menu.Add( ICON::SHEETS, T( "Juntar en un solo proyecto" ), [this, paths]() { join( paths.front(), paths ); } );
         menu.Line();
     }
 
-    menu.Add( paths.size() > 1 ? wxString::Format( T( "Borrar %zu proyectos…" ), paths.size() )
+    menu.Add( ICON::TRASH, paths.size() > 1 ? wxString::Format( T( "Borrar %zu proyectos…" ), paths.size() )
                                : T( "Borrar…" ),
               [this, paths]() { remove( paths ); } );
 
     if( row.current )
     {
         menu.Line();
-        menu.Add( T( "Ver todos los archivos" ), [this]() { showFiles( !filesShown() ); }, true,
-                  filesShown() ? 1 : 0 );
+        menu.Add( ICON::SHEETS, T( "Ver todos los archivos" ), [this]() { showFiles( !filesShown() ); }, true,
+                  filesShown() );
     }
 
     menu.Show( this );
@@ -1991,23 +1943,23 @@ void PROJECTS_PANEL::contextMenu( const PROJECT_ROW* aRow )
 void PROJECTS_PANEL::moreMenu()
 {
     ACTIONS_MENU menu;
-    menu.Add( T( "Añadir una carpeta…" ), [this]() { addFolder(); } );
-    menu.Add( T( "Ordenar por nombre" ),
+    menu.Add( ICON::FOLDER, T( "Añadir una carpeta…" ), [this]() { addFolder(); } );
+    menu.Add( ICON::NONE, T( "Ordenar por nombre" ),
               [this]()
               {
                   m_byName = !m_byName;
                   RememberOpen( BY_NAME_KEY, m_byName );
                   rebuild();
               },
-              true, m_byName ? 1 : 0 );
-    menu.Add( T( "Volver a buscar" ), [this]() { refresh(); } );
+              true, m_byName );
+    menu.Add( ICON::RESET, T( "Volver a buscar" ), [this]() { refresh(); } );
     menu.Line();
-    menu.Add( T( "Elegir todos" ), [this]() { m_list->SelectAll(); }, !m_projects.empty() );
-    menu.Add( T( "Archivos del proyecto abierto" ), [this]() { showFiles( !filesShown() ); }, true,
-              filesShown() ? 1 : 0 );
+    menu.Add( ICON::CHECK, T( "Elegir todos" ), [this]() { m_list->SelectAll(); }, !m_projects.empty() );
+    menu.Add( ICON::SHEETS, T( "Archivos del proyecto abierto" ), [this]() { showFiles( !filesShown() ); }, true,
+              filesShown() );
     menu.Line();
-    menu.Add( T( "Forma de trabajar…" ), [this]() { WELCOME_PAGE::Open( m_frame ); } );
-    menu.Add( T( "Buscar actualizaciones" ), [this]() { m_update->Look( true ); } );
+    menu.Add( ICON::BULB, T( "Para qué lo usas…" ), [this]() { WELCOME_PAGE::Open( m_frame ); } );
+    menu.Add( ICON::RESET, T( "Buscar actualizaciones" ), [this]() { m_update->Look( true ); } );
     menu.Show( this );
 }
 

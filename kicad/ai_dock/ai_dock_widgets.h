@@ -17,11 +17,9 @@
 #include "ai_dock_theme.h"
 
 #include <functional>
-#include <set>
 #include <vector>
 
 #include <wx/control.h>
-#include <wx/windowid.h>
 #include <wx/panel.h>
 #include <wx/scrolwin.h>
 
@@ -103,10 +101,6 @@ public:
     int  GetSelection() const { return m_selected; }
     void SetSelection( int aIndex );
 
-    /// Quita o devuelve una pestaña; las demás conservan su número.
-    void ShowItem( int aIndex, bool aShow );
-    bool IsItemShown( int aIndex ) const { return !m_hidden.count( aIndex ); }
-
 protected:
     wxSize DoGetBestClientSize() const override;
 
@@ -119,7 +113,6 @@ private:
     std::vector<wxRect> itemRects() const;
 
     std::vector<wxString> m_labels;
-    std::set<int>         m_hidden;
     STYLE                 m_style;
     int                   m_selected = 0;
     int                   m_hover = -1;
@@ -176,30 +169,6 @@ void FitPageHeight( wxScrolledWindow* aPage );
 
 wxStaticText* MakeLabel( wxWindow* aParent, const wxString& aText, const wxColour& aColour,
                          const wxFont& aFont );
-
-/**
- * Ids para un menú emergente del panel. KiCad reparte los ids a partir de wxID_HIGHEST entre
- * sus acciones y actualiza esos ids al abrir cualquier menú (marcas, activado), así que un menú
- * propio con ids de ese rango sale con las marcas cambiadas. Estos ids se reservan aparte y se
- * devuelven al cerrar el menú.
- */
-class MENU_IDS
-{
-public:
-    explicit MENU_IDS( int aCount ) : m_count( aCount ), m_first( wxIdManager::ReserveId( aCount ) ) {}
-    ~MENU_IDS() { wxIdManager::UnreserveId( m_first, m_count ); }
-
-    MENU_IDS( const MENU_IDS& ) = delete;
-    MENU_IDS& operator=( const MENU_IDS& ) = delete;
-
-    int  operator[]( int aIndex ) const { return m_first + aIndex; }
-    int  Index( int aId ) const { return aId - m_first; }
-    bool Contains( int aId ) const { return aId >= m_first && aId < m_first + m_count; }
-
-private:
-    int m_count;
-    int m_first;
-};
 
 /**
  * Barra de desplazamiento fina, pintada encima del contenido, para las vistas dibujadas a

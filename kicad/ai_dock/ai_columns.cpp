@@ -6,10 +6,15 @@
 
 #include "ai_columns.h"
 
+#include "ai_chat_panel.h"
 #include "ai_dock.h"
 #include "ai_dock_logic.h"
+#include "ai_opening.h"
+#include "ai_result_view.h"
 
 #include <eda_base_frame.h>
+
+#include <memory>
 
 #include <wx/aui/aui.h>
 
@@ -39,6 +44,35 @@ COLUMNS::COLUMNS( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr ) :
         if( wxAuiPaneInfo& pane = m_auiMgr.GetPane( name ); pane.IsOk() )
             pane.Left().Layer( 2 ).Row( 0 );
     }
+
+    m_timer.Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { look(); } );
+    m_timer.Start( 150 );
+}
+
+
+void COLUMNS::look()
+{
+    if( m_frame->IsBeingDeleted() || m_frame->IsIconized() )
+        return;
+
+    AI_CHAT_PANEL* chat = dynamic_cast<AI_CHAT_PANEL*>( m_auiMgr.GetPane( ASSISTANT_PANE_NAME ).window );
+    const bool     has = RESULT_VIEW::Any() || ( chat && chat->Researching() );
+    const bool     side = !chat || !m_auiMgr.GetPane( ASSISTANT_PANE_NAME ).IsShown() || ( has && SidePanelWanted() )
+                          || ( CurrentLook() == LOOK::SIDE && chat->Researching() );
+
+    if( chat )
+        chat->ShowSideButton( has, side );
+
+    if( side == m_side )
+        return;
+
+    // Lo que se veía se funde con el reparto nuevo.
+    const wxPoint origin = m_frame->ClientToScreen( wxPoint( 0, 0 ) );
+    auto          fade = std::make_shared<std::unique_ptr<FADE>>( std::make_unique<FADE>( m_frame, wxRect( origin, m_frame->GetClientSize() ) ) );
+    m_side = side;
+    Fit();
+    m_frame->Update();
+    m_frame->CallAfter( [fade]() { fade->reset(); } );
 }
 
 
@@ -53,8 +87,14 @@ void COLUMNS::Fit()
     if( !chat.IsOk() || !projects.IsOk() )
         return;
 
-    const COLUMN_WIDTHS want = FitColumns( m_frame->ToDIP( m_frame->GetClientSize().x ), chat.IsShown() );
+    const COLUMN_WIDTHS want = FitColumns( m_frame->ToDIP( m_frame->GetClientSize().x ), chat.IsShown(), m_side );
     bool                moved = false;
+
+    if( wxAuiPaneInfo& side = m_auiMgr.GetPane( LAUNCHER_NAME ); side.IsOk() && side.IsShown() != m_side )
+    {
+        side.Show( m_side );
+        moved = true;
+    }
 
     // Fijos: así wxAUI no pone separadores que mover.
     auto fix = [&]( wxAuiPaneInfo& aPane, int aWidth )

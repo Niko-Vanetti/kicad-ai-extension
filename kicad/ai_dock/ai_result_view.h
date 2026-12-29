@@ -84,14 +84,14 @@ public:
     /// Va a esa hoja o a la placa. Falso si no hay dónde enseñarla.
     static bool Open( wxWindow* aFrame, const wxString& aFile );
 
+    /// Hay algo que enseñar.
+    static bool Any();
+
     /// Con lo que investigó a mano, un botón que lo vuelve a enseñar encima; vacío, sin botón.
     static void SetResearch( wxWindow* aFrame, std::function<void()> aShow );
 
     /// «Preguntar» en la ficha de una pieza.
     static void SetAsk( std::function<void( const wxString& )> aAsk );
-
-    /// Para quien también usa los editores: un botón que abre lo que se ve en el suyo.
-    void SetEditors( bool aShow );
 
     /// Cambió la lista de hojas. Se sigue en la que se estaba viendo.
     void Renew();
@@ -147,7 +147,6 @@ private:
     bool                           m_fits = true;       ///< sigue entero al cambiar el tamaño
     wxTimer                        m_timer;
     wxLongLong                     m_beatAt = 0;
-    bool                           m_editors = false;
     int                            m_scroll = 0;        ///< lo que se ha bajado la lista
     FLAT_BUTTON*                   m_up;
     FLAT_BUTTON*                   m_research;

@@ -314,6 +314,10 @@ protected:
     {
         const wxRect area = Area();
         const int    gap = FromDIP( 20 ), high = FromDIP( 52 );
+
+        if( area.width < FromDIP( 180 ) )
+            return wxRect();        // el panel está escondido
+
         return wxRect( area.x + gap, area.GetBottom() + 1 - high - gap,
                        std::min( static_cast<int>( std::lround( m_wide ) ), area.width - 2 * gap ), high );
     }

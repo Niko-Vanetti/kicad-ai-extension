@@ -105,15 +105,19 @@ void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr );
 bool RememberedOpen( const std::string& aKey, bool aDefault );
 void RememberOpen( const std::string& aKey, bool aOpen );
 
-/// Cuánto quiere ver la persona mientras la IA trabaja. Lo que un modo no enseña sigue en los menús.
+/// Dónde dibuja la IA lo que se le pide en la ventana principal.
 enum class LOOK
 {
-    CHAT,       ///< solo la conversación y el resultado, en la ventana principal
-    SIDE        ///< además, los editores de KiCad completos
+    CHAT,       ///< junto al chat, en el visor: el editor trabaja escondido
+    SIDE        ///< en el editor de KiCad, que se abre delante
 };
 
 LOOK CurrentLook();
 void SetCurrentLook( LOOK aLook );
+
+/// El panel de la derecha de la ventana principal se esconde solo si no tiene nada; esto es si la persona lo quiere ver.
+bool SidePanelWanted();
+void WantSidePanel( bool aShow );
 
 /// Añade las dos entradas a Ver > Paneles.
 void AddPanelsToMenu( ACTION_MENU* aShowHidePanels );

@@ -38,7 +38,6 @@ class Desk:
     def __init__(self) -> None:
         self.say: Callable[[dict], None] = lambda event: None
         self.plan: list[dict] = []
-        self.mode = ""                          # si la IA decide sola o pregunta (agent.MODES)
         self.made: set[str] = set()             # lo que se terminó en esta respuesta: "sch", "pcb"
         self._names: dict[str, str] = {}        # archivo del datasheet -> pieza
         self._asked = False

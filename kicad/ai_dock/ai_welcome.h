@@ -6,32 +6,44 @@
 
 /**
  * @file ai_welcome.h
- * La primera vez que se abre: con cuánto de KiCad a la vista quiere trabajar cada quien y si la IA decide sola o
- * pregunta. Va dentro de la ventana principal, y se vuelve a ella desde Preferencias.
+ * Para qué usa cada quien KiCad AI: se pregunta la primera vez, y la IA habla y diseña según eso. Se cambia debajo del
+ * chat o en Preferencias.
  */
 
 #ifndef AI_WELCOME_H
 #define AI_WELCOME_H
 
-#include "ai_dock.h"
+#include "ai_dock_theme.h"
 
 #include <functional>
 #include <vector>
 
+#include <wx/timer.h>
 #include <wx/window.h>
 
 namespace AI_DOCK
 {
 
 /// La entrada del menú Preferencias.
-constexpr int CHOOSE_LOOK_ID = 29347;
+constexpr int CHOOSE_GOAL_ID = 29347;
 
-/// La IA pregunta lo importante antes de hacerlo, en vez de decidirlo todo.
-bool AiAsks();
-void SetAiAsks( bool aAsks );
+struct GOAL
+{
+    const char* id;         ///< los de kicad_ai/agent.py (GOALS)
+    const char* name;       ///< en el botón del chat
+    const char* title;
+    const char* about;
+    const char* brief;      ///< lo mismo, en el menú del chat
+    const char* sample;     ///< cómo habla
+    ICON        icon;
+    const char* examples[4];
+};
 
-/// Quien pinta la ventana principal se entera del cambio aquí.
-void WhenLookChanges( std::function<void()> aDo );
+const std::vector<GOAL>& Goals();
+
+/// Cuál se eligió; -1 si aún ninguno.
+int  CurrentGoal();
+void SetCurrentGoal( int aGoal );
 
 
 class WELCOME_PAGE : public wxWindow
@@ -46,19 +58,17 @@ private:
 
     void onPaint();
     void onMouse( wxMouseEvent& aEvent );
-    void press( int aSpot );
+    void onKey( wxKeyEvent& aEvent );
+    void point( int aCard );
+    void choose( int aCard );
+    void leave();
 
-    struct SPOT
-    {
-        wxRect box;
-        int    what;        ///< 0 y 1, la interfaz; 3 y 4, la IA; 5, empezar
-    };
-
-    std::vector<SPOT> m_spots;
-    LOOK              m_look;
-    bool              m_asks;
-    bool              m_first;
-    int               m_hover = -1;
+    std::vector<wxRect> m_cards;
+    int                 m_hover = -1;
+    int                 m_chosen;
+    wxTimer             m_timer;
+    wxLongLong          m_since;
+    wxLongLong          m_leaving = 0;
 };
 
 } // namespace AI_DOCK

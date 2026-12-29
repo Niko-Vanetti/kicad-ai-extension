@@ -5,6 +5,7 @@
  */
 
 #include "ai_firmware_page.h"
+#include "ai_choice_menu.h"
 #include "ai_dock_logic.h"
 #include "ai_dock_theme.h"
 #include "ai_dock_widgets.h"
@@ -1202,42 +1203,31 @@ void FIRMWARE_PAGE::editSetting( const std::string& aKey, wxWindow* aList )
             choices.emplace_back( d.value( "value", nlohmann::json() ), W( Str( d, "label" ) ) );
     }
 
-    wxMenu         menu;
-    const MENU_IDS ids( std::max<int>( 3, static_cast<int>( choices.size() ) ) );
+    std::vector<CHOICE>  rows;
+    int                  now = -1;
     const nlohmann::json folder = Object( m_overview, "folder" );
 
     if( aKey == "folder" )
     {
-        menu.Append( ids[0], T( "Elegir carpeta…" ) );
-
-        if( Bool( folder, "exists" ) )
-            menu.Append( ids[1], T( "Abrir carpeta" ) );
-
-        if( Str( folder, "kind" ).empty() )
-            menu.Append( ids[2], T( "Crear proyecto de parpadeo" ) );
+        rows = { { T( "Elegir carpeta…" ), {}, ICON::FOLDER },
+                 { T( "Abrir carpeta" ), {}, ICON::WINDOW, Bool( folder, "exists" ) },
+                 { T( "Crear proyecto de parpadeo" ), {}, ICON::PLUS, Str( folder, "kind" ).empty() } };
     }
     else
     {
         for( size_t i = 0; i < choices.size(); ++i )
         {
-            menu.AppendRadioItem( ids[static_cast<int>( i )], choices[i].second );
-
             if( choices[i].first == current )
-                menu.Check( ids[static_cast<int>( i )], true );
+                now = static_cast<int>( i );
 
-            if( i < enabled.size() && !enabled[i] )
-                menu.Enable( ids[static_cast<int>( i )], false );
+            rows.push_back( { choices[i].second, {}, ICON::NONE, i >= enabled.size() || enabled[i] } );
         }
     }
 
-    int picked = wxID_NONE;
-    menu.Bind( wxEVT_MENU, [&picked]( wxCommandEvent& aEvent ) { picked = aEvent.GetId(); } );
-    aList->PopupMenu( &menu, aList->ScreenToClient( wxGetMousePosition() ) );
+    const int index = PickChoice( aList, rows, now );
 
-    if( !ids.Contains( picked ) )
+    if( index < 0 )
         return;
-
-    const int index = ids.Index( picked );
 
     if( aKey == "folder" )
     {

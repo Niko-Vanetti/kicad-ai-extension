@@ -249,6 +249,12 @@ public:
 
     CHAT_VIEW* GetChatView() const { return m_view; }
 
+    /// En la ventana principal: enseña lo que la IA investiga.
+    bool Researching() const;
+
+    /// El botón que enseña o esconde el panel de la derecha; aUseful, si hay algo en él.
+    void ShowSideButton( bool aUseful, bool aShown );
+
     /// Envía el texto de la caja (lo mismo que pulsar Intro o el botón).
     void Send();
 
@@ -386,8 +392,9 @@ private:
 
     /// Archivo del proyecto abierto, o vacío.
     wxString projectFile() const;
-    void     updateModeButton();
-    void     onModeMenu();
+    void     updateOptions();        ///< para qué se usa y dónde dibuja, en sus botones
+    void     onGoalMenu();
+    void     onLookMenu();
     void     showQuestions( const nlohmann::json& aEvent );
     wxString boardPath() const;
     wxString  schematicPath() const; ///< vacío fuera del editor de esquemas
@@ -401,7 +408,11 @@ private:
     CHAT_VIEW*   m_view;
     PLAN_LIST*   m_plan;
     ASK_CARD*    m_ask;
-    FLAT_BUTTON* m_modeButton;       ///< si la IA decide sola o pregunta
+    FLAT_BUTTON* m_goalButton;
+    FLAT_BUTTON* m_lookButton;
+    FLAT_BUTTON* m_sideButton;       ///< enseña o esconde el panel de la derecha
+    bool         m_sideShown = false;
+    int          m_options = -1;     ///< lo que dicen ya esos botones
     double       m_part = 0.0;        ///< lo hecho de la tarea en marcha
     std::unique_ptr<WORK_VIEW> m_work;  ///< los cuadros sobre el dibujo
     bool         m_followAi = true;     ///< la persona quiere que la vista vaya detrás

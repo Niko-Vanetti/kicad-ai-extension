@@ -5,6 +5,7 @@
  */
 
 #include "ai_tools_panel.h"
+#include "ai_choice_menu.h"
 #include "ai_components_page.h"
 #include "ai_fab_page.h"
 #include "ai_firmware_page.h"
@@ -1705,22 +1706,6 @@ void AI_TOOLS_PANEL::SetPage( int aPage )
 }
 
 
-void AI_TOOLS_PANEL::SetSimple( bool aSimple )
-{
-    if( m_tabs->IsItemShown( COMPONENTS ) == !aSimple )
-        return;
-
-    m_tabs->ShowItem( COMPONENTS, !aSimple );
-    m_tabs->ShowItem( MODULES, !aSimple );
-
-    if( !m_tabs->IsItemShown( GetPage() ) )
-        SetPage( SIMULATION );
-
-    fitToolbar();
-    Layout();
-}
-
-
 void AI_TOOLS_PANEL::fitToolbar()
 {
     if( !m_bar || GetPage() != SIMULATION )
@@ -2316,42 +2301,37 @@ void AI_TOOLS_PANEL::onLiveState( const nlohmann::json& aEvent )
 void AI_TOOLS_PANEL::onSpeedMenu()
 {
     static const double speeds[] = { 0.125, 0.25, 0.5, 1, 2, 4, 8, 16 };
-    const int           count = static_cast<int>( std::size( speeds ) );
-    const MENU_IDS      ids( count + 3 );
-    wxMenu              menu;
+    static const int    count = static_cast<int>( std::size( speeds ) );
+    std::vector<CHOICE> choices;
+    int                 now = -1;
 
     for( int i = 0; i < count; ++i )
-        menu.AppendRadioItem( ids[i], W( FormatEng( speeds[i], "", 3 ) ) + wxS( "×" ) )
-                ->Check( speeds[i] == m_liveSpeed );
+    {
+        if( speeds[i] == m_liveSpeed )
+            now = i;
 
-    menu.AppendSeparator();
-    menu.Append( ids[count], T( "Ver el doble de tiempo" ) );
-    menu.Append( ids[count + 1], T( "Ver la mitad de tiempo" ) );
-    menu.Append( ids[count + 2], T( "Tiempo automático" ) );
+        choices.push_back( { W( FormatEng( speeds[i], "", 3 ) ) + wxS( "×" ) } );
+    }
 
-    menu.Bind( wxEVT_MENU,
-               [&]( wxCommandEvent& aEvent )
-               {
-                   if( !ids.Contains( aEvent.GetId() ) )
-                       return;
+    choices.push_back( { T( "Ver el doble de tiempo" ), {}, ICON::NONE, true, false, true } );
+    choices.push_back( { T( "Ver la mitad de tiempo" ) } );
+    choices.push_back( { T( "Tiempo automático" ) } );
 
-                   const int i = ids.Index( aEvent.GetId() );
+    ShowChoices( m_speedButton, choices, now,
+                 [this]( int aPicked )
+                 {
+                     if( aPicked < count )
+                     {
+                         sendLive( { { "action", "speed" }, { "value", speeds[aPicked] } } );
+                         return;
+                     }
 
-                   if( i < count )
-                   {
-                       sendLive( { { "action", "speed" }, { "value", speeds[i] } } );
-                       return;
-                   }
-
-                   // El paso de cálculo depende de la pantalla, así que se empieza de nuevo.
-                   m_wantedWindow = i == count       ? 2.0 * m_liveWindow
-                                    : i == count + 1 ? 0.5 * m_liveWindow
-                                                     : 0.0;
-                   startLive();
-               } );
-
-    m_speedButton->GetParent()->PopupMenu(
-            &menu, m_speedButton->GetPosition() + wxPoint( 0, m_speedButton->GetSize().y ) );
+                     // El paso de cálculo depende de la pantalla, así que se empieza de nuevo.
+                     m_wantedWindow = aPicked == count       ? 2.0 * m_liveWindow
+                                      : aPicked == count + 1 ? 0.5 * m_liveWindow
+                                                             : 0.0;
+                     startLive();
+                 } );
 }
 
 
@@ -2526,31 +2506,18 @@ void AI_TOOLS_PANEL::onControlMenu( size_t aControl )
         items.push_back( { T( "Otra tensión…" ), {}, "value" } );
     }
 
-    const MENU_IDS ids( static_cast<int>( items.size() ) );
-    wxMenu         menu;
-    int            chosen = -1;
+    std::vector<CHOICE> choices;
+    int                 now = -1;
 
     for( size_t i = 0; i < items.size(); ++i )
     {
-        if( kind == "wave" && ( i == 3 || i == 6 ) )
-            menu.AppendSeparator();
+        if( kind == "wave" && i < 3 && items[i].change["shape"] == shape )
+            now = static_cast<int>( i );
 
-        if( kind == "wave" && i < 3 )
-            menu.AppendCheckItem( ids[static_cast<int>( i )], items[i].label )
-                    ->Check( items[i].change["shape"] == shape );
-        else
-            menu.Append( ids[static_cast<int>( i )], items[i].label );
+        choices.push_back( { items[i].label, {}, ICON::NONE, true, false, kind == "wave" && ( i == 3 || i == 6 ) } );
     }
 
-    menu.Bind( wxEVT_MENU,
-               [&]( wxCommandEvent& aEvent )
-               {
-                   if( ids.Contains( aEvent.GetId() ) )
-                       chosen = ids.Index( aEvent.GetId() );
-               } );
-
-    FLAT_BUTTON* button = m_controlButtons[aControl];
-    m_controlBar->PopupMenu( &menu, button->GetPosition() + wxPoint( 0, button->GetSize().y ) );
+    const int chosen = PickChoice( m_controlBar, choices, now, m_controlButtons[aControl] );
 
     if( chosen < 0 )
         return;

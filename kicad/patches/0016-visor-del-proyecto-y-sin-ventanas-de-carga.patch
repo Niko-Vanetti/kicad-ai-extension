@@ -22,7 +22,7 @@ index 25800530..ebbe1fdf 100644
      LOAD_INFO_REPORTER_SCOPE loadReporterScope( &loadReporter );
  
 diff --git a/kicad/dialogs/panel_kicad_launcher.cpp b/kicad/dialogs/panel_kicad_launcher.cpp
-index c054e9d8..3bf285e2 100644
+index c054e9d8..85e1a735 100644
 --- a/kicad/dialogs/panel_kicad_launcher.cpp
 +++ b/kicad/dialogs/panel_kicad_launcher.cpp
 @@ -20,6 +20,7 @@
@@ -33,31 +33,7 @@ index c054e9d8..3bf285e2 100644
  #include <mesa/ai_bench_frame.h>
  #include <bitmaps.h>
  #include <bitmap_store.h>
-@@ -42,6 +43,15 @@ PANEL_KICAD_LAUNCHER::PANEL_KICAD_LAUNCHER( wxWindow* aParent ) :
- {
-     CreateLaunchers();
- 
-+    // KiCad AI: how much to see is chosen on the first run and in Preferences
-+    AI_DOCK::WhenLookChanges(
-+            [this]()
-+            {
-+                CreateLaunchers();
-+                m_scrolledWindow->Layout();
-+                m_scrolledWindow->FitInside();
-+            } );
-+
-     Bind( wxEVT_SYS_COLOUR_CHANGED, wxSysColourChangedEventHandler( PANEL_KICAD_LAUNCHER::onThemeChanged ), this );
- }
- 
-@@ -49,6 +59,7 @@ PANEL_KICAD_LAUNCHER::PANEL_KICAD_LAUNCHER( wxWindow* aParent ) :
- PANEL_KICAD_LAUNCHER::~PANEL_KICAD_LAUNCHER()
- {
-     m_frame->SetPcmButton( nullptr );
-+    AI_DOCK::WhenLookChanges( nullptr );
- 
-     Unbind( wxEVT_SYS_COLOUR_CHANGED, wxSysColourChangedEventHandler( PANEL_KICAD_LAUNCHER::onThemeChanged ), this );
- }
-@@ -97,207 +108,17 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+@@ -97,207 +98,15 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
          }
      }
  
@@ -263,15 +239,13 @@ index c054e9d8..3bf285e2 100644
 -    }
 -
 -    foldLast();
-+    AI_DOCK::RESULT_VIEW* result = new AI_DOCK::RESULT_VIEW( m_scrolledWindow );
-+    result->SetEditors( AI_DOCK::CurrentLook() == AI_DOCK::LOOK::SIDE );
-+    m_toolsSizer->Add( result, 0, wxEXPAND );
++    m_toolsSizer->Add( new AI_DOCK::RESULT_VIEW( m_scrolledWindow ), 0, wxEXPAND );
 +    m_toolsSizer->AddGrowableRow( m_toolsSizer->GetItemCount() - 1 );
  
      Layout();
  }
 diff --git a/kicad/menubar.cpp b/kicad/menubar.cpp
-index 220510c5..a0955942 100644
+index 220510c5..f58738bb 100644
 --- a/kicad/menubar.cpp
 +++ b/kicad/menubar.cpp
 @@ -25,6 +25,8 @@
@@ -287,9 +261,9 @@ index 220510c5..a0955942 100644
      prefsMenu->Add( ACTIONS::showDesignBlockLibTable );
      prefsMenu->Add( ACTIONS::openPreferences );
  
-+    prefsMenu->Add( AI_DOCK::T( "Forma de trabajar…" ),         // KiCad AI
-+                    AI_DOCK::T( "Elegir la interfaz y si la IA decide sola o te consulta" ),
-+                    AI_DOCK::CHOOSE_LOOK_ID, BITMAPS::preference );
++    prefsMenu->Add( AI_DOCK::T( "Para qué lo usas…" ),         // KiCad AI
++                    AI_DOCK::T( "La IA habla y diseña según eso" ),
++                    AI_DOCK::CHOOSE_GOAL_ID, BITMAPS::preference );
 +
      prefsMenu->AppendSeparator();
      AddMenuLanguageList( prefsMenu, controlTool );

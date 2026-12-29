@@ -233,8 +233,6 @@ public:
 
     void SetPage( int aPage );
 
-    /// Sin Componentes ni Módulos, que de eso se ocupa la IA.
-    void SetSimple( bool aSimple );
     int  GetPage() const;
 
     SCOPE_VIEW* GetScope() const { return m_scope; }

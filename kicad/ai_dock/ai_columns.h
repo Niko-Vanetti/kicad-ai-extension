@@ -7,11 +7,14 @@
 /**
  * @file ai_columns.h
  * Las tres columnas de la ventana principal, siempre en el mismo sitio: los proyectos, el chat y, a la derecha, lo que
- * hace la IA o los lanzadores. El reparto sale del ancho de la ventana.
+ * hace la IA. El reparto sale del ancho de la ventana; la tercera se esconde si no tiene nada que enseñar o si la persona
+ * no la quiere, y el chat ocupa su sitio.
  */
 
 #ifndef AI_COLUMNS_H
 #define AI_COLUMNS_H
+
+#include <wx/timer.h>
 
 class EDA_BASE_FRAME;
 class wxAuiManager;
@@ -29,8 +32,13 @@ public:
     void Fit();
 
 private:
+    /// Mira si la de la derecha tiene que salir o irse.
+    void look();
+
     EDA_BASE_FRAME* m_frame;
     wxAuiManager&   m_auiMgr;
+    wxTimer         m_timer;
+    bool            m_side = true;
 };
 
 } // namespace AI_DOCK

@@ -2488,13 +2488,14 @@ struct COLUMN_WIDTHS
 };
 
 
-/// Reparte aRoom, en DIP: una lista estrecha y, del resto, algo más de la mitad para el chat. La derecha es lo que sobra.
-inline COLUMN_WIDTHS FitColumns( int aRoom, bool aChatShown )
+/// Reparte aRoom, en DIP: una lista estrecha y, del resto, algo más de la mitad para el chat. La derecha es lo que sobra;
+/// sin ella (aSide), el chat lo ocupa todo.
+inline COLUMN_WIDTHS FitColumns( int aRoom, bool aChatShown, bool aSide = true )
 {
     COLUMN_WIDTHS out;
     out.projects = aRoom < 1000 ? 210 : 270;
     const int left = aRoom - out.projects;
-    out.chat = aChatShown ? std::max( std::min( left * 52 / 100, 900 ), 300 ) : 300;
+    out.chat = !aSide ? std::max( left, 300 ) : aChatShown ? std::max( std::min( left * 52 / 100, 900 ), 300 ) : 300;
     return out;
 }
 

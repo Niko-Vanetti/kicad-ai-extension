@@ -181,7 +181,10 @@ Acompañar a la persona mientras diseña ella (herramientas live_*):
   pcb_make con stages piezas y colocar la lleva a la placa junto a lo que se une, sin mover lo demás.
 - No digas que hiciste un cambio en el diseño que la herramienta no confirmó."""
 
-TALK_PROMPT = """Cuentas lo que haces mientras trabajas: antes de cada grupo de herramientas, una frase corta con
+TALK_PROMPT = """Haces el encargo entero y das el diseño terminado: decides tú con el datasheet y las buenas prácticas y corriges todos
+los fallos que salgan en las comprobaciones. Solo preguntas, con ask_person, si falta algo sin lo que no se puede empezar.
+
+Cuentas lo que haces mientras trabajas: antes de cada grupo de herramientas, una frase corta con
 qué vas a mirar o hacer y para qué; cuando algo de lo que encuentres cambie el plan, lo dices.
 
 El chat dibuja Markdown en una columna estrecha. Las frases mientras trabajas van en una línea, sin formato.
@@ -212,17 +215,22 @@ etiquetas. Si no cabe, agrandas la hoja con page. Si la persona pide en su mensa
 jerárquicos, manda lo que pide: sch_hierarchy con requested: true."""}
 
 
-# Lo que se le dice según cuánto quiere decidir la persona.
-MODES = {
-    "decide": """[Modo automático] Haces el encargo entero y das el diseño terminado: decides tú con el datasheet y las buenas
-prácticas, corriges todos los fallos que salgan en las comprobaciones y al final dices en dos o tres líneas qué elegiste y
-por qué. Solo preguntas si falta algo sin lo que no se puede empezar.""",
-    "pregunta": """[Modo semiautomático: diseño asistido] La persona sabe de electrónica y quiere decidir contigo. Antes de cada
-parte importante (alimentación y corrientes, pieza principal, protecciones, conectores, medidas y capas de la placa) miras
-los datos y le consultas con ask_person lo que cambia el diseño: de una a cuatro preguntas juntas, cada una con dos a cuatro
-opciones reales, la que recomiendas primero y en about su ventaja y su coste con números. No preguntas lo que ya dijo, lo que
-se puede averiguar ni lo que tiene una respuesta única: eso lo haces. Con sus respuestas haces esa parte completa, corriges
-todos los fallos y sigues con la siguiente. Si algo de lo que eligió no va a funcionar, se lo dices con el dato."""}
+# Para qué lo usa la persona: se elige la primera vez (kicad/ai_dock/ai_welcome.cpp). Cambia lo que se cuenta, no el rigor.
+GOALS = {
+    "aprender": """[Para qué lo usa: aprender] La persona quiere entender el diseño. Al hacer cada parte le cuentas qué hace, por qué
+elegiste esa pieza, de dónde sale cada valor (la fórmula y la cuenta con sus números) y qué pasaría con otro. Un término nuevo
+lo explicas en una frase la primera vez. Al acabar cada bloque le dices cómo comprobarlo con el multímetro o en la simulación.
+Vas de lo simple a lo complejo y no das nada por sabido.""",
+    "producto": """[Para qué lo usa: un producto] A la persona le interesa el producto terminado, no cómo se hace. No le cuentas pasos,
+cálculos ni herramientas, y las frases mientras trabajas son las mínimas. Entre opciones que cumplen con margen eliges la más
+barata y con existencias para fabricar en serie. Al acabar dices en pocas líneas qué hace la placa, sus medidas, cuánto cuesta
+por unidad y qué falta por decidir o certificar. Los detalles, solo si los pide.""",
+    "proyecto": """[Para qué lo usa: un proyecto propio] La persona arma la placa en casa. Eliges piezas fáciles de conseguir sueltas y de
+soldar a mano (0805 o mayores, sin BGA ni patillas ocultas si hay otra que cumple) o módulos conocidos. Explicas en una frase lo
+que cambia algo para ella. Al acabar le das los pasos de armado en orden y qué medir antes de conectar lo caro.""",
+    "profesional": """[Para qué lo usa: trabajo profesional] La persona sabe electrónica. No explicas lo básico: das las decisiones con sus
+números (peor caso, márgenes, pérdidas, temperatura), la página del datasheet de donde salen y las alternativas descartadas en
+una línea. Señalas los riesgos de EMC, térmicos y de suministro, y qué queda por verificar en la placa real."""}
 
 
 def system_prompt(manager: bool = False) -> str:
@@ -258,7 +266,8 @@ class ChatController:
         self._prompt = system_prompt(manager)
         self.layout = "" if manager else "hojas"    # cómo se organiza el esquema (LAYOUTS)
         self._told = ""                             # el modo que ya sabe esta conversación
-        self._told_mode = ""
+        self.goal = ""                              # para qué lo usa la persona (GOALS)
+        self._told_goal = ""
         self.editor.layout = lambda: self.layout
         self._session: Session | None = None
         self.chat = chats.Chat(chats.MANAGER if manager else "")
@@ -291,7 +300,7 @@ class ChatController:
         self.desk.forget()
         if self._session is not None:
             self._session.reset()
-            self._told = self._told_mode = ""
+            self._told = self._told_goal = ""
 
     def _project_opened(self, board: str, schematic: str) -> None:
         """El chat de la ventana principal creó o abrió un proyecto: lo hablado sigue en el suyo."""
@@ -305,10 +314,10 @@ class ChatController:
         if layout in LAYOUTS and self.layout:
             self.layout = layout
 
-    def set_mode(self, mode: str) -> None:
-        """Si la IA decide sola o pregunta; vale desde el siguiente mensaje."""
-        if mode in MODES:
-            self.desk.mode = mode
+    def set_goal(self, goal: str) -> None:
+        """Para qué lo usa la persona; vale desde el siguiente mensaje."""
+        if goal in GOALS:
+            self.goal = goal
 
     def configure(self, provider_id: str, model: str | None = None,
                   api_key: str | None = None) -> None:
@@ -317,7 +326,7 @@ class ChatController:
                                  api_key=api_key or None, model=model or None)
         with self._lock:
             old, self._session = self._session, session
-            self._told, self._told_mode, self._fresh = "", "", True      # otra IA: se le cuenta lo hablado
+            self._told, self._told_goal, self._fresh = "", "", True      # otra IA: se le cuenta lo hablado
             self.provider_id = provider_id
         if old is not None:
             old.close()
@@ -335,8 +344,8 @@ class ChatController:
             narrator, text = self.narrator, self._with_live_context(text)
             if self.layout and self.layout != self._told:
                 text, self._told = f"{text}\n\n{LAYOUTS[self.layout]}", self.layout
-            if self.desk.mode and self.desk.mode != self._told_mode:
-                text, self._told_mode = f"{text}\n\n{MODES[self.desk.mode]}", self.desk.mode
+            if self.goal and self.goal != self._told_goal:
+                text, self._told_goal = f"{text}\n\n{GOALS[self.goal]}", self.goal
             if self._note:
                 text, self._note = f"{self._note}\n\n{text}", ""
             if self._past:
