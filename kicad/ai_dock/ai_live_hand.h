@@ -27,6 +27,14 @@
 namespace AI_DOCK
 {
 
+/// Lleva una vista al mismo sitio y a la misma escala que otra.
+inline void SameView( EDA_DRAW_PANEL_GAL* aFrom, EDA_DRAW_PANEL_GAL* aTo )
+{
+    aTo->GetView()->SetScale( aFrom->GetView()->GetScale() );
+    aTo->GetView()->SetCenter( aFrom->GetView()->GetCenter() );
+}
+
+
 /// Que se vea entero, con algo de aire.
 inline void ShowBox( EDA_DRAW_PANEL_GAL* aPanel, const BOX2I& aBox )
 {

@@ -10,6 +10,7 @@
  */
 
 #include "ai_live_hand.h"
+#include "ai_bare_part.h"
 
 #include <memory>
 
@@ -21,6 +22,8 @@
 #include <board.h>
 #include <common_ogl/ogl_attr_list.h>
 #include <footprint.h>
+#include <footprint_library_adapter.h>
+#include <lib_id.h>
 #include <gal/3d/camera.h>
 #include <gal_display_options_common.h>
 #include <locale_io.h>
@@ -30,6 +33,7 @@
 #include <pcb_io/pcb_io.h>
 #include <pcb_io/pcb_io_mgr.h>
 #include <pcb_painter.h>
+#include <pcb_shape.h>
 #include <pcb_view.h>
 #include <pcbnew_settings.h>
 #include <pgm_base.h>
@@ -118,6 +122,7 @@ public:
     void Fit() override;
     void Zoom( bool aIn ) override;
     void Lead( wxWindow* aEditor, const LIVE_SOURCE* aGo ) override;
+    void Look() override;
 
     std::vector<LIVE_LAYER> Layers() const override;
     void                    ShowLayer( int aLayer, bool aShow ) override;
@@ -235,27 +240,33 @@ bool BOARD_CANVAS::Open( const LIVE_SOURCE& aFrom, bool aKeep )
 
 void BOARD_CANVAS::Lead( wxWindow* aEditor, const LIVE_SOURCE* )
 {
-    // Se sigue mirando el mismo sitio, al entrar y al salir.
-    auto look = []( EDA_DRAW_PANEL_GAL* aFrom, EDA_DRAW_PANEL_GAL* aTo )
-    {
-        aTo->GetView()->SetScale( aFrom->GetView()->GetScale() );
-        aTo->GetView()->SetCenter( aFrom->GetView()->GetCenter() );
-    };
-
     PCB_EDIT_FRAME* before = m_editor;
     m_editor = dynamic_cast<PCB_EDIT_FRAME*>( aEditor );
 
     if( m_editor && !before )
     {
         choose( nullptr );
-        look( m_panel, m_editor->GetCanvas() );
-        m_editor->GetCanvas()->Refresh();
+        Look();
     }
     else if( !m_editor && before )
     {
-        look( before->GetCanvas(), m_panel );
+        SameView( before->GetCanvas(), m_panel );
         m_hand->m_moved = true;
     }
+}
+
+
+void BOARD_CANVAS::Look()
+{
+    if( !m_editor )
+        return;
+
+    if( m_hand->m_moved )
+        SameView( m_panel, m_editor->GetCanvas() );
+    else
+        Fit();
+
+    m_editor->GetCanvas()->Refresh();
 }
 
 
@@ -482,7 +493,14 @@ public:
               } );
     }
 
-    ~SOLID_CANVAS() override { delete m_canvas; }
+    ~SOLID_CANVAS() override
+    {
+        // Escondido no se puede usar su contexto de OpenGL en todos los sistemas.
+        if( m_canvas )
+            m_canvas->Show();
+
+        delete m_canvas;
+    }
 
     bool Open( const LIVE_SOURCE& aFrom, bool aKeep ) override
     {
@@ -494,33 +512,7 @@ public:
         if( !own )
             return false;
 
-        S3D_CACHE* models = PROJECT_PCB::Get3DCacheManager( own->project );
-        m_adapter.SetBoard( own->board.get() );
-        m_adapter.m_IsBoardView = true;
-        m_adapter.m_MousewheelPanning = Pgm().GetCommonSettings()->m_Input.scroll_modifier_zoom != 0;
-
-        if( !m_canvas )
-        {
-            m_canvas = new EDA_3D_CANVAS( this, OGL_ATT_LIST::GetAttributesList( ANTIALIASING_MODE::AA_8X ), m_adapter, m_ball, models );
-            m_canvas->SetSize( GetClientSize() );
-            m_canvas->SetAnimationEnabled( true );
-
-            for( const auto& type : { wxEVT_LEFT_DOWN, wxEVT_MIDDLE_DOWN, wxEVT_RIGHT_DOWN, wxEVT_MOUSEWHEEL } )
-            {
-                m_canvas->Bind( type,
-                                [this]( wxMouseEvent& e )
-                                {
-                                    m_moved = true;
-                                    e.Skip();
-                                } );
-            }
-
-            m_canvas->SetMovingSpeedMultiplier( m_look.m_Camera.moving_speed_multiplier );
-            m_canvas->SetProjectionMode( static_cast<int>( PROJECTION_TYPE::PERSPECTIVE ) );
-        }
-
-        m_canvas->SetVcSettings( EDA_DRAW_PANEL_GAL::GetVcSettings() );
-        m_canvas->ReloadRequest( own->board.get(), models );
+        draw( own->board.get(), own->project, true );
 
         // La anterior se suelta cuando ya nadie la mira.
         m_own = std::move( own );
@@ -531,6 +523,47 @@ public:
 
         m_canvas->Request_refresh();
         return true;
+    }
+
+    PART_SOLID OpenPart( const wxString& aFootprint, PROJECT& aProject ) override
+    {
+        LIB_ID     id;
+        FOOTPRINT* part = nullptr;
+
+        try
+        {
+            if( id.Parse( aFootprint ) == -1 && id.IsValid() )
+                part = PROJECT_PCB::FootprintLibAdapter( &aProject )->LoadFootprint( id.GetLibNickname(), id.GetLibItemName(), false );
+        }
+        catch( ... )
+        {
+        }
+
+        if( !part )
+            return PART_SOLID::MISSING;
+
+        auto board = std::make_unique<BOARD>();
+        board->Add( part );
+
+        if( part->Models().empty() )
+            return PART_SOLID::NO_MODEL;
+
+        // Sin sus letreros, sobre un trozo de placa a su medida: que se vea la pieza y no el nombre.
+        BarePart( part );
+        BOX2I box = part->GetBoundingBox( false );
+        box.Inflate( std::max<int>( pcbIUScale.mmToIU( 0.6 ), std::max( box.GetWidth(), box.GetHeight() ) / 12 ) );
+        PCB_SHAPE* edge = new PCB_SHAPE( board.get(), SHAPE_T::RECTANGLE );
+        edge->SetLayer( Edge_Cuts );
+        edge->SetWidth( pcbIUScale.mmToIU( 0.05 ) );
+        edge->SetStart( box.GetOrigin() );
+        edge->SetEnd( box.GetEnd() );
+        board->Add( edge );
+
+        draw( board.get(), &aProject, false );
+        m_part = std::move( board );
+        tilt();
+        m_canvas->Request_refresh();
+        return PART_SOLID::SHOWN;
     }
 
     void Fit() override
@@ -559,6 +592,38 @@ public:
     }
 
 private:
+    void draw( BOARD* aBoard, PROJECT* aProject, bool aWhole )
+    {
+        S3D_CACHE* models = PROJECT_PCB::Get3DCacheManager( aProject );
+        m_adapter.SetBoard( aBoard );
+        m_adapter.m_IsBoardView = true;
+        m_adapter.m_IsPreviewer = !aWhole;      // de una pieza suelta se ve siempre su modelo
+        m_adapter.m_MousewheelPanning = Pgm().GetCommonSettings()->m_Input.scroll_modifier_zoom != 0;
+
+        if( !m_canvas )
+        {
+            m_canvas = new EDA_3D_CANVAS( this, OGL_ATT_LIST::GetAttributesList( ANTIALIASING_MODE::AA_8X ), m_adapter, m_ball, models );
+            m_canvas->SetSize( GetClientSize() );
+            m_canvas->SetAnimationEnabled( true );
+
+            for( const auto& type : { wxEVT_LEFT_DOWN, wxEVT_MIDDLE_DOWN, wxEVT_RIGHT_DOWN, wxEVT_MOUSEWHEEL } )
+            {
+                m_canvas->Bind( type,
+                                [this]( wxMouseEvent& e )
+                                {
+                                    m_moved = true;
+                                    e.Skip();
+                                } );
+            }
+
+            m_canvas->SetMovingSpeedMultiplier( m_look.m_Camera.moving_speed_multiplier );
+            m_canvas->SetProjectionMode( static_cast<int>( PROJECTION_TYPE::PERSPECTIVE ) );
+        }
+
+        m_canvas->SetVcSettings( EDA_DRAW_PANEL_GAL::GetVcSettings() );
+        m_canvas->ReloadRequest( aBoard, models );
+    }
+
     /// Algo de lado: se ve que es un objeto y no un plano.
     void tilt()
     {
@@ -570,13 +635,14 @@ private:
         m_ball.RotateZ( glm::radians( 25.0f ) );
 
         // La cámara mide a lo alto: en un panel estrecho hay que alejarse para que quepa a lo ancho.
-        m_ball.Zoom( std::clamp( 0.82f * size.x / std::max( 1, size.y ), 0.25f, 1.0f ) );
+        m_ball.Zoom( std::clamp( 0.82f * size.x / std::max( 1, size.y ), 0.25f, m_part ? 1.05f : 1.0f ) );
     }
 
     EDA_3D_VIEWER_SETTINGS     m_look;          ///< los de fábrica, sin tocar los del visor 3D de la persona
     BOARD_ADAPTER              m_adapter;
     TRACK_BALL                 m_ball;
     std::unique_ptr<OWN_BOARD> m_own;
+    std::unique_ptr<BOARD>     m_part;          ///< con la huella suelta
     LIVE_SOURCE                m_from;
     EDA_3D_CANVAS*             m_canvas = nullptr;
     bool                       m_moved = false;     ///< la persona ya la giró: al cambiar el tamaño se deja como está

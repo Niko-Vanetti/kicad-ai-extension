@@ -476,7 +476,7 @@ def browse(query: str = "", here: bool = False) -> dict:
     rows += [row for *_, row in sorted(found, key=lambda f: f[:2])]
     if here:
         rows = [r for r in rows if r["state"] != "online"]
-    return {"rows": rows, "active": active(), "version": version(), "keep": keep_days(), "disk": _weight(home()),
+    return {"rows": rows, "active": active(), "version": version(), "keep": keep_days(), "disk": _weight(home()) + sum(_weight(_pack_folder(p, k)) for p in PACKS.values() for k in KINDS),
             "all": sum(lib.size for k in KINDS for lib in libraries(k).values())}
 
 
@@ -504,7 +504,7 @@ def contents(name: str, query: str = "", limit: int = 400) -> dict:
         if used[r["kind"]] < room[r["kind"]]:
             used[r["kind"]] += 1
             shown.append({k: v for k, v in r.items() if k != "words"})
-    return {"id": name, "items": shown, "counts": share, "total": len(rows)}
+    return {"library": name, "items": shown, "counts": share, "total": len(rows)}
 
 
 def keep_days() -> int:
@@ -645,7 +645,7 @@ def panel(action: str, request: dict) -> dict:
     if action == "browse":
         return browse(str(request.get("query", "")), bool(request.get("here")))
     if action == "contents":
-        return contents(str(request.get("id", "")), str(request.get("query", "")))
+        return contents(str(request.get("library", "")), str(request.get("query", "")))
     if action == "download":
         return downloads.start(ids)
     if action == "state":

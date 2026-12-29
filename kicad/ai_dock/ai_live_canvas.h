@@ -21,6 +21,8 @@
 #include <wx/panel.h>
 #include <wx/string.h>
 
+class PROJECT;
+
 namespace AI_DOCK
 {
 
@@ -62,6 +64,15 @@ struct LIVE_LAYER
 };
 
 
+/// Cómo quedó una huella al abrirla en 3D.
+enum class PART_SOLID
+{
+    SHOWN,
+    NO_MODEL,       ///< la huella no trae modelo 3D
+    MISSING         ///< no se encontró la huella
+};
+
+
 class LIVE_CANVAS : public wxPanel
 {
 public:
@@ -70,6 +81,9 @@ public:
     /// @param aKeep es lo mismo que se veía, con cambios: se sigue mirando el mismo sitio. Falso si no se puede leer.
     virtual bool Open( const LIVE_SOURCE& aFrom, bool aKeep ) = 0;
     virtual void Fit() = 0;
+
+    /// En 3D, una sola pieza: la huella «biblioteca:nombre», con las bibliotecas de ese proyecto.
+    virtual PART_SOLID OpenPart( const wxString& aFootprint, PROJECT& aProject ) { return PART_SOLID::MISSING; }
     virtual void Zoom( bool aIn ) = 0;
 
     /// En 3D, la placa por el otro lado.
@@ -86,6 +100,9 @@ public:
      * @param aGo a qué hoja ir, o nulo para quedarse en la que está
      */
     virtual void Lead( wxWindow* aEditor, const LIVE_SOURCE* aGo ) {}
+
+    /// Pone el editor donde estaba mirando la persona: KiCad lo encuadra a su manera nada más crearlo.
+    virtual void Look() {}
 
     /// La hoja en la que está el editor, de cuadro en cuadro.
     virtual std::vector<wxString> Where() const { return {}; }

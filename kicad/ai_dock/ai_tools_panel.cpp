@@ -1152,13 +1152,8 @@ void ROW_LIST::onPaint( wxPaintEvent& )
         if( static_cast<int>( index ) == m_selected )
         {
             gc->SetPen( *wxTRANSPARENT_PEN );
-            gc->SetBrush( wxBrush( theme.Bg2() ) );
-            gc->DrawRoundedRectangle( -FromDIP( 4 ), y, size.x - FromDIP( 2 ), h - FromDIP( 2 ),
-                                      FromDIP( 4 ) );
-            // Una raya de acento a la derecha: el gris solo no se distingue bien.
-            gc->SetBrush( wxBrush( theme.Accent() ) );
-            gc->DrawRectangle( size.x - FromDIP( 5 ), y + FromDIP( 3 ), FromDIP( 2 ),
-                               h - FromDIP( 8 ) );
+            gc->SetBrush( wxBrush( theme.Bg3() ) );
+            gc->DrawRoundedRectangle( 0, y, size.x - FromDIP( 6 ), h - FromDIP( 2 ), FromDIP( 6 ) );
         }
 
         if( row.colour.IsOk() )

@@ -276,7 +276,15 @@ RESULT_VIEW::RESULT_VIEW( wxWindow* aParent ) :
     m_done->SetToolTip( T( "Guardar y volver a solo mirar" ) );
     m_done->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { rest(); } );
     m_done->Hide();
-    m_watch.Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { follow(); } );
+    m_watch.Bind( wxEVT_TIMER,
+                  [this]( wxTimerEvent& )
+                  {
+                      // La primera vez llega cuando KiCad ya hizo todo lo que encola al crear el editor.
+                      if( std::exchange( m_settle, false ) && m_nested && m_canvas )
+                          m_canvas->Look();
+
+                      follow();
+                  } );
     m_editor = button( T( "Abrir en el editor" ), wxEmptyString,
                        [this]()
                        {
@@ -385,6 +393,7 @@ void RESULT_VIEW::edit()
     const LIVE_SOURCE from = source();
     seat();
     m_canvas->Lead( player, &from );
+    m_settle = true;
     m_canvas->Hide();
     player->SetFocus();
     m_watch.Start( 400 );

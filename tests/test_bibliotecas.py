@@ -11,6 +11,7 @@ from unittest import mock
 from kicad_ai import bibliotecas as b
 from kicad_ai.components.catalog import SymbolCatalog
 from kicad_ai.modules.kicad_libs import LibIndex
+from kicad_ai.panel_bridge import PanelBridge
 
 HEAD = '(kicad_symbol_lib\n\t(version 20251024)\n\t(generator "kicad_symbol_editor")\n'
 
@@ -90,6 +91,16 @@ class Bibliotecas(unittest.TestCase):
         self.assertEqual(b.browse("opamp")["rows"][0]["hits"], 2)
         self.assertEqual(b.contents("SOIC")["counts"], {"symbols": 0, "footprints": 1, "models": 2})
         self.assertEqual(self.asked, [])
+
+    def test_la_respuesta_vuelve_a_quien_pregunta(self):
+        got = []
+        bridge = PanelBridge(got.append, controller=object())
+        for action, extra in (("browse", {}), ("contents", {"library": "SOIC"}), ("state", {})):
+            bridge.handle({"cmd": "libraries", "id": 7, "action": action, **extra})
+        for thread in bridge._lookups:
+            thread.join(10)
+        self.assertEqual({(e["id"], e["type"], e["action"]) for e in got},
+                         {(7, "libraries", a) for a in ("browse", "contents", "state")})
 
     def test_un_modelo_3d_baja_solo(self):
         path = b.path_of("models", "SOIC") / "SO-8.step"

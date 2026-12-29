@@ -32,6 +32,7 @@ Peticiones (entrada):
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew"}
     {"id": 15, "cmd": "modules", "action": "overview", "board_path": "proyecto.kicad_pcb",
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew", "instance": "..."}
+    {"id": 25, "cmd": "libraries", "action": "contents", "library": "SOIC", "query": ""}
     {"id": 24, "cmd": "page", "path": "hoja.pdf", "page": 4}   (la imagen de esa página y cuántas hay)
     {"cmd": "canvas_result", "call": 3, "result": {"ok": true}}
     {"cmd": "quit"}
@@ -64,6 +65,8 @@ speed (value), set (control, change), probes y stop contestan "ok". Solo hay una
 "real" lleva la simulación real, con todas las placas del proyecto a la vez (ver kicad_ai/sim/real.py): "scene" devuelve la
 mesa guardada, "save" (scene) la guarda y "view" manda el modelo 3D y las piezas de cada placa (real_board) y de cada
 módulo o carcasa (real_thing), y termina con {"type": "done"}; las demás son las de "sim_live", y manda además real_state con motores, LED y radio.
+"libraries" es la ventana Bibliotecas (ver kicad_ai/bibliotecas.py): "browse" (query, here), "contents" (library, query),
+"download" y "remove" (ids), "state", "cancel", "keep" (days) y "clean".
 "components" busca piezas en las bibliotecas que ya tiene el usuario y
 "component" da la ficha de una (ver kicad_ai/components/panel.py); las dos
 corren en otro hilo. "shares", "share_decide" y "share_policy" llevan la cola

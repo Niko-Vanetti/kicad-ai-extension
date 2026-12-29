@@ -592,7 +592,7 @@ void LIBRARIES_PAGE::pick( int aRow )
 
     m_list->SetSelected( aRow );
     showPicked();
-    send( "contents", { { "id", m_picked }, { "query", std::string( m_search->GetValue().ToUTF8() ) } } );
+    send( "contents", { { "library", m_picked }, { "query", std::string( m_search->GetValue().ToUTF8() ) } } );
 }
 
 

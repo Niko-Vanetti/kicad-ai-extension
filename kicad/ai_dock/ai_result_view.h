@@ -150,6 +150,7 @@ private:
     FLAT_BUTTON* m_up;
     FLAT_BUTTON* m_research;
     wxWeakRef<wxTopLevelWindow> m_nested;    ///< el editor, mientras se edita aquí
+    bool         m_settle = false;      ///< el editor acaba de entrar y falta su encuadre definitivo
     bool         m_nestBoard = false;
     wxString     m_nestProject;
     wxLongLong   m_shownAt = 0;

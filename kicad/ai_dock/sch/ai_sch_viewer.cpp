@@ -58,6 +58,7 @@ public:
     void Fit() override;
     void Zoom( bool aIn ) override;
     void Lead( wxWindow* aEditor, const LIVE_SOURCE* aGo ) override;
+    void Look() override;
     std::vector<wxString> Where() const override;
 
 private:
@@ -304,13 +305,6 @@ bool SHEET_CANVAS::Open( const LIVE_SOURCE& aFrom, bool aKeep )
 
 void SHEET_CANVAS::Lead( wxWindow* aEditor, const LIVE_SOURCE* aGo )
 {
-    // Se sigue mirando el mismo sitio, al entrar y al salir.
-    auto look = []( EDA_DRAW_PANEL_GAL* aFrom, EDA_DRAW_PANEL_GAL* aTo )
-    {
-        aTo->GetView()->SetScale( aFrom->GetView()->GetScale() );
-        aTo->GetView()->SetCenter( aFrom->GetView()->GetCenter() );
-    };
-
     SCH_EDIT_FRAME* before = m_editor;
     m_editor = dynamic_cast<SCH_EDIT_FRAME*>( aEditor );
 
@@ -318,7 +312,7 @@ void SHEET_CANVAS::Lead( wxWindow* aEditor, const LIVE_SOURCE* aGo )
     {
         if( before )
         {
-            look( before->GetCanvas(), m_panel );
+            SameView( before->GetCanvas(), m_panel );
             m_hand->m_moved = true;
         }
 
@@ -341,9 +335,22 @@ void SHEET_CANVAS::Lead( wxWindow* aEditor, const LIVE_SOURCE* aGo )
     if( !before )
     {
         choose( nullptr );
-        look( m_panel, m_editor->GetCanvas() );
-        m_editor->GetCanvas()->Refresh();
+        Look();
     }
+}
+
+
+void SHEET_CANVAS::Look()
+{
+    if( !m_editor )
+        return;
+
+    if( m_hand->m_moved )
+        SameView( m_panel, m_editor->GetCanvas() );
+    else
+        Fit();
+
+    m_editor->GetCanvas()->Refresh();
 }
 
 

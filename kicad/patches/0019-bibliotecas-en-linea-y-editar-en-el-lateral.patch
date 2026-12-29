@@ -1,0 +1,2192 @@
+diff --git a/3d-viewer/3d_rendering/opengl/create_scene.cpp b/3d-viewer/3d_rendering/opengl/create_scene.cpp
+index b10d4462..9b5a8bfe 100644
+--- a/3d-viewer/3d_rendering/opengl/create_scene.cpp
++++ b/3d-viewer/3d_rendering/opengl/create_scene.cpp
+@@ -25,6 +25,7 @@
+ 
+ #include "render_3d_opengl.h"
+ #include <board.h>
++#include <libraries/online_models.h>
+ #include <footprint.h>
+ #include <layer_range.h>
+ #include <pcb_track.h>
+@@ -1630,6 +1631,8 @@ void RENDER_3D_OPENGL::load3dModels( REPORTER* aStatusReporter )
+ 
+     S3D_CACHE* cacheMgr = m_boardAdapter.Get3dCacheManager();
+ 
++    ONLINE_LIBS::EnsureModels( m_boardAdapter.GetBoard() );
++
+     // Go for all footprints
+     for( const FOOTPRINT* footprint : m_boardAdapter.GetBoard()->Footprints() )
+     {
+diff --git a/3d-viewer/3d_rendering/raytracing/create_scene.cpp b/3d-viewer/3d_rendering/raytracing/create_scene.cpp
+index a8dfd1cc..4c158fe0 100644
+--- a/3d-viewer/3d_rendering/raytracing/create_scene.cpp
++++ b/3d-viewer/3d_rendering/raytracing/create_scene.cpp
+@@ -40,6 +40,7 @@
+ #include "3d_math.h"
+ 
+ #include <board.h>
++#include <libraries/online_models.h>
+ #include <footprint.h>
+ #include <eda_3d_viewer_frame.h>
+ #include <pad.h>
+@@ -1915,6 +1916,8 @@ void RENDER_3D_RAYTRACE_BASE::load3DModels( CONTAINER_3D& aDstContainer,
+     if( !m_boardAdapter.GetBoard() )
+         return;
+ 
++    ONLINE_LIBS::EnsureModels( m_boardAdapter.GetBoard() );
++
+     if( !m_boardAdapter.m_IsPreviewer
+           && !m_boardAdapter.m_Cfg->m_Render.show_footprints_normal
+           && !m_boardAdapter.m_Cfg->m_Render.show_footprints_insert
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index 0144ac4f..8def1812 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -176,6 +176,7 @@ set( KICOMMON_SRCS
+     libraries/library_manager.cpp
+     libraries/library_table.cpp
+     libraries/library_table_parser.cpp
++    libraries/online_libraries.cpp
+ 
+     settings/app_settings.cpp
+     settings/aui_settings.cpp
+diff --git a/common/filename_resolver.cpp b/common/filename_resolver.cpp
+index b0b7efaf..ea4f0553 100644
+--- a/common/filename_resolver.cpp
++++ b/common/filename_resolver.cpp
+@@ -35,6 +35,7 @@
+ #include <embedded_files.h>
+ #include <env_vars.h>
+ #include <filename_resolver.h>
++#include <libraries/online_libraries.h>
+ #include <confirm.h>
+ #include <wx_filename.h>
+ 
+@@ -299,6 +300,9 @@ wxString FILENAME_RESOLVER::ResolvePath( const wxString& aFileName, const wxStri
+         return temp_file.GetFullPath();
+     }
+ 
++    // KiCad AI: the official 3D models are downloaded one by one, when they are needed
++    ONLINE_LIBS::Ensure( tname );
++
+     wxFileName tmpFN( tname );
+ 
+     // this case covers full paths, leading expanded vars, and paths relative to the current
+diff --git a/common/libraries/library_manager.cpp b/common/libraries/library_manager.cpp
+index 4b7afb90..43630997 100644
+--- a/common/libraries/library_manager.cpp
++++ b/common/libraries/library_manager.cpp
+@@ -43,6 +43,8 @@ using namespace std::chrono_literals;
+ #include <wx/dir.h>
+ #include <wx/log.h>
+ 
++#include <libraries/online_libraries.h>
++
+ #ifdef _WIN32
+ #include <wx/msw/wrapwin.h>
+ 
+@@ -1995,6 +1997,13 @@ void LIBRARY_MANAGER_ADAPTER::AsyncLoad( const std::function<bool( const LIBRARY
+             continue;
+         }
+ 
++        // KiCad AI: nobody has asked for anything of it yet
++        if( ONLINE_LIBS::Missing( getUri( row ) ) )
++        {
++            m_loadTotal.fetch_sub( 1 );
++            continue;
++        }
++
+         workQueue->emplace_back( LOAD_WORK{ nickname, scope, getUri( row ) } );
+     }
+ 
+diff --git a/common/libraries/online_libraries.cpp b/common/libraries/online_libraries.cpp
+new file mode 100644
+index 00000000..aba434b3
+--- /dev/null
++++ b/common/libraries/online_libraries.cpp
+@@ -0,0 +1,905 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ */
++
++#include <libraries/online_libraries.h>
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <future>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <string_view>
++
++#include <wx/app.h>
++#include <wx/dcbuffer.h>
++#include <wx/dir.h>
++#include <wx/ffile.h>
++#include <wx/filename.h>
++#include <wx/frame.h>
++#include <wx/graphics.h>
++#include <wx/log.h>
++#include <wx/mstream.h>
++#include <wx/thread.h>
++#include <wx/tokenzr.h>
++#include <wx/utils.h>
++#include <wx/zipstrm.h>
++
++#include <kicad_curl/kicad_curl_easy.h>
++#include <paths.h>
++
++#ifdef _WIN32
++#include <wx/msw/wrapwin.h>
++#endif
++
++using namespace std::chrono_literals;
++
++namespace
++{
++using ONLINE_LIBS::ENTRY;
++using ONLINE_LIBS::KIND;
++
++constexpr size_t KINDS = 3;
++constexpr size_t AT_ONCE = 6;       ///< Downloads at a time: more does not go faster and the server complains.
++
++const wxChar* const FOLDERS[KINDS] = { wxS( "symbols" ), wxS( "footprints" ), wxS( "3dmodels" ) };
++const wxChar* const INDEXES[KINDS] = { wxS( "simbolos.txt" ), wxS( "huellas.txt" ), wxS( "modelos.txt" ) };
++const wxChar* const ENDINGS[KINDS] = { wxS( ".kicad_sym" ), wxS( ".pretty" ), wxS( ".3dshapes" ) };
++const char* const   REPOSITORIES[KINDS] = { "kicad-symbols", "kicad-footprints", "kicad-packages3D" };
++
++
++std::vector<std::string_view> split( std::string_view aText, char aBy )
++{
++    std::vector<std::string_view> out;
++
++    for( size_t from = 0;; )
++    {
++        size_t to = aText.find( aBy, from );
++        out.push_back( aText.substr( from, to == aText.npos ? aText.npos : to - from ) );
++
++        if( to == aText.npos )
++            return out;
++
++        from = to + 1;
++    }
++}
++
++
++wxString text( std::string_view aText )
++{
++    return wxString::FromUTF8( aText.data(), aText.size() );
++}
++
++
++/// The index of a kind: the text of the file and where each library starts in it.
++struct INDEX
++{
++    std::string                                              data;
++    std::map<std::string, std::string_view, std::less<>>     libraries;
++
++    void Read( const wxString& aFile )
++    {
++        wxLogNull silence;
++        wxFFile   file( aFile, wxS( "rb" ) );
++
++        if( !file.IsOpened() )
++            return;
++
++        data.resize( static_cast<size_t>( file.Length() ) );
++        data.resize( file.Read( data.data(), data.size() ) );
++
++        // "@Library<tab>count<tab>bytes<tab>description" and then a line for each thing it has
++        std::string_view all( data );
++
++        for( size_t at = all.starts_with( '@' ) ? 0 : all.npos; at != all.npos; )
++        {
++            size_t           next = all.find( "\n@", at );
++            std::string_view block = all.substr( at + 1, next == all.npos ? all.npos : next - at );
++            size_t           line = block.find( '\n' );
++
++            if( line != block.npos )
++                libraries[std::string( block.substr( 0, block.find( '\t' ) ) )] = block.substr( line + 1 );
++
++            at = next == all.npos ? next : next + 1;
++        }
++    }
++};
++
++
++struct STORE
++{
++    bool        active = false;
++    std::string version;
++    std::string site = "https://gitlab.com/kicad/libraries/";
++    wxString    home;           ///< Where all the versions are, with separator.
++    wxString    folder[KINDS];  ///< With separator.
++    wxString    indexFolder;
++
++    std::once_flag read[KINDS];
++    INDEX          index[KINDS];
++
++    std::mutex                                             mutex;
++    std::map<wxString, std::shared_ptr<std::mutex>>        busy;
++    std::map<wxString, std::chrono::steady_clock::time_point> failed;
++    std::map<wxString, bool>                               noted;       ///< Used in this session.
++
++    STORE()
++    {
++        wxFileName brought;
++        brought.AssignDir( PATHS::GetStockEDALibraryPath() );
++        brought.AppendDir( wxS( "bibliotecas" ) );
++        indexFolder = brought.GetPathWithSep();
++
++        wxLogNull silence;
++        wxFFile   file( indexFolder + wxS( "version" ), wxS( "rb" ) );
++        wxString  read;
++
++        if( !file.IsOpened() || !file.ReadAll( &read ) || read.Trim().IsEmpty() )
++            return;
++
++        version = read.utf8_string();
++
++        // Another place to download from, for a mirror or a test
++        if( wxString other; wxGetEnv( wxS( "KICAD_AI_BIBLIOTECAS_URL" ), &other ) && !other.IsEmpty() )
++            site = other.utf8_string();
++
++        home = PATHS::GetUserCachePath() + wxS( "bibliotecas" ) + wxFileName::GetPathSeparator();
++
++        for( size_t i = 0; i < KINDS; ++i )
++            folder[i] = home + read + wxFileName::GetPathSeparator() + FOLDERS[i] + wxFileName::GetPathSeparator();
++
++        active = true;
++    }
++
++    const INDEX& Index( size_t aKind )
++    {
++        std::call_once( read[aKind], [&]() { index[aKind].Read( indexFolder + INDEXES[aKind] ); } );
++        return index[aKind];
++    }
++};
++
++
++STORE& store()
++{
++    static STORE one;
++    return one;
++}
++
++
++/// A path inside the store: of what kind it is, its library and, in a 3D model, its file.
++struct PLACE
++{
++    size_t           kind = 0;
++    wxString         library;       ///< Without extension.
++    wxString         file;          ///< Only for 3D models.
++    wxString         path;          ///< Of the library or the model, normalized.
++    std::string_view contents;
++    bool             known = false;
++};
++
++
++PLACE locate( const wxString& aPath )
++{
++    STORE& all = store();
++    PLACE  place;
++
++    if( !all.active || aPath.IsEmpty() )
++        return place;
++
++    wxString path = aPath;
++
++#ifdef _WIN32
++    path.Replace( wxS( "/" ), wxS( "\\" ) );
++
++
++    // "C:\\folder\\\\library": the variable ends in a separator and the table adds another
++    while( path.Mid( 2 ).Contains( wxS( "\\\\" ) ) )
++    {
++        wxString rest = path.Mid( 2 );
++        rest.Replace( wxS( "\\\\" ), wxS( "\\" ) );
++        path = path.Left( 2 ) + rest;
++    }
++#else
++    while( path.Contains( wxS( "//" ) ) )
++        path.Replace( wxS( "//" ), wxS( "/" ) );
++#endif
++
++    for( size_t kind = 0; kind < KINDS; ++kind )
++    {
++        const wxString& folder = all.folder[kind];
++
++#ifdef _WIN32
++        if( path.length() <= folder.length() || path.Left( folder.length() ).CmpNoCase( folder ) != 0 )
++            continue;
++#else
++        if( !path.StartsWith( folder ) )
++            continue;
++#endif
++
++        wxString rest = path.Mid( folder.length() );
++        wxString library = rest.BeforeFirst( wxFileName::GetPathSeparator() );
++        wxString file = rest.AfterFirst( wxFileName::GetPathSeparator() );
++
++        if( !library.EndsWith( ENDINGS[kind], &place.library ) )
++            return place;
++
++        const INDEX& index = all.Index( kind );
++        auto         it = index.libraries.find( place.library.utf8_string() );
++
++        if( it == index.libraries.end() )
++            return place;
++
++        place.kind = kind;
++        place.contents = it->second;
++        place.path = folder + library;
++
++        if( kind == static_cast<size_t>( KIND::MODELS ) )
++        {
++            const std::string name = file.utf8_string();
++
++            if( name.empty() )
++                return place;
++
++            for( std::string_view line : split( place.contents, '\n' ) )
++            {
++                if( line.substr( 0, line.find( '\t' ) ) == name )
++                {
++                    place.file = file;
++                    place.path += wxFileName::GetPathSeparator() + file;
++                    place.known = true;
++                    break;
++                }
++            }
++        }
++        else
++        {
++            place.known = true;
++        }
++
++        return place;
++    }
++
++    return place;
++}
++
++
++bool onDisk( const PLACE& aPlace )
++{
++    return aPlace.kind == static_cast<size_t>( KIND::FOOTPRINTS ) ? wxDirExists( aPlace.path )
++                                                                  : wxFileExists( aPlace.path );
++}
++
++
++/// Leaves a note next to the library with the day it was used, for Clean().
++void noteUse( const PLACE& aPlace )
++{
++    STORE&         all = store();
++    const wxString note = all.folder[aPlace.kind] + aPlace.library + ENDINGS[aPlace.kind] + wxS( ".usada" );
++
++    {
++        std::lock_guard lock( all.mutex );
++
++        if( !all.noted.emplace( note, true ).second )
++            return;
++    }
++
++    wxLogNull silence;
++    wxFFile( note, wxS( "wb" ) ).Close();
++}
++
++
++bool fetch( const std::string& aUrl, std::string& aData )
++{
++    for( int attempt = 0; attempt < 3; ++attempt )
++    {
++        if( attempt )
++            wxMilliSleep( 700 * attempt );
++
++        KICAD_CURL_EASY curl;
++        curl.SetURL( aUrl );
++        curl.SetUserAgent( "KiCad-AI" );
++        curl.SetFollowRedirects( true );
++        curl.SetConnectTimeout( 10 );
++        curl.SetStallTimeout( 200, 20 );
++
++        const int result = curl.Perform();
++        const int status = curl.GetResponseStatusCode();
++
++        if( result == 0 && status == 200 )
++        {
++            aData = curl.GetBuffer();
++            return !aData.empty();
++        }
++
++        if( result == 0 && status >= 400 && status < 500 && status != 429 )
++            return false;
++    }
++
++    return false;
++}
++
++
++std::string escape( const wxString& aText )
++{
++    std::string out;
++
++    for( unsigned char c : aText.utf8_string() )
++    {
++        if( isalnum( c ) || strchr( "-_.~", c ) )
++            out += static_cast<char>( c );
++        else
++            out += wxString::Format( wxS( "%%%02X" ), c ).ToStdString();
++    }
++
++    return out;
++}
++
++
++bool write( const wxString& aFile, const std::string& aData )
++{
++    wxFFile file( aFile, wxS( "wb" ) );
++    return file.IsOpened() && file.Write( aData.data(), aData.size() ) == aData.size() && file.Close();
++}
++
++
++/// The files of a library, which comes in a zip.
++bool unzip( const std::string& aZip, const wxString& aEnding, std::map<wxString, std::string>& aFiles )
++{
++    wxMemoryInputStream memory( aZip.data(), aZip.size() );
++    wxZipInputStream    zip( memory );
++
++    while( std::unique_ptr<wxZipEntry> entry{ zip.GetNextEntry() } )
++    {
++        const wxString name = entry->GetInternalName().AfterLast( '/' );
++
++        if( entry->IsDir() || !name.EndsWith( aEnding ) || name.Contains( wxS( "\\" ) ) )
++            continue;
++
++        std::string& data = aFiles[name];
++        char         block[65536];
++
++        while( zip.CanRead() )
++        {
++            zip.Read( block, sizeof( block ) );
++            data.append( block, zip.LastRead() );
++
++            if( !zip.LastRead() )
++                break;
++        }
++    }
++
++    return !aFiles.empty();
++}
++
++
++/// The official repository has a file for each symbol; the program reads one for each library.
++std::string joinSymbols( const std::map<wxString, std::string>& aFiles )
++{
++    struct PART
++    {
++        std::string_view body;
++        std::string      parent;
++        bool             done = false;
++    };
++
++    std::string                 out;
++    std::map<std::string, PART> parts;
++
++    for( const auto& [file, data] : aFiles )
++    {
++        const size_t first = data.find( "(symbol " );
++        const size_t last = data.rfind( ')' );
++
++        if( first == data.npos || last == data.npos || last <= first )
++            continue;
++
++        size_t start = data.rfind( '\n', first );
++        start = start == data.npos ? first : start + 1;
++
++        if( out.empty() )
++            out = data.substr( 0, start );
++
++        PART part;
++        part.body = std::string_view( data ).substr( start, last - start );
++
++        // The one it derives from is written before its fields
++        const size_t field = part.body.find( "(property " );
++
++        if( size_t at = part.body.find( "(extends \"" ); at < field )
++        {
++            at += 10;
++            part.parent = std::string( part.body.substr( at, part.body.find( '"', at ) - at ) );
++        }
++
++        size_t name = first + 7;
++
++        while( name < data.size() && ( data[name] == ' ' || data[name] == '"' ) )
++            ++name;
++
++        parts[data.substr( name, data.find( '"', name ) - name )] = std::move( part );
++    }
++
++    // A symbol goes after the one it derives from
++    for( size_t left = parts.size(), before = left + 1; left && left != before; )
++    {
++        before = left;
++
++        for( auto& [name, part] : parts )
++        {
++            if( part.done )
++                continue;
++
++            auto parent = parts.find( part.parent );
++
++            if( !part.parent.empty() && parent != parts.end() && !parent->second.done )
++                continue;
++
++            out += part.body;
++
++            if( !out.ends_with( '\n' ) )
++                out += '\n';
++
++            part.done = true;
++            --left;
++        }
++    }
++
++    return out + ")\n";
++}
++
++
++/// Downloads and leaves it in its place.  Several programs can do it at a time: the first one stays.
++bool download( const PLACE& aPlace )
++{
++    STORE&      all = store();
++    std::string data;
++    std::string url = all.site + REPOSITORIES[aPlace.kind];
++
++    if( aPlace.kind == static_cast<size_t>( KIND::MODELS ) )
++    {
++        url += "/-/raw/" + all.version + "/" + escape( aPlace.library ) + ".3dshapes/" + escape( aPlace.file );
++    }
++    else
++    {
++        const std::string ending = aPlace.kind == 0 ? ".kicad_symdir" : ".pretty";
++        url += "/-/archive/" + all.version + "/x.zip?path=" + escape( aPlace.library ) + ending;
++    }
++
++    if( !fetch( url, data ) )
++        return false;
++
++    wxLogNull silence;
++
++    static std::atomic<unsigned> serial{ 0 };
++    const wxString               temp = wxString::Format( wxS( "%s.%lu-%u.tmp" ), aPlace.path, wxGetProcessId(),
++                                                          serial++ );
++
++    if( !wxFileName::Mkdir( wxFileName( aPlace.path ).GetPath(), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL ) )
++        return false;
++
++    std::map<wxString, std::string> files;
++    bool                            good = false;
++
++    if( aPlace.kind == static_cast<size_t>( KIND::MODELS ) )
++    {
++        good = data.starts_with( "ISO-10303-21" ) && write( temp, data );
++    }
++    else if( aPlace.kind == static_cast<size_t>( KIND::SYMBOLS ) )
++    {
++        good = unzip( data, wxS( ".kicad_sym" ), files ) && write( temp, joinSymbols( files ) );
++    }
++    else if( unzip( data, wxS( ".kicad_mod" ), files ) && wxMkdir( temp ) )
++    {
++        good = true;
++
++        for( const auto& [name, contents] : files )
++            good = good && write( temp + wxFileName::GetPathSeparator() + name, contents );
++    }
++
++    good = good && ( onDisk( aPlace ) || wxRenameFile( temp, aPlace.path, false ) || onDisk( aPlace ) );
++
++    if( wxDirExists( temp ) )
++        wxFileName::Rmdir( temp, wxPATH_RMDIR_RECURSIVE );
++    else if( wxFileExists( temp ) )
++        wxRemoveFile( temp );
++
++    return good;
++}
++
++
++bool ensure( const PLACE& aPlace )
++{
++    STORE&                      all = store();
++    std::shared_ptr<std::mutex> busy;
++
++    {
++        std::lock_guard lock( all.mutex );
++        auto&           one = all.busy[aPlace.path];
++
++        if( !one )
++            one = std::make_shared<std::mutex>();
++
++        busy = one;
++    }
++
++    std::lock_guard only( *busy );
++
++    if( !onDisk( aPlace ) )
++    {
++        {
++            // Without connection, each symbol of a list would wait again
++            std::lock_guard lock( all.mutex );
++            auto            it = all.failed.find( aPlace.path );
++
++            if( it != all.failed.end() && std::chrono::steady_clock::now() - it->second < 15s )
++                return false;
++        }
++
++        const bool      good = download( aPlace );
++        std::lock_guard lock( all.mutex );
++
++        if( !good )
++        {
++            all.failed[aPlace.path] = std::chrono::steady_clock::now();
++            return false;
++        }
++
++        all.failed.erase( aPlace.path );
++    }
++
++    noteUse( aPlace );
++    return true;
++}
++
++
++/// The card with the animation.  It never takes the focus.
++class LOADING_CARD : public wxFrame
++{
++public:
++    explicit LOADING_CARD( wxWindow* aOver ) :
++            wxFrame( aOver, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
++                     wxFRAME_NO_TASKBAR | wxFRAME_TOOL_WINDOW | wxBORDER_NONE
++                             | ( aOver ? wxFRAME_FLOAT_ON_PARENT : 0 ) )
++    {
++        SetBackgroundStyle( wxBG_STYLE_PAINT );
++        SetFont( wxFont( wxFontInfo( 10 ).Family( wxFONTFAMILY_SWISS ).FaceName( wxS( "Segoe UI" ) ) ) );
++        SetSize( FromDIP( wxSize( 330, 76 ) ) );
++
++#ifdef _WIN32
++        ::SetWindowRgn( GetHandle(), ::CreateRoundRectRgn( 0, 0, GetSize().x + 1, GetSize().y + 1, FromDIP( 20 ),
++                                                           FromDIP( 20 ) ), FALSE );
++#endif
++
++        if( aOver )
++            CentreOnParent();
++        else
++            CentreOnScreen();
++
++        Bind( wxEVT_PAINT, [this]( wxPaintEvent& ) { paint(); } );
++        ShowWithoutActivating();
++    }
++
++    void Tick( const wxString& aTitle, const wxString& aDetail )
++    {
++        m_title = aTitle;
++        m_detail = aDetail;
++        Refresh( false );
++        Update();
++
++#ifdef _WIN32
++        // Looking at the queue is enough for Windows not to say that the program does not respond
++        MSG message;
++        ::PeekMessage( &message, nullptr, 0, 0, PM_NOREMOVE );
++#endif
++    }
++
++private:
++    void paint()
++    {
++        wxAutoBufferedPaintDC dc( this );
++        const bool            dark = wxSystemSettings::GetAppearance().IsUsingDarkBackground();
++        const wxColour        back = dark ? wxColour( 45, 45, 45 ) : wxColour( 255, 255, 255 );
++        const wxColour        edge = dark ? wxColour( 70, 70, 70 ) : wxColour( 215, 215, 215 );
++        const wxColour        ink = dark ? wxColour( 236, 236, 236 ) : wxColour( 32, 32, 32 );
++        const wxColour        soft = dark ? wxColour( 160, 160, 160 ) : wxColour( 110, 110, 110 );
++        const wxColour        blue( 47, 129, 247 );
++
++        dc.SetBackground( wxBrush( back ) );
++        dc.Clear();
++
++        std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
++
++        if( !gc )
++            return;
++
++        const wxSize size = GetClientSize();
++        const double one = FromDIP( 100 ) / 100.0;
++        gc->SetPen( wxPen( edge, FromDIP( 1 ) ) );
++        gc->SetBrush( *wxTRANSPARENT_BRUSH );
++        gc->DrawRoundedRectangle( 0.5, 0.5, size.x - 1.5, size.y - 1.5, 10 * one );
++
++        // The arc turns and breathes with the clock, whatever the pace of the drawing
++        const double now = wxGetUTCTimeMillis().ToDouble() / 1000.0;
++        const double from = fmod( now * 1.1, 1.0 ) * 2 * M_PI;
++        const double span = ( 0.28 + 0.18 * sin( now * 3.2 ) ) * 2 * M_PI;
++        const double x = 38 * one, y = size.y / 2.0, r = 13 * one;
++
++        gc->SetPen( wxPen( edge, FromDIP( 3 ) ) );
++        gc->DrawEllipse( x - r, y - r, 2 * r, 2 * r );
++
++        wxPen arc( blue, FromDIP( 3 ) );
++        arc.SetCap( wxCAP_ROUND );
++        gc->SetPen( arc );
++        wxGraphicsPath path = gc->CreatePath();
++        path.AddArc( x, y, r, from, from + span, true );
++        gc->StrokePath( path );
++
++        const double left = 68 * one, room = size.x - left - 16 * one;
++
++        gc->SetFont( GetFont(), ink );
++        gc->DrawText( m_title, left, size.y / 2.0 - 19 * one );
++
++        gc->SetFont( GetFont().Smaller(), soft );
++        wxString detail = m_detail;
++        double   w = 0, h = 0;
++
++        for( gc->GetTextExtent( detail, &w, &h ); w > room && detail.length() > 4; gc->GetTextExtent( detail, &w, &h ) )
++            detail = detail.Left( detail.length() - 4 ) + wxS( "…" );
++
++        gc->DrawText( detail, left, size.y / 2.0 + 2 * one );
++    }
++
++    wxString m_title;
++    wxString m_detail;
++};
++
++
++void run( std::vector<PLACE> aPlaces )
++{
++    if( aPlaces.empty() )
++        return;
++
++    struct JOB
++    {
++        std::vector<PLACE>  places;
++        std::atomic<size_t> next{ 0 };
++        std::atomic<size_t> done{ 0 };
++        std::atomic<size_t> lost{ 0 };
++    };
++
++    auto job = std::make_shared<JOB>();
++    job->places = std::move( aPlaces );
++
++    auto work =
++            [job]()
++            {
++                for( size_t i = job->next++; i < job->places.size(); i = job->next++ )
++                {
++                    if( !ensure( job->places[i] ) )
++                        ++job->lost;
++
++                    ++job->done;
++                }
++            };
++
++    std::vector<std::future<void>> workers;
++
++    for( size_t i = 0; i < std::min( AT_ONCE, job->places.size() ); ++i )
++        workers.push_back( std::async( std::launch::async, work ) );
++
++    const size_t total = job->places.size();
++    const bool   shows = wxIsMainThread() && wxTheApp && wxTheApp->IsGUI() && wxTheApp->IsMainLoopRunning();
++
++    if( shows )
++    {
++        const auto    start = std::chrono::steady_clock::now();
++        LOADING_CARD* card = nullptr;
++        const bool    models = job->places.front().kind == static_cast<size_t>( KIND::MODELS );
++        // KiCad AI speaks Spanish in what is its own
++        const wxString title = models ? wxString::FromUTF8( "Cargando modelos 3D" )
++                                      : wxString::FromUTF8( "Cargando bibliotecas" );
++
++        while( job->done < total )
++        {
++            wxMilliSleep( 16 );
++
++            if( !card && std::chrono::steady_clock::now() - start > 180ms )
++            {
++                wxWindow* over = wxGetActiveWindow() ? wxGetTopLevelParent( wxGetActiveWindow() ) : nullptr;
++                card = new LOADING_CARD( over ? over : wxTheApp->GetTopWindow() );
++            }
++
++            if( card )
++            {
++                const PLACE& now = job->places[std::min<size_t>( job->done, total - 1 )];
++                card->Tick( title, total > 1 ? wxString::Format( wxS( "%zu de %zu" ), job->done + 1, total )
++                                             : now.library );
++            }
++        }
++
++        if( job->lost )
++        {
++            if( !card )
++                card = new LOADING_CARD( wxTheApp->GetTopWindow() );
++
++            const auto told = std::chrono::steady_clock::now();
++
++            while( std::chrono::steady_clock::now() - told < 1800ms )
++            {
++                card->Tick( wxString::FromUTF8( "No se pudo descargar" ),
++                            wxString::FromUTF8( "Revisa tu conexión a internet." ) );
++                wxMilliSleep( 16 );
++            }
++        }
++
++        if( card )
++            card->Destroy();
++    }
++
++    for( std::future<void>& worker : workers )
++        worker.wait();
++}
++
++} // namespace
++
++
++bool ONLINE_LIBS::Active()
++{
++    return store().active;
++}
++
++
++wxString ONLINE_LIBS::Folder( KIND aKind )
++{
++    return store().folder[static_cast<size_t>( aKind )];
++}
++
++
++bool ONLINE_LIBS::IsOfficial( const wxString& aPath )
++{
++    return locate( aPath ).known;
++}
++
++
++bool ONLINE_LIBS::Missing( const wxString& aPath )
++{
++    const PLACE place = locate( aPath );
++    return place.known && !onDisk( place );
++}
++
++
++std::vector<ONLINE_LIBS::ENTRY> ONLINE_LIBS::Contents( const wxString& aPath )
++{
++    std::vector<ENTRY> out;
++    const PLACE        place = locate( aPath );
++
++    if( !place.known || place.kind == static_cast<size_t>( KIND::MODELS ) )
++        return out;
++
++    const bool symbols = place.kind == static_cast<size_t>( KIND::SYMBOLS );
++
++    for( std::string_view line : split( place.contents, '\n' ) )
++    {
++        const std::vector<std::string_view> cells = split( line, '\t' );
++
++        if( cells.size() < ( symbols ? 7u : 4u ) )
++            continue;
++
++        ENTRY entry;
++        entry.name = text( cells[0] );
++        entry.description = text( cells[1] );
++        entry.keywords = text( cells[2] );
++
++        if( symbols )
++        {
++            entry.footprint = text( cells[3] );
++            entry.pins = atoi( std::string( cells[4] ).c_str() );
++            entry.power = cells[5].find( 'p' ) != cells[5].npos;
++            entry.derived = cells[5].find( 'd' ) != cells[5].npos;
++
++            if( !cells[6].empty() )
++            {
++                for( std::string_view unit : split( cells[6], '|' ) )
++                    entry.units.push_back( text( unit ) );
++            }
++        }
++        else
++        {
++            entry.pins = atoi( std::string( cells[3] ).c_str() );
++        }
++
++        out.push_back( std::move( entry ) );
++    }
++
++    return out;
++}
++
++
++bool ONLINE_LIBS::Ensure( const wxString& aPath )
++{
++    const PLACE place = locate( aPath );
++
++    if( !place.known )
++        return true;
++
++    if( onDisk( place ) )
++        noteUse( place );
++    else
++        run( { place } );
++
++    return onDisk( place );
++}
++
++
++void ONLINE_LIBS::EnsureAll( const std::vector<wxString>& aPaths )
++{
++    std::map<wxString, PLACE> places;
++
++    for( const wxString& path : aPaths )
++    {
++        if( PLACE place = locate( path ); place.known && !onDisk( place ) )
++            places.emplace( place.path, place );
++    }
++
++    std::vector<PLACE> list;
++
++    for( auto& [path, place] : places )
++        list.push_back( std::move( place ) );
++
++    run( std::move( list ) );
++}
++
++
++void ONLINE_LIBS::Clean()
++{
++    STORE& all = store();
++
++    if( !all.active || !wxDirExists( all.home ) )
++        return;
++
++    wxLogNull silence;
++
++    // "15", "30" or "0", which is never.  The window of the libraries writes it.
++    long     days = 30;
++    wxString chosen;
++    wxFFile  file( all.home + wxS( "conservar.txt" ), wxS( "rb" ) );
++
++    if( file.IsOpened() && file.ReadAll( &chosen ) && !chosen.Trim().ToLong( &days ) )
++        days = 30;
++
++    if( days <= 0 )
++        return;
++
++    wxArrayString notes;
++    wxDir::GetAllFiles( all.home, &notes, wxS( "*.usada" ) );
++
++    for( const wxString& note : notes )
++    {
++        wxString library;
++
++        if( !note.EndsWith( wxS( ".usada" ), &library ) || wxFileExists( library + wxS( ".fija" ) ) )
++            continue;       // Downloaded on purpose: only the user deletes it
++
++        const wxDateTime used = wxFileName( note ).GetModificationTime();
++
++        if( !used.IsValid() || wxDateTime::Now() - used < wxTimeSpan::Days( days ) )
++            continue;
++
++        if( wxDirExists( library ) )
++            wxFileName::Rmdir( library, wxPATH_RMDIR_RECURSIVE );
++        else if( wxFileExists( library ) )
++            wxRemoveFile( library );
++
++        wxRemoveFile( note );
++    }
++}
+diff --git a/common/paths.cpp b/common/paths.cpp
+index bb2a12fa..7f775443 100644
+--- a/common/paths.cpp
++++ b/common/paths.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include <kiplatform/environment.h>
+ #include <paths.h>
++#include <libraries/online_libraries.h>
+ #include <config.h>
+ #include <build_version.h>
+ #include <macros.h>
+@@ -374,6 +375,10 @@ wxString PATHS::GetStockEDALibraryPath()
+ 
+ wxString PATHS::GetStockSymbolsPath()
+ {
++    // KiCad AI: they are downloaded as they are used
++    if( ONLINE_LIBS::Active() )
++        return ONLINE_LIBS::Folder( ONLINE_LIBS::KIND::SYMBOLS );
++
+     wxFileName fn;
+     
+     fn.AssignDir( GetStockEDALibraryPath() );
+@@ -385,6 +390,10 @@ wxString PATHS::GetStockSymbolsPath()
+ 
+ wxString PATHS::GetStockFootprintsPath()
+ {
++    // KiCad AI: they are downloaded as they are used
++    if( ONLINE_LIBS::Active() )
++        return ONLINE_LIBS::Folder( ONLINE_LIBS::KIND::FOOTPRINTS );
++
+     wxFileName fn;
+     
+     fn.AssignDir( GetStockEDALibraryPath() );
+@@ -407,6 +416,10 @@ wxString PATHS::GetStockDesignBlocksPath()
+ 
+ wxString PATHS::GetStock3dmodelsPath()
+ {
++    // KiCad AI: they are downloaded as they are used
++    if( ONLINE_LIBS::Active() )
++        return ONLINE_LIBS::Folder( ONLINE_LIBS::KIND::MODELS );
++
+     wxFileName fn;
+     
+     fn.AssignDir( GetStockEDALibraryPath() );
+diff --git a/eeschema/libraries/symbol_library_adapter.cpp b/eeschema/libraries/symbol_library_adapter.cpp
+index 634e8b04..f6a69b58 100644
+--- a/eeschema/libraries/symbol_library_adapter.cpp
++++ b/eeschema/libraries/symbol_library_adapter.cpp
+@@ -30,6 +30,7 @@
+ 
+ #include <lib_symbol.h>
+ #include <libraries/symbol_library_adapter.h>
++#include <libraries/online_libraries.h>
+ 
+ #include <env_vars.h>
+ #include <kiplatform/io.h>
+@@ -164,12 +165,23 @@ bool SYMBOL_LIBRARY_ADAPTER::EnsureLoaded( const wxString& aNickname )
+     if( !HasLibrary( aNickname, true ) )
+         return false;
+ 
++    // Without connection it is not an error of the library: it is tried again the next time
++    if( std::optional<LIBRARY_TABLE_ROW*> row = GetRow( aNickname ); row && !ONLINE_LIBS::Ensure( getUri( *row ) ) )
++        return false;
++
+     // If a worker is already reading it, this waits on the plugin mutex and finds it cached.
+     std::optional<LIB_STATUS> status = LoadOne( aNickname );
+     return status && status->load_status == LOAD_STATUS::LOADED;
+ }
+ 
+ 
++bool SYMBOL_LIBRARY_ADAPTER::IsOnline( const wxString& aNickname )
++{
++    std::optional<LIBRARY_TABLE_ROW*> row = GetRow( aNickname );
++    return row && !IsLibraryLoaded( aNickname ) && ONLINE_LIBS::Missing( getUri( *row ) );
++}
++
++
+ void SYMBOL_LIBRARY_ADAPTER::SummarizeLibraries()
+ {
+     auto isFile =
+@@ -193,13 +205,17 @@ void SYMBOL_LIBRARY_ADAPTER::SummarizeLibraries()
+         const wxString uri = getUri( row );
+         const auto     options = row->GetOptionsMap();
+ 
+-        const long long timestamp = wxDirExists( uri )
++        const bool      official = ONLINE_LIBS::IsOfficial( uri );
++        const long long timestamp = official ? 1 : wxDirExists( uri )
+                                             ? KIPLATFORM::IO::TimestampDir( uri, wxS( "*.kicad_sym" ) )
+                                             : static_cast<long long>( wxFileModificationTime( uri ) );
+ 
+         work.push_back( { nickname, uri, timestamp,
+                           [nickname, uri, options]( LIB_SUMMARY& aSummary )
+                           {
++                              if( aSummary.FromIndex( nickname, uri, true ) )
++                                  return;
++
+                               std::unique_ptr<SCH_IO> io( SCH_IO_MGR::FindPlugin( SCH_IO_MGR::SCH_KICAD ) );
+                               std::vector<LIB_SYMBOL*> symbols;
+ 
+@@ -299,6 +315,18 @@ std::vector<wxString> SYMBOL_LIBRARY_ADAPTER::GetSymbolNames( const wxString& aN
+     wxArrayString namesAS;
+     std::vector<wxString> names;
+ 
++    // The names are in the index: there is no need to download it for them
++    if( IsOnline( aNickname ) )
++    {
++        for( const ONLINE_LIBS::ENTRY& entry : ONLINE_LIBS::Contents( getUri( *GetRow( aNickname ) ) ) )
++        {
++            if( aType == SYMBOL_TYPE::ALL_SYMBOLS || entry.power )
++                names.push_back( entry.name );
++        }
++
++        return names;
++    }
++
+     EnsureLoaded( aNickname );
+ 
+     if( std::optional<const LIB_DATA*> maybeLib = fetchIfLoaded( aNickname ) )
+@@ -425,6 +453,11 @@ bool SYMBOL_LIBRARY_ADAPTER::IsSymbolLibWritable( const wxString& aLib )
+ {
+     // Route through fetchIfLoaded() so LOAD_ERROR sentinel entries, which carry a null
+     // plugin, are filtered out instead of dereferenced.
++
++    // The official ones are a copy that is deleted when it is not used
++    if( std::optional<LIBRARY_TABLE_ROW*> row = GetRow( aLib ); row && ONLINE_LIBS::IsOfficial( getUri( *row ) ) )
++        return false;
++
+     EnsureLoaded( aLib );
+ 
+     if( std::optional<const LIB_DATA*> lib = fetchIfLoaded( aLib ) )
+diff --git a/eeschema/libraries/symbol_library_adapter.h b/eeschema/libraries/symbol_library_adapter.h
+index 0a6d437b..c7d51e42 100644
+--- a/eeschema/libraries/symbol_library_adapter.h
++++ b/eeschema/libraries/symbol_library_adapter.h
+@@ -81,6 +81,9 @@ public:
+      */
+     bool EnsureLoaded( const wxString& aNickname );
+ 
++    /// KiCad AI: true if it is an official library that has not been downloaded.
++    bool IsOnline( const wxString& aNickname );
++
+     /**
+      * KiCad AI: prepares in the background what a chooser lists, without keeping the libraries in
+      * memory.  Those that are not files, such as databases, are loaded as usual.
+diff --git a/eeschema/menubar.cpp b/eeschema/menubar.cpp
+index 15cb79af..cc063c7d 100644
+--- a/eeschema/menubar.cpp
++++ b/eeschema/menubar.cpp
+@@ -39,6 +39,7 @@
+ #include <widgets/panel_remote_symbol.h>
+ #include <advanced_config.h>
+ #include <ai_dock.h>                // KiCad AI
++#include <ai_libraries_window.h>   // KiCad AI
+ 
+ 
+ void SCH_EDIT_FRAME::doReCreateMenuBar()
+@@ -335,8 +336,7 @@ void SCH_EDIT_FRAME::doReCreateMenuBar()
+     ACTION_MENU* prefsMenu = new ACTION_MENU( false, selTool );
+ 
+     prefsMenu->Add( ACTIONS::configurePaths );
+-    prefsMenu->Add( ACTIONS::showSymbolLibTable );
+-    prefsMenu->Add( ACTIONS::showDesignBlockLibTable );
++    AI_DOCK::AddLibrariesToMenu( prefsMenu, this );             // KiCad AI
+     prefsMenu->Add( ACTIONS::openPreferences );
+ 
+     prefsMenu->AppendSeparator();
+diff --git a/eeschema/symbol_editor/menubar_symbol_editor.cpp b/eeschema/symbol_editor/menubar_symbol_editor.cpp
+index ab88174d..46db05f0 100644
+--- a/eeschema/symbol_editor/menubar_symbol_editor.cpp
++++ b/eeschema/symbol_editor/menubar_symbol_editor.cpp
+@@ -31,6 +31,7 @@
+ #include <symbol_library_manager.h>
+ #include "symbol_edit_frame.h"
+ #include <widgets/wx_menubar.h>
++#include <ai_libraries_window.h>   // KiCad AI
+ 
+ 
+ void SYMBOL_EDIT_FRAME::doReCreateMenuBar()
+@@ -171,7 +172,7 @@ void SYMBOL_EDIT_FRAME::doReCreateMenuBar()
+     ACTION_MENU* prefsMenu = new ACTION_MENU( false, selTool );
+ 
+     prefsMenu->Add( ACTIONS::configurePaths );
+-    prefsMenu->Add( ACTIONS::showSymbolLibTable );
++    AI_DOCK::AddLibrariesToMenu( prefsMenu, this );             // KiCad AI
+     prefsMenu->Add( ACTIONS::openPreferences );
+ 
+     prefsMenu->AppendSeparator();
+diff --git a/eeschema/symbol_tree_synchronizing_adapter.cpp b/eeschema/symbol_tree_synchronizing_adapter.cpp
+index b0543ece..038b2021 100644
+--- a/eeschema/symbol_tree_synchronizing_adapter.cpp
++++ b/eeschema/symbol_tree_synchronizing_adapter.cpp
+@@ -156,6 +156,31 @@ void SYMBOL_TREE_SYNCHRONIZING_ADAPTER::Sync( const wxString& aForceRefresh,
+         }
+     }
+ 
++    // KiCad AI: those that have not been downloaded are listed from the index
++    for( const wxString& libName : adapter->GetLibraryNames() )
++    {
++        std::optional<LIBRARY_TABLE_ROW*> optRow = adapter->GetRow( libName );
++
++        if( m_libHashes.count( libName ) || m_onlineLibs.count( libName ) || !optRow || ( *optRow )->Hidden()
++            || !adapter->IsOnline( libName ) )
++        {
++            continue;
++        }
++
++        bool pinned = alg::contains( cfg->m_Session.pinned_symbol_libs, libName )
++                        || alg::contains( project.m_PinnedSymbolLibs, libName );
++
++        LIB_TREE_NODE_LIBRARY& lib_node = DoAddLibraryNode( libName, ( *optRow )->Description(), pinned );
++        LIB_SUMMARY            summary;
++        summary.FromIndex( libName, LIBRARY_MANAGER::GetFullURI( *optRow, true ), true );
++
++        for( const std::unique_ptr<LIB_ITEM_SUMMARY>& item : summary.items )
++            lib_node.AddItem( item.get() );
++
++        lib_node.AssignIntrinsicRanks( m_shownColumns );
++        m_onlineLibs.insert( libName );
++    }
++
+     m_tree.AssignIntrinsicRanks( m_shownColumns );
+ }
+ 
+@@ -176,6 +201,16 @@ int SYMBOL_TREE_SYNCHRONIZING_ADAPTER::GetLibrariesCount() const
+ 
+ void SYMBOL_TREE_SYNCHRONIZING_ADAPTER::updateLibrary( LIB_TREE_NODE_LIBRARY& aLibNode )
+ {
++    if( m_onlineLibs.count( aLibNode.m_Name ) )
++    {
++        if( !m_libMgr->IsLibraryLoaded( aLibNode.m_Name ) )
++            return;
++
++        // It has just been downloaded: now with its real symbols
++        m_onlineLibs.erase( aLibNode.m_Name );
++        aLibNode.m_Children.clear();
++    }
++
+     auto hashIt = m_libHashes.find( aLibNode.m_Name );
+ 
+     if( hashIt == m_libHashes.end() )
+@@ -233,6 +268,7 @@ SYMBOL_TREE_SYNCHRONIZING_ADAPTER::deleteLibrary( LIB_TREE_NODE::PTR_VECTOR::ite
+ {
+     LIB_TREE_NODE* node = aLibNodeIt->get();
+     m_libHashes.erase( node->m_Name );
++    m_onlineLibs.erase( node->m_Name );
+     return m_tree.m_Children.erase( aLibNodeIt );
+ }
+ 
+diff --git a/eeschema/symbol_tree_synchronizing_adapter.h b/eeschema/symbol_tree_synchronizing_adapter.h
+index 02420896..7c7874ee 100644
+--- a/eeschema/symbol_tree_synchronizing_adapter.h
++++ b/eeschema/symbol_tree_synchronizing_adapter.h
+@@ -70,6 +70,9 @@ protected:
+     /// Hashes to decide whether a library needs an update.
+     std::map<wxString, int> m_libHashes;
+ 
++    /// KiCad AI: official libraries listed from the index, still not downloaded.
++    std::set<wxString>      m_onlineLibs;
++
+     /// #SYMBOL_LIBRARY_MANAGER hash value returned in the last synchronization.
+     int                     m_lastSyncHash;
+ };
+diff --git a/eeschema/widgets/panel_symbol_chooser.cpp b/eeschema/widgets/panel_symbol_chooser.cpp
+index 48a6dcef..f5186762 100644
+--- a/eeschema/widgets/panel_symbol_chooser.cpp
++++ b/eeschema/widgets/panel_symbol_chooser.cpp
+@@ -44,6 +44,7 @@
+ #include <ai_dock_logic.h>
+ #include <ai_dock_theme.h>
+ #include <ai_dock_widgets.h>
++#include <ai_live_canvas.h>
+ #include <ai_part_card.h>
+ #include <algorithm>
+ #include <wx/button.h>
+@@ -53,11 +54,15 @@
+ #include <wx/splitter.h>
+ #include <wx/timer.h>
+ #include <wx/srchctrl.h>
++#include <wx/stattext.h>
+ #include <wx/textctrl.h>
+ #include <wx/wrapsizer.h>
+ #include <wx/log.h>
+ 
+ 
++/// The page last looked at: symbol, footprint or 3D.
++static int g_page = 0;
++
+ wxString PANEL_SYMBOL_CHOOSER::g_symbolSearchString;
+ wxString PANEL_SYMBOL_CHOOSER::g_powerSearchString;
+ SCH_BASE_FRAME* PANEL_SYMBOL_CHOOSER::m_frame = nullptr;
+@@ -76,6 +81,11 @@ PANEL_SYMBOL_CHOOSER::PANEL_SYMBOL_CHOOSER( SCH_BASE_FRAME* aFrame, wxWindow* aP
+         m_fp_preview( nullptr ),
+         m_tree( nullptr ),
+         m_card( nullptr ),
++        m_pages( nullptr ),
++        m_solidPage( nullptr ),
++        m_solid( nullptr ),
++        m_solidNote( nullptr ),
++        m_shownUnit( 0 ),
+         m_search( nullptr ),
+         m_acceptHandler( std::move( aAcceptHandler ) ),
+         m_escapeHandler( std::move( aEscapeHandler ) ),
+@@ -347,28 +357,63 @@ wxPanel* PANEL_SYMBOL_CHOOSER::constructRightPanel( wxWindow* aParent )
+     else if( COMMON_SETTINGS* cfg = Pgm().GetCommonSettings() )
+         backend = static_cast<EDA_DRAW_PANEL_GAL::GAL_TYPE>( cfg->m_Graphics.canvas_type );
+ 
+-    // Beside each other, how it is drawn and what goes on the board; under them, what is known about it.
++    // One card for how it is drawn, what goes on the board and how it looks; under it, what is known about it.
+     const int      gap = FromDIP( AI_DOCK::CARD_GAP );
+     wxPanel*       panel = new wxPanel( aParent );
+     wxBoxSizer*    sizer = new wxBoxSizer( wxVERTICAL );
+-    wxBoxSizer*    previews = new wxBoxSizer( wxHORIZONTAL );
+-    AI_DOCK::CARD* drawing = new AI_DOCK::CARD( panel, AI_DOCK::T( "Símbolo" ), FromDIP( 180 ) );
++    AI_DOCK::CARD* drawing = new AI_DOCK::CARD( panel, m_show_footprints ? wxString() : AI_DOCK::T( "Símbolo" ), FromDIP( 180 ) );
+     panel->SetBackgroundColour( AI_DOCK::THEME::Get().Bg0() );
+ 
+     m_symbol_preview = new SYMBOL_PREVIEW_WIDGET( drawing, &m_frame->Kiway(), true, backend );
+     m_symbol_preview->SetLayoutDirection( wxLayout_LeftToRight );
++
++    if( m_show_footprints )
++    {
++        m_pages = new AI_DOCK::TAB_STRIP( drawing, wxID_ANY,
++                                          { AI_DOCK::T( "Símbolo" ), AI_DOCK::T( "Huella" ), AI_DOCK::T( "3D" ) },
++                                          AI_DOCK::TAB_STRIP::STYLE::SEGMENTS );
++        m_pages->SetSelection( g_page );
++        m_pages->Bind( wxEVT_CHOICE,
++                       [this]( wxCommandEvent& )
++                       {
++                           g_page = m_pages->GetSelection();
++                           showPage();
++                       } );
++        drawing->Body()->Add( m_pages, 0, wxEXPAND | wxBOTTOM, FromDIP( 8 ) );
++    }
++
+     drawing->Body()->Add( m_symbol_preview, 1, wxEXPAND );
+-    previews->Add( drawing, 1, wxEXPAND | wxLEFT, gap );
+ 
+     if( m_show_footprints )
+     {
+-        AI_DOCK::CARD* land = new AI_DOCK::CARD( panel, AI_DOCK::T( "Huella" ), FromDIP( 180 ) );
+-        m_fp_preview = new FOOTPRINT_PREVIEW_WIDGET( land, m_frame->Kiway() );
++        const AI_DOCK::THEME& theme = AI_DOCK::THEME::Get();
++        m_fp_preview = new FOOTPRINT_PREVIEW_WIDGET( drawing, m_frame->Kiway() );
+         m_fp_preview->SetUserUnits( m_frame->GetUserUnits() );
+-        m_fp_sel_ctrl = new FOOTPRINT_SELECT_WIDGET( m_frame, land );
+-        land->Body()->Add( m_fp_preview, 1, wxEXPAND );
+-        land->Body()->Add( m_fp_sel_ctrl, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
+-        previews->Add( land, 1, wxEXPAND | wxLEFT, gap );
++        m_fp_sel_ctrl = new FOOTPRINT_SELECT_WIDGET( m_frame, drawing );
++
++        m_solidPage = new wxPanel( drawing );
++        m_solidPage->SetBackgroundColour( theme.Well() );
++        m_solidNote = AI_DOCK::MakeLabel( m_solidPage, wxEmptyString, theme.Muted(), theme.Font() );
++        wxBoxSizer* solid = new wxBoxSizer( wxVERTICAL );
++        solid->AddStretchSpacer();
++        solid->Add( m_solidNote, 0, wxALIGN_CENTER_HORIZONTAL );
++        solid->AddStretchSpacer();
++        m_solidPage->SetSizer( solid );
++        m_solidPage->Bind( wxEVT_SIZE,
++                           [this]( wxSizeEvent& aEvent )
++                           {
++                               aEvent.Skip();
++
++                               if( m_solid )
++                                   m_solid->SetSize( m_solidPage->GetClientSize() );
++                           } );
++
++        drawing->Body()->Add( m_fp_preview, 1, wxEXPAND );
++        drawing->Body()->Add( m_solidPage, 1, wxEXPAND );
++        drawing->Body()->Add( m_fp_sel_ctrl, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
++        m_symbol_preview->Show( g_page == 0 );
++        m_fp_preview->Show( g_page == 1 );
++        m_solidPage->Show( g_page == 2 );
+     }
+ 
+     const wxFileName project( m_frame->Prj().GetProjectFullName() );
+@@ -385,8 +430,8 @@ wxPanel* PANEL_SYMBOL_CHOOSER::constructRightPanel( wxWindow* aParent )
+                 } );
+     }
+ 
+-    sizer->Add( previews, 5, wxEXPAND );
+-    sizer->Add( m_card, 6, wxEXPAND | wxLEFT | wxTOP, gap );
++    sizer->Add( drawing, 6, wxEXPAND | wxLEFT, gap );
++    sizer->Add( m_card, 5, wxEXPAND | wxLEFT | wxTOP, gap );
+ 
+     m_card->Show( !m_showPower );      // a supply symbol is not bought or simulated
+     panel->SetSizer( sizer );
+@@ -397,6 +442,90 @@ wxPanel* PANEL_SYMBOL_CHOOSER::constructRightPanel( wxWindow* aParent )
+ }
+ 
+ 
++void PANEL_SYMBOL_CHOOSER::showPage()
++{
++    const int page = m_pages ? m_pages->GetSelection() : 0;
++
++    if( m_pages )
++    {
++        m_symbol_preview->Show( page == 0 );
++        m_fp_preview->Show( page == 1 );
++        m_solidPage->Show( page == 2 );
++        m_pages->GetParent()->Layout();
++    }
++
++    // Only what is seen is read: going through the list does not download footprints nor models.
++    if( page == 1 )
++    {
++        showFootprint( m_footprint );
++    }
++    else if( page == 2 )
++    {
++        showSolid();
++    }
++    else if( m_shown.IsValid() )
++    {
++        m_symbol_preview->DisplaySymbol( m_shown, m_shownUnit );
++    }
++    else
++    {
++        m_symbol_preview->SetStatusText( wxEmptyString );
++    }
++}
++
++
++void PANEL_SYMBOL_CHOOSER::showSolid()
++{
++    auto say = [this]( const wxString& aText )
++    {
++        if( m_solid )
++            m_solid->Hide();
++
++        m_solidNote->SetLabel( aText );
++        m_solidPage->Layout();
++        m_solidPage->Refresh();
++        m_solidPage->Update();
++    };
++
++    if( !m_shown.IsValid() || m_footprint.IsEmpty() )
++    {
++        say( m_shown.IsValid() ? AI_DOCK::T( "Elige una huella para verla en 3D." ) : wxString() );
++        return;
++    }
++
++    say( AI_DOCK::T( "Cargando el modelo…" ) );
++
++    if( !m_solid )
++    {
++        try
++        {
++            if( KIFACE* face = m_frame->Kiway().KiFACE( KIWAY::FACE_PCB ) )
++                m_solid = static_cast<AI_DOCK::LIVE_CANVAS*>( face->CreateKiWindow( m_solidPage, AI_DOCK::LIVE_SOLID, &m_frame->Kiway() ) );
++        }
++        catch( ... )
++        {
++        }
++
++        if( !m_solid )
++        {
++            say( AI_DOCK::T( "No se puede mostrar en 3D." ) );
++            return;
++        }
++
++        m_solid->SetSize( m_solidPage->GetClientSize() );
++    }
++
++    wxBusyCursor busy;
++
++    switch( m_solid->OpenPart( m_footprint, m_frame->Prj() ) )
++    {
++    case AI_DOCK::PART_SOLID::SHOWN:    m_solid->Show();                                              break;
++    case AI_DOCK::PART_SOLID::NO_MODEL: say( AI_DOCK::T( "Esta huella no trae modelo 3D." ) );        break;
++    case AI_DOCK::PART_SOLID::MISSING:  say( AI_DOCK::T( "No se encontró la huella." ) );             break;
++    }
++}
++
++
+ wxSizer* PANEL_SYMBOL_CHOOSER::constructSearch()
+ {
+     wxBoxSizer* sizer = new wxBoxSizer( wxVERTICAL );
+@@ -531,6 +660,9 @@ void PANEL_SYMBOL_CHOOSER::FinishSetup()
+ 
+     if( m_fp_sel_ctrl )
+         m_fp_sel_ctrl->Load( m_frame->Kiway(), m_frame->Prj() );
++
++    // Typing replaces the last search.
++    m_search->GetTextCtrl()->SelectAll();
+ }
+ 
+ 
+@@ -557,6 +689,12 @@ void PANEL_SYMBOL_CHOOSER::ShutdownCanvases()
+     m_symbol_preview->GetCanvas()->SetEvtHandlerEnabled( false );
+     m_symbol_preview->GetCanvas()->StopDrawing();
+ 
++    if( m_solid )
++    {
++        delete m_solid;
++        m_solid = nullptr;
++    }
++
+     if( m_fp_preview )
+     {
+         m_fp_preview->GetPreviewPanel()->GetCanvas()->SetEvtHandlerEnabled( false );
+@@ -594,10 +732,8 @@ void PANEL_SYMBOL_CHOOSER::onOpenLibsTimer( wxTimerEvent& aEvent )
+ 
+ void PANEL_SYMBOL_CHOOSER::showFootprintFor( LIB_ID const& aLibId )
+ {
+-    if( !m_fp_preview || !m_fp_preview->IsInitialized() )
+-        return;
+-
+     LIB_SYMBOL* symbol = nullptr;
++    m_footprint.clear();
+ 
+     try
+     {
+@@ -615,7 +751,7 @@ void PANEL_SYMBOL_CHOOSER::showFootprintFor( LIB_ID const& aLibId )
+         return;
+ 
+     m_fp_override.Empty();
+-    showFootprint( symbol->GetFootprint() );
++    m_footprint = symbol->GetFootprint();
+ }
+ 
+ 
+@@ -707,7 +843,11 @@ void PANEL_SYMBOL_CHOOSER::onFootprintSelected( wxCommandEvent& aEvent )
+ 
+     m_field_edits.emplace_back( std::make_pair( FIELD_T::FOOTPRINT, m_fp_override ) );
+ 
+-    showFootprint( m_fp_override );
++    m_footprint = m_fp_override;
++
++    if( m_pages && m_pages->GetSelection() > 0 )
++        showPage();
++
+     m_card->SetFootprint( m_fp_override );
+ }
+ 
+@@ -738,25 +878,29 @@ void PANEL_SYMBOL_CHOOSER::onSymbolSelected( wxCommandEvent& aEvent )
+ 
+     if( node && node->m_LibId.IsValid() )
+     {
+-        m_symbol_preview->DisplaySymbol( node->m_LibId, node->m_Unit );
++        m_shown = node->m_LibId;
++        m_shownUnit = node->m_Unit;
++        showFootprintFor( node->m_LibId );
+ 
+         if( !node->m_Footprint.IsEmpty() )
+         {
+-            wxCommandEvent evt( EVT_FOOTPRINT_SELECTED );
+-            evt.SetString( node->m_Footprint);
+-            onFootprintSelected( evt );
+-        }
+-        else
+-        {
+-            showFootprintFor( node->m_LibId );
++            m_fp_override = m_footprint = node->m_Footprint;
++            m_field_edits.emplace_back( std::make_pair( FIELD_T::FOOTPRINT, m_fp_override ) );
++            m_card->SetFootprint( m_fp_override );
+         }
+ 
+         populateFootprintSelector( node->m_LibId );
++        showPage();
+     }
+     else
+     {
++        m_shown.clear();
++        m_footprint.clear();
+         m_symbol_preview->SetStatusText( wxEmptyString );
+ 
++        if( m_solidPage )
++            showSolid();
++
+         if( m_fp_preview && m_fp_preview->IsInitialized() )
+             m_fp_preview->SetStatusText( wxEmptyString );
+ 
+diff --git a/eeschema/widgets/panel_symbol_chooser.h b/eeschema/widgets/panel_symbol_chooser.h
+index db9c943a..a9cc7dbd 100644
+--- a/eeschema/widgets/panel_symbol_chooser.h
++++ b/eeschema/widgets/panel_symbol_chooser.h
+@@ -38,13 +38,16 @@ class SYMBOL_LIBRARY_FILTER;
+ class SYMBOL_PREVIEW_WIDGET;
+ class FOOTPRINT_PREVIEW_WIDGET;
+ class FOOTPRINT_SELECT_WIDGET;
++class wxStaticText;
+ class SCH_BASE_FRAME;
+ struct PICKED_SYMBOL;
+ 
+ namespace AI_DOCK
+ {
+ class FLAT_BUTTON;
++class LIVE_CANVAS;
+ class PART_CARD;
++class TAB_STRIP;
+ class TEXT_BOX;
+ }
+ 
+@@ -123,6 +126,8 @@ protected:
+ 
+     wxPanel* constructRightPanel( wxWindow* aParent );
+     wxSizer* constructSearch();
++    void     showPage();                        ///< the drawing, the footprint or the model of the chosen one
++    void     showSolid();
+     void     pickKind( int aKind );             ///< -1, all of them
+     void onCloseTimer( wxTimerEvent& aEvent );
+     void onOpenLibsTimer( wxTimerEvent& aEvent );
+@@ -179,6 +184,13 @@ protected:
+     FOOTPRINT_PREVIEW_WIDGET* m_fp_preview;
+     LIB_TREE*                 m_tree;
+     AI_DOCK::PART_CARD*       m_card;
++    AI_DOCK::TAB_STRIP*       m_pages;          ///< symbol, footprint and 3D share one card
++    wxPanel*                  m_solidPage;
++    AI_DOCK::LIVE_CANVAS*     m_solid;          ///< born when it is first looked at
++    wxStaticText*             m_solidNote;
++    LIB_ID                    m_shown;
++    int                       m_shownUnit;
++    wxString                  m_footprint;
+     AI_DOCK::TEXT_BOX*        m_search;
+     std::vector<AI_DOCK::FLAT_BUTTON*>    m_kinds;          ///< the first one, all
+     std::function<bool( LIB_TREE_NODE& )> m_kindFilter;
+diff --git a/include/libraries/library_summary.h b/include/libraries/library_summary.h
+index 50dce820..280fbd6e 100644
+--- a/include/libraries/library_summary.h
++++ b/include/libraries/library_summary.h
+@@ -30,7 +30,11 @@
+ #include <mutex>
+ #include <vector>
+ 
++#include <wx/intl.h>
++#include <wx/tokenzr.h>
++
+ #include <lib_tree_item.h>
++#include <libraries/online_libraries.h>
+ #include <thread_pool.h>
+ 
+ /**
+@@ -61,6 +65,48 @@ public:
+         }
+     }
+ 
++    /// From the index of the official libraries, for one that has not been downloaded.  The terms are
++    /// those of LIB_SYMBOL::cacheSearchTerms() and FOOTPRINT::GetSearchTerms().
++    LIB_ITEM_SUMMARY( const wxString& aNickname, const ONLINE_LIBS::ENTRY& aEntry, bool aSymbol ) :
++            m_id( aNickname, aEntry.name ),
++            m_name( aEntry.name ),
++            m_nickname( aNickname ),
++            m_desc( aEntry.description ),
++            m_footprint( aEntry.footprint ),
++            m_pinCount( aEntry.pins ),
++            m_isRoot( !aEntry.derived ),
++            m_isPower( aEntry.power )
++    {
++        m_terms.emplace_back( m_nickname, 4 );
++        m_terms.emplace_back( m_name, 8, true );
++        m_terms.emplace_back( m_id.Format(), 16, true );
++
++        wxStringTokenizer words( aEntry.keywords, wxS( " \t\r\n" ), wxTOKEN_STRTOK );
++
++        while( words.HasMoreTokens() )
++            m_terms.emplace_back( words.GetNextToken(), 4 );
++
++        m_terms.emplace_back( aEntry.keywords, 1 );
++        m_terms.emplace_back( m_desc, 1 );
++
++        if( !m_footprint.IsEmpty() )
++            m_terms.emplace_back( m_footprint, 1 );
++
++        if( aSymbol )
++            m_fields[_( "Keywords" )] = aEntry.keywords;
++
++        for( size_t unit = 0; unit < aEntry.units.size(); ++unit )
++        {
++            wxString letters;
++
++            for( size_t n = unit + 1; n; n = ( n - 1 ) / 26 )
++                letters.Prepend( wxUniChar( 'A' + ( n - 1 ) % 26 ) );
++
++            m_units.push_back( aEntry.units[unit].IsEmpty() ? wxString::Format( _( "Unit %s" ), letters )
++                                                            : aEntry.units[unit] );
++        }
++    }
++
+     LIB_ID   GetLIB_ID() const override { return m_id; }
+     wxString GetName() const override { return m_name; }
+     wxString GetLibNickname() const override { return m_nickname; }
+@@ -102,6 +148,15 @@ struct LIB_SUMMARY
+ 
+     std::vector<std::unique_ptr<LIB_ITEM_SUMMARY>> items;
+     std::vector<wxString>                          extraFields;
++
++    /// Fills it in from the index if it is an official library, which does not change.
++    bool FromIndex( const wxString& aNickname, const wxString& aUri, bool aSymbols )
++    {
++        for( const ONLINE_LIBS::ENTRY& entry : ONLINE_LIBS::Contents( aUri ) )
++            items.push_back( std::make_unique<LIB_ITEM_SUMMARY>( aNickname, entry, aSymbols ) );
++
++        return !items.empty();
++    }
+ };
+ 
+ 
+diff --git a/include/libraries/online_libraries.h b/include/libraries/online_libraries.h
+new file mode 100644
+index 00000000..94909adb
+--- /dev/null
++++ b/include/libraries/online_libraries.h
+@@ -0,0 +1,80 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ */
++
++#ifndef ONLINE_LIBRARIES_H
++#define ONLINE_LIBRARIES_H
++
++#include <vector>
++
++#include <wx/string.h>
++
++#include <kicommon.h>
++
++/**
++ * KiCad AI: the official libraries are not installed.  The program brings an index of what they
++ * contain (share/kicad/bibliotecas) and each one is downloaded from its official repository, at the
++ * version the index describes, the first time something of it is used.
++ *
++ * Without the index everything works as in KiCad: the libraries are those of the installation.
++ */
++namespace ONLINE_LIBS
++{
++enum class KIND
++{
++    SYMBOLS,
++    FOOTPRINTS,
++    MODELS
++};
++
++/// What the index says of a symbol or footprint.
++struct ENTRY
++{
++    wxString              name;
++    wxString              description;
++    wxString              keywords;
++    wxString              footprint;
++    std::vector<wxString> units;            ///< Names given by the author; empty for the usual ones.
++    int                   pins = 0;
++    bool                  power = false;
++    bool                  derived = false;
++};
++
++/// True if this installation brings the index instead of the libraries.
++KICOMMON_API bool Active();
++
++/// Where the downloaded libraries of a kind are kept, with the final separator.
++KICOMMON_API wxString Folder( KIND aKind );
++
++/// True if the path is an official library (or 3D model) that has not been downloaded.
++KICOMMON_API bool Missing( const wxString& aPath );
++
++/// True if the path is an official library, downloaded or not.
++KICOMMON_API bool IsOfficial( const wxString& aPath );
++
++/// What an official library contains, from the index.
++KICOMMON_API std::vector<ENTRY> Contents( const wxString& aPath );
++
++/**
++ * Downloads the library or model if it is missing and notes that it has been used.  In the main
++ * thread it shows an animation when it takes more than an instant.
++ *
++ * @return false only if it is missing and could not be downloaded.
++ */
++KICOMMON_API bool Ensure( const wxString& aPath );
++
++/// The same for several at a time.
++KICOMMON_API void EnsureAll( const std::vector<wxString>& aPaths );
++
++/// Deletes what has not been used for the time the user chose.  For a worker thread.
++KICOMMON_API void Clean();
++}
++
++#endif // ONLINE_LIBRARIES_H
+diff --git a/include/libraries/online_models.h b/include/libraries/online_models.h
+new file mode 100644
+index 00000000..64108d3b
+--- /dev/null
++++ b/include/libraries/online_models.h
+@@ -0,0 +1,43 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ */
++
++#ifndef ONLINE_MODELS_H
++#define ONLINE_MODELS_H
++
++#include <board.h>
++#include <common.h>
++#include <footprint.h>
++#include <libraries/online_libraries.h>
++
++namespace ONLINE_LIBS
++{
++/// KiCad AI: downloads the official 3D models of the board that are missing, several at a time.
++inline void EnsureModels( const BOARD* aBoard )
++{
++    if( !aBoard || !Active() )
++        return;
++
++    std::vector<wxString> paths;
++
++    for( const FOOTPRINT* footprint : aBoard->Footprints() )
++    {
++        for( const FP_3DMODEL& model : footprint->Models() )
++        {
++            if( model.m_Show && model.m_Filename.StartsWith( wxS( "$" ) ) )
++                paths.push_back( ExpandEnvVarSubstitutions( model.m_Filename, nullptr ) );
++        }
++    }
++
++    EnsureAll( paths );
++}
++}
++
++#endif // ONLINE_MODELS_H
+diff --git a/kicad/kicad_manager_frame.cpp b/kicad/kicad_manager_frame.cpp
+index fbe0f47c..8138de5d 100644
+--- a/kicad/kicad_manager_frame.cpp
++++ b/kicad/kicad_manager_frame.cpp
+@@ -854,8 +854,8 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
+ 
+             if( limit > 0 )
+             {
+-                WX_PROGRESS_REPORTER reporter( this, _( "Local History" ), 3, PR_NO_ABORT );
+-                Kiway().LocalHistory().EnforceSizeLimit( Prj().GetProjectPath(), (size_t) limit, &reporter );
++                // No window: with tabs this runs at every change of project.
++                Kiway().LocalHistory().EnforceSizeLimit( Prj().GetProjectPath(), (size_t) limit, nullptr );
+             }
+         }
+ 
+diff --git a/kicad/menubar.cpp b/kicad/menubar.cpp
+index f58738bb..b3a3836f 100644
+--- a/kicad/menubar.cpp
++++ b/kicad/menubar.cpp
+@@ -49,6 +49,7 @@
+ #include <wx/dir.h>
+ #include <wx/utils.h>
+ #include <local_history.h>
++#include <ai_libraries_window.h>   // KiCad AI
+ 
+ 
+ void KICAD_MANAGER_FRAME::doReCreateMenuBar()
+@@ -245,9 +246,7 @@ void KICAD_MANAGER_FRAME::doReCreateMenuBar()
+     ACTION_MENU* prefsMenu = new ACTION_MENU( false, controlTool );
+ 
+     prefsMenu->Add( ACTIONS::configurePaths );
+-    prefsMenu->Add( ACTIONS::showSymbolLibTable );
+-    prefsMenu->Add( ACTIONS::showFootprintLibTable );
+-    prefsMenu->Add( ACTIONS::showDesignBlockLibTable );
++    AI_DOCK::AddLibrariesToMenu( prefsMenu, this );             // KiCad AI
+     prefsMenu->Add( ACTIONS::openPreferences );
+ 
+     prefsMenu->Add( AI_DOCK::T( "Para qué lo usas…" ),         // KiCad AI
+diff --git a/kicad/tools/kicad_manager_control.cpp b/kicad/tools/kicad_manager_control.cpp
+index 15eb7e66..283d2930 100644
+--- a/kicad/tools/kicad_manager_control.cpp
++++ b/kicad/tools/kicad_manager_control.cpp
+@@ -18,7 +18,8 @@
+  * with this program.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
+-#include <ai_opening.h>                // KiCad AI
++#include <ai_opening.h>
++#include <ai_result_view.h>                // KiCad AI
+ #include <wildcards_and_files_ext.h>
+ #include <common.h>
+ #include <env_vars.h>
+@@ -760,6 +761,10 @@ int KICAD_MANAGER_CONTROL::ShowPlayer( const TOOL_EVENT& aEvent )
+ 
+     REENTRANCY_GUARD guard( &m_inShowPlayer );
+ 
++    // KiCad AI: it may be open inside the project view; now it gets a window of its own
++    if( playerType == FRAME_SCH || playerType == FRAME_PCB_EDITOR )
++        AI_DOCK::RESULT_VIEW::Rest( m_frame );
++
+     // KiCad AI: something to look at while the editor loads
+     std::unique_ptr<AI_DOCK::OPENING> opening;
+ 
+diff --git a/libs/kiplatform/port/wxmsw/ui.cpp b/libs/kiplatform/port/wxmsw/ui.cpp
+index 7acc5fb4..9e1cce1f 100644
+--- a/libs/kiplatform/port/wxmsw/ui.cpp
++++ b/libs/kiplatform/port/wxmsw/ui.cpp
+@@ -73,7 +73,8 @@ bool KIPLATFORM::UI::IsWindowActive( wxWindow* aWindow )
+ 	    return false;
+     }
+ 
+-    return ( aWindow->GetHWND() == GetForegroundWindow() );
++    // KiCad AI: an editor can live inside another window, and then the outer one is in front.
++    return ( GetAncestor( aWindow->GetHWND(), GA_ROOT ) == GetForegroundWindow() );
+ }
+ 
+ 
+diff --git a/pcbnew/exporters/step/exporter_step.cpp b/pcbnew/exporters/step/exporter_step.cpp
+index 21e83163..2c0d01df 100644
+--- a/pcbnew/exporters/step/exporter_step.cpp
++++ b/pcbnew/exporters/step/exporter_step.cpp
+@@ -26,6 +26,7 @@
+ #include "exporter_step.h"
+ #include <advanced_config.h>
+ #include <board.h>
++#include <libraries/online_models.h>
+ #include <board_design_settings.h>
+ #include <convert_basic_shapes_to_polygon.h>
+ #include <footprint.h>
+@@ -1193,6 +1194,8 @@ bool EXPORTER_STEP::buildBoard3DShapes()
+ 
+     // For copper layers, only pads and tracks are added, because adding everything on copper
+     // generate unreasonable file sizes and take a unreasonable calculation time.
++    ONLINE_LIBS::EnsureModels( m_board );
++
+     for( FOOTPRINT* fp : m_board->Footprints() )
+         buildFootprint3DShapes( fp, origin, &pcbOutlinesNoArcs );
+ 
+diff --git a/pcbnew/footprint_info_impl.cpp b/pcbnew/footprint_info_impl.cpp
+index d4f275cd..a2e73d9d 100644
+--- a/pcbnew/footprint_info_impl.cpp
++++ b/pcbnew/footprint_info_impl.cpp
+@@ -38,6 +38,27 @@ void FOOTPRINT_INFO_IMPL::load()
+     FOOTPRINT_LIBRARY_ADAPTER* adapter = m_owner->GetAdapter();
+     wxCHECK( adapter, /* void */ );
+ 
++    // KiCad AI: what a list shows is in the index
++    if( adapter->IsOnline( m_nickname ) )
++    {
++        std::shared_ptr<LIB_SUMMARY> summary;
++
++        for( LIB_TREE_ITEM* item : adapter->GetChooserItems( m_nickname, summary ) )
++        {
++            if( item->GetName() == m_fpname )
++            {
++                std::map<wxString, wxString> none;
++                m_pad_count = item->GetPinCount();
++                m_unique_pad_count = item->GetPinCount();
++                m_doc = item->GetDesc();
++                break;
++            }
++        }
++
++        m_loaded = true;
++        return;
++    }
++
+     try
+     {
+         std::unique_ptr<FOOTPRINT> footprint( adapter->LoadFootprint( m_nickname, m_fpname, false ) );
+diff --git a/pcbnew/footprint_library_adapter.cpp b/pcbnew/footprint_library_adapter.cpp
+index d142007f..6f439043 100644
+--- a/pcbnew/footprint_library_adapter.cpp
++++ b/pcbnew/footprint_library_adapter.cpp
+@@ -19,6 +19,7 @@
+  */
+ 
+ #include <footprint_library_adapter.h>
++#include <libraries/online_libraries.h>
+ 
+ #include <chrono>
+ #include <env_vars.h>
+@@ -175,6 +176,10 @@ bool FOOTPRINT_LIBRARY_ADAPTER::EnsureLoaded( const wxString& aNickname )
+     if( !HasLibrary( aNickname, true ) )
+         return false;
+ 
++    // Without connection it is not an error of the library: it is tried again the next time
++    if( std::optional<LIBRARY_TABLE_ROW*> row = GetRow( aNickname ); row && !ONLINE_LIBS::Ensure( getUri( *row ) ) )
++        return false;
++
+     static std::mutex demandMutex;
+     std::lock_guard   demand( demandMutex );
+ 
+@@ -211,6 +216,13 @@ bool FOOTPRINT_LIBRARY_ADAPTER::EnsureLoaded( const wxString& aNickname )
+ }
+ 
+ 
++bool FOOTPRINT_LIBRARY_ADAPTER::IsOnline( const wxString& aNickname )
++{
++    std::optional<LIBRARY_TABLE_ROW*> row = GetRow( aNickname );
++    return row && !IsLibraryLoaded( aNickname ) && ONLINE_LIBS::Missing( getUri( *row ) );
++}
++
++
+ void FOOTPRINT_LIBRARY_ADAPTER::SummarizeLibraries()
+ {
+     auto isKiCad =
+@@ -235,9 +247,14 @@ void FOOTPRINT_LIBRARY_ADAPTER::SummarizeLibraries()
+         const wxString uri = getUri( row );
+         const auto     options = row->GetOptionsMap();
+ 
+-        work.push_back( { nickname, uri, stamps->GetLibraryTimestamp( uri ),
++        const long long timestamp = ONLINE_LIBS::IsOfficial( uri ) ? 1 : stamps->GetLibraryTimestamp( uri );
++
++        work.push_back( { nickname, uri, timestamp,
+                           [nickname, uri, options]( LIB_SUMMARY& aSummary )
+                           {
++                              if( aSummary.FromIndex( nickname, uri, false ) )
++                                  return;
++
+                               KIID_NIL_SET_RESET      noIds;
+                               std::unique_ptr<PCB_IO> io( PCB_IO_MGR::FindPlugin( PCB_IO_MGR::KICAD_SEXP ) );
+                               wxArrayString           names;
+@@ -281,6 +298,12 @@ std::vector<LIB_TREE_ITEM*> FOOTPRINT_LIBRARY_ADAPTER::GetChooserItems( const wx
+ 
+     aKeep = IsLibraryLoaded( aNickname ) ? nullptr : m_summarizer.Get( aNickname );
+ 
++    if( !aKeep && IsOnline( aNickname ) )
++    {
++        aKeep = std::make_shared<LIB_SUMMARY>();
++        aKeep->FromIndex( aNickname, getUri( *GetRow( aNickname ) ), false );
++    }
++
+     if( aKeep )
+     {
+         for( const std::unique_ptr<LIB_ITEM_SUMMARY>& item : aKeep->items )
+@@ -323,6 +346,15 @@ std::vector<wxString> FOOTPRINT_LIBRARY_ADAPTER::GetFootprintNames( const wxStri
+     wxArrayString namesAS;
+     std::vector<wxString> names;
+ 
++    // The names are in the index: there is no need to download it for them
++    if( IsOnline( aNickname ) )
++    {
++        for( const ONLINE_LIBS::ENTRY& entry : ONLINE_LIBS::Contents( getUri( *GetRow( aNickname ) ) ) )
++            names.push_back( entry.name );
++
++        return names;
++    }
++
+     EnsureLoaded( aNickname );
+ 
+     if( std::optional<const LIB_DATA*> maybeLib = fetchIfLoaded( aNickname ) )
+@@ -661,6 +693,11 @@ bool FOOTPRINT_LIBRARY_ADAPTER::IsFootprintLibWritable( const wxString& aLib )
+ {
+     // Route through fetchIfLoaded() so LOAD_ERROR sentinel entries, which carry a null
+     // plugin, are filtered out instead of dereferenced.
++
++    // The official ones are a copy that is deleted when it is not used
++    if( std::optional<LIBRARY_TABLE_ROW*> row = GetRow( aLib ); row && ONLINE_LIBS::IsOfficial( getUri( *row ) ) )
++        return false;
++
+     EnsureLoaded( aLib );
+ 
+     if( std::optional<const LIB_DATA*> lib = fetchIfLoaded( aLib ) )
+diff --git a/pcbnew/footprint_library_adapter.h b/pcbnew/footprint_library_adapter.h
+index 0f38dd73..b3efd800 100644
+--- a/pcbnew/footprint_library_adapter.h
++++ b/pcbnew/footprint_library_adapter.h
+@@ -62,6 +62,9 @@ public:
+     /// KiCad AI: reads the library now if it had not been read yet.  True if it is loaded.
+     bool EnsureLoaded( const wxString& aNickname );
+ 
++    /// KiCad AI: true if it is an official library that has not been downloaded.
++    bool IsOnline( const wxString& aNickname );
++
+     /**
+      * KiCad AI: prepares in the background what a chooser lists, without keeping the libraries in
+      * memory.  Those that are not KiCad folders are loaded as usual.
+diff --git a/pcbnew/footprint_preview_panel.cpp b/pcbnew/footprint_preview_panel.cpp
+index 4502dc6b..13bb7644 100644
+--- a/pcbnew/footprint_preview_panel.cpp
++++ b/pcbnew/footprint_preview_panel.cpp
+@@ -32,6 +32,7 @@
+ #include <dpi_scaling_common.h>
+ #include <eda_draw_frame.h>
+ #include <footprint_preview_panel.h>
++#include <pcb/ai_bare_part.h>          // KiCad AI
+ #include <footprint_library_adapter.h>
+ #include <gal/graphics_abstraction_layer.h>
+ #include <kiway.h>
+@@ -202,6 +203,7 @@ bool FOOTPRINT_PREVIEW_PANEL::DisplayFootprint( const LIB_ID& aFPID )
+ 
+     if( m_currentFootprint )
+     {
++        AI_DOCK::BarePart( m_currentFootprint.get() );          // KiCad AI
+         renderFootprint( m_currentFootprint );
+         m_pendingFit = true;
+         fitToCurrentFootprint();
+diff --git a/pcbnew/fp_tree_synchronizing_adapter.cpp b/pcbnew/fp_tree_synchronizing_adapter.cpp
+index ffbed631..2af97515 100644
+--- a/pcbnew/fp_tree_synchronizing_adapter.cpp
++++ b/pcbnew/fp_tree_synchronizing_adapter.cpp
+@@ -150,6 +150,24 @@ void FP_TREE_SYNCHRONIZING_ADAPTER::Sync( FOOTPRINT_LIBRARY_ADAPTER* aLibs )
+         m_libMap.insert( libName );
+     }
+ 
++    // KiCad AI: those that have not been downloaded are listed from the index
++    for( const wxString& libName : m_libs->GetLibraryNames() )
++    {
++        std::optional<LIBRARY_TABLE_ROW*> optRow = m_libs->GetRow( libName );
++
++        if( m_libMap.count( libName ) || !optRow || ( *optRow )->Hidden() || !m_libs->IsOnline( libName ) )
++            continue;
++
++        bool pinned = alg::contains( cfg->m_Session.pinned_fp_libs, libName )
++                        || alg::contains( project.m_PinnedFootprintLibs, libName );
++
++        std::shared_ptr<LIB_SUMMARY> summary;
++        std::vector<LIB_TREE_ITEM*>  treeItems = m_libs->GetChooserItems( libName, summary );
++
++        DoAddLibrary( libName, ( *optRow )->Description(), treeItems, pinned, true );
++        m_libMap.insert( libName );
++    }
++
+     if( m_libMap.size() > count )
+         m_tree.AssignIntrinsicRanks( m_shownColumns );
+ }
+@@ -163,6 +181,10 @@ int FP_TREE_SYNCHRONIZING_ADAPTER::GetLibrariesCount() const
+ 
+ void FP_TREE_SYNCHRONIZING_ADAPTER::updateLibrary( LIB_TREE_NODE_LIBRARY& aLibNode )
+ {
++    // KiCad AI: what the tree has comes from the index and is still right
++    if( m_libs->IsOnline( aLibNode.m_Name ) )
++        return;
++
+     // Re-enumerate from disk if the library has changed since it was last preloaded.
+     // This picks up external modifications such as git branch switches.
+     m_libs->RefreshLibraryIfChanged( aLibNode.m_Name );
+diff --git a/pcbnew/menubar_footprint_editor.cpp b/pcbnew/menubar_footprint_editor.cpp
+index 0017a82b..6045ff48 100644
+--- a/pcbnew/menubar_footprint_editor.cpp
++++ b/pcbnew/menubar_footprint_editor.cpp
+@@ -33,6 +33,7 @@
+ #include <tools/pcb_actions.h>
+ #include <tools/pcb_selection_tool.h>
+ #include <widgets/wx_menubar.h>
++#include <ai_libraries_window.h>   // KiCad AI
+ 
+ 
+ void FOOTPRINT_EDIT_FRAME::doReCreateMenuBar()
+@@ -236,7 +237,7 @@ void FOOTPRINT_EDIT_FRAME::doReCreateMenuBar()
+     ACTION_MENU* prefsMenu = new ACTION_MENU( false, selTool );
+ 
+     prefsMenu->Add( ACTIONS::configurePaths );
+-    prefsMenu->Add( ACTIONS::showFootprintLibTable );
++    AI_DOCK::AddLibrariesToMenu( prefsMenu, this );             // KiCad AI
+     prefsMenu->Add( ACTIONS::openPreferences );
+ 
+     prefsMenu->AppendSeparator();
+diff --git a/pcbnew/menubar_pcb_editor.cpp b/pcbnew/menubar_pcb_editor.cpp
+index 04e7791d..d83393c7 100644
+--- a/pcbnew/menubar_pcb_editor.cpp
++++ b/pcbnew/menubar_pcb_editor.cpp
+@@ -38,6 +38,7 @@
+ #include <tools/pcb_selection_tool.h>
+ #include <widgets/wx_menubar.h>
+ #include <ai_dock.h>                // KiCad AI
++#include <ai_libraries_window.h>   // KiCad AI
+ 
+ 
+ void PCB_EDIT_FRAME::doReCreateMenuBar()
+@@ -467,11 +468,7 @@ void PCB_EDIT_FRAME::doReCreateMenuBar()
+     ACTION_MENU* prefsMenu = new ACTION_MENU( false, selTool );
+ 
+     prefsMenu->Add( ACTIONS::configurePaths );
+-    prefsMenu->Add( ACTIONS::showFootprintLibTable );
+-
+-    if( ADVANCED_CFG::GetCfg().m_EnablePcbDesignBlocks )
+-        prefsMenu->Add( ACTIONS::showDesignBlockLibTable );
+-
++    AI_DOCK::AddLibrariesToMenu( prefsMenu, this );             // KiCad AI
+     prefsMenu->Add( ACTIONS::openPreferences );
+ 
+     prefsMenu->AppendSeparator();
