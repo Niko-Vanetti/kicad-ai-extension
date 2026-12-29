@@ -22,7 +22,7 @@ volver a abrir desde **Ver > Paneles**, y KiCad recuerda su tamaño y posición.
 | Izquierda, borde de la ventana | **Trace PCB**: la IA, con una tarjeta para Problemas y otra para el Chat. Comparte columna con **Propiedades**: dos pestañas arriba cambian de una a otra. |
 | Izquierda, junto al asistente | **Propiedades** de KiCad, siempre visible. Si falta espacio, se encogen los dos paneles, nunca se oculta uno. |
 | Centro | El lienzo de KiCad con tu esquema o tu placa. |
-| Abajo | **Herramientas**: Simulación, Componentes, Fabricación, Firmware y Módulos. Todo lo que no es la IA va aquí. |
+| Abajo | **Herramientas**: Simulación, Firmware y Módulos. Todo lo que no es la IA va aquí. |
 | Derecha | Apariencia y barras de KiCad, como en el KiCad oficial. |
 
 Los colores salen del fondo de la ventana de KiCad, así que siguen el tema
@@ -86,35 +86,29 @@ lo que está mal, ordenada por tipo y con un punto del mismo color que su zona.
   ferritas y pares desigualados. El rizado de las alimentaciones y los lazos
   de corriente llegan con el simulador del panel de abajo.
 
-## Componentes
+## Colocar símbolos
 
-La pestaña Componentes del panel de abajo tiene tres columnas.
+No hay pestaña aparte: se mejoró la ventana de KiCad que ya hacía esto (tecla A).
 
-- **Buscar en tus bibliotecas:** busca mientras escribes en todas las tablas
-  de símbolos que KiCad conoce: la oficial (también las tablas anidadas de
-  KiCad 10), la de extensiones, la tuya y la del proyecto. Acepta palabras en
-  español («diodo tvs», «regulador 3.3»). Cada resultado lleva un punto del
-  color de su origen y dice cuántos hay en total.
-- **Pieza:** la ficha del símbolo elegido: biblioteca, descripción, huella (la
-  fija o qué huellas acepta), si ya se puede simular, los modelos que creó la
-  IA y lo que hay en la base comunitaria. **Colocar** deja la pieza en el
-  cursor del editor de esquemas, como Añadir símbolo de KiCad, y siempre sale
-  de su biblioteca de origen. **Preguntar a la IA** escribe en el chat una
-  pregunta sobre esa pieza sin enviarla. **Datasheet** abre el enlace del
-  símbolo.
-- **Por compartir:** los modelos que creó la IA esperan aquí a que pulses
-  **Subir** o **Descartar**. Antes de decidir se lee qué sale de tu equipo y
-  qué no. Sin cuenta de GitHub conectada, Subir guarda el modelo en
-  `~/.kicad-ai/para-subir` para subirlo a mano, y la fila lo dice así en vez
-  de «subido». Debajo eliges si tus modelos de fabricante se suben siempre o
-  se pregunta cada vez.
+- **Buscar:** acepta palabras en español («regulador 3.3», «diodo tvs») y las
+  pasa al idioma de las bibliotecas. Debajo, botones por tipo de pieza.
+- **Lista:** las bibliotecas de KiCad, con lo usado hace poco y lo que ya está
+  en el proyecto primero.
+- **Símbolo y huella:** cómo se dibuja y qué va en la placa.
+- **Ficha:** biblioteca, descripción, huella, patillas, cómo se simula, precio y
+  stock. **Preguntar a la IA** deja una pregunta escrita en el chat y **Ver
+  datasheet** abre el enlace del símbolo.
+- **Compartir modelos:** los modelos que creó la IA esperan aquí a que pulses
+  **Subir** o **Descartar**. Antes de decidir se lee qué sale de tu equipo.
 
-Si falta ancho, la columna Por compartir se oculta primero.
+En símbolos de alimentación no hay ficha ni tipos: no se compran ni se simulan.
 
 ## Fabricación
 
-La pestaña Fabricación del panel de abajo prepara el pedido a la fábrica
-(JLCPCB por ahora) en tres columnas.
+El pedido a la fábrica (JLCPCB por ahora) es un archivo más del proyecto,
+`<placa>.kicad_fab`, como la placa o el esquema. Se abre desde el visor de la
+ventana principal, en su propia ventana, o en Archivo › Salidas de fabricación.
+Tiene tres columnas.
 
 - **Pedido:** la fábrica, la placa (capas y huellas) y las opciones: capas,
   grosor, cobre, acabado, máscara, control de impedancia y cuántas placas.
@@ -153,8 +147,8 @@ abajo: osciloscopio, analizador lógico, multímetro y frecuencia.
 | 4 (listo) | El chat conectado al motor de IA y a los proveedores |
 | 5 (listo en parte) | El simulador en el panel de abajo: osciloscopio, multímetro y respuesta en frecuencia. Falta clavar sondas sobre el lienzo |
 | 6 (listo) | Zonas y marcas por color, lista de problemas, búsqueda de piezas |
-| 7 (listo) | Pestaña Componentes: buscar en tus bibliotecas, ficha, colocar en el esquema y la cola de subidas |
-| 8 (listo) | Pestaña Fabricación: opciones del pedido con sus reglas de DRC, lista de materiales con stock, sustitutos, propuestas de la IA y archivos para la fábrica |
+| 7 (listo) | Componentes (hoy en «Colocar símbolos»): buscar en tus bibliotecas, ficha, colocar en el esquema y la cola de subidas |
+| 8 (listo) | Fabricación (hoy un archivo aparte): opciones del pedido con sus reglas de DRC, lista de materiales con stock, sustitutos, propuestas de la IA y archivos para la fábrica |
 | 9 (listo) | Pestaña Firmware: chip y carpeta del código, herramientas libres y cómo instalarlas, subida revisada en el cobre o el esquema, placa simulada con pines y consola |
 | 10 (listo) | Pestaña Módulos: módulos del proyecto con su estado en la placa, encaje de cada pieza, colocar en la placa con posición, giro y cara, y señales sin unir |
 
@@ -389,7 +383,9 @@ quien tiene manos para dibujar.
 - Se oculta y se recupera en Ver > Paneles > Trace PCB.
 - El motor no se arranca hasta el primer mensaje, para no gastar memoria al abrir KiCad.
 
-## Así se ve la fase 7: Componentes
+## Así se veía la fase 7: Componentes
+
+Esta pestaña ya no existe: lo que hacía está en «Colocar símbolos».
 
 La búsqueda «regulador 3.3» sobre las 22.942 piezas de las bibliotecas de
 KiCad 10.0.9, con la ficha del AZ1084-3.3. En la cola hay dos modelos de
@@ -399,7 +395,9 @@ y la ficha lo dice sin tratarlo como error.
 
 ![Pestaña Componentes](img/captura-fase7-componentes.png)
 
-## Así se ve la fase 8: Fabricación
+## Así se veía la fase 8: Fabricación
+
+Hoy es un archivo aparte, `<placa>.kicad_fab`, con las mismas columnas.
 
 Una placa de prueba con cuatro líneas y un catálogo local, porque esta prueba
 no consulta JLCPCB en internet. Ya se revisó el stock y se prepararon los

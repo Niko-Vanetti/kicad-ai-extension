@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from typing import Callable
@@ -965,7 +966,7 @@ class LiveSheet:
         inner = self._extent(group)
         old = self._framed(title)
         ids = {*old, *(i for kind in group.values() for i in kind)}
-        frames = [_grow(o["box"], GRID) for o in self.state["others"]
+        frames = [_grow(o["box"], GRID / 2) for o in self.state["others"]
                   if o["kind"] == "frame" and o["id"] not in old]
         seen = spots.Occupied(self.state, ids)
         others = [(s["ref"], s["body"]) for s in self.state["symbols"] if s["id"] not in ids]
@@ -973,7 +974,9 @@ class LiveSheet:
         def around(by: float) -> Box:
             # Nunca más estrecho que su título.
             more = max(0.0, len(title) * TITLE + 3 - (inner[2] - inner[0] + 2 * by))
-            return inner[0] - by, inner[1] - by - 4, inner[2] + by + more, inner[3] + by
+            # En la rejilla: así los marcos vecinos quedan alineados justo.
+            return (math.floor((inner[0] - by) / GRID) * GRID, math.floor((inner[1] - by - 4) / GRID) * GRID,
+                    math.ceil((inner[2] + by + more) / GRID) * GRID, math.ceil((inner[3] + by) / GRID) * GRID)
 
         def fits(b: Box) -> bool:
             return spots.on_page(b, self.state["page"]) \

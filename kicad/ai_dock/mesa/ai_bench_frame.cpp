@@ -1612,7 +1612,7 @@ void BENCH_FRAME::inspect()
 
     auto buttons = [&]( const std::vector<std::pair<wxString, std::function<void()>>>& aAll )
     {
-        wxWrapSizer* line = new wxWrapSizer( wxHORIZONTAL );
+        wxWrapSizer* line = new wxWrapSizer( wxHORIZONTAL, wxREMOVE_LEADING_SPACES );
 
         for( const auto& [label, run] : aAll )
         {

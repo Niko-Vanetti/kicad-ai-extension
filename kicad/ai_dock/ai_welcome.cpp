@@ -36,6 +36,8 @@ std::string GoalKey( const GOAL& aGoal )
     return std::string( "uso." ) + aGoal.id;
 }
 
+const std::string OLD_GOAL = "uso.profesional";
+
 } // namespace
 
 
@@ -47,21 +49,18 @@ const std::vector<GOAL>& Goals()
           "«Con 5,1 kΩ el cargador sabe que hay una placa».", ICON::BOOK,
           { "Enséñame cómo funciona un puente H y hagamos uno sencillo", "Quiero entender un regulador de 5 V a 3,3 V diseñándolo",
             "Hagamos mi primera placa con un ESP32, paso a paso", "Explícame para qué sirve cada condensador de una placa" } },
-        { "producto", "Producto", "Crear un producto", "Solo el resultado: la placa lista para fabricar, cuánto cuesta y lo que falte por decidir.",
-          "Solo el resultado, su costo y lo que falte",
-          "«Placa lista. 4,10 USD por unidad en lotes de 100».", ICON::BOX,
+        { "producto", "Producto", "Un producto o trabajo profesional",
+          "La placa lista para fabricar, con su costo, sus cálculos y sus márgenes, sin explicarte lo básico.",
+          "Lista para fabricar, con costo, cálculos y márgenes",
+          "«Placa lista. 4,10 USD por unidad; margen de fase de 61°».", ICON::BOX,
           { "Un sensor de temperatura con Wi-Fi, a batería y barato de fabricar", "Un cargador USB-C para una celda de litio, listo para producir",
-            "Un control de motor de 12 V con el menor costo posible", "Un registrador de datos con memoria y puerto USB-C" } },
-        { "proyecto", "Proyecto", "Un proyecto mío", "Piezas fáciles de conseguir y de soldar, y los pasos para armarlo y probarlo.",
-          "Piezas fáciles de conseguir y pasos de armado",
-          "«Suelda primero U2 y mide 3,3 V antes de poner el ESP32».", ICON::BULB,
+            "Un buck de 24 V a 5 V y 3 A con rizo menor de 50 mVpp", "Un nodo CAN aislado con entrada de 9 a 36 V" } },
+        { "proyecto", "Proyecto", "Un proyecto mío",
+          "Para fabricarla en casa con ácido: una sola capa de cobre siempre que se pueda, piezas fáciles de soldar y los pasos para armarla.",
+          "Hecha en casa con ácido: una sola capa",
+          "«Todo en una cara. Suelda primero U2 y mide 3,3 V».", ICON::BULB,
           { "Una placa con un ESP32 y un sensor de temperatura", "Un puente H para el motor de 12 V de mi robot",
-            "Una lámpara con LED RGB que se maneje desde el teléfono", "Un control remoto con botones y pantalla" } },
-        { "profesional", "Profesional", "Trabajo profesional", "Cálculos, márgenes y datasheets a la vista, sin explicarte lo básico.",
-          "Cálculos, márgenes y datasheets, sin lo básico",
-          "«Rizo de 38 mVpp a 2 A; margen de fase de 61°».", ICON::CHIP,
-          { "Un buck de 24 V a 5 V y 3 A con rizo menor de 50 mVpp", "Un puente H trifásico de 48 V con medida de corriente",
-            "Un nodo CAN aislado con entrada de 9 a 36 V", "Una etapa de adquisición de 16 bits con filtro antialias" } } };
+            "Una lámpara con LED RGB que se maneje desde el teléfono", "Un control remoto con botones y pantalla" } } };
     return goals;
 }
 
@@ -74,12 +73,16 @@ int CurrentGoal()
             return static_cast<int>( i );
     }
 
-    return -1;
+    // Quien eligió «Trabajo profesional», que ahora va con el producto.
+    return RememberedOpen( OLD_GOAL, false ) ? 1 : -1;
 }
 
 
 void SetCurrentGoal( int aGoal )
 {
+    if( RememberedOpen( OLD_GOAL, false ) )
+        RememberOpen( OLD_GOAL, false );
+
     for( size_t i = 0; i < Goals().size(); ++i )
         RememberOpen( GoalKey( Goals()[i] ), static_cast<int>( i ) == aGoal );
 }
@@ -195,9 +198,9 @@ void WELCOME_PAGE::onPaint()
     };
 
     const wxFont title = font( 28, true ), name = font( 17, true ), plain = font( 14, false ), small = font( 13, false );
-    const int    wide = u( 392 ), tall = u( 164 ), gap = u( 16 );
-    const int    left = ( size.x - 2 * wide - gap ) / 2;
-    double       y = std::max( 0, ( size.y - u( 48 + 44 + 30 + 34 ) - 2 * tall - gap ) / 2 );
+    const int    count = static_cast<int>( Goals().size() ), wide = u( 264 ), tall = u( 250 ), gap = u( 14 );
+    const int    left = ( size.x - count * wide - ( count - 1 ) * gap ) / 2;
+    double       y = std::max( 0, ( size.y - u( 48 + 44 + 30 + 34 ) - tall ) / 2 );
 
     auto centred = [&]( const wxString& aText, const wxFont& aFont, const wxColour& aColour, int aStep )
     {
@@ -228,7 +231,7 @@ void WELCOME_PAGE::onPaint()
     {
         const GOAL&  goal = Goals()[i];
         const double here = in( 2 + i );
-        const wxRect box( left + ( i % 2 ) * ( wide + gap ), static_cast<int>( y ) + ( i / 2 ) * ( tall + gap ), wide, tall );
+        const wxRect box( left + i * ( wide + gap ), static_cast<int>( y ), wide, tall );
         const bool   on = i == m_chosen, over = i == m_hover;
         const wxColour back = tint( on || over ? theme.Bg2() : theme.Bg1(), here, theme.Bg0() );
         m_cards.push_back( box );
@@ -245,9 +248,18 @@ void WELCOME_PAGE::onPaint()
         double h = 0;
         gc->SetFont( name, tint( theme.Text(), here, back ) );
         gc->GetTextExtent( T( goal.title ), nullptr, &h );
-        gc->DrawText( T( goal.title ), box.x + pad + tile + u( 14 ), box.y + pad + ( tile - h ) / 2 );
 
-        double at = box.y + pad + tile + u( 11 );
+        // Uno largo, en dos líneas al lado del icono.
+        const std::vector<std::string> heading = WrapText( goal.title, wide - static_cast<int>( 2 * pad + tile ) - u( 12 ), measure );
+        double                         at = box.y + pad + ( tile - h * heading.size() ) / 2;
+
+        for( const std::string& line : heading )
+        {
+            gc->DrawText( wxString::FromUTF8( line ), box.x + pad + tile + u( 12 ), at );
+            at += h;
+        }
+
+        at = box.y + pad + tile + u( 13 );
         auto   paragraph = [&]( const char* aText, const wxFont& aFont, const wxColour& aColour )
         {
             gc->SetFont( aFont, tint( aColour, here, back ) );
@@ -260,12 +272,14 @@ void WELCOME_PAGE::onPaint()
             }
         };
         paragraph( goal.about, plain, theme.Muted() );
-        at = std::max( at + u( 5 ), box.y + tall - pad - h );
+        gc->SetFont( small, theme.Dim() );
+        gc->GetTextExtent( wxS( "Ág" ), nullptr, &h );
+        at = std::max( at + u( 5 ), box.y + tall - pad - h * WrapText( goal.sample, wide - 2 * static_cast<int>( pad ), measure ).size() );
         paragraph( goal.sample, small, theme.Dim() );
         gc->PopState();
     }
 
-    y += 2 * tall + gap + u( 20 );
+    y += tall + u( 20 );
     centred( T( "Se cambia cuando quieras, debajo del chat." ), small, theme.Dim(), 6 );
 }
 
@@ -301,14 +315,11 @@ void WELCOME_PAGE::onMouse( wxMouseEvent& aEvent )
 void WELCOME_PAGE::onKey( wxKeyEvent& aEvent )
 {
     const int count = static_cast<int>( Goals().size() ), key = aEvent.GetKeyCode();
-    const int from = std::max( m_hover, 0 );
 
     if( key >= '1' && key < '1' + count )
         choose( key - '1' );
     else if( key == WXK_LEFT || key == WXK_RIGHT )
-        point( m_hover < 0 ? 0 : from ^ 1 );
-    else if( key == WXK_UP || key == WXK_DOWN )
-        point( m_hover < 0 ? 0 : from ^ 2 );
+        point( m_hover < 0 ? 0 : ( m_hover + ( key == WXK_RIGHT ? 1 : count - 1 ) ) % count );
     else if( ( key == WXK_RETURN || key == WXK_SPACE ) && m_hover >= 0 )
         choose( m_hover );
     else if( key == WXK_ESCAPE && CurrentGoal() >= 0 )

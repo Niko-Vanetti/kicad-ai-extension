@@ -417,7 +417,7 @@ def removal(paths: Iterable[str], whole: bool = True) -> list[dict]:
             what += [mate.parent] if entire[-1] else _own(mate)
         homes = [p for p in what if p.is_dir()]
         files = [f for p in what for f in (p.rglob("*") if p.is_dir() else [p]) if f.is_file()]
-        ours = {".kicad_pro", ".kicad_sch", ".kicad_pcb", ".kicad_prl", ".kicad_sym", ".kicad_mod", ".kicad_dru", ".kicad_wks", ".lck"}
+        ours = {".kicad_pro", ".kicad_sch", ".kicad_pcb", ".kicad_prl", ".kicad_sym", ".kicad_mod", ".kicad_dru", ".kicad_wks", ".kicad_fab", ".lck"}
         other = [f for home in homes for f in home.rglob("*") if f.is_file() and f.suffix not in ours and not f.name.endswith(MARK)
                  and f.name not in ("sym-lib-table", "fp-lib-table", "fp-info-cache")
                  and not any(_hidden(p) for p in f.relative_to(home).parts)]

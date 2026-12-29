@@ -448,7 +448,7 @@ class ServiceTests(unittest.TestCase):
         res = service.setup(str(self.pcb), "jlcpcb", FabOptions(layers=2))
         self.assertTrue(res["ok"])
         self.assertTrue((Path(self.dir) / "placa.kicad_dru").is_file())
-        self.assertTrue((Path(self.dir) / "placa.fab.json").is_file())
+        self.assertTrue((Path(self.dir) / "placa.kicad_fab").is_file())
         bad = service.setup(str(self.pcb), "jlcpcb", FabOptions(layers=4, stackup="JLC6L2313"))
         self.assertFalse(bad["ok"])
         out = service.bom_and_cpl(str(self.pcb))

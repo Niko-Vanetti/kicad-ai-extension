@@ -196,7 +196,7 @@ class PanelBridge:
                 self._modules(rid, request)
             elif cmd == "projects":
                 self._projects(rid, request)
-            elif cmd in ("components", "component", "shares", "share_decide", "share_policy"):
+            elif cmd in ("components", "component", "component_offer", "shares", "share_decide", "share_policy"):
                 self._components(rid, cmd, request)
             elif cmd == "chat_news":            # ¿dijo algo la otra ventana de este proyecto?
                 chat = None if self.busy() else getattr(self.controller(), "chat", None)
@@ -567,6 +567,8 @@ class PanelBridge:
                     include_power=bool(request.get("include_power")))}
             if cmd == "component":
                 return {"type": "component", **panel.detail(str(request.get("lib_id", "")), project)}
+            if cmd == "component_offer":
+                return {"type": "component_offer", **panel.offer(str(request.get("lib_id", "")))}
             if cmd == "shares":
                 return {"type": "shares", **panel.shares()}
             if cmd == "share_decide":
@@ -625,6 +627,8 @@ class PanelBridge:
         def job() -> dict:
             if action == "overview":
                 out = fab.overview(board)
+            elif action == "open":
+                out = fab.open_file(board)
             elif action == "option":
                 out = fab.set_option(board, str(request.get("key", "")), request.get("value"))
             elif action == "stock":
@@ -671,14 +675,13 @@ class PanelBridge:
         where = (str(request.get("board_path") or ""), str(request.get("schematic_path") or ""),
                  str(request.get("editor") or "pcbnew"))
         cli = request.get("kicad_cli") or None
-        slow = action in ("run", "live_start")
+        slow = action == "live_start"
         if slow and self._flasher is not None and self._flasher.is_alive():
             raise RuntimeError("Ya estoy subiendo el firmware; espera a que termine.")
 
         def job() -> dict:
             if action == "overview":
-                out = fw.overview(*where, kicad_cli=cli,
-                                  refresh_tools=request.get("refresh") is True)
+                out = fw.overview(*where, kicad_cli=cli)
             elif action == "set":
                 out = fw.set_value(*where, str(request.get("key", "")), request.get("value"),
                                    kicad_cli=cli)
@@ -689,12 +692,12 @@ class PanelBridge:
                 gpio = request.get("gpio")
                 out = fw.new_project(*where, int(gpio) if gpio is not None else None,
                                      kicad_cli=cli)
-            elif action == "run":
-                out = fw.run(*where, kicad_cli=cli)
             elif action == "live_start":
                 out = fw.live_start(*where, kicad_cli=cli)
             elif action == "live_status":
                 out = fw.live_status(str(request.get("session", "")))
+            elif action == "live_serial":
+                out = fw.live_serial(str(request.get("session", "")), str(request.get("text") or ""))
             elif action == "live_stop":
                 out = fw.live_stop(str(request.get("session") or "") or None)
             else:

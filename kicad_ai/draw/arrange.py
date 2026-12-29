@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Iterable
 
 from . import cells, compact, spots, tree, wiring
@@ -13,8 +14,8 @@ from .sheet import LiveSheet, SheetError, _touch, _union
 from .spots import Box
 from .wiring import GRID, cell
 
-GAP = 4 * GRID          # entre marco y marco
-EDGE = 12.7             # hasta el borde de la hoja
+GAP = 1 * GRID          # entre marco y marco
+EDGE = 11 * GRID       # hasta el borde de la hoja: pegado a su marco, que va a 12 mm
 BETTER = 0.85           # solo se mueven si el conjunto ocupa bastante menos
 SHAPE = 1.41            # ancho por alto de una hoja
 
@@ -69,9 +70,8 @@ def _room(boxes: Iterable[Box]) -> float:
 
 
 def plan(boxes: list[Box], page: tuple[float, float], fixed: list[Box]) -> list[tuple[float, float]] | None:
-    """Cuánto mover cada caja para que queden juntas y alineadas. None: ya están bien o no caben."""
-    if len(boxes) < 2:
-        return None
+    """Cuánto mover cada caja para que queden juntas y alineadas en la esquina superior izquierda de la hoja, o al lado de lo que ya
+    haya ahí. None: ya están bien o no caben."""
     sizes = [(b[2] - b[0], b[3] - b[1]) for b in boxes]
     middle = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in boxes]
     every = range(len(boxes))
@@ -81,6 +81,8 @@ def plan(boxes: list[Box], page: tuple[float, float], fixed: list[Box]) -> list[
     fixed = [*fixed, *spots.title_block(page)]
     room = page[0] - 2 * EDGE, page[1] - 2 * EDGE
     best = None
+    starts = sorted({(x, y) for x in (EDGE, *(f[2] + GAP for f in fixed)) for y in (EDGE, *(f[3] + GAP for f in fixed))},
+                    key=lambda s: (s[0] + s[1], s))
     for turn in (False, True):
         tall = max(s[0 if turn else 1] for s in sizes)
         for order in orders:
@@ -97,13 +99,19 @@ def plan(boxes: list[Box], page: tuple[float, float], fixed: list[Box]) -> list[
                 cost = _room(put) * (1 + 0.3 * swapped / len(boxes))
                 if best is not None and cost >= best[0]:
                     continue
-                for dx, dy in (((page[0] - width) / 2, (page[1] - height) / 2), ((page[0] - width) / 2, EDGE), (EDGE, EDGE)):
-                    moves = [tuple(round((p[k] + d - b[k]) / GRID) * GRID for k, d in ((0, dx), (1, dy))) for p, b in zip(put, boxes)]
+                for dx, dy in starts:
+                    if dx + width > page[0] - EDGE + 0.01 or dy + height > page[1] - EDGE + 0.01:
+                        continue
+                    moves = [tuple(math.ceil((p[k] + d - b[k]) / GRID - 0.01) * GRID for k, d in ((0, dx), (1, dy))) for p, b in zip(put, boxes)]
                     new = [(b[0] + m[0], b[1] + m[1], b[2] + m[0], b[3] + m[1]) for b, m in zip(boxes, moves)]
                     if not any(_touch(n, f) for n in new for f in fixed):
-                        best = cost, moves, _room(put)
+                        best = cost, moves, _room(put), new
                         break
-    return best[1] if best and best[2] < BETTER * _room(boxes) else None
+    if not best:
+        return None
+    now, then = _union(boxes), _union(best[3])
+    far = now[0] + now[1] - then[0] - then[1]           # cuánto le falta para estar en su esquina
+    return best[1] if best[2] < BETTER * _room(boxes) or far > 2 * GRID else None
 
 
 def beside(box: Box, page: tuple[float, float], fixed: list[Box]) -> list[tuple[float, float]] | None:
@@ -129,7 +137,7 @@ def _near(b: Box) -> Box:
 def _gather(sheet: LiveSheet) -> bool:
     free, _held = _clusters(sheet)
     boxed = [o["box"] for o in sheet.state["others"] if o["kind"] == "sheet"]
-    if len(free) < 2 and not (free and boxed):
+    if not free:
         return False
     titles = tree.titles_of(sheet.state)
     found = [({t: next(iter(sheet._framed(t).values())) for t in some}, sheet._group([r for t in some for r in titles[t]])[0])
@@ -141,7 +149,7 @@ def _gather(sheet: LiveSheet) -> bool:
     if any(_touch(b, o) for b in boxes for o in others):
         return False                    # una nota o un dibujo dentro de un marco se quedaría atrás
     taken = [*seen.boxes, *seen.wires, *others]
-    moves = plan(boxes, tuple(sheet.state["page"]), taken) if len(boxes) > 1 else beside(boxes[0], tuple(sheet.state["page"]), taken)
+    moves = plan(boxes, tuple(sheet.state["page"]), taken) if len(boxes) > 1 or not boxed else beside(boxes[0], tuple(sheet.state["page"]), taken)
     if not moves:
         return False
     sheet.link.progress("Alineando los bloques")

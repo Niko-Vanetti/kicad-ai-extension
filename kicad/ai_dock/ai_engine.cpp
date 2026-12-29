@@ -19,6 +19,7 @@
 #include <python_manager.h>
 #endif
 
+#include <wx/stdpaths.h>
 #include <wx/filename.h>
 #include <wx/log.h>
 #include <wx/process.h>
@@ -61,6 +62,18 @@ wxString FromUtf8( const std::string& aText )
 }
 
 } // namespace
+
+
+wxString KicadCliPath()
+{
+    wxFileName exe( wxStandardPaths::Get().GetExecutablePath() );
+#ifdef __WINDOWS__
+    wxFileName cli( exe.GetPath(), wxS( "kicad-cli.exe" ) );
+#else
+    wxFileName cli( exe.GetPath(), wxS( "kicad-cli" ) );
+#endif
+    return cli.FileExists() ? cli.GetFullPath() : wxString();
+}
 
 
 AI_ENGINE::AI_ENGINE() :

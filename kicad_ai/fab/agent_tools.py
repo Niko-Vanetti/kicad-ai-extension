@@ -39,7 +39,7 @@ def register_fab_tools(tool, bridge) -> None:
 
     @tool("fab_setup",
           "Elige la fábrica y las opciones del pedido para esta placa, guarda la elección en "
-          "<placa>.fab.json y escribe sus reglas en el .kicad_dru del proyecto para el DRC.",
+          "<placa>.kicad_fab y escribe sus reglas en el .kicad_dru del proyecto para el DRC.",
           {**_PCB, **_OPTS})
     def _(args):
         path = service.board_path_from(bridge, args.get("pcb_path"))

@@ -59,6 +59,9 @@ def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
            "blocks": {"type": "array", "description": "Solo si los bloques del esquema no sirven: qué piezas van juntas", "items": {
                "type": "object", "properties": {"title": {"type": "string"}, "refs": {"type": "array", "items": {"type": "string"}}},
                "required": ["title", "refs"]}},
+           "layers": {"type": "integer", "enum": [1, 2], "description": "Capas de cobre. Sin esto, las de la placa: dos, el mínimo de una hecha en fábrica. "
+                      "1 para una placa casera (transferencia y ácido): todo el cobre en una cara, pistas de 0,4 mm o más, las piezas de superficie "
+                      "en el lado del cobre y, si algo no cabe, puentes de cable por la otra, que cuenta en puentes"},
            "keep": {"type": "array", "items": {"type": "string"}, "description": "Con again: piezas que se quedan donde están"},
            "again": {"type": "boolean"},
            "unshopped": {"type": "boolean", "description": "Hacerla sin pasar por pcb_shop, con huellas habituales: solo si la persona lo pide o no hay internet"},
@@ -74,7 +77,7 @@ def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
                 if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v <= 0:
                     raise ValueError(f"La corriente de «{k}» tiene que ser un número positivo.")
         return maker.make(tuple(args.get("stages") or STAGES), {b["title"]: b["refs"] for b in args.get("blocks") or []},
-                          amps, size, args.get("keep") or (), bool(args.get("again")), bool(args.get("unshopped")))
+                          amps, size, args.get("keep") or (), bool(args.get("again")), bool(args.get("unshopped")), args.get("layers"))
 
     @tool("pcb_move",
           "Mueve o gira unas piezas de la placa abierta, a la vista, para corregir un detalle. Después hay que rutear otra "

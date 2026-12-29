@@ -33,10 +33,12 @@
 #include <pcbnew_settings.h>
 #include <pgm_base.h>
 #include <project_pcb.h>
+#include <pcb_track.h>
 #include <settings/common_settings.h>
 #include <settings/settings_manager.h>
 #include <view/view_controls.h>
 #include <wx/log.h>
+#include <zone.h>
 
 namespace AI_DOCK
 {
@@ -111,7 +113,12 @@ public:
     void Fit() override;
     void Zoom( bool aIn ) override;
 
+    std::vector<LIVE_LAYER> Layers() const override;
+    void                    ShowLayer( int aLayer, bool aShow ) override;
+    void                    TopLayer( int aLayer ) override;
+
 private:
+    void       sync();
     FOOTPRINT* partAt( const VECTOR2D& aAt ) const;
     void       choose( FOOTPRINT* aPart );
 
@@ -120,6 +127,8 @@ private:
     std::unique_ptr<OWN_BOARD> m_own;
     LIVE_SOURCE                m_from;
     FOOTPRINT*                 m_chosen = nullptr;
+    LSET                       m_hidden;                ///< las que la persona apagó en esta placa
+    PCB_LAYER_ID               m_top = F_Cu;
     std::unique_ptr<LIVE_HAND> m_hand;
 };
 
@@ -183,6 +192,13 @@ bool BOARD_CANVAS::Open( const LIVE_SOURCE& aFrom, bool aKeep )
     }
 
     m_chosen = nullptr;
+
+    if( aFrom.file != m_from.file && !aKeep )
+    {
+        m_hidden = LSET();
+        m_top = F_Cu;
+    }
+
     m_panel->GetView()->Clear();
     m_own = OWN_BOARD::Read( aFrom );
     m_from = m_own ? aFrom : LIVE_SOURCE();
@@ -194,14 +210,12 @@ bool BOARD_CANVAS::Open( const LIVE_SOURCE& aFrom, bool aKeep )
     m_panel->GetGAL()->SetClearColor( m_panel->GetView()->GetPainter()->GetSettings()->GetBackgroundColor() );
     m_panel->GetViewControls()->LoadSettings();
     m_panel->DisplayBoard( m_own->board.get() );
-    m_panel->SyncLayersVisibility( m_own->board.get() );
-    m_panel->SetTopLayer( F_Cu );
 
     // Como la deja ver el editor: el cobre relleno, algo transparente, y sin la cruz de cada pieza.
     PCB_DISPLAY_OPTIONS options;
     options.m_ZoneOpacity = 0.6;
     static_cast<KIGFX::PCB_VIEW*>( m_panel->GetView() )->UpdateDisplayOptions( options );
-    m_panel->GetView()->SetLayerVisible( LAYER_ANCHOR, false );
+    sync();
 
     if( !aKeep )
         Fit();
@@ -225,6 +239,91 @@ void BOARD_CANVAS::Fit()
         box = m_own->board->ComputeBoundingBox( false );
 
     ShowBox( m_panel, box );
+}
+
+
+void BOARD_CANVAS::sync()
+{
+    BOARD& board = *m_own->board;
+
+    if( !board.IsLayerEnabled( m_top ) )
+        m_top = F_Cu;
+
+    board.SetVisibleLayers( board.GetEnabledLayers() & ~m_hidden );
+    m_panel->SyncLayersVisibility( &board );
+    m_panel->GetView()->SetLayerVisible( LAYER_ANCHOR, false );
+    m_panel->SetTopLayer( m_top );
+}
+
+
+std::vector<LIVE_LAYER> BOARD_CANVAS::Layers() const
+{
+    std::vector<LIVE_LAYER> out;
+
+    if( !m_own )
+        return out;
+
+    const BOARD& board = *m_own->board;
+    LSET         used, wired;
+
+    for( const PCB_TRACK* track : board.Tracks() )
+    {
+        used |= track->GetLayerSet();
+
+        if( track->Type() != PCB_VIA_T )
+            wired |= track->GetLayerSet();
+    }
+
+    for( const ZONE* zone : board.Zones() )
+    {
+        used |= zone->GetLayerSet();
+
+        if( !zone->GetIsRuleArea() )
+            wired |= zone->GetLayerSet();
+    }
+
+    for( const BOARD_ITEM* item : board.Drawings() )
+        used |= item->GetLayerSet();
+
+    for( const FOOTPRINT* part : board.Footprints() )
+        part->RunOnChildren( [&]( BOARD_ITEM* item ) { used |= item->GetLayerSet(); }, RECURSE_MODE::RECURSE );
+
+    const KIGFX::RENDER_SETTINGS* colours = m_panel->GetView()->GetPainter()->GetSettings();
+    const LSET                    enabled = board.GetEnabledLayers();
+
+    auto add = [&]( PCB_LAYER_ID aLayer, bool aCopper )
+    {
+        out.push_back( { aLayer, board.GetLayerName( aLayer ), colours->GetLayerColor( aLayer ).WithAlpha( 1.0 ).ToColour(), aCopper,
+                         aCopper && wired.Contains( aLayer ), !m_hidden.Contains( aLayer ), aLayer == m_top } );
+    };
+
+    for( PCB_LAYER_ID layer : enabled.CuStack() )
+        add( layer, true );
+
+    for( PCB_LAYER_ID layer : LSET( enabled & used ).TechAndUserUIOrder() )
+        add( layer, false );
+
+    return out;
+}
+
+
+void BOARD_CANVAS::ShowLayer( int aLayer, bool aShow )
+{
+    m_hidden.set( aLayer, !aShow );
+
+    if( m_own )
+    {
+        sync();
+        m_panel->GetView()->UpdateAllItems( KIGFX::ALL );
+        m_panel->ForceRefresh();
+    }
+}
+
+
+void BOARD_CANVAS::TopLayer( int aLayer )
+{
+    m_top = static_cast<PCB_LAYER_ID>( aLayer );
+    ShowLayer( aLayer, true );
 }
 
 

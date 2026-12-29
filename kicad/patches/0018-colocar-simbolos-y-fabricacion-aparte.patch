@@ -1,0 +1,749 @@
+diff --git a/common/lib_tree_model_adapter.cpp b/common/lib_tree_model_adapter.cpp
+index 67f00b26..2da61c0e 100644
+--- a/common/lib_tree_model_adapter.cpp
++++ b/common/lib_tree_model_adapter.cpp
+@@ -754,6 +754,10 @@ void LIB_TREE_MODEL_ADAPTER::GetValue( wxVariant& aVariant, const wxDataViewItem
+         else
+             valueStr = UnescapeString( node->m_Name );
+ 
++        // KiCad AI: the dashes only keep these groups first.
++        if( node->m_IsRecentlyUsedGroup || node->m_IsAlreadyPlacedGroup )
++            valueStr = valueStr.AfterFirst( ' ' ).BeforeLast( ' ' );
++
+         break;
+ 
+     default:
+diff --git a/common/widgets/lib_tree.cpp b/common/widgets/lib_tree.cpp
+index a26d7519..dc69c640 100644
+--- a/common/widgets/lib_tree.cpp
++++ b/common/widgets/lib_tree.cpp
+@@ -509,6 +509,13 @@ wxWindow* LIB_TREE::GetFocusTarget()
+ }
+ 
+ 
++void LIB_TREE::HideSearch()
++{
++    if( m_query_ctrl )
++        GetSizer()->Show( size_t( 0 ), false );
++}
++
++
+ void LIB_TREE::FocusSearchFieldIfExists()
+ {
+     if( m_query_ctrl )
+diff --git a/eeschema/CMakeLists.txt b/eeschema/CMakeLists.txt
+index ee899d0e..80d95d7d 100644
+--- a/eeschema/CMakeLists.txt
++++ b/eeschema/CMakeLists.txt
+@@ -610,7 +610,7 @@ target_link_libraries( eeschema_kiface_objects
+         pcm )
+ 
+ # KiCad AI: los «!» de la IA y colocar piezas desde el panel (usan clases de eeschema)
+-target_sources( eeschema_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_locator.cpp ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_placer.cpp ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_drawer.cpp ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_viewer.cpp )
++target_sources( eeschema_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_locator.cpp ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_drawer.cpp ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_viewer.cpp )
+ 
+ # Since we're not using target_link_libraries, we need to explicitly
+ # declare the dependency
+diff --git a/eeschema/dialogs/dialog_symbol_chooser.cpp b/eeschema/dialogs/dialog_symbol_chooser.cpp
+index d509af1e..0a4a9d79 100644
+--- a/eeschema/dialogs/dialog_symbol_chooser.cpp
++++ b/eeschema/dialogs/dialog_symbol_chooser.cpp
+@@ -22,6 +22,10 @@
+  */
+ 
+ #include <dialog_symbol_chooser.h>
++#include <ai_dock.h>                         // KiCad AI
++#include <ai_dock_theme.h>
++#include <ai_dock_widgets.h>
++#include <ai_share_card.h>
+ #include <widgets/panel_symbol_chooser.h>
+ #include <eeschema_settings.h>
+ #include <kiface_base.h>
+@@ -74,6 +78,8 @@ DIALOG_SYMBOL_CHOOSER::DIALOG_SYMBOL_CHOOSER( SCH_BASE_FRAME* aParent, const LIB
+     m_chooserPanel->Adapter()->RegisterLazyLoadHandler(
+             std::bind( &DIALOG_SYMBOL_CHOOSER::onLazyLoadUpdate, this ) );
+ 
++    const AI_DOCK::THEME& theme = AI_DOCK::THEME::Get();
++    SetBackgroundColour( theme.Bg0() );
+     wxBoxSizer* buttonsSizer = new wxBoxSizer( wxHORIZONTAL );
+ 
+     m_keepSymbol = new wxCheckBox( this, wxID_ANY, _( "Place repeated copies" ) );
+@@ -83,20 +89,30 @@ DIALOG_SYMBOL_CHOOSER::DIALOG_SYMBOL_CHOOSER( SCH_BASE_FRAME* aParent, const LIB
+     m_useUnits->SetValue( true );
+     m_useUnits->SetToolTip( _( "Sequentially place all units of the symbol." ) );
+ 
+-    buttonsSizer->Add( m_keepSymbol, 0, wxLEFT | wxALIGN_CENTER_VERTICAL, 5 );
+-    buttonsSizer->Add( m_useUnits, 0, wxLEFT | wxALIGN_CENTER_VERTICAL, 30 );
+-
+-    wxStdDialogButtonSizer* sdbSizer = new wxStdDialogButtonSizer();
+-    wxButton*               okButton = new wxButton( this, wxID_OK );
+-    wxButton*               cancelButton = new wxButton( this, wxID_CANCEL );
+-
+-    sdbSizer->AddButton( okButton );
+-    sdbSizer->AddButton( cancelButton );
+-    sdbSizer->Realize();
+-
+-    buttonsSizer->Add( sdbSizer, 1, wxALL, 5 );
+-
+-    sizer->Add( buttonsSizer, 0, wxEXPAND | wxLEFT, 5 );
++    for( wxCheckBox* box : { m_keepSymbol, m_useUnits } )
++    {
++        box->SetFont( theme.Font() );
++        box->SetBackgroundColour( theme.Bg0() );
++        box->SetForegroundColour( theme.Text() );
++        buttonsSizer->Add( box, 0, wxRIGHT | wxALIGN_CENTER_VERTICAL, FromDIP( 18 ) );
++    }
++
++    using BUTTON = AI_DOCK::FLAT_BUTTON;
++    BUTTON* place = new BUTTON( this, wxID_ANY, AI_DOCK::T( "Colocar" ), BUTTON::KIND::PRIMARY );
++    BUTTON* cancel = new BUTTON( this, wxID_ANY, _( "Cancel" ), BUTTON::KIND::SECONDARY );
++    place->Bind( wxEVT_BUTTON,
++                 [this]( wxCommandEvent& )
++                 {
++                     if( GetSelectedLibId().IsValid() )
++                         EndModal( wxID_OK );
++                 } );
++    cancel->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { EndModal( wxID_CANCEL ); } );
++
++    buttonsSizer->AddStretchSpacer();
++    buttonsSizer->Add( AI_DOCK::MakeShareButton( this, AI_DOCK::EngineOf( aParent ) ), 0, wxRIGHT | wxALIGN_CENTER_VERTICAL, FromDIP( 8 ) );
++    buttonsSizer->Add( cancel, 0, wxRIGHT | wxALIGN_CENTER_VERTICAL, FromDIP( 8 ) );
++    buttonsSizer->Add( place, 0, wxALIGN_CENTER_VERTICAL );
++    sizer->Add( buttonsSizer, 0, wxEXPAND | wxALL, FromDIP( 12 ) );
+     SetSizer( sizer );
+ 
+     SetInitialFocus( m_chooserPanel->GetFocusTarget() );
+@@ -128,6 +144,12 @@ std::vector<std::pair<FIELD_T, wxString>> DIALOG_SYMBOL_CHOOSER::GetFields() con
+ 
+ 
+ 
++const wxString& DIALOG_SYMBOL_CHOOSER::GetQuestion() const
++{
++    return m_chooserPanel->GetQuestion();
++}
++
++
+ void DIALOG_SYMBOL_CHOOSER::onLazyLoadUpdate()
+ {
+     SetTitle( m_originalTitle + wxString::Format( _( " (%d items loaded)" ),
+diff --git a/eeschema/dialogs/dialog_symbol_chooser.h b/eeschema/dialogs/dialog_symbol_chooser.h
+index 64d2b19c..b3444802 100644
+--- a/eeschema/dialogs/dialog_symbol_chooser.h
++++ b/eeschema/dialogs/dialog_symbol_chooser.h
+@@ -77,6 +77,9 @@ public:
+      */
+     std::vector<std::pair<FIELD_T, wxString>> GetFields() const;
+ 
++    /// KiCad AI: what to ask in the chat, if that is how it was closed.
++    const wxString& GetQuestion() const;
++
+     bool GetKeepSymbol() { return m_keepSymbol->GetValue(); }
+     bool GetPlaceAllUnits() { return m_useUnits->GetValue(); }
+ 
+diff --git a/eeschema/picksymbol.cpp b/eeschema/picksymbol.cpp
+index 87fe6382..380b798e 100644
+--- a/eeschema/picksymbol.cpp
++++ b/eeschema/picksymbol.cpp
+@@ -23,6 +23,7 @@
+  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
+  */
+ 
++#include <ai_dock.h>                         // KiCad AI
+ #include <pgm_base.h>
+ #include <settings/settings_manager.h>
+ #include <project/project_file.h>
+@@ -64,7 +65,12 @@ PICKED_SYMBOL SCH_BASE_FRAME::PickSymbolFromLibrary( const SYMBOL_LIBRARY_FILTER
+                                aAllowFields, aShowFootprints, aCancelled );
+ 
+     if( aCancelled || dlg.ShowModal() == wxID_CANCEL )
++    {
++        if( !dlg.GetQuestion().IsEmpty() )
++            AI_DOCK::WriteToAssistant( this, dlg.GetQuestion() );       // KiCad AI
++
+         return PICKED_SYMBOL();
++    }
+ 
+     PICKED_SYMBOL sel;
+     LIB_ID id = dlg.GetSelectedLibId( &sel.Unit );
+diff --git a/eeschema/widgets/panel_symbol_chooser.cpp b/eeschema/widgets/panel_symbol_chooser.cpp
+index 003cc6b0..48a6dcef 100644
+--- a/eeschema/widgets/panel_symbol_chooser.cpp
++++ b/eeschema/widgets/panel_symbol_chooser.cpp
+@@ -40,15 +40,21 @@
+ #include <symbol_editor_settings.h>
+ #include <symbol_library_common.h>         // For SYMBOL_LIBRARY_FILTER
+ #include <trace_helpers.h>
++#include <ai_dock.h>                         // KiCad AI
++#include <ai_dock_logic.h>
++#include <ai_dock_theme.h>
++#include <ai_dock_widgets.h>
++#include <ai_part_card.h>
+ #include <algorithm>
+ #include <wx/button.h>
+-#include <wx/clipbrd.h>
+ #include <wx/display.h>
+ #include <wx/panel.h>
+ #include <wx/sizer.h>
+ #include <wx/splitter.h>
+ #include <wx/timer.h>
+-#include <wx/wxhtml.h>
++#include <wx/srchctrl.h>
++#include <wx/textctrl.h>
++#include <wx/wrapsizer.h>
+ #include <wx/log.h>
+ 
+ 
+@@ -66,11 +72,11 @@ PANEL_SYMBOL_CHOOSER::PANEL_SYMBOL_CHOOSER( SCH_BASE_FRAME* aFrame, wxWindow* aP
+         wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize ),
+         m_symbol_preview( nullptr ),
+         m_hsplitter( nullptr ),
+-        m_vsplitter( nullptr ),
+         m_fp_sel_ctrl( nullptr ),
+         m_fp_preview( nullptr ),
+         m_tree( nullptr ),
+-        m_details( nullptr ),
++        m_card( nullptr ),
++        m_search( nullptr ),
+         m_acceptHandler( std::move( aAcceptHandler ) ),
+         m_escapeHandler( std::move( aEscapeHandler ) ),
+         m_showPower( false ),
+@@ -170,14 +176,14 @@ PANEL_SYMBOL_CHOOSER::PANEL_SYMBOL_CHOOSER( SCH_BASE_FRAME* aFrame, wxWindow* aP
+     processList( aHistoryList, history_list_storage, history_list );
+     processList( aAlreadyPlaced, already_placed_storage, already_placed );
+ 
+-    adapter->DoAddLibrary( wxT( "-- " ) + _( "Recently Used" ) + wxT( " --" ), wxEmptyString,
++    adapter->DoAddLibrary( AI_DOCK::T( "-- Usadas hace poco --" ), wxEmptyString,
+                            history_list, false, true )
+             .m_IsRecentlyUsedGroup = true;
+ 
+     if( !aHistoryList.empty() )
+         adapter->SetPreselectNode( aHistoryList[0].LibId, aHistoryList[0].Unit );
+ 
+-    adapter->DoAddLibrary( wxT( "-- " ) + _( "Already Placed" ) + wxT( " --" ), wxEmptyString,
++    adapter->DoAddLibrary( AI_DOCK::T( "-- Ya en este proyecto --" ), wxEmptyString,
+                            already_placed, false, true )
+             .m_IsAlreadyPlacedGroup = true;
+ 
+@@ -191,66 +197,47 @@ PANEL_SYMBOL_CHOOSER::PANEL_SYMBOL_CHOOSER( SCH_BASE_FRAME* aFrame, wxWindow* aP
+ 
+     wxBoxSizer* sizer = new wxBoxSizer( wxVERTICAL );
+ 
+-    // Use a slightly different layout, with a details pane spanning the entire window,
+-    // if we're not showing footprints.
+-    if( m_show_footprints )
+-    {
+-        m_hsplitter = new wxSplitterWindow( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+-                                            wxSP_LIVE_UPDATE | wxSP_NOBORDER | wxSP_3DSASH );
+-
+-        //Avoid the splitter window being assigned as the Parent to additional windows
+-        m_hsplitter->SetExtraStyle( wxWS_EX_TRANSIENT );
++    const AI_DOCK::THEME& theme = AI_DOCK::THEME::Get();
++    SetBackgroundColour( theme.Bg0() );
++    sizer->Add( constructSearch(), 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 12 ) );
+ 
+-        sizer->Add( m_hsplitter, 1, wxEXPAND, 5 );
+-    }
+-    else
+-    {
+-        m_vsplitter = new wxSplitterWindow( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+-                                            wxSP_LIVE_UPDATE | wxSP_NOBORDER | wxSP_3DSASH );
++    m_hsplitter = new wxSplitterWindow( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
++                                        wxSP_LIVE_UPDATE | wxSP_NOBORDER );
++    m_hsplitter->SetBackgroundColour( theme.Bg0() );
+ 
+-        m_hsplitter = new wxSplitterWindow( m_vsplitter, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+-                                            wxSP_LIVE_UPDATE | wxSP_NOBORDER | wxSP_3DSASH );
++    //Avoid the splitter window being assigned as the Parent to additional windows
++    m_hsplitter->SetExtraStyle( wxWS_EX_TRANSIENT );
+ 
+-        // Avoid the splitter window being assigned as the parent to additional windows.
+-        m_vsplitter->SetExtraStyle( wxWS_EX_TRANSIENT );
+-        m_hsplitter->SetExtraStyle( wxWS_EX_TRANSIENT );
+-
+-        wxPanel*    detailsPanel = new wxPanel( m_vsplitter );
+-        wxBoxSizer* detailsSizer = new wxBoxSizer( wxVERTICAL );
+-        detailsPanel->SetSizer( detailsSizer );
+-
+-        m_details = new HTML_WINDOW( detailsPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize  );
+-        detailsSizer->Add( m_details, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 5 );
+-        detailsPanel->Layout();
+-        detailsSizer->Fit( detailsPanel );
+-
+-        m_vsplitter->SetSashGravity( 0.5 );
+-        m_vsplitter->SetMinimumPaneSize( 20 );
+-        m_vsplitter->SplitHorizontally( m_hsplitter, detailsPanel );
+-
+-        sizer->Add( m_vsplitter, 1, wxEXPAND | wxBOTTOM, 5 );
+-    }
++    sizer->Add( m_hsplitter, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 12 ) );
+ 
+     wxPanel*    treePanel = new wxPanel( m_hsplitter );
+     wxBoxSizer* treeSizer = new wxBoxSizer( wxVERTICAL );
+     treePanel->SetSizer( treeSizer );
+ 
+     m_tree = new LIB_TREE( treePanel, m_showPower ? wxT( "power" ) : wxT( "symbols" ), m_adapter,
+-                           LIB_TREE::FLAGS::ALL_WIDGETS, m_details );
++                           LIB_TREE::FLAGS::SEARCH );
++    m_tree->HideSearch();
+ 
+-    treeSizer->Add( m_tree, 1, wxALL | wxEXPAND, 5 );
++    for( wxWindow* window : std::initializer_list<wxWindow*>{ treePanel, m_tree, m_tree->GetTreeCtrl() } )
++    {
++        window->SetBackgroundColour( theme.Bg1() );
++        window->SetForegroundColour( theme.Text() );
++    }
++
++    m_tree->GetTreeCtrl()->SetFont( theme.Font() );
++    m_tree->GetTreeCtrl()->SetWindowStyleFlag( ( m_tree->GetTreeCtrl()->GetWindowStyleFlag() & ~wxBORDER_MASK ) | wxBORDER_NONE );
++    m_tree->GetTreeCtrl()->SetRowHeight( FromDIP( 26 ) );
++    treeSizer->Add( m_tree, 1, wxEXPAND );
+     treePanel->Layout();
+     treeSizer->Fit( treePanel );
+ 
+     m_adapter->FinishTreeInitialization();
+ 
+-    if( m_showPower )
+-        m_tree->SetSearchString( g_powerSearchString );
+-    else
+-        m_tree->SetSearchString( g_symbolSearchString );
++    if( const wxString& before = m_showPower ? g_powerSearchString : g_symbolSearchString; !before.IsEmpty() )
++        m_search->SetValue( before );
+ 
+-    m_hsplitter->SetSashGravity( 0.8 );
+-    m_hsplitter->SetMinimumPaneSize( 20 );
++    m_hsplitter->SetSashGravity( 0.5 );
++    m_hsplitter->SetMinimumPaneSize( FromDIP( 260 ) );
+     m_hsplitter->SplitVertically( treePanel, constructRightPanel( m_hsplitter ) );
+ 
+     m_dbl_click_timer = new wxTimer( this );
+@@ -270,9 +257,6 @@ PANEL_SYMBOL_CHOOSER::PANEL_SYMBOL_CHOOSER( SCH_BASE_FRAME* aFrame, wxWindow* aP
+     if( m_fp_sel_ctrl )
+         m_fp_sel_ctrl->Bind( EVT_FOOTPRINT_SELECTED, &PANEL_SYMBOL_CHOOSER::onFootprintSelected, this );
+ 
+-    if( m_details )
+-        m_details->Bind( wxEVT_CHAR_HOOK, &PANEL_SYMBOL_CHOOSER::OnDetailsCharHook, this );
+-
+     // Open the user's previously opened libraries on timer expiration.
+     // This is done on a timer because we need a gross hack to keep GTK from garbling the
+     // display. Must be longer than the search debounce timer.
+@@ -295,16 +279,13 @@ PANEL_SYMBOL_CHOOSER::~PANEL_SYMBOL_CHOOSER()
+     delete m_open_libs_timer;
+ 
+     if( m_showPower )
+-        g_powerSearchString = m_tree->GetSearchString();
++        g_powerSearchString = m_search->GetValue();
+     else
+-        g_symbolSearchString = m_tree->GetSearchString();
++        g_symbolSearchString = m_search->GetValue();
+ 
+     if( m_fp_sel_ctrl )
+         m_fp_sel_ctrl->Unbind( EVT_FOOTPRINT_SELECTED, &PANEL_SYMBOL_CHOOSER::onFootprintSelected, this );
+ 
+-    if( m_details )
+-        m_details->Unbind( wxEVT_CHAR_HOOK, &PANEL_SYMBOL_CHOOSER::OnDetailsCharHook, this );
+-
+     if( EESCHEMA_SETTINGS* cfg = dynamic_cast<EESCHEMA_SETTINGS*>( Kiface().KifaceSettings() ) )
+     {
+         // Save any changes to column widths, etc.
+@@ -315,9 +296,6 @@ PANEL_SYMBOL_CHOOSER::~PANEL_SYMBOL_CHOOSER()
+ 
+         cfg->m_SymChooserPanel.sash_pos_h = m_hsplitter->GetSashPosition();
+ 
+-        if( m_vsplitter )
+-            cfg->m_SymChooserPanel.sash_pos_v = m_vsplitter->GetSashPosition();
+-
+         cfg->m_SymChooserPanel.sort_mode = m_tree->GetSortMode();
+     }
+ 
+@@ -343,17 +321,12 @@ void PANEL_SYMBOL_CHOOSER::OnChar( wxKeyEvent& aEvent )
+ {
+     if( aEvent.GetKeyCode() == WXK_ESCAPE )
+     {
+-        wxObject* eventSource = aEvent.GetEventObject();
+-
+-        if( wxTextCtrl* textCtrl = dynamic_cast<wxTextCtrl*>( eventSource ) )
++        // First escape cancels search string value
++        if( !m_search->GetValue().IsEmpty() )
+         {
+-            // First escape cancels search string value
+-            if( textCtrl->GetValue() == m_tree->GetSearchString()
+-                && !m_tree->GetSearchString().IsEmpty() )
+-            {
+-                m_tree->SetSearchString( wxEmptyString );
+-                return;
+-            }
++            m_search->SetValue( wxEmptyString );
++            m_search->GetTextCtrl()->SetFocus();
++            return;
+         }
+ 
+         m_escapeHandler();
+@@ -374,30 +347,48 @@ wxPanel* PANEL_SYMBOL_CHOOSER::constructRightPanel( wxWindow* aParent )
+     else if( COMMON_SETTINGS* cfg = Pgm().GetCommonSettings() )
+         backend = static_cast<EDA_DRAW_PANEL_GAL::GAL_TYPE>( cfg->m_Graphics.canvas_type );
+ 
+-    wxPanel*    panel = new wxPanel( aParent );
+-    wxBoxSizer* sizer = new wxBoxSizer( wxVERTICAL );
++    // Beside each other, how it is drawn and what goes on the board; under them, what is known about it.
++    const int      gap = FromDIP( AI_DOCK::CARD_GAP );
++    wxPanel*       panel = new wxPanel( aParent );
++    wxBoxSizer*    sizer = new wxBoxSizer( wxVERTICAL );
++    wxBoxSizer*    previews = new wxBoxSizer( wxHORIZONTAL );
++    AI_DOCK::CARD* drawing = new AI_DOCK::CARD( panel, AI_DOCK::T( "Símbolo" ), FromDIP( 180 ) );
++    panel->SetBackgroundColour( AI_DOCK::THEME::Get().Bg0() );
+ 
+-    m_symbol_preview = new SYMBOL_PREVIEW_WIDGET( panel, &m_frame->Kiway(), true, backend );
++    m_symbol_preview = new SYMBOL_PREVIEW_WIDGET( drawing, &m_frame->Kiway(), true, backend );
+     m_symbol_preview->SetLayoutDirection( wxLayout_LeftToRight );
++    drawing->Body()->Add( m_symbol_preview, 1, wxEXPAND );
++    previews->Add( drawing, 1, wxEXPAND | wxLEFT, gap );
+ 
+     if( m_show_footprints )
+     {
+-        sizer->Add( m_symbol_preview, 11, wxEXPAND | wxALL, 5 );
+-
+-        m_fp_sel_ctrl = new FOOTPRINT_SELECT_WIDGET( m_frame, panel );
+-        sizer->Add( m_fp_sel_ctrl, 0, wxEXPAND | wxLEFT | wxRIGHT, 5 );
+-
+-        m_fp_preview = new FOOTPRINT_PREVIEW_WIDGET( panel, m_frame->Kiway() );
++        AI_DOCK::CARD* land = new AI_DOCK::CARD( panel, AI_DOCK::T( "Huella" ), FromDIP( 180 ) );
++        m_fp_preview = new FOOTPRINT_PREVIEW_WIDGET( land, m_frame->Kiway() );
+         m_fp_preview->SetUserUnits( m_frame->GetUserUnits() );
+-
+-        if( m_fp_preview )
+-            sizer->Add( m_fp_preview, 10, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 5 );
++        m_fp_sel_ctrl = new FOOTPRINT_SELECT_WIDGET( m_frame, land );
++        land->Body()->Add( m_fp_preview, 1, wxEXPAND );
++        land->Body()->Add( m_fp_sel_ctrl, 0, wxEXPAND | wxTOP, FromDIP( 6 ) );
++        previews->Add( land, 1, wxEXPAND | wxLEFT, gap );
+     }
+-    else
++
++    const wxFileName project( m_frame->Prj().GetProjectFullName() );
++    AI_DOCK::AI_ENGINE* engine = AI_DOCK::EngineOf( m_frame );
++    m_card = new AI_DOCK::PART_CARD( panel, engine, project.GetName().IsEmpty() ? wxString() : project.GetPath() );
++
++    if( engine )
+     {
+-        sizer->Add( m_symbol_preview, 1, wxEXPAND | wxALL, 5 );
++        m_card->SetAsk(
++                [this]( const wxString& aText )
++                {
++                    m_question = aText;
++                    m_escapeHandler();
++                } );
+     }
+ 
++    sizer->Add( previews, 5, wxEXPAND );
++    sizer->Add( m_card, 6, wxEXPAND | wxLEFT | wxTOP, gap );
++
++    m_card->Show( !m_showPower );      // a supply symbol is not bought or simulated
+     panel->SetSizer( sizer );
+     panel->Layout();
+     sizer->Fit( panel );
+@@ -406,6 +397,87 @@ wxPanel* PANEL_SYMBOL_CHOOSER::constructRightPanel( wxWindow* aParent )
+ }
+ 
+ 
++wxSizer* PANEL_SYMBOL_CHOOSER::constructSearch()
++{
++    wxBoxSizer* sizer = new wxBoxSizer( wxVERTICAL );
++    m_search = new AI_DOCK::TEXT_BOX( this, m_showPower ? AI_DOCK::T( "Busca una alimentación: GND, +3V3, VBUS…" )
++                                                        : AI_DOCK::T( "Busca por nombre o por lo que hace: LM317, regulador 3.3V, MOSFET canal N…" ), false );
++    sizer->Add( m_search, 0, wxEXPAND );
++
++    // It drives the hidden box of the list, in the language of the libraries.
++    m_search->GetTextCtrl()->Bind( wxEVT_TEXT,
++            [this]( wxCommandEvent& aEvent )
++            {
++                aEvent.Skip();
++
++                if( m_tree )
++                {
++                    const std::string query( m_search->GetValue().ToUTF8() );
++                    m_tree->GetSearchCtrl()->SetValue( wxString::FromUTF8( AI_DOCK::EnglishQuery( query ) ) );
++                }
++            } );
++
++    m_search->GetTextCtrl()->Bind( wxEVT_CHAR_HOOK,
++            [this]( wxKeyEvent& aEvent )
++            {
++                wxKeyEvent key( aEvent );
++                const int  code = aEvent.GetKeyCode();
++                const bool moves = code == WXK_UP || code == WXK_DOWN || code == WXK_RETURN || code == WXK_NUMPAD_ENTER;
++
++                if( !m_tree || !moves || !m_tree->GetSearchCtrl()->GetEventHandler()->ProcessEvent( key ) )
++                    aEvent.Skip();
++            } );
++
++    if( m_showPower )
++        return sizer;
++
++    wxWrapSizer* kinds = new wxWrapSizer( wxHORIZONTAL, wxREMOVE_LEADING_SPACES );
++
++    auto add = [&]( const wxString& aLabel )
++    {
++        AI_DOCK::FLAT_BUTTON* chip = new AI_DOCK::FLAT_BUTTON( this, wxID_ANY, aLabel, AI_DOCK::FLAT_BUTTON::KIND::CHIP );
++        const int             kind = static_cast<int>( m_kinds.size() ) - 1;
++        chip->Bind( wxEVT_BUTTON, [this, kind]( wxCommandEvent& ) { pickKind( kind ); } );
++        kinds->Add( chip, 0, wxRIGHT | wxTOP, FromDIP( 6 ) );
++        m_kinds.push_back( chip );
++    };
++
++    add( AI_DOCK::T( "Todas" ) );
++
++    for( const AI_DOCK::PART_KIND& kind : AI_DOCK::PartKinds() )
++        add( wxString::FromUTF8( kind.label ) );
++
++    m_kinds.front()->SetActive( true );
++    sizer->Add( kinds, 0, wxEXPAND | wxTOP, FromDIP( 4 ) );
++    return sizer;
++}
++
++
++void PANEL_SYMBOL_CHOOSER::pickKind( int aKind )
++{
++    for( int i = 0; i < static_cast<int>( m_kinds.size() ); ++i )
++        m_kinds[i]->SetActive( i == aKind + 1 );
++
++    if( aKind >= 0 )
++    {
++        m_kindFilter = [aKind]( LIB_TREE_NODE& aNode ) -> bool
++        {
++            return AI_DOCK::InPartKind( AI_DOCK::PartKinds()[aKind], aNode.m_LibId.GetLibNickname(), aNode.m_LibId.GetLibItemName() );
++        };
++    }
++
++    m_adapter->SetFilter( aKind >= 0 ? &m_kindFilter : nullptr );
++    m_tree->Regenerate( false );
++    m_search->GetTextCtrl()->SetFocus();
++}
++
++
++wxWindow* PANEL_SYMBOL_CHOOSER::GetFocusTarget() const
++{
++    return m_search->GetTextCtrl();
++}
++
++
+ void PANEL_SYMBOL_CHOOSER::FinishSetup()
+ {
+     if( EESCHEMA_SETTINGS* cfg = dynamic_cast<EESCHEMA_SETTINGS*>( Kiface().KifaceSettings() ) )
+@@ -422,8 +494,12 @@ void PANEL_SYMBOL_CHOOSER::FinishSetup()
+         // The persisted size is stored in DIP so it is independent of the monitor it was saved
+         // on. Restoring raw pixels would scale the window by the DPI ratio when reopened on a
+         // different-scale display, producing a window that spills across monitors.
+-        int w = panelCfg.width > 40 ? GetParent()->FromDIP( panelCfg.width ) : horizPixelsFromDU( 440 );
+-        int h = panelCfg.height > 40 ? GetParent()->FromDIP( panelCfg.height ) : horizPixelsFromDU( 340 );
++        int w = panelCfg.width > 40 ? GetParent()->FromDIP( panelCfg.width ) : GetParent()->FromDIP( 1120 );
++        int h = panelCfg.height > 40 ? GetParent()->FromDIP( panelCfg.height ) : GetParent()->FromDIP( 740 );
++
++        // Under this size the card of the part cannot show what is known about it.
++        w = std::max( w, GetParent()->FromDIP( m_showPower ? 860 : 1060 ) );
++        h = std::max( h, GetParent()->FromDIP( m_showPower ? 560 : 720 ) );
+ 
+         // Cap to the work area so a stale pre-DIP setting cannot reopen the window across monitors.
+         if( int display = wxDisplay::GetFromWindow( GetParent() ); display != wxNOT_FOUND )
+@@ -440,15 +516,9 @@ void PANEL_SYMBOL_CHOOSER::FinishSetup()
+         // the width of the left window does not work as expected when SetSashGravity() is called
+ 
+         if( panelCfg.sash_pos_h < 0 )
+-            panelCfg.sash_pos_h = horizPixelsFromDU( 220 );
+-
+-        if( panelCfg.sash_pos_v < 0 )
+-            panelCfg.sash_pos_v = horizPixelsFromDU( 230 );
++            panelCfg.sash_pos_h = GetParent()->FromDIP( 500 );
+ 
+-        m_hsplitter->SetSashPosition( panelCfg.sash_pos_h );
+-
+-        if( m_vsplitter )
+-            m_vsplitter->SetSashPosition( panelCfg.sash_pos_v );
++        m_hsplitter->SetSashPosition( std::min( panelCfg.sash_pos_h, w * 52 / 100 ) );
+ 
+         m_adapter->SetSortMode( (LIB_TREE_MODEL_ADAPTER::SORT_MODE) panelCfg.sort_mode );
+     }
+@@ -464,28 +534,6 @@ void PANEL_SYMBOL_CHOOSER::FinishSetup()
+ }
+ 
+ 
+-void PANEL_SYMBOL_CHOOSER::OnDetailsCharHook( wxKeyEvent& e )
+-{
+-    if( m_details && e.GetKeyCode() == 'C' && e.ControlDown() &&
+-        !e.AltDown() && !e.ShiftDown() && !e.MetaDown() )
+-    {
+-        wxString txt = m_details->SelectionToText();
+-        wxLogNull doNotLog; // disable logging of failed clipboard actions
+-
+-        if( wxTheClipboard->Open() )
+-        {
+-            wxTheClipboard->SetData( new wxTextDataObject( txt ) );
+-            wxTheClipboard->Flush(); // Allow data to be available after closing KiCad
+-            wxTheClipboard->Close();
+-        }
+-    }
+-    else
+-    {
+-        e.Skip();
+-    }
+-}
+-
+-
+ void PANEL_SYMBOL_CHOOSER::SetPreselect( const LIB_ID& aPreselect )
+ {
+     m_adapter->SetPreselectNode( aPreselect, 0 );
+@@ -634,12 +682,16 @@ void PANEL_SYMBOL_CHOOSER::populateFootprintSelector( LIB_ID const& aLibId )
+         m_fp_sel_ctrl->SetDefaultFootprint( fp_name );
+         m_fp_sel_ctrl->UpdateList();
+         m_fp_sel_ctrl->Enable();
++        m_fp_sel_ctrl->Show();
+     }
+     else
+     {
+         m_fp_sel_ctrl->UpdateList();
+         m_fp_sel_ctrl->Disable();
++        m_fp_sel_ctrl->Hide();
+     }
++
++    m_fp_sel_ctrl->GetParent()->Layout();
+ }
+ 
+ 
+@@ -656,6 +708,7 @@ void PANEL_SYMBOL_CHOOSER::onFootprintSelected( wxCommandEvent& aEvent )
+     m_field_edits.emplace_back( std::make_pair( FIELD_T::FOOTPRINT, m_fp_override ) );
+ 
+     showFootprint( m_fp_override );
++    m_card->SetFootprint( m_fp_override );
+ }
+ 
+ 
+@@ -665,6 +718,24 @@ void PANEL_SYMBOL_CHOOSER::onSymbolSelected( wxCommandEvent& aEvent )
+ 
+     m_field_edits.clear();
+ 
++    AI_DOCK::PART_INFO part;
++
++    if( LIB_SYMBOL* symbol = node && node->m_LibId.IsValid() && node->m_Type != LIB_TREE_NODE::TYPE::LIBRARY
++                                     ? m_frame->GetLibSymbol( node->m_LibId ) : nullptr )
++    {
++        part.libId = node->m_LibId.Format().wx_str();
++        part.lib = node->m_LibId.GetLibNickname().wx_str();
++        part.name = node->m_LibId.GetLibItemName().wx_str();
++        part.description = symbol->GetDescription();
++        part.footprint = node->m_Footprint.IsEmpty() ? symbol->GetFootprint() : node->m_Footprint;
++        part.filters = wxJoin( symbol->GetFPFilters(), ' ' );
++        part.datasheet = symbol->GetDatasheetField().GetText();
++        part.pins = static_cast<int>( symbol->GetGraphicalPins( 0, 1 ).size() );
++        part.units = symbol->GetUnitCount();
++    }
++
++    m_card->SetPart( part );
++
+     if( node && node->m_LibId.IsValid() )
+     {
+         m_symbol_preview->DisplaySymbol( node->m_LibId, node->m_Unit );
+@@ -684,7 +755,7 @@ void PANEL_SYMBOL_CHOOSER::onSymbolSelected( wxCommandEvent& aEvent )
+     }
+     else
+     {
+-        m_symbol_preview->SetStatusText( _( "No symbol selected" ) );
++        m_symbol_preview->SetStatusText( wxEmptyString );
+ 
+         if( m_fp_preview && m_fp_preview->IsInitialized() )
+             m_fp_preview->SetStatusText( wxEmptyString );
+diff --git a/eeschema/widgets/panel_symbol_chooser.h b/eeschema/widgets/panel_symbol_chooser.h
+index d6cad4f0..db9c943a 100644
+--- a/eeschema/widgets/panel_symbol_chooser.h
++++ b/eeschema/widgets/panel_symbol_chooser.h
+@@ -41,6 +41,13 @@ class FOOTPRINT_SELECT_WIDGET;
+ class SCH_BASE_FRAME;
+ struct PICKED_SYMBOL;
+ 
++namespace AI_DOCK
++{
++class FLAT_BUTTON;
++class PART_CARD;
++class TEXT_BOX;
++}
++
+ 
+ class PANEL_SYMBOL_CHOOSER : public wxPanel
+ {
+@@ -90,7 +97,7 @@ public:
+ 
+     int GetItemCount() const { return m_adapter->GetItemCount(); }
+ 
+-    wxWindow* GetFocusTarget() const { return m_tree->GetFocusTarget(); }
++    wxWindow* GetFocusTarget() const;
+ 
+     /**
+      * Get a list of fields edited by the user.
+@@ -104,6 +111,9 @@ public:
+ 
+     void ShutdownCanvases();
+ 
++    /// The question typed about a part, to leave in the chat once this closes.
++    const wxString& GetQuestion() const { return m_question; }
++
+     wxObjectDataPtr<LIB_TREE_MODEL_ADAPTER> Adapter() const { return m_adapter; }
+ 
+     void Regenerate();
+@@ -112,8 +122,8 @@ protected:
+     static constexpr int DBLCLICK_DELAY = 100; // milliseconds
+ 
+     wxPanel* constructRightPanel( wxWindow* aParent );
+-
+-    void OnDetailsCharHook( wxKeyEvent& aEvt );
++    wxSizer* constructSearch();
++    void     pickKind( int aKind );             ///< -1, all of them
+     void onCloseTimer( wxTimerEvent& aEvent );
+     void onOpenLibsTimer( wxTimerEvent& aEvent );
+ 
+@@ -162,14 +172,17 @@ protected:
+     wxTimer*                  m_open_libs_timer;
+     SYMBOL_PREVIEW_WIDGET*    m_symbol_preview;
+     wxSplitterWindow*         m_hsplitter;
+-    wxSplitterWindow*         m_vsplitter;
+ 
+     wxObjectDataPtr<LIB_TREE_MODEL_ADAPTER> m_adapter;
+ 
+     FOOTPRINT_SELECT_WIDGET*  m_fp_sel_ctrl;
+     FOOTPRINT_PREVIEW_WIDGET* m_fp_preview;
+     LIB_TREE*                 m_tree;
+-    HTML_WINDOW*              m_details;
++    AI_DOCK::PART_CARD*       m_card;
++    AI_DOCK::TEXT_BOX*        m_search;
++    std::vector<AI_DOCK::FLAT_BUTTON*>    m_kinds;          ///< the first one, all
++    std::function<bool( LIB_TREE_NODE& )> m_kindFilter;
++    wxString                  m_question;
+ 
+     static SCH_BASE_FRAME*    m_frame;      // Must be static becuase used in a static function
+     std::function<void()>     m_acceptHandler;
+diff --git a/include/widgets/lib_tree.h b/include/widgets/lib_tree.h
+index ded4dd4e..ef1e97a3 100644
+--- a/include/widgets/lib_tree.h
++++ b/include/widgets/lib_tree.h
+@@ -169,6 +169,11 @@ public:
+ 
+     wxWindow* GetFocusTarget();
+ 
++    /// KiCad AI: the search box and the list, for a chooser that draws its own.
++    wxSearchCtrl* GetSearchCtrl() const { return m_query_ctrl; }
++    WX_DATAVIEWCTRL* GetTreeCtrl() const { return m_tree_ctrl; }
++    void HideSearch();
++
+     wxSizer* GetFiltersSizer() { return m_filtersSizer; }
+ 
+     /**
+diff --git a/pcbnew/menubar_pcb_editor.cpp b/pcbnew/menubar_pcb_editor.cpp
+index 1d3dc044..04e7791d 100644
+--- a/pcbnew/menubar_pcb_editor.cpp
++++ b/pcbnew/menubar_pcb_editor.cpp
+@@ -143,6 +143,8 @@ void PCB_EDIT_FRAME::doReCreateMenuBar()
+     submenuFabOutputs->SetTitle( _( "Fabrication Outputs" ) );
+     submenuFabOutputs->SetIcon( BITMAPS::fabrication );
+ 
++    submenuFabOutputs->Add( AI_DOCK::AI_ACTIONS::openFab );      // KiCad AI
++    submenuFabOutputs->AppendSeparator();
+     submenuFabOutputs->Add( PCB_ACTIONS::generateGerbers );
+     submenuFabOutputs->Add( PCB_ACTIONS::generateDrillFiles );
+     submenuFabOutputs->Add( PCB_ACTIONS::generateIPC2581File );

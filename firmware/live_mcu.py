@@ -154,6 +154,7 @@ class LiveMcu:
         self._events: queue.Queue[list[str] | None] = queue.Queue()
         self._serial_lock = threading.Lock()
         self._serial: list[str] = []
+        self.unfinished = ""              # la última línea de la consola, si aún no acaba
         self._warnings: list[str] = []
         self._pins: dict[int, _Pin] = {}
         self._done_ns = 0                 # el programa ya corrió hasta aquí
@@ -438,6 +439,19 @@ class LiveMcu:
     def alive(self) -> bool:
         return not self._stopped and self.error is None and self._proc.poll() is None
 
+    @property
+    def exit_code(self) -> int | None:
+        return self._proc.poll()
+
+    def pin_state(self, gpio: int) -> dict:
+        """Lo que saca el programa por ese pin ahora: su nivel y, si lleva PWM, frecuencia y ciclo."""
+        with self._lock:
+            st = self._pins.get(gpio)
+            pwm = st.last_pwm() if st else None
+            level = st.level if st and st.mode in ("out", "io", "od") else None
+        on = pwm is not None and pwm[0] > 0
+        return {"level": level, "pwm": {"freq_hz": pwm[0], "duty": pwm[1]} if on else None}
+
     def stop(self) -> None:
         with self._lock:
             if self._stopped:
@@ -607,10 +621,11 @@ class LiveMcu:
             if "\x1e" in raw:
                 before, _, _rest = raw.partition("\x1e")
                 pending += before
+                self.unfinished = pending
                 self._flushed.set()
                 continue
             line = (pending + raw).rstrip("\r\n")
-            pending = ""
+            pending = self.unfinished = ""
             with self._serial_lock:
                 self._serial.append(line)
         self._flushed.set()

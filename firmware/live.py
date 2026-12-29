@@ -54,6 +54,9 @@ class LiveSession:
             return []
         return self.serial_log.read_text(encoding="utf-8", errors="replace").splitlines()
 
+    def write(self, text: str) -> None:
+        raise RuntimeError("Con la red Wi-Fi simulada la consola todavía es solo de lectura.")
+
     def pin_levels(self) -> dict[int, int]:
         """Último nivel de cada GPIO que cambió."""
         if not self.events.exists():
@@ -122,6 +125,7 @@ class LiveSession:
             "running": self.running(),
             "seconds": round(time.time() - self.started, 1),
             "serial": lines[-max_lines:],
+            "serial_total": len(lines),
             "pins": {str(g): v for g, v in sorted(levels.items())},
             "pins_by_net": named,
             "note": self.note,

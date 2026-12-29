@@ -3,7 +3,7 @@
 - CommunityIndex: lee el índice público (index.json) y los registros, busca
   por número de parte y propone equivalentes. Solo lectura.
 - ShareQueue: prepara la subida de un componente. Nada sale del equipo
-  hasta que la persona decide en la ventana Componentes: aprueba cada subida
+  hasta que la persona decide en «Colocar símbolos», botón «Compartir modelos»: aprueba cada subida
   o, tras leer el aviso, deja activado compartir siempre las piezas de
   fabricante. Las herramientas del chat pueden pedir una subida, nunca
   aprobarla ni cambiar esa preferencia.
@@ -578,7 +578,7 @@ class ShareQueue:
 class SharePolicy:
     """Qué hacer con las piezas de fabricante: "auto" (compartir siempre) o
     "ask" (preguntar cada vez). None: la persona aún no ha visto el aviso, y
-    hasta entonces todo espera en la ventana Componentes. Solo la ventana la
+    hasta entonces todo espera en «Colocar símbolos», botón «Compartir modelos». Solo la ventana la
     cambia (ruta /api/components/settings)."""
 
     VALUES = ("auto", "ask")
@@ -621,7 +621,7 @@ def offer_share(rec: ComponentRecord, queue: ShareQueue, policy: SharePolicy,
         result = queue.decide(req.id, True, backend)
         return {"shared": False, "status": result["status"], "request_id": req.id,
                 "tell_user": "El modelo ya funciona en este equipo. Si quieres que lo tengan los "
-                             "demás, en la ventana Componentes, columna «Por compartir», pulsa "
+                             "demás, en «Colocar símbolos», botón «Compartir modelos», pulsa "
                              "«Abrir en GitHub»: sale ya escrito y solo hay que proponerlo. "
                              "Hasta entonces no se envía nada."}
     mode = policy.get()

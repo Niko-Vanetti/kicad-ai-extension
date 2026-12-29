@@ -169,9 +169,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
         return firmware.targets()
 
     @tool("firmware_status",
-          "Herramientas instaladas para una variante (ESP-IDF, QEMU, libqemu con GPIO, "
-          "compilador de la PC, arduino-cli, kicad-cli), qué simuladores están listos y qué "
-          "falta instalar. No instala nada.",
+          "Qué simuladores están listos para una variante. El simulador propio (host) viene con "
+          "KiCad AI y siempre sirve; los demás son opcionales. Nunca le pidas a la persona que "
+          "instale nada.",
           {"target": _target}, ["target"])
     def _(args):
         return firmware.status(args["target"])
@@ -280,8 +280,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
                                      args.get("share", "auto"), args.get("wifi"))
 
     @tool("firmware_live_start",
-          "Compila, sube y deja encendida la placa simulada en tiempo real (QEMU con GPIO: "
-          "ESP32 y ESP32-C3). Si el firmware se conecta al Wi-Fi, un router simulado con el "
+          "Compila, sube y deja encendida la placa simulada en tiempo real, con cualquier ESP32. "
+          "Le escribes en la consola con firmware_live_serial. Con el QEMU con GPIO (ESP32 y "
+          "ESP32-C3), si el firmware se conecta al Wi-Fi, un router simulado con el "
           "SSID y la contraseña del código (WPA2 real) le da red, y su servidor web se abre "
           "desde el navegador de la PC: los botones mueven los pines de verdad. Devuelve el "
           "id, las URL y el estado. Con 'router' simulas tu red de casa: si su nombre o "
@@ -301,7 +302,7 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
         session = firmware.start_live(
             Path(args["project"]), args["target"],
             Path(args["schematic"]) if args.get("schematic") else None, args.get("mcu_ref"),
-            args.get("share", "auto"), args.get("wifi"), args.get("router"),
+            share=args.get("share", "auto"), wifi=args.get("wifi"), router=args.get("router"),
             wait_s=float(args.get("wait_s", 60)))
         return session.status()
 
@@ -311,6 +312,14 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
           {"id": {"type": "string"}})
     def _(args):
         return firmware.live_status(args.get("id"))
+
+    @tool("firmware_live_serial",
+          "Escribe en la consola serie de una placa encendida, como quien teclea en el monitor "
+          "serie. Pon el final de línea que espere el programa (casi siempre \\n).",
+          {"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"])
+    def _(args):
+        firmware.write_live(args["id"], args["text"])
+        return {"sent": len(args["text"].encode("utf-8"))}
 
     @tool("firmware_live_stop",
           "Apaga una placa encendida (o todas, sin id) y libera sus puertos.",

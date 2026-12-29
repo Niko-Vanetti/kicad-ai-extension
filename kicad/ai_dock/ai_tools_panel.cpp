@@ -6,8 +6,6 @@
 
 #include "ai_tools_panel.h"
 #include "ai_choice_menu.h"
-#include "ai_components_page.h"
-#include "ai_fab_page.h"
 #include "ai_firmware_page.h"
 #include "ai_modules_page.h"
 #include "ai_dock_logic.h"
@@ -1427,8 +1425,7 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
     bar->SetBackgroundColour( theme.Bg1() );
 
     m_tabs = new TAB_STRIP( bar, wxID_ANY,
-                            { T( "Simulación" ), T( "Componentes" ), T( "Fabricación" ),
-                              T( "Firmware" ), T( "Módulos" ) },
+                            { T( "Simulación" ), T( "Firmware" ), T( "Módulos" ) },
                             TAB_STRIP::STYLE::TABS );
 
     FLAT_BUTTON* simulate = new FLAT_BUTTON( bar, wxID_ANY, T( "Simular" ),
@@ -1477,13 +1474,8 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
     m_book = new wxSimplebook( this );
     m_book->SetBackgroundColour( theme.Well() );
     m_book->AddPage( buildSimulationPage( m_book ), T( "Simulación" ) );
-    m_components = new COMPONENTS_PAGE( m_book );
-    m_book->AddPage( m_components, T( "Componentes" ) );
-    m_fab = new FAB_PAGE( m_book );
-    m_fab->KicadCli = [this]() { return kicadCliPath(); };
-    m_book->AddPage( m_fab, T( "Fabricación" ) );
     m_firmware = new FIRMWARE_PAGE( m_book );
-    m_firmware->KicadCli = [this]() { return kicadCliPath(); };
+    m_firmware->KicadCli = []() { return KicadCliPath(); };
     m_firmware->OnDragCable = [this]( const SIM_PROBE& aCable, const wxPoint& aScreen )
     {
         return OnDragProbe ? OnDragProbe( aCable, aScreen ) : wxString();
@@ -1697,8 +1689,6 @@ void AI_TOOLS_PANEL::SetPage( int aPage )
 
     // Los controles del simulador solo tienen sentido en su pestaña.
     m_simToolbar->ShowItems( aPage == SIMULATION );
-    m_components->SetActive( aPage == COMPONENTS );
-    m_fab->SetActive( aPage == FABRICATION );
     m_firmware->SetActive( aPage == FIRMWARE );
     m_modules->SetActive( aPage == MODULES );
     fitToolbar();
@@ -1757,8 +1747,6 @@ void AI_TOOLS_PANEL::AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame,
     m_engine = aEngine;
     m_frame = aFrame;
     m_drawer = aEditor == wxS( "eeschema" ) ? MakeDrawer( aEditor, aFrame ) : nullptr;
-    m_components->AttachEngine( aEngine, aFrame, aEditor );
-    m_fab->AttachEngine( aEngine, aFrame );
     m_firmware->AttachEngine( aEngine, aFrame, aEditor );
     m_modules->AttachEngine( aEngine, aFrame, aEditor );
 }
@@ -1776,19 +1764,6 @@ wxString AI_TOOLS_PANEL::schematicPath() const
 
     project.SetExt( wxS( "kicad_sch" ) );
     return project.FileExists() ? project.GetFullPath() : wxString();
-}
-
-
-wxString AI_TOOLS_PANEL::kicadCliPath() const
-{
-    // kicad-cli viene junto a los programas de KiCad AI.
-    wxFileName exe( wxStandardPaths::Get().GetExecutablePath() );
-#ifdef __WINDOWS__
-    wxFileName cli( exe.GetPath(), wxS( "kicad-cli.exe" ) );
-#else
-    wxFileName cli( exe.GetPath(), wxS( "kicad-cli" ) );
-#endif
-    return cli.FileExists() ? cli.GetFullPath() : wxString();
 }
 
 
@@ -1831,7 +1806,7 @@ nlohmann::json AI_TOOLS_PANEL::schematicRequest( const wxString& aSchematic )
 {
     nlohmann::json request = { { "schematic", std::string( aSchematic.ToUTF8() ) } };
 
-    if( wxString cli = kicadCliPath(); !cli.IsEmpty() )
+    if( wxString cli = KicadCliPath(); !cli.IsEmpty() )
         request["kicad_cli"] = std::string( cli.ToUTF8() );
 
     dropSnapshot();

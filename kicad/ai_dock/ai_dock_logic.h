@@ -2007,7 +2007,121 @@ inline std::string SimStatusText( const std::string& aSim )
     if( aSim == "ia" )
         return "Se simula con un modelo creado desde su datasheet";
 
-    return "Todavía sin modelo: la IA puede crearlo desde el datasheet";
+    return "Su modelo se prepara solo al simular";
+}
+
+
+/// Lo que se escribe en el buscador de símbolos, en inglés: así están las bibliotecas de KiCad. Vale con el principio
+/// de la palabra, porque se busca mientras se escribe.
+inline std::string EnglishQuery( const std::string& aQuery )
+{
+    static const std::vector<std::pair<std::string, std::string>> words = {
+        { "diodo", "diode" }, { "resistencia", "resistor" }, { "condensador", "capacitor" }, { "bobina", "inductor" },
+        { "conector", "connector" }, { "regulador", "regulator" }, { "cristal", "crystal" }, { "oscilador", "oscillator" },
+        { "interruptor", "switch" }, { "pulsador", "push button" }, { "boton", "button" }, { "fusible", "fuse" }, { "rele", "relay" },
+        { "transformador", "transformer" }, { "amplificador", "amplifier" }, { "operacional", "operational" },
+        { "microcontrolador", "microcontroller" }, { "memoria", "memory" }, { "proteccion", "protection" }, { "puente", "bridge" },
+        { "rectificador", "rectifier" }, { "zumbador", "buzzer" }, { "altavoz", "speaker" }, { "bateria", "battery" },
+        { "pantalla", "display" }, { "antena", "antenna" }, { "ferrita", "ferrite" }, { "convertidor", "converter" },
+        { "temperatura", "temperature" }, { "corriente", "current" }, { "voltaje", "voltage" }, { "tension", "voltage" },
+        { "canal", "channel" }, { "potenciometro", "potentiometer" }, { "comparador", "comparator" }, { "polarizado", "polarized" },
+        { "negativo", "negative" }, { "positivo", "positive" }, { "ajustable", "adjustable" }, { "doble", "dual" } };
+    static const std::vector<std::pair<std::string, std::string>> accents = {
+        { "á", "a" }, { "é", "e" }, { "í", "i" }, { "ó", "o" }, { "ú", "u" }, { "Á", "a" }, { "É", "e" }, { "Í", "i" }, { "Ó", "o" }, { "Ú", "u" } };
+
+    std::string text = aQuery, out, word;
+
+    for( const auto& [from, to] : accents )
+    {
+        for( size_t at = text.find( from ); at != std::string::npos; at = text.find( from ) )
+            text.replace( at, from.size(), to );
+    }
+
+    for( char c : text + " " )
+    {
+        if( c != ' ' )
+        {
+            word += c;
+            continue;
+        }
+
+        std::string low;
+
+        for( char w : word )
+            low += w >= 'A' && w <= 'Z' ? static_cast<char>( w + 32 ) : w;
+
+        // El plural también, y lo que solo une dos palabras sobra.
+        const std::string one = low.size() > 4 && low.ends_with( "es" ) ? low.substr( 0, low.size() - 2 )
+                                : low.size() > 4 && low.back() == 's' ? low.substr( 0, low.size() - 1 ) : low;
+
+        if( low != "de" && low != "del" && low != "para" && low != "con" )
+        {
+            for( const auto& [spanish, english] : words )
+            {
+                if( one.size() >= 4 && spanish.starts_with( one ) && !english.starts_with( one ) )
+                {
+                    word = english;
+                    break;
+                }
+            }
+
+            if( !word.empty() )
+                out += ( out.empty() ? "" : " " ) + word;
+        }
+
+        word.clear();
+    }
+
+    return out;
+}
+
+
+/// Una categoría de la ventana de colocar símbolos: las bibliotecas donde está («X*», las que empiezan así) y las piezas
+/// sueltas de Device («Device:R» vale para R y R_US).
+struct PART_KIND
+{
+    std::string              label;
+    std::vector<std::string> where;
+};
+
+
+inline const std::vector<PART_KIND>& PartKinds()
+{
+    static const std::vector<PART_KIND> kinds = {
+        { "Resistencias", { "Device:R", "Device:RV", "Device:Thermistor", "Device:Varistor", "Potentiometer*" } },
+        { "Condensadores", { "Device:C" } },
+        { "Bobinas", { "Device:L", "Device:FerriteBead", "Inductor*", "Transformer*" } },
+        { "Diodos", { "Device:D", "Diode*" } },
+        { "LED", { "Device:LED", "LED*" } },
+        { "Transistores", { "Device:Q", "Transistor*" } },
+        { "Reguladores", { "Regulator*", "Converter*", "Reference*", "Battery*" } },
+        { "Amplificadores", { "Amplifier*", "Comparator*" } },
+        { "Microcontroladores", { "MCU*", "RF_Module*", "CPU*" } },
+        { "Conectores", { "Connector*" } },
+        { "Sensores", { "Sensor*" } },
+        { "Motores y relés", { "Motor*", "Driver*", "Relay*" } },
+        { "Botones", { "Switch*" } },
+        { "Comunicación", { "Interface*", "RF*" } } };
+    return kinds;
+}
+
+
+inline bool InPartKind( const PART_KIND& aKind, const std::string& aLib, const std::string& aName )
+{
+    for( const std::string& where : aKind.where )
+    {
+        if( where.back() == '*' )
+        {
+            if( aLib.starts_with( where.substr( 0, where.size() - 1 ) ) )
+                return true;
+        }
+        else if( const std::string full = aLib + ":" + aName; full == where || full.starts_with( where + "_" ) )
+        {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 
@@ -2191,16 +2305,6 @@ inline std::string PinStateText( int aLevel, double aPwmHz = 0.0, double aDuty =
 
     return "Sin usar";
 }
-
-
-inline std::string PinChangesText( long long aChanges )
-{
-    if( aChanges <= 0 )
-        return "Sin cambios";
-
-    return GroupThousands( aChanges ) + ( aChanges == 1 ? " cambio" : " cambios" );
-}
-
 
 /// Milisegundos como los muestra el panel: «500 ms», «5 s», «1,5 s».
 inline std::string FormatDuration( long long aMs )

@@ -8,6 +8,7 @@
 #include "ai_dock_logic.h"
 
 #include <algorithm>
+#include <utility>
 #include <memory>
 
 #include <wx/dcbuffer.h>
@@ -73,6 +74,13 @@ void FLAT_BUTTON::SetIconColour( const wxColour& aColour )
 {
     m_iconColour = aColour;
     Refresh();
+}
+
+
+void FLAT_BUTTON::SetActive( bool aActive )
+{
+    if( std::exchange( m_active, aActive ) != aActive )
+        Refresh();
 }
 
 
@@ -187,6 +195,13 @@ void FLAT_BUTTON::onPaint( wxPaintEvent& )
     case KIND::CHIP:
         fill = m_hover ? theme.Bg3().ChangeLightness( 110 ) : theme.Bg3();
         border = theme.Line();
+
+        if( m_active )
+        {
+            fill = border = theme.Accent();
+            fg = theme.OnAccent();
+        }
+
         break;
     }
 
@@ -1261,6 +1276,15 @@ void COLUMN_FLOW::Fit()
         m_rows[below ? 0 : 1]->Detach( m_columns.back().window );
         m_rows[below ? 1 : 0]->Add( m_columns.back().window, m_columns.back().weight,
                                     wxEXPAND | wxLEFT, below ? 0 : gap );
+    }
+
+    if( const bool tall = m_columns.size() > 2 && width < required - m_columns.back().window->GetMinSize().x - gap; tall != m_tall )
+    {
+        m_tall = tall;
+        m_rows[0]->SetOrientation( tall ? wxVERTICAL : wxHORIZONTAL );
+
+        for( size_t i = 1; i + 1 < m_columns.size(); ++i )
+            m_rows[0]->GetItem( m_columns[i].window )->SetFlag( wxEXPAND | ( tall ? wxTOP : wxLEFT ) );
     }
 
     if( wide != m_wide )

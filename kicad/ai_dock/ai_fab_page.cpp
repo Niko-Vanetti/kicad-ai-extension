@@ -13,11 +13,12 @@
 #include "ai_tools_panel.h"
 
 #include <algorithm>
+#include <utility>
 
-#include <eda_base_frame.h>
-#include <project.h>
+#include <bitmaps.h>
 
 #include <wx/filename.h>
+#include <wx/frame.h>
 #include <wx/menu.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
@@ -113,8 +114,10 @@ wxString Plural( long long aCount, const wxString& aOne, const wxString& aMany )
 FAB_PAGE::FAB_PAGE( wxWindow* aParent ) :
         wxScrolledWindow( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                           wxBORDER_NONE | wxTAB_TRAVERSAL ),
+        m_engine( std::make_unique<AI_ENGINE>() ),
         m_alive( std::make_shared<bool>( true ) )
 {
+    m_rest.Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { m_engine->Stop(); } );
     SetBackgroundColour( THEME::Get().Well() );
 
     // Con el panel bajo, lo que no cabe se desplaza.
@@ -205,7 +208,7 @@ wxWindow* FAB_PAGE::buildBomColumn()
     m_stockButton->SetToolTip( T( "Consulta el stock y el precio de cada pieza. Solo se envían "
                                   "los números de LCSC." ) );
     m_bomList = new ROW_LIST( col, T( "La placa no tiene piezas para montar." ) );
-    m_bomList->SetMinSize( FromDIP( wxSize( 120, 44 ) ) );
+    m_bomList->SetMinSize( FromDIP( wxSize( 120, 170 ) ) );
 
     wxSizer* vs = col->Body();
     vs->Add( m_bomCount, 0, wxEXPAND );
@@ -248,7 +251,7 @@ wxWindow* FAB_PAGE::buildLineColumn()
     decide->Add( m_reject, 0 );
 
     // Si no caben en una fila, los botones bajan a la siguiente.
-    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL );
+    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL, wxREMOVE_LEADING_SPACES );
     buttons->Add( m_findSubs, 0, wxRIGHT | wxBOTTOM, FromDIP( 6 ) );
     buttons->Add( m_useSub, 0, wxRIGHT | wxBOTTOM, FromDIP( 6 ) );
     buttons->Add( m_askAi, 0, wxRIGHT | wxBOTTOM, FromDIP( 6 ) );
@@ -279,38 +282,20 @@ wxWindow* FAB_PAGE::buildLineColumn()
 }
 
 
-void FAB_PAGE::AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame )
+void FAB_PAGE::Load( const wxString& aBoard )
 {
-    m_engine = aEngine;
-    m_frame = aFrame;
-}
+    if( std::exchange( m_board, aBoard ) != aBoard )
+    {
+        m_stock = nlohmann::json();
+        m_stockNote.clear();
+        m_subs = nlohmann::json();
+        m_subsFor.clear();
+        m_lineKey.clear();
+        m_line = m_candidate = -1;
+        setNote( m_result, wxEmptyString, false );
+    }
 
-
-void FAB_PAGE::SetActive( bool aActive )
-{
-    if( aActive && m_engine )
-        send( "overview" );
-}
-
-
-wxString FAB_PAGE::boardPath() const
-{
-    if( !m_frame )
-        return wxEmptyString;
-
-    wxFileName current( m_frame->GetCurrentFileName() );
-
-    if( current.GetExt() == wxS( "kicad_pcb" ) )
-        return current.GetFullPath();
-
-    // En el esquemático, la placa del mismo proyecto.
-    wxFileName project( m_frame->Prj().GetProjectFullName() );
-
-    if( !project.IsOk() || project.GetName().IsEmpty() )
-        return wxEmptyString;
-
-    project.SetExt( wxS( "kicad_pcb" ) );
-    return project.GetFullPath();
+    send( "open" );
 }
 
 
@@ -318,22 +303,24 @@ wxString FAB_PAGE::boardPath() const
 
 void FAB_PAGE::send( const std::string& aAction, nlohmann::json aArgs )
 {
-    if( !m_engine )
-        return;
-
     aArgs["cmd"] = "fab";
     aArgs["action"] = aAction;
-    aArgs["board_path"] = U( boardPath() );
+    aArgs["board_path"] = U( m_board );
 
     // Solo cuenta la vista general más reciente; las acciones siempre se muestran.
-    const long long seq = aAction == "overview" ? ++m_overviewSeq : 0;
+    const long long seq = aAction == "open" ? ++m_overviewSeq : 0;
     std::weak_ptr<bool> alive = m_alive;
+    ++m_waiting;
+    m_rest.Stop();
 
     m_engine->Request( aArgs,
                        [this, alive, aAction, seq]( const nlohmann::json& aEvent )
                        {
                            if( alive.expired() || !*alive.lock() )
                                return;
+
+                           if( m_waiting = std::max( 0, m_waiting - 1 ); !m_waiting )
+                               m_rest.StartOnce( 25000 );
 
                            if( seq && seq != m_overviewSeq )
                                return;
@@ -372,7 +359,7 @@ void FAB_PAGE::onReply( const std::string& aAction, const nlohmann::json& aEvent
 
     if( error )
     {
-        if( aAction == "overview" )
+        if( aAction == "open" )
         {
             m_overview = nlohmann::json::object();
             showOverview( { { "error", U( text ) } } );
@@ -549,6 +536,7 @@ void FAB_PAGE::showOrder()
     rows.push_back( { none, T( "Placas a pedir" ), wxEmptyString,
                       W( GroupThousands( m_boards ) ), false } );
     m_options->SetRows( std::move( rows ) );
+    m_options->SetMinSize( wxSize( FromDIP( 120 ), m_options->ContentHeight() ) );
 
     wxString warnings;
 
@@ -671,11 +659,8 @@ void FAB_PAGE::prepare()
 
     nlohmann::json args = { { "boards", m_boards } };
 
-    if( KicadCli )
-    {
-        if( wxString cli = KicadCli(); !cli.IsEmpty() )
-            args["kicad_cli"] = U( cli );
-    }
+    if( const wxString cli = KicadCliPath(); !cli.IsEmpty() )
+        args["kicad_cli"] = U( cli );
 
     send( "prepare", args );
 }
@@ -1243,6 +1228,49 @@ void FAB_PAGE::wrap( wxStaticText* aLabel, const wxString& aText, wxWindow* aCol
     aColumn->Layout();
     FitPageHeight( this );
     aLabel->GetParent()->Layout();
+}
+
+
+void OpenFab( wxWindow* aParent, const wxString& aFile, std::function<void( const wxString& )> aAsk )
+{
+    wxFileName file( aFile );
+    file.SetExt( wxS( "kicad_pcb" ) );
+    const wxString board = file.GetFullPath();
+    const wxString id = wxS( "KiCadAI_Fab:" ) + board;
+    wxFrame*       frame = dynamic_cast<wxFrame*>( wxWindow::FindWindowByName( id ) );
+
+    if( !frame )
+    {
+        THEME::Refresh();
+        file.SetExt( FAB_EXT );
+        frame = new wxFrame( aParent, wxID_ANY, file.GetFullName() + T( " — Fabricación" ), wxDefaultPosition, wxDefaultSize, wxDEFAULT_FRAME_STYLE, id );
+        frame->SetBackgroundColour( THEME::Get().Well() );
+        frame->SetIcons( KiBitmapBundle( BITMAPS::icon_gerbview_32 ).GetIcon( frame->FromDIP( wxSize( 32, 32 ) ) ) );
+        FAB_PAGE*   page = new FAB_PAGE( frame );
+        wxBoxSizer* all = new wxBoxSizer( wxVERTICAL );
+        all->Add( page, 1, wxEXPAND );
+        frame->SetSizer( all );
+        frame->SetMinSize( frame->FromDIP( wxSize( 620, 420 ) ) );
+        frame->SetSize( frame->FromDIP( wxSize( 1060, 640 ) ) );
+        frame->CentreOnParent();
+        page->OnAskAssistant = std::move( aAsk );
+
+        // Al volver a ella, la placa puede haber cambiado.
+        frame->Bind( wxEVT_ACTIVATE,
+                     [page, board]( wxActivateEvent& aEvent )
+                     {
+                         aEvent.Skip();
+
+                         if( aEvent.GetActive() )
+                             page->Load( board );
+                     } );
+    }
+
+    if( frame->IsIconized() )
+        frame->Restore();
+
+    frame->Show();
+    frame->Raise();
 }
 
 } // namespace AI_DOCK

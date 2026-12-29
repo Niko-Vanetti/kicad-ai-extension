@@ -31,6 +31,8 @@ class wxAuiManager;
 namespace AI_DOCK
 {
 
+class AI_ENGINE;
+
 /// Nombres fijos de los paneles en el diseño guardado de KiCad.
 inline const wxString ASSISTANT_PANE_NAME = wxS( "KiCadAI_Assistant" );
 inline const wxString TOOLS_PANE_NAME = wxS( "KiCadAI_Tools" );
@@ -44,6 +46,7 @@ struct AI_ACTIONS
 {
     static TOOL_ACTION showAssistant;
     static TOOL_ACTION showTools;
+    static TOOL_ACTION openFab;
     static TOOL_ACTION realSimulation;
 };
 
@@ -58,6 +61,7 @@ public:
 
     int ToggleAssistant( const TOOL_EVENT& aEvent );
     int ToggleTools( const TOOL_EVENT& aEvent );
+    int OpenFabFile( const TOOL_EVENT& aEvent );
 
 protected:
     void setTransitions() override;
@@ -118,6 +122,15 @@ void SetCurrentLook( LOOK aLook );
 /// El panel de la derecha de la ventana principal se esconde solo si no tiene nada; esto es si la persona lo quiere ver.
 bool SidePanelWanted();
 void WantSidePanel( bool aShow );
+
+/// El motor del chat de un editor; nada si no lo tiene.
+AI_ENGINE* EngineOf( EDA_BASE_FRAME* aFrame );
+
+/// Deja una pregunta escrita en el chat de ese editor, para seguirla.
+void WriteToAssistant( EDA_BASE_FRAME* aFrame, const wxString& aText );
+
+/// Abre el archivo de fabricación de la placa que se edita; «Pedir a la IA» escribe en el chat de ese editor.
+void OpenFabFile( EDA_BASE_FRAME* aFrame );
 
 /// Añade las dos entradas a Ver > Paneles.
 void AddPanelsToMenu( ACTION_MENU* aShowHidePanels );

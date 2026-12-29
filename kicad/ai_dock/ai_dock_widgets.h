@@ -55,6 +55,9 @@ public:
     /// Color del ícono; por defecto el del texto.
     void SetIconColour( const wxColour& aColour );
 
+    /// Un CHIP elegido, con el color de acento.
+    void SetActive( bool aActive );
+
     /// Lado del botón cuadrado cuando solo lleva ícono.
     void SetSquare( int aSide );
 
@@ -77,6 +80,7 @@ private:
     ICON     m_trailingIcon;
     wxColour m_iconColour;
     int      m_square = 0;
+    bool     m_active = false;
     bool     m_hover = false;
     bool     m_pressed = false;
 };
@@ -279,6 +283,7 @@ private:
     std::vector<COLUMN> m_columns;
     wxBoxSizer*         m_rows[2] = { nullptr, nullptr };
     bool                m_below = false;
+    bool                m_tall = false;         ///< ni dos caben a lo ancho: una debajo de otra
     bool                m_wide = false;
 };
 

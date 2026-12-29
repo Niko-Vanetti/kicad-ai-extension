@@ -27,6 +27,8 @@ from . import build as build_mod
 from .backends import (HostBackend, QemuBackend, QemuGpioBackend, SimBackend, SimResult,
                        SimRun, SimulationError)
 from .live import LiveSession, start_process
+from .live_host import HostSession
+from .live_mcu import LiveMcu
 from .netlist import export_netlist_command, find_esp32_refs, parse_netlist
 from .pin_bridge import PinBridge, PinProbe, pin_aliases, probes_from_nodes
 from .network import NetworkPlan, WifiNetwork, detect_network, is_soft_ap, plan_network
@@ -49,7 +51,7 @@ class FirmwareManager:
         self._detect = detect
         self._tools: ToolStatus | None = None
         self.pins = pins or PinBridge()
-        self.live: dict[str, LiveSession] = {}
+        self.live: dict[str, LiveSession | HostSession] = {}
         self._live_ids = itertools.count(1)
 
     # ---- herramientas ----------------------------------------------------
@@ -200,17 +202,18 @@ class FirmwareManager:
     def start_live(self, project: Path, target_id: str, schematic: Path | None = None,
                    mcu_ref: str | None = None, plug: dict | None = None, share: str = "auto", wifi: dict | None = None,
                    router: dict | None = None, kind: str = "auto",
-                   on_line: LineSink | None = None, wait_s: float = 0.0) -> LiveSession:
-        """Compila, sube y deja la placa encendida en tiempo real (QEMU con GPIO).
+                   on_line: LineSink | None = None, wait_s: float = 0.0) -> LiveSession | HostSession:
+        """Compila, sube y deja la placa encendida en tiempo real.
 
         Si el firmware conecta al Wi-Fi, su servidor queda abierto en la PC: en la IP
         del código si la PC la tiene como alias, o en http://localhost:<puerto>/."""
         target = get_target(target_id)
         project = Path(project)
         backend = QemuGpioBackend()
-        reason = backend.unavailable_reason(target, self.tools())
-        if reason:
-            raise FirmwareError(reason)
+        # El código máquina con su red Wi-Fi, si están sus programas y el código la usa;
+        # en lo demás, el simulador propio, que no necesita instalar nada.
+        machine = (backend.unavailable_reason(target, self.tools()) is None
+                   and self.tools().idf is not None and self.detect_network(project, wifi) is not None)
         probes: list[PinProbe] = []
         note = ""
         if schematic is not None:
@@ -222,6 +225,8 @@ class FirmwareManager:
         session_id = f"{target.id}-{next(self._live_ids)}"
         workdir = self.workdir / "live" / session_id
         workdir.mkdir(parents=True, exist_ok=True)
+        if not machine:
+            return self._start_own(session_id, project, target, workdir, probes, note)
         plan = self._network_for(target, project, workdir, share, wifi, router)
         build = self.build(project, target.id, kind, on_line)
         sim = SimRun(target, workdir, flash_image=self.flash(build), elf=build.elf,
@@ -240,13 +245,35 @@ class FirmwareManager:
             session.wait_ready(wait_s)
         return session
 
-    def live_status(self, session_id: str | None = None) -> dict:
+    def _start_own(self, session_id: str, project: Path, target: Target, workdir: Path,
+                   probes: list[PinProbe], note: str) -> HostSession:
+        try:
+            mcu = LiveMcu.start(project, target, workdir, self.tools())
+        except SimulationError as exc:
+            raise FirmwareError(str(exc)) from exc
+        session = HostSession(session_id, target.id, workdir, mcu, probes, note)
+        if not self.live:
+            atexit.register(self.stop_live)
+        self.live[session_id] = session
+        return session
+
+    def write_live(self, session_id: str, text: str) -> None:
+        """Lo que la persona escribe en la consola de una placa encendida."""
+        session = self.live.get(session_id)
+        if session is None:
+            raise FirmwareError("La placa está apagada: enciéndela para escribirle.")
+        try:
+            session.write(text)
+        except RuntimeError as exc:
+            raise FirmwareError(str(exc)) from exc
+
+    def live_status(self, session_id: str | None = None, max_lines: int = 40) -> dict:
         if session_id is None:
             return {"sessions": [s.status(max_lines=5) for s in self.live.values()]}
         session = self.live.get(session_id)
         if session is None:
             raise FirmwareError(f"No hay una placa encendida con id {session_id}.")
-        return session.status()
+        return session.status(max_lines)
 
     def stop_live(self, session_id: str | None = None) -> list[str]:
         ids = [session_id] if session_id else list(self.live)

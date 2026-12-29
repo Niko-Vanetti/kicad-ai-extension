@@ -1,4 +1,4 @@
-"""Pruebas de la pestaña Fabricación (kicad_ai/fab/panel.py), sin red ni kicad-cli."""
+"""Pruebas de Fabricación (kicad_ai/fab/panel.py), sin red ni kicad-cli."""
 
 import json
 
@@ -36,7 +36,7 @@ def test_overview_reads_board_and_bom_without_writing(pcb):
     lines = {line["key"]: line for line in out["bom"]}
     assert lines["R1,R2"]["part"] == "C25804" and lines["R1,R2"]["quantity"] == 2
     assert out["report"]["missing_part_number"] == ["J1"]
-    assert not (pcb.parent / "placa.fab.json").exists()
+    assert not (pcb.parent / "placa.kicad_fab").exists()
     json.dumps(out)  # llega al panel como JSON
 
 
@@ -124,3 +124,17 @@ def test_bridge_answers_fab_commands(pcb, tmp_path):
     assert by_id[1]["type"] == "fab" and by_id[1]["action"] == "overview"
     assert next(o for o in by_id[2]["options"] if o["key"] == "mask_color")["text"] == "negra"
     assert by_id[3]["type"] == "error" and by_id[3]["text"].startswith("Guarda la placa")
+
+
+def test_opening_the_order_creates_its_file(pcb):
+    panel.open_file(str(pcb))
+    file = pcb.parent / "placa.kicad_fab"
+    assert file.is_file() and not panel.overview(str(pcb))["configured"]     # nadie eligió nada todavía
+
+
+def test_an_order_from_before_becomes_the_new_file(pcb):
+    old = pcb.parent / "placa.fab.json"
+    old.write_text(json.dumps({"options": {"surface": "ENIG"}}), encoding="utf-8")
+    assert FabProject(pcb).configured
+    panel.open_file(str(pcb))
+    assert not old.exists() and FabProject(pcb).options.surface == "ENIG"

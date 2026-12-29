@@ -17,7 +17,8 @@ add_library( ai_dock STATIC
     ai_model_picker.cpp
     ai_rich_text.cpp
     ai_tools_panel.cpp
-    ai_components_page.cpp
+    ai_part_card.cpp
+    ai_share_card.cpp
     ai_fab_page.cpp
     ai_firmware_page.cpp
     ai_modules_page.cpp

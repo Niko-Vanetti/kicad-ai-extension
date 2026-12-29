@@ -132,6 +132,20 @@ wxString FolderKindText( const nlohmann::json& aFolder )
     return T( "No hay código que compilar" );
 }
 
+/// Lo que se añade al enviar, como en la consola de Arduino.
+struct ENDING
+{
+    const char* label;
+    const char* text;
+};
+
+const ENDING ENDINGS[] = { { "Sin fin de línea", "" },
+                           { "Nueva línea", "\n" },
+                           { "Retorno de carro", "\r" },
+                           { "Ambos NL y CR", "\r\n" } };
+
+constexpr int MAX_CONSOLE = 200000;     ///< letras que guarda la consola
+
 } // namespace
 
 
@@ -164,7 +178,7 @@ FIRMWARE_PAGE::FIRMWARE_PAGE( wxWindow* aParent ) :
                       } );
           } );
 
-    // Con la placa encendida, sus pines y su consola se leen cada segundo.
+    // Con la placa encendida, sus pines y su consola se leen varias veces por segundo.
     Bind( wxEVT_TIMER,
           [this]( wxTimerEvent& )
           {
@@ -202,10 +216,6 @@ wxWindow* FIRMWARE_PAGE::buildProgramColumn()
     m_chipSub = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
 
     m_run = new FLAT_BUTTON( col, wxID_ANY, T( "Compilar y subir" ), FLAT_BUTTON::KIND::PRIMARY );
-    m_live = new FLAT_BUTTON( col, wxID_ANY, T( "Encender en tiempo real" ),
-                              FLAT_BUTTON::KIND::SECONDARY );
-    m_live->SetToolTip( T( "Deja la placa simulada encendida al ritmo del reloj, con su red "
-                           "Wi-Fi, para usar su página desde el navegador" ) );
     m_openPage = new FLAT_BUTTON( col, wxID_ANY, T( "Abrir página" ), FLAT_BUTTON::KIND::GHOST );
     m_runNote = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
 
@@ -251,8 +261,7 @@ wxWindow* FIRMWARE_PAGE::buildProgramColumn()
     first->Add( chip, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
     first->Add( m_run, 0, wxALIGN_CENTER_VERTICAL );
 
-    wxWrapSizer* live = new wxWrapSizer( wxHORIZONTAL );
-    live->Add( m_live, 0, wxRIGHT | wxTOP, FromDIP( 6 ) );
+    wxWrapSizer* live = new wxWrapSizer( wxHORIZONTAL, wxREMOVE_LEADING_SPACES );
     live->Add( m_openPage, 0, wxTOP, FromDIP( 6 ) );
 
     wxSizer* vs = col->Body();
@@ -266,8 +275,7 @@ wxWindow* FIRMWARE_PAGE::buildProgramColumn()
     vs->Add( m_runNote, 0, wxEXPAND );
     vs->Add( m_status, 1, wxEXPAND | wxTOP, FromDIP( 6 ) );
 
-    m_run->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { runFirmware(); } );
-    m_live->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { toggleLive(); } );
+    m_run->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { togglePower(); } );
     m_openPage->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { openPage(); } );
     m_askAi->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { askAssistant(); } );
 
@@ -287,25 +295,16 @@ wxWindow* FIRMWARE_PAGE::buildDetailColumn()
 
     // Una cosa a la vez, en el orden de VIEW.
     m_views = new TAB_STRIP( col, wxID_ANY,
-                             { T( "Consola" ), T( "Pines" ), T( "Cableado" ), T( "Ajustes" ) },
+                             { T( "Consola" ), T( "Pines" ), T( "Cableado" ) },
                              TAB_STRIP::STYLE::SEGMENTS );
     m_book = new wxSimplebook( col );
     m_book->SetBackgroundColour( theme.Bg0() );
 
-    m_serial = new wxTextCtrl( m_book, wxID_ANY, T( "Aquí sale lo que escriba tu programa." ),
-                               wxDefaultPosition, wxDefaultSize,
-                               wxTE_MULTILINE | wxTE_READONLY | wxTE_DONTWRAP | wxBORDER_NONE );
-    m_serial->SetBackgroundColour( theme.Bg1() );
-    m_serial->SetForegroundColour( theme.Text() );
-    m_serial->SetFont( theme.MonoFont() );
-    m_serial->SetMinSize( FromDIP( wxSize( -1, 60 ) ) );
+    m_pins = new ROW_LIST( m_book, T( "Enciende la placa para ver los pines del chip." ) );
 
-    m_pins = new ROW_LIST( m_book, T( "Compila y sube el código para ver los pines del chip." ) );
-
-    m_book->AddPage( m_serial, T( "Consola" ) );
+    m_book->AddPage( buildConsoleView( m_book ), T( "Consola" ) );
     m_book->AddPage( m_pins, T( "Pines" ) );
     m_book->AddPage( buildWiringView( m_book ), T( "Cableado" ) );
-    m_book->AddPage( buildSettingsView( m_book ), T( "Ajustes" ) );
 
     wxSizer* vs = col->Body();
     vs->Add( m_views, 0 );
@@ -340,56 +339,71 @@ wxWindow* FIRMWARE_PAGE::buildWiringView( wxWindow* aParent )
 }
 
 
-wxWindow* FIRMWARE_PAGE::buildSettingsView( wxWindow* aParent )
+wxWindow* FIRMWARE_PAGE::buildConsoleView( wxWindow* aParent )
 {
     const THEME& theme = THEME::Get();
     wxPanel*     page = new wxPanel( aParent );
     page->SetBackgroundColour( theme.Bg0() );
 
-    wxPanel* options = new wxPanel( page );
-    wxPanel* programs = new wxPanel( page );
-    options->SetBackgroundColour( theme.Bg0() );
-    programs->SetBackgroundColour( theme.Bg0() );
+    m_serial = new wxTextCtrl( page, wxID_ANY, T( "Aquí sale lo que escriba tu programa." ),
+                               wxDefaultPosition, wxDefaultSize,
+                               wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 | wxBORDER_NONE );
+    m_serial->SetBackgroundColour( theme.Bg1() );
+    m_serial->SetForegroundColour( theme.Text() );
+    m_serial->SetFont( theme.MonoFont() );
+    m_serial->SetMinSize( FromDIP( wxSize( -1, 60 ) ) );
 
-    m_settings = new ROW_LIST( options, wxEmptyString );
-    m_tools = new ROW_LIST( programs, wxEmptyString );
+    m_input = new TEXT_BOX( page, T( "Escribe un mensaje para la placa y pulsa Intro" ), false );
+    m_ending = new FLAT_BUTTON( page, wxID_ANY, T( ENDINGS[m_endingPick].label ),
+                                FLAT_BUTTON::KIND::GHOST, ICON::NONE, ICON::CHEVRON_DOWN );
+    m_ending->SetToolTip( T( "Lo que se añade al final de cada mensaje" ) );
+    m_send = new FLAT_BUTTON( page, wxID_ANY, T( "Enviar" ), FLAT_BUTTON::KIND::SECONDARY, ICON::SEND );
+    FLAT_BUTTON* clear = new FLAT_BUTTON( page, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST,
+                                          ICON::TRASH );
+    clear->SetToolTip( T( "Vaciar la consola" ) );
 
-    // En el esquemático el panel de abajo es bajo: las listas pueden quedar en una fila.
-    m_settings->SetMinSize( FromDIP( wxSize( 120, 40 ) ) );
-    m_tools->SetMinSize( FromDIP( wxSize( 120, 40 ) ) );
-    m_toolsNote = MakeLabel( programs, wxEmptyString, theme.Muted(), theme.SmallFont() );
-    m_recheck = new FLAT_BUTTON( programs, wxID_ANY, T( "Volver a revisar" ),
-                                 FLAT_BUTTON::KIND::GHOST );
-    m_recheck->SetToolTip( T( "Vuelve a buscar ESP-IDF, QEMU y los demás programas, por si "
-                              "instalaste alguno" ) );
+    wxBoxSizer* row = new wxBoxSizer( wxHORIZONTAL );
+    row->Add( m_input, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 6 ) );
+    row->Add( m_ending, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 6 ) );
+    row->Add( m_send, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 6 ) );
+    row->Add( clear, 0, wxALIGN_CENTER_VERTICAL );
 
-    wxBoxSizer* left = new wxBoxSizer( wxVERTICAL );
-    left->Add( m_settings, 1, wxEXPAND );
-    options->SetSizer( left );
+    wxBoxSizer* vs = new wxBoxSizer( wxVERTICAL );
+    vs->Add( row, 0, wxEXPAND );
+    vs->Add( m_serial, 1, wxEXPAND | wxTOP, FromDIP( 6 ) );
+    page->SetSizer( vs );
 
-    wxBoxSizer* right = new wxBoxSizer( wxVERTICAL );
-    right->Add( m_tools, 1, wxEXPAND );
-    right->Add( m_toolsNote, 0, wxEXPAND | wxTOP, FromDIP( 4 ) );
-    right->Add( m_recheck, 0, wxTOP, FromDIP( 4 ) );
-    programs->SetSizer( right );
+    m_input->GetTextCtrl()->Bind( wxEVT_CHAR_HOOK,
+                                  [this]( wxKeyEvent& aEvent )
+                                  {
+                                      if( aEvent.GetKeyCode() == WXK_RETURN || aEvent.GetKeyCode() == WXK_NUMPAD_ENTER )
+                                          sendSerial();
+                                      else
+                                          aEvent.Skip();
+                                  } );
+    m_send->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { sendSerial(); } );
+    m_ending->Bind( wxEVT_BUTTON,
+                    [this]( wxCommandEvent& )
+                    {
+                        std::vector<CHOICE> rows;
 
-    wxBoxSizer* hs = new wxBoxSizer( wxHORIZONTAL );
-    hs->Add( options, 1, wxEXPAND | wxRIGHT, FromDIP( 16 ) );
-    hs->Add( programs, 1, wxEXPAND );
-    page->SetSizer( hs );
+                        for( const ENDING& ending : ENDINGS )
+                            rows.push_back( { T( ending.label ) } );
 
-    m_settings->OnRowClicked = [this]( int aRow )
-    {
-        CallAfter( [this, aRow]() { onSettingClicked( aRow ); } );
-    };
-    m_tools->OnRowClicked = [this]( int aRow ) { onToolClicked( aRow ); };
-    m_recheck->Bind( wxEVT_BUTTON,
-                     [this]( wxCommandEvent& )
-                     {
-                         setNote( m_toolsNote, T( "Buscando los programas…" ),
-                                  THEME::Get().Muted() );
-                         send( "overview", { { "refresh", true } } );
-                     } );
+                        ShowChoices( m_ending, rows, m_endingPick,
+                                     [this]( int aPicked )
+                                     {
+                                         m_endingPick = aPicked;
+                                         m_ending->SetLabel( T( ENDINGS[aPicked].label ) );
+                                         m_ending->GetParent()->Layout();
+                                     } );
+                    } );
+    clear->Bind( wxEVT_BUTTON,
+                 [this]( wxCommandEvent& )
+                 {
+                     m_serial->Clear();
+                     m_serialOpen.clear();
+                 } );
     return page;
 }
 
@@ -416,10 +430,7 @@ void FIRMWARE_PAGE::SetActive( bool aActive )
     {
         // La primera revisión tarda unos segundos: que no parezca que falta guardar.
         if( m_overview.empty() )
-        {
             m_status->SetEmptyText( T( "Buscando el chip de tu proyecto…" ) );
-            m_tools->SetEmptyText( T( "Buscando las herramientas…" ) );
-        }
 
         send( "overview" );
     }
@@ -458,18 +469,6 @@ wxString FIRMWARE_PAGE::schematicPath() const
 
     project.SetExt( wxS( "kicad_sch" ) );
     return project.GetFullPath();
-}
-
-
-bool FIRMWARE_PAGE::liveAvailable() const
-{
-    for( const nlohmann::json& level : Array( m_overview, "levels" ) )
-    {
-        if( Str( level, "id" ) == "qemu_gpio" )
-            return Bool( level, "available" );
-    }
-
-    return false;
 }
 
 
@@ -513,7 +512,7 @@ void FIRMWARE_PAGE::onReply( const std::string& aAction, const nlohmann::json& a
     const bool     error = Str( aEvent, "type" ) != "firmware";
     const wxString text = W( Str( aEvent, "text" ) );
 
-    if( aAction == "run" || aAction == "live_start" )
+    if( aAction == "live_start" )
         m_running = false;
 
     if( aAction == "live_status" )
@@ -547,9 +546,12 @@ void FIRMWARE_PAGE::onReply( const std::string& aAction, const nlohmann::json& a
     if( aAction == "plug" )
         setNote( m_runNote, wxEmptyString, theme.Muted() );
 
-    if( aAction == "live_status" )
+    if( aAction == "live_status" || aAction == "live_serial" )
     {
-        showLive( Object( aEvent, "session" ) );
+        // Lo que llegó tarde de una placa ya apagada no la vuelve a encender.
+        if( Str( Object( aEvent, "session" ), "id" ) == m_session )
+            showLive( Object( aEvent, "session" ) );
+
         return;
     }
 
@@ -576,21 +578,18 @@ void FIRMWARE_PAGE::onReply( const std::string& aAction, const nlohmann::json& a
                  theme.Ok() );
     }
 
-    if( aAction == "run" )
-    {
-        showRun( Object( aEvent, "run" ) );
-        showView( VIEW::CONSOLE );
-    }
-
     if( aAction == "live_start" )
     {
         const nlohmann::json session = Object( aEvent, "session" );
         m_session = Str( session, "id" );
+        m_serial->Clear();
+        m_serialSeen = 0;
+        m_serialOpen.clear();
         showLive( session );
         showView( VIEW::CONSOLE );
 
         if( !m_session.empty() )
-            m_poll.Start( 1000 );
+            m_poll.Start( 250 );
     }
 }
 
@@ -600,7 +599,6 @@ void FIRMWARE_PAGE::onReply( const std::string& aAction, const nlohmann::json& a
 void FIRMWARE_PAGE::showOverview()
 {
     showChip();
-    showTools();
     showUpload();
     showStatus();
     showCable();
@@ -621,14 +619,10 @@ void FIRMWARE_PAGE::showChip()
 {
     const THEME& theme = THEME::Get();
 
-    m_settingKeys.clear();
-    std::vector<ROW_LIST::ROW> rows;
-
     if( m_overview.contains( "error" ) )
     {
         m_chipTitle->SetLabel( T( "Firmware" ) );
         setNote( m_chipSub, W( Str( m_overview, "error" ) ), theme.Error() );
-        m_settings->SetRows( {} );
         return;
     }
 
@@ -638,7 +632,6 @@ void FIRMWARE_PAGE::showChip()
     {
         m_chipTitle->SetLabel( T( "Firmware" ) );
         setNote( m_chipSub, wxEmptyString, theme.Muted() );
-        m_settings->SetRows( {} );
         return;
     }
 
@@ -664,67 +657,6 @@ void FIRMWARE_PAGE::showChip()
         setNote( m_chipSub, wxString::Format( T( "%s · en %s" ), kind, W( Str( source, "name" ) ) ),
                  theme.Muted() );
     }
-
-    const nlohmann::json mcus = Array( m_overview, "mcus" );
-
-    if( mcus.size() > 1 )
-    {
-        rows.push_back( { theme.Accent(), T( "Microcontrolador" ), W( Str( mcu, "label" ) ),
-                          W( Str( mcu, "ref" ) ) } );
-        m_settingKeys.push_back( "mcu" );
-    }
-
-    rows.push_back( { theme.Accent(), T( "Chip" ),
-                      Bool( target, "chosen" ) ? T( "Lo elegiste tú" )
-                      : mcu.empty()            ? T( "Elige el que vas a usar" )
-                                               : T( "Leído del símbolo del esquema" ),
-                      chip } );
-    m_settingKeys.push_back( "target" );
-
-    const std::string level = Str( m_overview, "level" );
-
-    for( const nlohmann::json& l : Array( m_overview, "levels" ) )
-    {
-        if( Str( l, "id" ) == level )
-        {
-            rows.push_back( { theme.Accent(), T( "Cómo se simula" ), W( Str( l, "help" ) ),
-                              W( Str( l, "label" ) ) } );
-            rows.back().wrapDetail = true;
-            m_settingKeys.push_back( "level" );
-        }
-    }
-
-    rows.push_back( { theme.Accent(), T( "Tiempo simulado" ),
-                      T( "Cuánto corre la placa al compilar y subir" ),
-                      W( FormatDuration( Int( m_overview, "duration_ms", 5000 ) ) ) } );
-    m_settingKeys.push_back( "duration_ms" );
-
-    m_settings->SetRows( rows );
-}
-
-
-void FIRMWARE_PAGE::showTools()
-{
-    const THEME&               theme = THEME::Get();
-    std::vector<ROW_LIST::ROW> rows;
-
-    for( const nlohmann::json& tool : Array( m_overview, "tools" ) )
-    {
-        const bool ok = Bool( tool, "ok" );
-        rows.push_back( { ok ? theme.Ok() : theme.Dim(), W( Str( tool, "name" ) ),
-                          W( Str( tool, "detail" ) ), ok ? T( "Listo" ) : T( "Falta" ), !ok } );
-    }
-
-    m_tools->SetRows( rows );
-    m_tools->SetEmptyText( m_overview.contains( "tools" ) ? wxString()
-                                                          : T( "Abre un proyecto guardado." ) );
-
-    // La nota de las herramientas solo se queda si sigue faltando algo.
-    if( Array( m_overview, "missing" ).empty() )
-        setNote( m_toolsNote, wxEmptyString, theme.Muted() );
-    else if( m_toolsNote->GetLabel().StartsWith( T( "Buscando" ) ) )
-        setNote( m_toolsNote, T( "Toca una herramienta que falta para ver cómo instalarla." ),
-                 theme.Muted() );
 }
 
 
@@ -858,6 +790,14 @@ void FIRMWARE_PAGE::showStatus()
         m_statusKeys.push_back( "folder" );
     }
 
+    // Con más de un chip programable, cuál se mira.
+    if( Array( m_overview, "mcus" ).size() > 1 )
+    {
+        rows.push_back( { theme.Accent(), T( "Microcontrolador" ), wxEmptyString,
+                          W( Str( Object( m_overview, "mcu" ), "ref" ) ) } );
+        m_statusKeys.push_back( "mcu" );
+    }
+
     const nlohmann::json upload = Object( m_overview, "upload" );
 
     if( !upload.empty() )
@@ -867,25 +807,6 @@ void FIRMWARE_PAGE::showStatus()
                           ok ? wxString::Format( T( "Se sube por %s" ), W( Str( upload, "via" ) ) )
                              : T( "Falta cómo subir el firmware" ) } );
         m_statusKeys.push_back( "wiring" );
-    }
-
-    // Los programas solo salen aquí cuando sin ellos no se puede simular de ninguna forma;
-    // la lista entera, con los opcionales, está en Ajustes.
-    int  missing = 0;
-    bool canRun = false;
-
-    for( const nlohmann::json& level : Array( m_overview, "levels" ) )
-        canRun = canRun || ( Str( level, "id" ) != "auto" && Bool( level, "available" ) );
-
-    for( const nlohmann::json& tool : Array( m_overview, "tools" ) )
-        missing += Bool( tool, "ok" ) ? 0 : 1;
-
-    if( missing && !canRun )
-    {
-        rows.push_back( { theme.Warn(), T( "Programas" ), wxEmptyString,
-                          missing == 1 ? T( "Falta 1" )
-                                       : wxString::Format( T( "Faltan %d" ), missing ) } );
-        m_statusKeys.push_back( "tools" );
     }
 
     m_status->SetRows( rows );
@@ -938,89 +859,6 @@ void FIRMWARE_PAGE::PlugCable( const SIM_PROBE& aCable )
 }
 
 
-void FIRMWARE_PAGE::showRun( const nlohmann::json& aRun )
-{
-    const THEME&    theme = THEME::Get();
-    const long long code = Int( aRun, "exit_code", -1 );
-
-    wxString note = wxString::Format( T( "%s · %s simulados · " ), W( Str( aRun, "level_label" ) ),
-                                      W( FormatDuration( Int( aRun, "duration_ms", 0 ) ) ) );
-    note << ( code == 0 ? T( "terminó bien" )
-                        : wxString::Format( T( "terminó con el código %d" ), (int) code ) );
-
-    // Los avisos del cableado ya están en «Cableado»; aquí solo los de la corrida.
-    const std::vector<std::string> uploadWarnings = Strings( Object( m_overview, "upload" ),
-                                                             "warnings" );
-
-    for( const std::string& warning : Strings( aRun, "warnings" ) )
-    {
-        if( std::find( uploadWarnings.begin(), uploadWarnings.end(), warning )
-            == uploadWarnings.end() )
-        {
-            note << wxS( "\n" ) << W( warning );
-            break;
-        }
-    }
-
-    setNote( m_runNote, note, code == 0 ? theme.Muted() : theme.Error() );
-
-    // Qué tan fiel fue la corrida, para quien quiera saberlo.
-    m_runNote->SetToolTip( W( Str( aRun, "note" ) ) );
-
-    std::vector<ROW_LIST::ROW> rows;
-
-    for( const nlohmann::json& pin : Array( aRun, "pins" ) )
-    {
-        const nlohmann::json pwm = Object( pin, "pwm" );
-        const long long      changes = Int( pin, "changes" );
-        const int            level = static_cast<int>( Int( pin, "level", -1 ) );
-        const double         freq = pwm.empty() ? 0.0 : pwm.value( "freq_hz", 0.0 );
-
-        wxColour colour = wxNullColour;
-
-        if( freq > 0.0 )
-            colour = theme.Accent();
-        else if( level == 1 )
-            colour = theme.Ok();
-        else if( level == 0 )
-            colour = theme.Muted();
-
-        wxString name = wxString::Format( wxS( "GPIO%d" ), (int) Int( pin, "gpio" ) );
-
-        if( !Str( pin, "net" ).empty() )
-            name << wxS( " · " ) << W( Str( pin, "net" ) );
-
-        rows.push_back( { colour, name,
-                          changes > 0 ? W( PinChangesText( changes ) ) : wxString(),
-                          W( PinStateText( level, freq, pwm.empty() ? 0.0
-                                                                    : pwm.value( "duty", 0.0 ) ) ),
-                          changes == 0 && freq <= 0.0 } );
-    }
-
-    m_pins->SetEmptyText( aRun.contains( "pins" ) && aRun["pins"].is_null()
-                                  ? T( "Esta forma de simular no ve los pines del chip." )
-                                  : T( "El chip no tiene pines conectados a una red." ) );
-    m_pins->SetRows( rows );
-
-    const std::vector<std::string> serial = Strings( aRun, "serial" );
-    const long long                total = Int( aRun, "serial_lines_total",
-                                                static_cast<long long>( serial.size() ) );
-    wxString                       text;
-
-    if( total > static_cast<long long>( serial.size() ) )
-        text << wxString::Format( T( "… %s líneas antes\n" ),
-                                  W( GroupThousands( total - (long long) serial.size() ) ) );
-
-    text << Join( serial, wxS( "\n" ) );
-
-    if( serial.empty() )
-        text = T( "El firmware no escribió nada en la consola." );
-
-    m_serial->ChangeValue( text );
-    m_serial->ShowPosition( m_serial->GetLastPosition() );
-}
-
-
 void FIRMWARE_PAGE::showLive( const nlohmann::json& aSession )
 {
     const THEME& theme = THEME::Get();
@@ -1031,9 +869,26 @@ void FIRMWARE_PAGE::showLive( const nlohmann::json& aSession )
     const std::vector<std::string> urls = Strings( aSession, "urls" );
     m_pageUrl = urls.empty() ? std::string() : urls.front();
 
-    // Pines por red, con su nivel actual.
     std::vector<ROW_LIST::ROW> rows;
-    const nlohmann::json       byNet = Object( aSession, "pins_by_net" );
+
+    for( const nlohmann::json& pin : Array( aSession, "pin_rows" ) )
+    {
+        const nlohmann::json pwm = Object( pin, "pwm" );
+        const int            level = static_cast<int>( Int( pin, "level", -1 ) );
+        const double         freq = pwm.empty() ? 0.0 : pwm.value( "freq_hz", 0.0 );
+        const wxColour       colour = freq > 0.0 ? theme.Accent() : level == 1 ? theme.Ok() : theme.Muted();
+        wxString             name = wxString::Format( wxS( "GPIO%d" ), (int) Int( pin, "gpio" ) );
+
+        if( !Str( pin, "net" ).empty() )
+            name << wxS( " · " ) << W( Str( pin, "net" ) );
+
+        rows.push_back( { colour, name, wxEmptyString,
+                          W( PinStateText( level, freq, pwm.empty() ? 0.0 : pwm.value( "duty", 0.0 ) ) ),
+                          level < 0 && freq <= 0.0 } );
+    }
+
+    // La placa con red simulada da sus pines solo por red.
+    const nlohmann::json byNet = rows.empty() ? Object( aSession, "pins_by_net" ) : nlohmann::json::object();
 
     for( auto it = byNet.begin(); it != byNet.end(); ++it )
     {
@@ -1042,11 +897,9 @@ void FIRMWARE_PAGE::showLive( const nlohmann::json& aSession )
                           W( PinStateText( level ) ) } );
     }
 
+    m_pins->SetEmptyText( T( "El chip no tiene pines conectados a una red." ) );
     m_pins->SetRows( rows );
-
-    const std::vector<std::string> serial = Strings( aSession, "serial" );
-    m_serial->ChangeValue( Join( serial, wxS( "\n" ) ) );
-    m_serial->ShowPosition( m_serial->GetLastPosition() );
+    showSerial( aSession );
 
     wxString note;
 
@@ -1070,12 +923,77 @@ void FIRMWARE_PAGE::showLive( const nlohmann::json& aSession )
         m_pageUrl.clear();
         m_poll.Stop();
         setNote( m_runNote,
-                 wxString::Format( T( "La placa simulada se apagó (código %d)." ),
-                                   (int) Int( aSession, "exit_code", 0 ) ),
+                 Str( aSession, "error" ).empty()
+                         ? wxString::Format( T( "La placa simulada se apagó (código %d)." ),
+                                             (int) Int( aSession, "exit_code", 0 ) )
+                         : W( Str( aSession, "error" ) ),
                  theme.Error() );
     }
 
     showButtons();
+}
+
+
+void FIRMWARE_PAGE::showSerial( const nlohmann::json& aSession )
+{
+    const std::vector<std::string> lines = Strings( aSession, "serial" );
+    const long long total = Int( aSession, "serial_total", static_cast<long long>( lines.size() ) );
+    const wxString  open = W( Str( aSession, "serial_open" ) );
+
+    if( total == m_serialSeen && open == m_serialOpen )
+        return;
+
+    const size_t fresh = std::min<size_t>( lines.size(), std::max<long long>( 0, total - m_serialSeen ) );
+    wxString     text;
+
+    for( size_t i = lines.size() - fresh; i < lines.size(); ++i )
+        text << W( lines[i] ) << wxS( "\n" );
+
+    // Quien subió a leer se queda donde está; quien mira lo último lo sigue viendo.
+    long topPos = 0, endPos = 0, unused = 0;
+    long endLine = 0;
+    m_serial->HitTest( wxPoint( 2, 2 ), &topPos );
+    m_serial->HitTest( wxPoint( 2, m_serial->GetClientSize().y - 2 ), &endPos );
+    m_serial->PositionToXY( endPos, &unused, &endLine );
+    const bool follow = endLine >= m_serial->GetNumberOfLines() - 3;
+    long       from = 0, to = 0;
+    m_serial->GetSelection( &from, &to );
+
+    m_serial->Freeze();
+
+    if( !m_serialOpen.IsEmpty() )
+        m_serial->Remove( m_serial->GetLastPosition() - long( m_serialOpen.length() ), m_serial->GetLastPosition() );
+
+    if( m_serial->GetLastPosition() > MAX_CONSOLE )
+        m_serial->Remove( 0, m_serial->GetLastPosition() - MAX_CONSOLE / 2 );
+
+    m_serial->AppendText( text + open );
+
+    if( !follow )
+    {
+        m_serial->SetSelection( from, to );
+        m_serial->ShowPosition( topPos );
+    }
+
+    m_serial->Thaw();
+    m_serialSeen = total;
+    m_serialOpen = open;
+}
+
+
+void FIRMWARE_PAGE::sendSerial()
+{
+    if( m_session.empty() )
+    {
+        setNote( m_runNote, T( "Enciende la placa para escribirle." ), THEME::Get().Muted() );
+        return;
+    }
+
+    // El texto que se acaba de escribir va aunque esté vacío: Intro a secas también es un mensaje.
+    send( "live_serial", { { "session", m_session },
+                           { "text", U( m_input->GetValue() ) + ENDINGS[m_endingPick].text } } );
+    m_input->Clear();
+    m_input->GetTextCtrl()->SetFocus();
 }
 
 
@@ -1085,22 +1003,23 @@ void FIRMWARE_PAGE::showButtons()
     const bool hasMcu = !Object( m_overview, "mcu" ).empty();
     const bool live = !m_session.empty();
 
-    m_run->SetLabel( m_running && !live ? T( "Compilando…" ) : T( "Compilar y subir" ) );
-    m_run->Enable( hasCode && hasMcu && !m_running && !live );
+    m_run->SetLabel( live ? T( "Apagar" ) : m_running ? T( "Compilando…" ) : T( "Compilar y subir" ) );
+    m_run->Enable( live || ( hasCode && hasMcu && !m_running ) );
+    m_send->Enable( live );
 
     if( !hasCode && hasMcu )
         m_run->SetToolTip( T( "Primero crea un proyecto o elige la carpeta de tu firmware en "
                               "«Carpeta del código»" ) );
     else
         m_run->SetToolTip( T( "Compila el código, lo sube a la placa simulada por el cableado "
-                              "revisado y la corre el tiempo elegido" ) );
+                              "revisado y la deja encendida" ) );
 
     // Sin código todavía: se dice dónde empezar, en vez de un botón apagado sin más.
     if( !hasCode && hasMcu && !m_running && !live
         && ( m_runNote->GetLabel().IsEmpty() || m_runHint ) )
     {
-        setNote( m_runNote, T( "No hay código todavía. En «Carpeta del código» elige la carpeta "
-                               "de tu firmware o crea un proyecto de parpadeo." ),
+        setNote( m_runNote, T( "No hay código todavía. Pídeselo a la IA, o elige tu carpeta en "
+                               "«Carpeta del código»." ),
                  THEME::Get().Muted() );
         m_runHint = true;
     }
@@ -1108,10 +1027,6 @@ void FIRMWARE_PAGE::showButtons()
     {
         setNote( m_runNote, wxEmptyString, THEME::Get().Muted() );
     }
-
-    m_live->Show( liveAvailable() || live );
-    m_live->SetLabel( live ? T( "Apagar" ) : T( "Encender en tiempo real" ) );
-    m_live->Enable( hasCode && hasMcu && !m_running );
 
     m_openPage->Show( live && !m_pageUrl.empty() );
     m_askAi->Enable( hasMcu && OnAskAssistant != nullptr );
@@ -1122,17 +1037,6 @@ void FIRMWARE_PAGE::showButtons()
 
 // ---------------------------------------------------------------- acciones
 
-void FIRMWARE_PAGE::onSettingClicked( int aRow )
-{
-    if( aRow < 0 || aRow >= static_cast<int>( m_settingKeys.size() ) || m_running )
-        return;
-
-    m_settings->SetSelected( aRow );
-    editSetting( m_settingKeys[aRow], m_settings );
-    m_settings->SetSelected( -1 );
-}
-
-
 void FIRMWARE_PAGE::onStatusClicked( int aRow )
 {
     if( aRow < 0 || aRow >= static_cast<int>( m_statusKeys.size() ) )
@@ -1142,8 +1046,6 @@ void FIRMWARE_PAGE::onStatusClicked( int aRow )
 
     if( key == "wiring" )
         showView( VIEW::WIRING );
-    else if( key == "tools" )
-        showView( VIEW::SETTINGS );
     else if( key == "unplug" )
     {
         if( !m_running && m_session.empty() )
@@ -1162,7 +1064,6 @@ void FIRMWARE_PAGE::editSetting( const std::string& aKey, wxWindow* aList )
 {
     // Opciones del menú: el valor que se guarda y su texto. La carpeta tiene acciones.
     std::vector<std::pair<nlohmann::json, wxString>> choices;
-    std::vector<bool>                                enabled;
     nlohmann::json                                   current;
 
     if( aKey == "mcu" )
@@ -1173,36 +1074,6 @@ void FIRMWARE_PAGE::editSetting( const std::string& aKey, wxWindow* aList )
             choices.emplace_back( Str( m, "ref" ),
                                   W( Str( m, "ref" ) ) + wxS( " · " ) + W( Str( m, "label" ) ) );
     }
-    else if( aKey == "target" )
-    {
-        current = Str( Object( m_overview, "target" ), "id" );
-
-        for( const nlohmann::json& t : Array( m_overview, "targets" ) )
-            choices.emplace_back( Str( t, "id" ), W( Str( t, "name" ) ) );
-    }
-    else if( aKey == "level" )
-    {
-        current = Str( m_overview, "level" );
-
-        for( const nlohmann::json& l : Array( m_overview, "levels" ) )
-        {
-            wxString label = W( Str( l, "label" ) );
-
-            if( !Bool( l, "available" ) )
-                label << wxS( " — " ) << W( Str( l, "help" ) );
-
-            choices.emplace_back( Str( l, "id" ), label );
-            enabled.push_back( Bool( l, "available" ) );
-        }
-    }
-    else if( aKey == "duration_ms" )
-    {
-        current = Int( m_overview, "duration_ms", 5000 );
-
-        for( const nlohmann::json& d : Array( m_overview, "durations" ) )
-            choices.emplace_back( d.value( "value", nlohmann::json() ), W( Str( d, "label" ) ) );
-    }
-
     std::vector<CHOICE>  rows;
     int                  now = -1;
     const nlohmann::json folder = Object( m_overview, "folder" );
@@ -1220,11 +1091,12 @@ void FIRMWARE_PAGE::editSetting( const std::string& aKey, wxWindow* aList )
             if( choices[i].first == current )
                 now = static_cast<int>( i );
 
-            rows.push_back( { choices[i].second, {}, ICON::NONE, i >= enabled.size() || enabled[i] } );
+            rows.push_back( { choices[i].second } );
         }
     }
 
-    const int index = PickChoice( aList, rows, now );
+    // Pegado a la lista y no al ratón: no tapa la fila que se está cambiando.
+    const int index = PickChoice( aList, rows, now, aList );
 
     if( index < 0 )
         return;
@@ -1249,48 +1121,6 @@ void FIRMWARE_PAGE::editSetting( const std::string& aKey, wxWindow* aList )
 
     setNote( m_chipSub, T( "Guardando…" ), THEME::Get().Muted() );
     send( "set", { { "key", aKey }, { "value", choices[index].first } } );
-}
-
-
-void FIRMWARE_PAGE::onToolClicked( int aRow )
-{
-    const nlohmann::json tools = Array( m_overview, "tools" );
-
-    if( aRow < 0 || aRow >= static_cast<int>( tools.size() ) || Bool( tools[aRow], "ok" ) )
-    {
-        setNote( m_toolsNote, wxEmptyString, THEME::Get().Muted() );
-        return;
-    }
-
-    // Los pasos para instalar lo que falta; el panel no instala nada por su cuenta.
-    wxString text = T( "Para instalar lo que falta, en tu computadora:" );
-    int      step = 1;
-
-    for( const nlohmann::json& item : Array( m_overview, "missing" ) )
-    {
-        text << wxString::Format( wxS( "\n%d. " ), step++ ) << W( Str( item, "what" ) );
-
-        const std::vector<std::string> command = Strings( item, "command" );
-
-        if( !command.empty() )
-        {
-            wxString line;
-
-            for( const std::string& part : command )
-                line << ( line.IsEmpty() ? wxString() : wxString( wxS( " " ) ) ) << W( part );
-
-            text << wxS( ": " ) << line;
-        }
-        else if( !Str( item, "where" ).empty() )
-            text << wxS( ": " ) << W( Str( item, "where" ) );
-    }
-
-    if( step == 1 )
-        text = W( Str( tools[aRow], "detail" ) );
-    else
-        text << wxS( "\n" ) << T( "Después toca «Volver a revisar»." );
-
-    setNote( m_toolsNote, text, THEME::Get().Muted() );
 }
 
 
@@ -1322,20 +1152,7 @@ void FIRMWARE_PAGE::openFolder()
 }
 
 
-void FIRMWARE_PAGE::runFirmware()
-{
-    if( m_running )
-        return;
-
-    m_running = true;
-    setNote( m_runNote, T( "Compilando el código y subiéndolo a la placa simulada…" ),
-             THEME::Get().Muted() );
-    showButtons();
-    send( "run" );
-}
-
-
-void FIRMWARE_PAGE::toggleLive()
+void FIRMWARE_PAGE::togglePower()
 {
     if( !m_session.empty() )
     {
@@ -1348,7 +1165,7 @@ void FIRMWARE_PAGE::toggleLive()
         return;
 
     m_running = true;
-    setNote( m_runNote, T( "Encendiendo la placa simulada…" ), THEME::Get().Muted() );
+    setNote( m_runNote, T( "Compilando el código y subiéndolo a la placa simulada…" ), THEME::Get().Muted() );
     showButtons();
     send( "live_start" );
 }

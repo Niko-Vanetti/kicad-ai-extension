@@ -15,6 +15,8 @@
 #include "ai_chat_panel.h"
 #include "ai_dock.h"
 #include "ai_dock_logic.h"
+#include "ai_fab_page.h"
+#include "ai_result_view.h"
 
 #include <file_history.h>
 #include <kicad_manager_frame.h>
@@ -273,6 +275,12 @@ private:
     {
         TOOL_MANAGER* tools = m_frame->GetToolManager();
         const wxFileName fn( aFile );
+
+        if( fn.GetExt() == FAB_EXT )
+        {
+            OpenFab( m_frame, aFile, &RESULT_VIEW::Ask );
+            return json::object();
+        }
 
         if( !fn.FileExists() )
             throw PROJECT_ERROR{ wxString::Format( T( "Ya no está %s." ), aFile ) };

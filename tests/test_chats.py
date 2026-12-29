@@ -65,7 +65,7 @@ class ChatsTests(unittest.TestCase):
                            ("producto", "Acaba tú")):
             controller.set_goal(goal)
             self.say(controller, text)
-        told = ["aprender" if "usa: aprender]" in t else "producto" if "usa: un producto]" in t else "" for t in controller._session.heard]
+        told = ["aprender" if "usa: aprender]" in t else "producto" if "usa: un producto" in t else "" for t in controller._session.heard]
         self.assertEqual(told, ["", "aprender", "", "", "producto"])
 
     def test_it_comes_back_and_the_new_ai_knows_it(self):

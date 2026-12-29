@@ -35,6 +35,7 @@ class Maker:
         self.start = 0                              # dónde empieza lo del último pcb_make
         self.unfilled = False
         self.blocks: dict[str, list[str]] | None = None     # los que dio la IA en vez de los del esquema
+        self.face = ""                              # la única cara con cobre, en una placa de una capa
         self.kept: set[str] | None = None           # si se respetan las pistas que había, las piezas nuevas
 
     def do(self, op: str, timeout: float = 60.0, **args) -> dict:
@@ -68,6 +69,9 @@ class Maker:
     def read(self) -> Layout:
         with tempfile.TemporaryDirectory(prefix="kicad-ai-placa-") as folder:
             return Layout.read(self.copy(folder).read_text(encoding="utf-8"))
+
+    def layers(self, layout: Layout) -> tuple[str, ...]:
+        return (self.face,) if self.face else layout.copper_layers()
 
     def frames(self, layout: Layout) -> dict[str, list[str]]:
         """Los marcos del esquema: cada uno es un bloque de la placa. De las hojas que no están a la vista, los guardados."""
@@ -122,6 +126,12 @@ class Maker:
             return Plan({}, outline, {})
         named = blocks or self.frames(layout)
         rules = self.rules()
+        before = len(self.steps)
+        if self.face and (over := [r for r in orders.one_face(layout)[1] if r in new]):
+            self.link.progress("Pasando al lado del cobre las piezas de superficie")
+            self._apply("voltear", {"flip": [{"id": parts[r].id} for r in over], "what": "pasar piezas a la cara del cobre"})
+            layout = self.read()
+            parts = layout.parts
         resize = bool(size) and (again or not stay or not outline)      # si no, el contorno de la persona se queda
         known = None if resize else outline
         if size and not stay:
@@ -143,11 +153,13 @@ class Maker:
             self.link.progress("Buscando sitio a las piezas nuevas")
             plan = slot_in(layout, stay, known, rules, named=named, tracks=tracks)
         else:
-            plan = plan_board(layout, named, rules, say=self.link.progress, keep=stay, size=known)
+            plan = plan_board(orders.roomy(layout) if self.face else layout, named, rules, say=self.link.progress, keep=stay, size=known)
         if not plan.clear:                  # amontonadas no sirven: se queda todo como estaba
+            if len(self.steps) > before:
+                self.undo("voltear")
             return plan
         self.do("view", **_box(plan.outline))
-        for order in orders.place_orders(layout, plan, copper, layers=layout.copper_layers(),
+        for order in orders.place_orders(layout, plan, copper, layers=self.layers(layout),
                                          fresh=resize or not outline, clear_copper=clear_copper and self.kept is None,
                                          drop=trodden(layout, plan.at, tracks) + old_names(layout, plan.at)):
             title = order.get("block")
@@ -165,10 +177,10 @@ class Maker:
             board = self.copy(folder)
             layout = Layout.read(board.read_text(encoding="utf-8"))
             if layout.outline and orders.ground_of(layout) and not orders.zone_nets(layout):       # se colocó sin rutear
-                self._apply("rutear", {**orders.ground_order(layout, copper, layout.outline, layout.copper_layers()), "what": "plano de masa"})
+                self._apply("rutear", {**orders.ground_order(layout, copper, layout.outline, self.layers(layout)), "what": "plano de masa"})
                 board = self.copy(folder)
             had = Board.from_pcb_file(str(board)) if self.kept is not None else None
-            routed, left = orders.route(board, copper, keep=had is not None)
+            routed, left = orders.route(board, copper, keep=had is not None, face=self.face)
         # Con las mismas medidas con que se buscó el camino, aunque la placa se colocara otro día.
         self._apply("rutear", {**({} if had else {"clear": ["copper"]}), "rules": orders.RULES, "classes": copper.classes(),
                                "what": "preparar las pistas" if had else "quitar pistas"})
@@ -189,7 +201,7 @@ class Maker:
         stages = groups_of(Layout({r: replace(p, locked=False) for r, p in self.layout.parts.items() if not p.hole}, self.layout.tree),
                            self.blocks or self.frames(self.layout))
         for order in orders.finish_orders(self.layout, self.routed, copper, outline, orders.clearance_of(self.source),
-                                          orders.edge_clearance_of(self.source), only=self.kept, had=self.had, stages=stages):
+                                          orders.edge_clearance_of(self.source), only=self.kept, had=self.had, face=self.face, stages=stages):
             if order.get("sin_referencia"):
                 missing.extend(order.pop("sin_referencia"))
             order["what"] = "acabar la placa"
@@ -197,7 +209,7 @@ class Maker:
             self._wait(PAUSE_BLOCK)
         return missing
 
-    def make(self, stages=STAGES, blocks=None, amps=None, size=None, keep=(), again=False, unshopped=False) -> dict:
+    def make(self, stages=STAGES, blocks=None, amps=None, size=None, keep=(), again=False, unshopped=False, layers: int | None = None) -> dict:
         out: dict = {}
         self.start, self.kept, self.blocks = len(self.steps), None, blocks
         try:
@@ -215,6 +227,11 @@ class Maker:
             from ..fab.service import refresh_rules
             refresh_rules(str(self.source))
             copper = copper_for(layout, amps)
+            wide = dict(copper.widths)
+            if layers:
+                self.face = orders.one_face(layout)[0] if layers == 1 else ""
+            if self.face:
+                copper = orders.for_home(layout, copper)
             if "colocar" in stages:
                 plan = self.place(layout, copper, list(keep), size, again, blocks, clear_copper="rutear" in stages)
                 out["bloques"] = plan.blocks
@@ -231,6 +248,10 @@ class Maker:
                     out["pistas"] = "Se quedaron las que había. Para trazarlas todas otra vez: stages rutear y acabar."
             if "rutear" in stages:
                 out["sin_unir"] = self.route(copper)
+                out["capas"] = 1 if self.face else len(layout.copper_layers())
+                if self.face and (n := orders.bridges(self.routed, self.face)):
+                    out["puentes"] = (f"{n}: en una cara no cabían todas. Las pistas de {'F.Cu' if self.face == 'B.Cu' else 'B.Cu'} no se atacan: son "
+                                      "cables soldados entre dos agujeros por la cara de las piezas. Con size algo mayor y again pueden salir menos.")
             if "acabar" in stages:
                 if "rutear" not in stages:          # la persona pudo tocarla: se lee otra vez
                     with tempfile.TemporaryDirectory(prefix="kicad-ai-placa-") as folder:
@@ -243,7 +264,7 @@ class Maker:
                 if self.unfilled:
                     out["sin_rellenar"] = "KiCad no pudo rellenar los vertidos: míralo con pcb_check."
             out["corrientes_supuestas_A"] = {leaf(n): round(copper.amps[n], 2) for n in sorted(copper.guessed)}
-            out["anchos_mm"] = {leaf(n): copper.pours.get(n, w) for n, w in copper.widths.items()}
+            out["anchos_mm"] = {leaf(n): copper.pours.get(n, copper.widths[n]) for n in wide}
         finally:
             self.do("finish")
         out.update(self.check(picture=True))

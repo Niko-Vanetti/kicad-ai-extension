@@ -11,6 +11,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from unittest import mock
 
+from kicad_ai.pcb import orders  # noqa: E402
 from kicad_ai.pcb.copper import copper_for  # noqa: E402
 from kicad_ai.pcb.orders import copper_orders, finish_orders, pairs_of, place_orders, route  # noqa: E402
 from kicad_ai.pcb.place import Plan  # noqa: E402
@@ -184,6 +185,56 @@ class OrdersTests(unittest.TestCase):
             self.assertTrue({"id", "x", "y", "size", "width", "rot"} <= set(r))
         self.assertIn("texts", silk_order)
         self.assertEqual(len(silk_order["texts"]), 2)
+
+
+class OneFaceTests(unittest.TestCase):
+    """Una placa casera: todo el cobre en una cara."""
+
+    def layout(self, **kw):
+        return layout_of(smd_2pin("R1", "1k", "+12V", "GND", x=108, y=108, **kw), connector("J1", "PWR", ["+12V", "GND"], x=118, y=118))
+
+    def test_copper_goes_under_the_through_hole_parts(self):
+        self.assertEqual(orders.one_face(self.layout()), ("B.Cu", ["R1"]))
+        self.assertEqual(orders.one_face(self.layout(bottom=True)), ("B.Cu", []))
+        self.assertEqual(orders.one_face(layout_of(smd_2pin("R1", "1k", "A", "GND"))), ("F.Cu", []))
+
+    def test_no_track_is_thinner_than_the_acid_allows(self):
+        copper = orders.for_home(self.layout(), copper_for(self.layout()))
+        self.assertTrue(copper.home)
+        self.assertGreaterEqual(min(copper.widths.values()), orders.HOME_TRACK)
+
+    def test_closing_a_face_keeps_the_rest_of_the_board(self):
+        text = '(kicad_pcb\n\t(zone (net 1) (layer "F.Cu") (name "a)b"))\n\t(zone (net 1) (layer "B.Cu"))\n)\n'
+        shut = orders._closed(text, ["F.Cu"], (0, 0, 10, 10))
+        self.assertNotIn("a)b", shut)
+        self.assertIn('(zone (net 1) (layer "B.Cu"))', shut)
+        self.assertEqual(shut.count("(keepout"), 1)
+        self.assertNotIn("keepout", orders._without(shut, lambda z: orders._SHUT in z))
+
+    def test_each_run_on_the_other_face_is_one_bridge(self):
+        def seg(net, layer, a, b):
+            return Seg(net=net, layer=layer, a=a, b=b, width_mm=0.4, length_mm=1)
+        routed = board_of((0, 0, 20, 20), segs=[seg("A", "F.Cu", (1, 1), (2, 1)), seg("A", "F.Cu", (2, 1), (3, 1)),
+                                                seg("B", "F.Cu", (5, 5), (6, 5)), seg("B", "B.Cu", (6, 5), (9, 5))])
+        self.assertEqual(orders.bridges(routed, "B.Cu"), 2)
+
+    def test_the_end_has_copper_on_that_face_only(self):
+        layout = self.layout(bottom=True)
+        routed = board_of((100, 100, 130, 122), segs=[Seg(net="+12V", layer="B.Cu", a=(107.2, 108), b=(116.7, 118), width_mm=0.8, length_mm=14)])
+        done = finish_orders(layout, routed, orders.for_home(layout, copper_for(layout, {"+12V": 6.0})), (100, 100, 130, 122), clearance=0.2, face="B.Cu")
+        zones = [z for o in done for z in o.get("zones", [])]
+        self.assertTrue(zones)
+        self.assertEqual({tuple(z["layers"]) for z in zones}, {("B.Cu",)})
+
+
+class StoutTests(unittest.TestCase):
+    def test_slivers_get_a_width_that_can_be_made(self):
+        def seg(a, b, w):
+            return Seg(net="A", layer="F.Cu", a=a, b=b, width_mm=w, length_mm=0.1)
+        old = seg((9, 9), (9, 8), 0.1)
+        routed = board_of((0, 0, 20, 20), segs=[seg((1, 1), (1.1, 1), 0.01), seg((1.1, 1), (1, 1), 0.03), seg((1.1, 1), (5, 1), 0.3), old])
+        orders.stout(routed, 0.2, board_of((0, 0, 20, 20), segs=[seg((9, 9), (9, 8), 0.1)]))
+        self.assertEqual([s.width_mm for s in routed.segs], [0.2, 0.3, 0.1])
 
 
 if __name__ == "__main__":

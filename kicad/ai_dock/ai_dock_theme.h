@@ -145,7 +145,9 @@ enum class ICON
     BLOCKS,        ///< bloques en una hoja
     FOLDER,
     PENCIL,        ///< cambiar el nombre
-    TRASH
+    TRASH,
+    EYE,           ///< se ve
+    EYE_OFF        ///< escondida
 };
 
 

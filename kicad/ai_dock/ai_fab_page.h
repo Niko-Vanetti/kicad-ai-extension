@@ -6,7 +6,8 @@
 
 /**
  * @file ai_fab_page.h
- * La pestaña Fabricación del panel de abajo, en tres columnas:
+ * Un archivo de fabricación (<placa>.kicad_fab), que se abre en el visor de la ventana principal o en su
+ * propia ventana, en tres columnas:
  *
  * - Pedido: la fábrica y sus opciones (capas, grosor, cobre, acabado, máscara,
  *   control de impedancia, cuántas placas). Cambiar una opción reescribe las
@@ -36,8 +37,8 @@
 #include <json_common.h>   // no <nlohmann/json.hpp>: en Windows kicommon.dll ya exporta esas plantillas
 #include <wx/panel.h>
 #include <wx/scrolwin.h>
+#include <wx/timer.h>
 
-class EDA_BASE_FRAME;
 class wxStaticText;
 
 namespace AI_DOCK
@@ -47,6 +48,11 @@ class AI_ENGINE;
 class FLAT_BUTTON;
 class ROW_LIST;
 
+inline const wxString FAB_EXT = wxS( "kicad_fab" );
+
+/// Abre el archivo de fabricación de una placa en su ventana, o trae al frente la que ya está. aFile: .kicad_fab o .kicad_pcb
+void OpenFab( wxWindow* aParent, const wxString& aFile, std::function<void( const wxString& )> aAsk );
+
 
 class FAB_PAGE : public wxScrolledWindow
 {
@@ -54,16 +60,11 @@ public:
     explicit FAB_PAGE( wxWindow* aParent );
     ~FAB_PAGE() override;
 
-    void AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame );
-
-    /// La pestaña se ve: vuelve a leer la placa (barato, sin internet).
-    void SetActive( bool aActive );
+    /// Enseña el pedido de esa placa y vuelve a leerla (barato, sin internet). El archivo nace si no estaba.
+    void Load( const wxString& aBoard );
 
     /// Lo que hace «Pedir a la IA»: deja el texto escrito en el chat.
     std::function<void( const wxString& )> OnAskAssistant;
-
-    /// Ruta de kicad-cli para el DRC y los gerbers.
-    std::function<wxString()> KicadCli;
 
 private:
     wxWindow* buildOrderColumn();
@@ -92,7 +93,6 @@ private:
     void setNote( wxStaticText* aLabel, const wxString& aText, bool aError );
     void wrap( wxStaticText* aLabel, const wxString& aText, wxWindow* aColumn );
 
-    wxString boardPath() const;
     const nlohmann::json* lineStock( const nlohmann::json& aLine ) const;
     const nlohmann::json* lineProposal( const nlohmann::json& aLine ) const;
 
@@ -128,8 +128,10 @@ private:
     FLAT_BUTTON*  m_revert;
     wxStaticText* m_lineNote;
 
-    AI_ENGINE*            m_engine = nullptr;
-    EDA_BASE_FRAME*       m_frame = nullptr;
+    std::unique_ptr<AI_ENGINE> m_engine;      ///< solo está encendido mientras se usa
+    wxTimer               m_rest;
+    int                   m_waiting = 0;
+    wxString              m_board;
     std::shared_ptr<bool> m_alive;
 
     nlohmann::json m_overview;    ///< lo último que dio "overview" (o una acción)

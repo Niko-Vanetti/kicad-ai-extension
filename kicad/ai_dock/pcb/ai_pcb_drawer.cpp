@@ -823,6 +823,18 @@ private:
 
     void move( BOARD_COMMIT& aCommit, const json& aOrder )
     {
+        // En una placa de una cara, las piezas de superficie van en el lado del cobre.
+        for( const json& one : List( aOrder, "flip" ) )
+        {
+            FOOTPRINT* footprint = part( one );
+
+            if( footprint->IsLocked() )
+                continue;
+
+            aCommit.Modify( footprint );
+            footprint->Flip( footprint->GetPosition(), FLIP_DIRECTION::LEFT_RIGHT );
+        }
+
         for( const json& one : List( aOrder, "move" ) )
         {
             FOOTPRINT* footprint = part( one );

@@ -1,4 +1,4 @@
-"""Lo que muestra la pestaña Fabricación del panel de abajo de KiCad AI.
+"""Lo que muestra un archivo de fabricación (.kicad_fab) abierto en KiCad AI.
 
 El panel en C++ solo dibuja; todo pasa por aquí con órdenes del puente
 (kicad_ai/panel_bridge.py, orden "fab"). Nada de esto sube archivos ni hace
@@ -49,7 +49,7 @@ def _board_file(board_path: str) -> Path:
 def _effective_options(project: FabProject, board) -> FabOptions:
     """Las opciones guardadas; sin pedido guardado, las capas salen de la placa."""
     opts = project.options
-    if not project.path.is_file() and board.copper_layers in (1, 2, 4, 6):
+    if not project.configured and board.copper_layers in (1, 2, 4, 6):
         opts.layers = board.copper_layers
     return opts
 
@@ -81,6 +81,14 @@ def _bom_lines(rows: list[assembly.BomRow], overrides: dict[str, str]) -> list[d
     return out
 
 
+def open_file(board_path: str) -> dict:
+    """Abrir el archivo de fabricación de una placa; si aún no lo tiene, nace aquí."""
+    project = FabProject(_board_file(board_path))
+    if not project.path.is_file():
+        project.save()
+    return overview(board_path)
+
+
 def overview(board_path: str) -> dict:
     """Todo lo que se dibuja sin ir a internet: placa, pedido y BOM."""
     path = _board_file(board_path)
@@ -109,7 +117,7 @@ def overview(board_path: str) -> dict:
                   "footprints": len(board.footprints)},
         "fab": {"id": fab.id, "name": fab.name, "checked_on": fab.data.get("checked_on", "")},
         "fabs": [{"id": f["id"], "name": f["name"]} for f in available_fabs()],
-        "configured": project.path.is_file(), "rules_file": str(rules) if rules.is_file() else "",
+        "configured": project.configured, "rules_file": str(rules) if rules.is_file() else "",
         "options": _options(opts), "board_choices": BOARD_CHOICES, "warnings": warnings,
         "bom": _bom_lines(rows, overrides), "report": report,
         "proposals": pending, "approved": approved,
@@ -218,7 +226,7 @@ def prepare(board_path: str, boards: int, kicad_cli: str | None = None, runner=N
     """DRC, gerbers y taladros, BOM, CPL y stock en la carpeta de la fábrica."""
     path = _board_file(board_path)
     project = FabProject(path)
-    if not project.path.is_file():  # primera vez: guarda el pedido y sus reglas
+    if not project.configured:  # primera vez: guarda el pedido y sus reglas
         service.setup(str(path), project.fab_id,
                       _effective_options(project, read_board(str(path))))
     res = service.export_all(str(path), max(1, int(boards)), runner=runner, cli=kicad_cli)

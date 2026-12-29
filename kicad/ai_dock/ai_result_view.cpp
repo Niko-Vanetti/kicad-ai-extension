@@ -9,6 +9,7 @@
 #include "ai_dock.h"
 #include "ai_dock_theme.h"
 #include "ai_dock_widgets.h"
+#include "ai_fab_page.h"
 
 #include <algorithm>
 #include <climits>
@@ -202,6 +203,20 @@ std::vector<RESULT_SHOT> ShotsOf( const SOURCES& aFrom )
         board.solid = true;
         board.title = T( "Vista en 3D" );
         shots.push_back( board );
+
+        // Su archivo sale siempre: nace al abrirlo.
+        wxFileName order = aFrom.project;
+        order.SetExt( FAB_EXT );
+        board.solid = false;
+        board.fab = true;
+        board.title = T( "Fabricación" );
+        board.source = order.GetFullPath();
+        order.SetExt( wxS( "kicad_pcb" ) );         // el pedido es de la guardada, no de la copia que se está viendo
+
+        if( order.FileExists() )
+            board.root = order.GetFullPath();
+
+        shots.push_back( board );
     }
 
     if( aFrom.sch.FileExists() )
@@ -275,7 +290,13 @@ RESULT_VIEW::RESULT_VIEW( wxWindow* aParent ) :
     Bind( wxEVT_MOUSEWHEEL,
           [this]( wxMouseEvent& e )
           {
-              if( tree().Contains( e.GetPosition() ) )
+              if( layers().Contains( e.GetPosition() ) )
+              {
+                  const int all = static_cast<int>( m_layers.size() ) * FromDIP( 24 ) + FromDIP( 40 );
+                  m_layerScroll = std::clamp( m_layerScroll - e.GetWheelRotation() * FromDIP( 24 ) * 3 / 120, 0, std::max( 0, all - layers().height ) );
+                  Refresh();
+              }
+              else if( tree().Contains( e.GetPosition() ) )
                   slide( m_scroll - e.GetWheelRotation() * FromDIP( 28 ) * 3 / 120 );
           } );
 
@@ -541,6 +562,13 @@ void RESULT_VIEW::SetAsk( std::function<void( const wxString& )> aAsk )
 }
 
 
+void RESULT_VIEW::Ask( const wxString& aText )
+{
+    if( g_ask )
+        g_ask( aText );
+}
+
+
 bool RESULT_VIEW::Any()
 {
     return !g_shots.empty();
@@ -606,8 +634,11 @@ void RESULT_VIEW::seat()
     m_research->Show( any && g_research );
     m_flip->Show( any && m_shot.solid );
 
-    for( FLAT_BUTTON* button : { m_editor, m_less, m_fit, m_plus } )
-        button->Show( any );
+    m_editor->Show( any );
+    m_editor->SetLabel( m_shot.fab ? T( "Abrir en su ventana" ) : T( "Abrir en el editor" ) );
+
+    for( FLAT_BUTTON* button : { m_less, m_fit, m_plus } )
+        button->Show( any && !m_shot.fab );
 
     int x = GetClientSize().x - FromDIP( 6 );
 
@@ -623,6 +654,9 @@ void RESULT_VIEW::seat()
 
     if( m_canvas )
         m_canvas->SetSize( stage() );
+
+    if( m_fab )
+        m_fab->SetSize( stage() );
 }
 
 
@@ -634,6 +668,12 @@ void RESULT_VIEW::show( int aIndex, bool aKeep )
     m_part = {};
     m_failed = false;
 
+    if( !m_shot.board || m_shot.solid || m_shot.fab || !aKeep )
+    {
+        m_layers.clear();
+        m_layerScroll = 0;
+    }
+
     // Leerla espera a que se vea: con el panel escondido no gasta nada.
     m_due = count > 0;
     m_keep = aKeep;
@@ -644,6 +684,9 @@ void RESULT_VIEW::show( int aIndex, bool aKeep )
         m_canvas = nullptr;
     }
 
+    if( m_fab && !m_shot.fab )
+        m_fab->Hide();
+
     seat();
     Refresh();
 }
@@ -653,6 +696,26 @@ void RESULT_VIEW::load()
 {
     if( !std::exchange( m_due, false ) || m_index >= static_cast<int>( g_shots.size() ) )
         return;
+
+    if( m_shot.fab )
+    {
+        if( m_canvas )
+            m_canvas->Hide();
+
+        m_canvas = nullptr;
+
+        if( !m_fab )
+        {
+            m_fab = new FAB_PAGE( this );
+            m_fab->OnAskAssistant = &RESULT_VIEW::Ask;
+        }
+
+        m_fab->Load( m_shot.root );
+        m_fab->Show();
+        seat();
+        Refresh();
+        return;
+    }
 
     const int     kind = m_shot.solid ? 2 : m_shot.board ? 1 : 0;
     LIVE_CANVAS*& canvas = m_canvases[kind];
@@ -707,12 +770,13 @@ void RESULT_VIEW::load()
     else
         canvas->Show();
 
+    m_layers = m_canvas ? m_canvas->Layers() : std::vector<LIVE_LAYER>();
     seat();
     Refresh();
 }
 
 
-wxRect RESULT_VIEW::tree() const
+wxRect RESULT_VIEW::column() const
 {
     const int head = FromDIP( 36 );
     int       wide = 0;
@@ -730,9 +794,45 @@ wxRect RESULT_VIEW::tree() const
 }
 
 
+wxRect RESULT_VIEW::layers() const
+{
+    const wxRect all = column();
+
+    if( m_layers.empty() || !all.width )
+        return wxRect();
+
+    // Todas si caben, sin quitarle a la lista más de lo que le sobra o la mitad.
+    const int want = static_cast<int>( m_layers.size() ) * FromDIP( 24 ) + FromDIP( 40 );
+    const int rows = static_cast<int>( Rows().size() ) * FromDIP( 28 ) + FromDIP( 8 );
+    const int tall = std::min( want, std::max( all.height - rows, all.height / 2 ) );
+    return wxRect( 0, all.y + all.height - tall, all.width, tall );
+}
+
+
+wxRect RESULT_VIEW::tree() const
+{
+    wxRect all = column();
+    all.height -= layers().height;
+    return all;
+}
+
+
+int RESULT_VIEW::layerAt( const wxPoint& aAt ) const
+{
+    const wxRect box = layers();
+    const int    from = aAt.y - box.y - FromDIP( 34 );
+
+    if( !box.Contains( aAt ) || from < 0 )
+        return -1;
+
+    const int at = ( from + m_layerScroll ) / FromDIP( 24 );
+    return at < static_cast<int>( m_layers.size() ) ? at : -1;
+}
+
+
 wxRect RESULT_VIEW::stage() const
 {
-    const wxRect left = tree();
+    const wxRect left = column();
     const int    gap = FromDIP( 8 ), foot = m_part.ref.IsEmpty() ? 0 : FromDIP( 92 ) + gap;
     return wxRect( left.width + gap, left.y, std::max( 1, GetClientSize().x - left.width - 2 * gap ), std::max( 1, left.height - gap - foot ) );
 }
@@ -848,12 +948,30 @@ void RESULT_VIEW::onMouse( wxMouseEvent& aEvent )
     if( std::exchange( m_hover, row ) != row )
         Refresh();
 
-    SetCursor( row >= 0 || ask ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
+    const int layer = aEvent.Leaving() ? -1 : layerAt( at );
+
+    if( std::exchange( m_layerHover, layer ) != layer )
+        Refresh();
+
+    SetCursor( row >= 0 || layer >= 0 || ask ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
 
     if( aEvent.LeftDown() || aEvent.LeftDClick() )
     {
         if( row >= 0 )
+        {
             press( at );
+        }
+        else if( layer >= 0 && m_canvas )
+        {
+            // El ojo la enciende o la apaga; el nombre la pone encima.
+            if( at.x < FromDIP( 50 ) )
+                m_canvas->ShowLayer( m_layers[layer].id, !m_layers[layer].shown );
+            else
+                m_canvas->TopLayer( m_layers[layer].id );
+
+            m_layers = m_canvas->Layers();
+            Refresh();
+        }
         else if( ask )
             g_ask( wxString::Format( T( "¿Qué hace %s (%s) en este circuito y por qué se eligió?" ), m_part.ref, m_part.value ) );
     }
@@ -942,7 +1060,7 @@ void RESULT_VIEW::onPaint()
 
         wxString title = g_shots[m_index].title;
 
-        if( g_shots[m_index].solid )
+        if( g_shots[m_index].solid || g_shots[m_index].fab )
             title = wxFileName( g_shots[m_index].project ).GetName() + T( "  ›  " ) + title;
 
         // De dónde cuelga: «Placa › Sensor».
@@ -962,7 +1080,7 @@ void RESULT_VIEW::onPaint()
                      ( head - dc.GetCharHeight() ) / 2 );
     }
 
-    if( !m_canvas )
+    if( !m_canvas && !( m_shot.fab && m_fab ) )
     {
         dc.SetFont( theme.Font() );
         dc.SetTextForeground( theme.Muted() );
@@ -1029,9 +1147,55 @@ void RESULT_VIEW::onPaint()
             }
 
             const RESULT_SHOT& shot = g_shots[row.shot];
-            dc.DrawBitmap( KiBitmapBundle( shot.board ? BITMAPS::icon_pcbnew_24 : BITMAPS::icon_eeschema_24 ).GetBitmap( wxSize( icon, icon ) ),
+            dc.DrawBitmap( KiBitmapBundle( shot.fab ? BITMAPS::icon_gerbview_24 : shot.board ? BITMAPS::icon_pcbnew_24 : BITMAPS::icon_eeschema_24 ).GetBitmap( wxSize( icon, icon ) ),
                            x, y + ( tall - icon ) / 2, true );
             name( shot.title, x + icon + FromDIP( 6 ), theme.Text() );
+        }
+    }
+
+    if( const wxRect box = layers(); box.height )
+    {
+        const int  tall = FromDIP( 24 ), top = box.y + FromDIP( 34 );
+        const auto used = std::count_if( m_layers.begin(), m_layers.end(), []( const LIVE_LAYER& l ) { return l.used; } );
+        const auto copper = used ? used : std::count_if( m_layers.begin(), m_layers.end(), []( const LIVE_LAYER& l ) { return l.copper; } );
+        dc.SetPen( wxPen( theme.Line() ) );
+        dc.DrawLine( FromDIP( 10 ), box.y, box.width - FromDIP( 4 ), box.y );
+        dc.SetFont( theme.BoldFont() );
+        dc.SetTextForeground( theme.Text() );
+        dc.DrawText( T( "Capas" ), FromDIP( 12 ), box.y + ( FromDIP( 34 ) - dc.GetCharHeight() ) / 2 );
+        const int after = FromDIP( 20 ) + dc.GetTextExtent( T( "Capas" ) ).x;
+        dc.SetFont( theme.SmallFont() );
+        dc.SetTextForeground( theme.Muted() );
+        dc.DrawText( wxString::Format( T( "%d de cobre" ), static_cast<int>( copper ) ), after, box.y + ( FromDIP( 34 ) - dc.GetCharHeight() ) / 2 );
+        dc.SetFont( theme.Font() );
+
+        const wxDCClipper                  clip( dc, wxRect( 0, top, box.width, std::max( 1, box.GetBottom() + 1 - top ) ) );
+        std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+
+        if( gc )
+            gc->Clip( 0, top, box.width, box.GetBottom() + 1 - top );
+
+        for( int i = 0, y = top - m_layerScroll; i < static_cast<int>( m_layers.size() ); ++i, y += tall )
+        {
+            const LIVE_LAYER& layer = m_layers[i];
+
+            if( !gc || y + tall < top || y > box.GetBottom() )
+                continue;
+
+            if( layer.top || i == m_layerHover )
+            {
+                FillRoundRect( gc.get(), wxRect2DDouble( FromDIP( 4 ), y + 1, box.width - FromDIP( 6 ), tall - 2 ), FromDIP( 6 ),
+                               layer.top ? theme.Bg3() : theme.Bg2() );
+            }
+
+            const double chip = FromDIP( 11 ), eye = FromDIP( 14 ), middle = y + tall / 2.0;
+            FillRoundRect( gc.get(), wxRect2DDouble( FromDIP( 12 ), middle - chip / 2, chip, chip ), FromDIP( 3 ), layer.colour );
+            DrawIcon( gc.get(), layer.shown ? ICON::EYE : ICON::EYE_OFF, wxRect2DDouble( FromDIP( 31 ), middle - eye / 2, eye, eye ),
+                      layer.shown ? theme.Text() : theme.Dim() );
+            gc->Flush();
+            dc.SetTextForeground( layer.shown ? theme.Text() : theme.Dim() );
+            dc.DrawText( wxControl::Ellipsize( layer.name, dc, wxELLIPSIZE_END, std::max( 1, box.width - FromDIP( 60 ) ), wxELLIPSIZE_FLAGS_NONE ),
+                         FromDIP( 53 ), y + ( tall - dc.GetCharHeight() ) / 2 );
         }
     }
 

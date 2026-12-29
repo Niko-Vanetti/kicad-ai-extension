@@ -216,7 +216,7 @@ wxWindow* MODULES_PAGE::buildListColumn()
     m_recheck->SetToolTip( T( "Vuelve a leer los módulos y la placa guardada" ) );
     m_listNote = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
 
-    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL );
+    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL, wxREMOVE_LEADING_SPACES );
     buttons->Add( m_add, 0, wxRIGHT | wxTOP, FromDIP( 6 ) );
     buttons->Add( m_recheck, 0, wxTOP, FromDIP( 6 ) );
 
@@ -294,7 +294,7 @@ wxWindow* MODULES_PAGE::buildPlaceColumn()
     m_signals->SetMinSize( FromDIP( wxSize( 120, 40 ) ) );
     m_missingNote = MakeLabel( signalsCard, wxEmptyString, theme.Warn(), theme.SmallFont() );
 
-    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL );
+    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL, wxREMOVE_LEADING_SPACES );
     buttons->Add( m_placeBtn, 0, wxRIGHT | wxTOP, FromDIP( 6 ) );
     buttons->Add( m_askAi, 0, wxTOP, FromDIP( 6 ) );
 

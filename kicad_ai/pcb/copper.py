@@ -21,6 +21,7 @@ RISE_C = 20.0               # lo que se deja calentar una pista de potencia
 SIGNAL, WIDEST = 0.25, 1.5  # mm. De ahí en adelante, un vertido alrededor de la pista
 VIA = (0.6, 0.3)
 POWER_VIA = (0.8, 0.4)
+HOME_VIA = 1.3, 0.6         # lo mínimo que se taladra a mano y deja cobre alrededor
 VIA_AMPS = 1.5              # lo que se le pide a una vía de 0,4 mm
 STITCH_MM = 9.0
 RETURN_MM = 2.0             # de la vía de una señal a la de masa por la que vuelve su corriente
@@ -32,11 +33,12 @@ class Copper:
     widths: dict[str, float]                        # red → mm de pista
     pours: dict[str, float]                         # red → mm de cobre que necesita en total
     guessed: set[str] = field(default_factory=set)
+    home: bool = False                              # hecha en casa: por sus vías pasa un cable
 
     def classes(self) -> list[dict]:
         out = []
         for w in sorted(set(self.widths.values()), reverse=True):
-            via = POWER_VIA if w >= 0.6 else VIA
+            via = HOME_VIA if self.home else POWER_VIA if w >= 0.6 else VIA
             out.append({"name": f"Potencia {w:g} mm".replace(".", ",") if w >= 0.6 else f"Alimentación {w:g} mm".replace(".", ","),
                         "width": w, "via": via[0], "drill": via[1], "nets": sorted(n for n, v in self.widths.items() if v == w)})
         return out

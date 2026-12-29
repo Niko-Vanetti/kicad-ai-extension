@@ -250,7 +250,7 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
           "parámetros SPICE de la familia, los afina con ngspice y comprueba cada valor "
           "contra el datasheet. Lo guarda en la biblioteca local del usuario. Si es una "
           "pieza de fabricante se comparte con la base comunitaria según lo que la "
-          "persona eligió en la ventana Componentes; las piezas propias nunca salen. Para un "
+          "persona eligió en «Colocar símbolos», botón «Compartir modelos»; las piezas propias nunca salen. Para un "
           "integrado cualquiera usa family chip: escribes su comportamiento y sus pruebas, y se "
           "guarda solo si todas pasan.",
           {"family": _FAMILY, "mpn": {"type": "string"},
@@ -374,7 +374,7 @@ def register_component_tools(tool: Callable, library: LocalLibrary | None = None
     @tool("component_share_request",
           "Vuelve a pedir la subida de un componente de fabricante de la biblioteca local "
           "(por ejemplo, tras corregirlo). NO decide: la subida sigue lo que la persona "
-          "eligió en la ventana Componentes. Las piezas propias nunca se suben.",
+          "eligió en «Colocar símbolos», botón «Compartir modelos». Las piezas propias nunca se suben.",
           {"id": {"type": "string"}}, ["id"])
     def _(args):
         rec = library.get(args["id"])

@@ -184,7 +184,7 @@ Usa una placa de prueba que puedas romper.
   acceso a ese sitio estaba bloqueado.
 - [ ] **5.6 Sustitutos.** Con una pieza sin stock, pide sustitutos y aprueba
   uno en la ventana.
-  Esperado: queda en `<placa>.fab.json` y entra en la BOM. El agente no puede
+  Esperado: queda en `<placa>.kicad_fab` y entra en la BOM. El agente no puede
   aprobar por su cuenta.
 
 ## 6. Firmware ESP32 (PR #1)

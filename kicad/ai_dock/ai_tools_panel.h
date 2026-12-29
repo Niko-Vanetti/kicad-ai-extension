@@ -6,8 +6,7 @@
 
 /**
  * @file ai_tools_panel.h
- * Panel de abajo «Herramientas»: todo lo que no es la IA. Simulación,
- * Componentes, Fabricación, Firmware y Módulos. La simulación corre el
+ * Panel de abajo «Herramientas»: simulación, firmware y módulos. La simulación corre el
  * esquemático del proyecto con el ngspice de KiCad a través del motor.
  */
 
@@ -39,8 +38,6 @@ namespace AI_DOCK
 {
 
 class AI_ENGINE;
-class COMPONENTS_PAGE;
-class FAB_PAGE;
 class FIRMWARE_PAGE;
 class MODULES_PAGE;
 
@@ -221,8 +218,6 @@ public:
     enum PAGE
     {
         SIMULATION = 0,
-        COMPONENTS,
-        FABRICATION,
         FIRMWARE,
         MODULES,
         PAGE_COUNT
@@ -241,8 +236,6 @@ public:
     /// editor; aEditor es "pcbnew" o "eeschema".
     void AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame, const wxString& aEditor );
 
-    COMPONENTS_PAGE* GetComponents() const { return m_components; }
-    FAB_PAGE*        GetFabrication() const { return m_fab; }
     FIRMWARE_PAGE*   GetFirmware() const { return m_firmware; }
     MODULES_PAGE*    GetModules() const { return m_modules; }
 
@@ -313,7 +306,6 @@ private:
     /// Enseña bajo la pantalla lo último que escribió el programa. Vacío: se oculta.
     void showProgram( const wxString& aText, bool aError = false );
     wxString schematicPath() const;
-    wxString kicadCliPath() const;
 
     /// Oculta controles opcionales de la barra cuando el panel es estrecho.
     void fitToolbar();
@@ -334,8 +326,6 @@ private:
     wxStaticText* m_program = nullptr;            ///< consola del programa del ESP32
     std::vector<wxString> m_serial;
     SCOPE_VIEW*   m_scope;
-    COMPONENTS_PAGE* m_components = nullptr;
-    FAB_PAGE*        m_fab = nullptr;
     FIRMWARE_PAGE*   m_firmware = nullptr;
     MODULES_PAGE*    m_modules = nullptr;
     ROW_LIST*     m_probeList = nullptr;

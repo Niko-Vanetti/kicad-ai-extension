@@ -600,6 +600,26 @@ void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
         path.AddLineToPoint( P( 0.77, 0.26 ) );
         break;
 
+    case ICON::EYE:
+    case ICON::EYE_OFF:
+        path.MoveToPoint( P( 0.04, 0.50 ) );
+        path.AddCurveToPoint( P( 0.26, 0.12 ), P( 0.74, 0.12 ), P( 0.96, 0.50 ) );
+        path.AddCurveToPoint( P( 0.74, 0.88 ), P( 0.26, 0.88 ), P( 0.04, 0.50 ) );
+        path.CloseSubpath();
+
+        if( aIcon == ICON::EYE )
+        {
+            const wxPoint2DDouble pupil = P( 0.50, 0.50 );
+            path.AddCircle( pupil.m_x, pupil.m_y, 0.15 * aBox.m_width );
+        }
+        else
+        {
+            path.MoveToPoint( P( 0.14, 0.90 ) );
+            path.AddLineToPoint( P( 0.86, 0.10 ) );
+        }
+
+        break;
+
     case ICON::NONE:
         return;
     }

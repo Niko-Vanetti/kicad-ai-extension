@@ -17,6 +17,7 @@
 #include <functional>
 #include <vector>
 
+#include <wx/colour.h>
 #include <wx/panel.h>
 #include <wx/string.h>
 
@@ -46,6 +47,18 @@ struct LIVE_PART
     wxString about;
 };
 
+/// Una capa de la placa, como en la lista del editor.
+struct LIVE_LAYER
+{
+    int      id = 0;
+    wxString name;
+    wxColour colour;
+    bool     copper = false;
+    bool     used = false;          ///< de cobre y con pistas o vertidos
+    bool     shown = true;
+    bool     top = false;           ///< la que se ve por encima
+};
+
 
 class LIVE_CANVAS : public wxPanel
 {
@@ -59,6 +72,11 @@ public:
 
     /// En 3D, la placa por el otro lado.
     virtual void Flip() {}
+
+    /// Las capas de la placa que tienen algo, con todas las de cobre primero.
+    virtual std::vector<LIVE_LAYER> Layers() const { return {}; }
+    virtual void                    ShowLayer( int aLayer, bool aShow ) {}
+    virtual void                    TopLayer( int aLayer ) {}
 
     std::function<void( const wxString& aSheet )> OnSheet;       ///< un clic en el cuadro de una hoja
     std::function<void( const LIVE_PART* )>       OnPart;        ///< un clic en una pieza, o en nada

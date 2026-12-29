@@ -53,7 +53,7 @@ extensión y no una cláusula de la licencia:
   le pregunte cada vez.
 - Las piezas propias (un semiconductor inventado, un diseño interno) nunca
   salen del equipo.
-- No hay subidas ocultas: cada envío aparece en la ventana Componentes.
+- No hay subidas ocultas: cada envío aparece en «Colocar símbolos», botón «Compartir modelos».
 
 Una condición de uso dentro de la licencia ("solo puedes usar el programa si
 compartes") haría que la extensión dejara de ser software libre y chocaría

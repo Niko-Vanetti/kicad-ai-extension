@@ -24,6 +24,7 @@
 namespace AI_DOCK
 {
 
+class FAB_PAGE;
 class FLAT_BUTTON;
 
 inline const wxString RESULT_WINDOW_NAME = wxS( "KiCadAI_Result" );
@@ -42,6 +43,7 @@ struct RESULT_SHOT
     wxString              project;          ///< de qué placa es
     bool                  board = false;
     bool                  solid = false;    ///< la placa en 3D
+    bool                  fab = false;      ///< su archivo de fabricación
     wxString              title;
     int                   depth = 0;        ///< cuánto cuelga la hoja
     wxString              source;           ///< el .kicad_sch o .kicad_pcb que se ve
@@ -91,6 +93,7 @@ public:
 
     /// «Preguntar» en la ficha de una pieza.
     static void SetAsk( std::function<void( const wxString& )> aAsk );
+    static void Ask( const wxString& aText );
 
     /// Cambió la lista de hojas. Se sigue en la que se estaba viendo.
     void Renew();
@@ -101,7 +104,10 @@ private:
     void   onPaint();
     void   onMouse( wxMouseEvent& aEvent );
     void   seat();                           ///< los botones de arriba y el lienzo
+    wxRect column() const;                   ///< la de la izquierda: la lista y, con la placa, sus capas
     wxRect tree() const;
+    wxRect layers() const;
+    int    layerAt( const wxPoint& aAt ) const;
     wxRect stage() const;
     wxRect card() const;                     ///< la ficha de la pieza elegida
     wxRect askButton() const;
@@ -115,9 +121,13 @@ private:
 
     LIVE_CANVAS* m_canvases[3] = {};         ///< esquema, placa y 3D: cada uno nace la primera vez que se mira
     LIVE_CANVAS* m_canvas = nullptr;         ///< el que se ve
+    FAB_PAGE*    m_fab = nullptr;            ///< el pedido, en lugar del lienzo
     RESULT_SHOT  m_shot;                     ///< la que se ve
     LIVE_PART    m_part;                     ///< la pieza con ficha
     int          m_index = 0;
+    std::vector<LIVE_LAYER> m_layers;        ///< las de la placa que se ve
+    int          m_layerHover = -1;
+    int          m_layerScroll = 0;
     int          m_hover = -1;
     int          m_scroll = 0;               ///< lo que se ha bajado la lista
     bool         m_due = false;              ///< falta abrirla

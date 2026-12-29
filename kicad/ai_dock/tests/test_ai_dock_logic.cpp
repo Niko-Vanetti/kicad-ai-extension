@@ -502,9 +502,6 @@ static void TestFirmware()
     CHECK( PinStateText( 0 ) == "0 (bajo)" );
     CHECK( PinStateText( -1 ) == "Sin usar" );
     CHECK( PinStateText( 0, 1000.0, 0.5 ) == "PWM 1 kHz · 50 %" );
-    CHECK( PinChangesText( 0 ) == "Sin cambios" );
-    CHECK( PinChangesText( 1 ) == "1 cambio" );
-    CHECK( PinChangesText( 1300 ) == "1.300 cambios" );
     CHECK( FormatDuration( 500 ) == "500 ms" );
     CHECK( FormatDuration( 5000 ) == "5 s" );
     CHECK( FormatDuration( 1500 ) == "1,5 s" );
@@ -557,7 +554,16 @@ static void TestComponents()
 
     CHECK( SimStatusText( "simbolo" ).find( "símbolo" ) != std::string::npos );
     CHECK( SimStatusText( "ia" ).find( "datasheet" ) != std::string::npos );
-    CHECK( SimStatusText( "" ).find( "Todavía" ) == 0 );
+    CHECK( SimStatusText( "" ).find( "solo" ) != std::string::npos );
+    CHECK( EnglishQuery( "Regulador de 3.3V" ) == "regulator 3.3V" );
+    CHECK( EnglishQuery( "resist" ) == "resist" );
+    CHECK( EnglishQuery( "resistenc" ) == "resistor" );
+    CHECK( EnglishQuery( "condensadores" ) == "capacitor" );
+    CHECK( EnglishQuery( "botón" ) == "button" );
+    CHECK( EnglishQuery( "LM317" ) == "LM317" );
+    CHECK( InPartKind( PartKinds()[0], "Device", "R_US" ) );
+    CHECK( !InPartKind( PartKinds()[0], "Device", "Rotary" ) );
+    CHECK( InPartKind( PartKinds()[5], "Transistor_FET", "2N7002" ) );
 
     COMPONENT_HIT hit;
     hit.libId = "Device:D_TVS";
