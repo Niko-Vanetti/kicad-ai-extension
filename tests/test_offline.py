@@ -10,6 +10,7 @@ import sys
 import threading
 import unittest
 import urllib.request
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -19,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 from kicad_ai import calculators, server  # noqa: E402
 from kicad_ai.agent import ChatController  # noqa: E402
 from kicad_ai.tools import build_tools  # noqa: E402
-from providers import get_catalog  # noqa: E402
+from providers import get_catalog, registry  # noqa: E402
 from providers.anthropic_api import AnthropicSession  # noqa: E402
 from providers.base import ProviderError, ToolSpec, run_tool, validate_input  # noqa: E402
 from providers.openai_compat import OpenAICompatSession  # noqa: E402
@@ -158,6 +159,14 @@ class ProviderTests(unittest.TestCase):
         self.assertTrue({"anthropic", "chatgpt", "openai", "gemini", "opencode"} <= ids)
         # Anthropic y Google no dejan usar sus suscripciones desde otras apps.
         self.assertFalse({"claude-code", "antigravity"} & ids)
+
+    def test_only_models_that_can_be_used_here_are_offered(self):
+        """Los gratuitos de OpenCode solo se permiten dentro de OpenCode, y en NVIDIA hay muchos que no conversan."""
+        seen = {"opencode": ["big-pickle", "hy4-flash-free", "glm-5.3"],
+                "nvidia": ["nvidia/nemotron-3.5-embed-8b", "perplexity-ai/pplx-decider-v1.3", "z-ai/glm-5.3-flash"]}
+        for provider, names in seen.items():
+            with mock.patch("providers.openai_compat.list_models", return_value=names):
+                self.assertEqual(registry.list_models(provider, "k"), names[-1:])
 
 
 class ServerTests(unittest.TestCase):
