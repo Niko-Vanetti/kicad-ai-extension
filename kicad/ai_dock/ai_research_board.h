@@ -60,6 +60,10 @@ public:
     /// Se vuelve a ver lo que ya había, sin empezar de cero.
     void Return();
     bool Up() const { return m_up; }
+    bool Hidden() const { return m_hidden; }
+
+    /// Con pestañas encima para salir, la × solo hace falta al mirar una página de cerca.
+    void SetTabbed() { m_tabbed = true; }
 
     /// Se guarda sin perder el collage, o vuelve.
     void SetHidden( bool aHidden );
@@ -158,7 +162,7 @@ private:
     int                     m_zoomPage = 0, m_zoomPages = 0, m_zoomTurn = 0;
     bool                    m_close = false;        ///< a tamaño de leer
     wxPoint2DDouble         m_eye;                  ///< qué parte se ve, en fracciones
-    bool                    m_reads = false, m_up = false, m_hidden = false;
+    bool                    m_reads = false, m_up = false, m_hidden = false, m_tabbed = false;
 };
 
 } // namespace AI_DOCK

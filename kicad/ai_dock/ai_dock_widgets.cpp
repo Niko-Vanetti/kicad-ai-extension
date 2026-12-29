@@ -483,8 +483,7 @@ void TAB_STRIP::onPaint( wxPaintEvent& )
         {
             if( selected )
             {
-                wxColour sel = theme.Palette().dark ? theme.Accent().ChangeLightness( 60 )
-                                                    : theme.Accent().ChangeLightness( 170 );
+                wxColour sel = theme.Palette().dark ? theme.Bg3().ChangeLightness( 125 ) : theme.Bg0();
                 FillRoundRect( gc.get(),
                                wxRect2DDouble( rc.x, FromDIP( 2 ), rc.width,
                                                size.y - FromDIP( 4 ) ),

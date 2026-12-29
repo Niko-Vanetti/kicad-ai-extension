@@ -84,6 +84,10 @@ public:
     /// Lo que investigó sigue guardado: se aparta para ver el resultado y vuelve cuando se pide.
     bool HasResearch() const;
     void ShowResearch( bool aShow );
+    bool ResearchShown() const;
+
+    /// Se empezó o se dejó de ver, lo pida quien lo pida.
+    std::function<void( bool )> OnResearch;
 
     bool Covering() const;
     void Uncover();
@@ -107,12 +111,17 @@ public:
     std::function<void( bool )> OnFollow;
 
 private:
+    void tell();
+
     wxWeakRef<wxWindow> m_canvas;
     WORK_CHIP*          m_chip;
     PAGE_CARD*          m_page;
     RESEARCH_BOARD*     m_board;
     bool                m_beside;
     bool                m_following = true;
+    bool                m_aside = false;     ///< se eligió ver el diseño: la mesa sigue llenándose detrás
+    bool                m_reading = false;   ///< en esta respuesta ya leyó algo
+    bool                m_told = false;
 };
 
 } // namespace AI_DOCK

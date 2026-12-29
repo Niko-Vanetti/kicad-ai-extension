@@ -6,7 +6,8 @@
 
 /**
  * @file ai_result_view.h
- * El proyecto al lado del chat, para recorrerlo entero sin abrir ningún editor: la jerarquía a la izquierda y, al lado,
+ * Al lado del chat, dos pestañas: lo que investigó la IA (RESEARCH_BOARD se pone encima) y el diseño, para recorrerlo
+ * entero sin abrir ningún editor: la jerarquía a la izquierda y, al lado,
  * el lienzo de KiCad con la hoja, la placa o la placa en 3D (ver ai_live_canvas.h). Un clic en un cuadro entra en su
  * hoja y un clic en una pieza dice qué es.
  */
@@ -29,6 +30,7 @@ namespace AI_DOCK
 
 class FAB_PAGE;
 class FLAT_BUTTON;
+class TAB_STRIP;
 
 inline const wxString RESULT_WINDOW_NAME = wxS( "KiCadAI_Result" );
 
@@ -97,8 +99,14 @@ public:
     /// Hay algo que enseñar.
     static bool Any();
 
-    /// Con lo que investigó a mano, un botón que lo vuelve a enseñar encima; vacío, sin botón.
-    static void SetResearch( wxWindow* aFrame, std::function<void()> aShow );
+    /// Lo que hace la pestaña «Investigación»: enseñar o apartar lo que leyó la IA.
+    static void SetResearch( std::function<void( bool )> aShow );
+
+    /// Lo investigado se empezó o se dejó de ver sin tocar la pestaña.
+    static void ResearchShown( wxWindow* aFrame, bool aShown );
+
+    /// Lo que queda debajo de las pestañas, en pantalla.
+    wxRect Below() const;
 
     /// «Preguntar» en la ficha de una pieza.
     static void SetAsk( std::function<void( const wxString& )> aAsk );
@@ -117,6 +125,7 @@ private:
     void   follow();                         ///< lo que cambia en el editor, en la lista
     void   onEditorClose( wxCloseEvent& aEvent );
     LIVE_SOURCE source() const;
+    void   pick( bool aResearch );           ///< de una pestaña a la otra
     void   seat();                           ///< los botones de arriba y el lienzo
     wxRect column() const;                   ///< la de la izquierda: la lista y, con la placa, sus capas
     wxRect tree() const;
@@ -148,7 +157,7 @@ private:
     bool         m_keep = false;
     bool         m_failed = false;
     FLAT_BUTTON* m_up;
-    FLAT_BUTTON* m_research;
+    TAB_STRIP*   m_tabs;
     wxWeakRef<wxTopLevelWindow> m_nested;    ///< el editor, mientras se edita aquí
     bool         m_settle = false;      ///< el editor acaba de entrar y falta su encuadre definitivo
     bool         m_nestBoard = false;

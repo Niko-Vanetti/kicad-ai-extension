@@ -143,7 +143,7 @@ RESEARCH_BOARD::RESEARCH_BOARD( wxWindow* aCanvas, std::function<wxRect()> aArea
           [this]( wxMouseEvent& e )
           {
               const wxPoint2DDouble at( e.GetPosition() );
-              bool                  hand = m_zoom.IsOk() || closeBox().Contains( at ) || ( !m_stick && latest().Contains( at ) )
+              bool                  hand = m_zoom.IsOk() || ( !m_tabbed && closeBox().Contains( at ) ) || ( !m_stick && latest().Contains( at ) )
                             || ( m_page.image.IsOk() && pageRect().Contains( at ) );
 
               for( size_t i = 0; i < m_landed; ++i )
@@ -220,7 +220,7 @@ void RESEARCH_BOARD::press( const wxPoint& aAt )
         m_stick = true;
         return;
     }
-    else if( closeBox().Contains( at ) )
+    else if( !m_tabbed && closeBox().Contains( at ) )
     {
         Leave();
         return;
@@ -727,8 +727,9 @@ void RESEARCH_BOARD::rebuild()
 
     gc->SetInterpolationQuality( wxINTERPOLATION_BEST );
 
-    DrawIcon( gc.get(), ICON::CLOSE, wxRect2DDouble( closeBox().m_x + FromDIP( 7 ), closeBox().m_y + FromDIP( 7 ), FromDIP( 14 ), FromDIP( 14 ) ),
-              theme.Muted() );
+    if( !m_tabbed )
+        DrawIcon( gc.get(), ICON::CLOSE, wxRect2DDouble( closeBox().m_x + FromDIP( 7 ), closeBox().m_y + FromDIP( 7 ), FromDIP( 14 ), FromDIP( 14 ) ),
+                  theme.Muted() );
 
     if( !m_page.image.IsOk() )
         return;

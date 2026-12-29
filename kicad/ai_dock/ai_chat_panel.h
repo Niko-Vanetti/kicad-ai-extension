@@ -261,6 +261,9 @@ public:
     /// En la ventana principal: enseña lo que la IA investiga.
     bool Researching() const;
 
+    /// Hay algo investigado, se vea o no.
+    bool Researched() const;
+
     /// El botón que enseña o esconde el panel de la derecha; aUseful, si hay algo en él.
     void ShowSideButton( bool aUseful, bool aShown );
 

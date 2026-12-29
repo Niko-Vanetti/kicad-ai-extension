@@ -61,7 +61,8 @@ std::map<wxString, bool>                  g_open;                ///< qué está
 std::function<void( const wxString&, const wxString& )> g_hand;  ///< abrir en su editor
 std::function<void( const wxString&, const wxString& )> g_menu;
 std::function<bool( const wxString&, bool )> g_edit;             ///< abrir el editor sin enseñarlo
-std::function<void()>                     g_research;
+std::function<void( bool )>               g_research;
+bool                                      g_reading = false;     ///< la pestaña que se ve es la de investigación
 std::function<void( const wxString& )>    g_ask;
 wxWeakRef<wxWindow>                       g_frame;
 
@@ -269,8 +270,9 @@ RESULT_VIEW::RESULT_VIEW( wxWindow* aParent ) :
     auto canvas = [this]( auto aDo ) { return [this, aDo]() { if( m_canvas ) aDo( m_canvas ); }; };
 
     m_up = button( T( "‹" ), T( "Volver a la hoja de la que cuelga" ), [this]() { up(); } );
-    m_research = button( T( "Investigación" ), T( "Volver a ver las hojas que leyó la IA y lo que sacó de ellas" ),
-                         []() { if( g_research ) g_research(); } );
+    m_tabs = new TAB_STRIP( this, wxID_ANY, { T( "Diseño" ), T( "Investigación" ) }, TAB_STRIP::STYLE::SEGMENTS );
+    m_tabs->SetSelection( g_reading );
+    m_tabs->Bind( wxEVT_CHOICE, [this]( wxCommandEvent& ) { pick( m_tabs->GetSelection() == 1 ); } );
     m_edit = button( T( "Editar" ), T( "Mover, cablear y cambiar cosas aquí mismo, con las teclas de KiCad. También con doble clic." ), [this]() { edit(); } );
     m_done = new FLAT_BUTTON( this, wxID_ANY, T( "Listo" ), FLAT_BUTTON::KIND::PRIMARY );
     m_done->SetToolTip( T( "Guardar y volver a solo mirar" ) );
@@ -617,7 +619,6 @@ void RESULT_VIEW::ShowProject( wxWindow* aFrame, const wxString& aFile )
 
         g_project.clear();
         g_wanted.clear();
-        g_research = nullptr;
         g_parts.clear();
         Join();
         return;
@@ -627,7 +628,6 @@ void RESULT_VIEW::ShowProject( wxWindow* aFrame, const wxString& aFile )
 
     if( project.GetFullPath() != g_project )
     {
-        g_research = nullptr;
         g_made[0].clear();
         g_made[1].clear();
         g_wanted.clear();
@@ -688,6 +688,9 @@ void RESULT_VIEW::ShowMade( wxWindow* aFrame, bool aBoard, const wxString& aPath
     {
         g_wanted = aPath;
         g_solid = aBoard;
+
+        if( RESULT_VIEW* view = Find( aFrame ) )
+            view->pick( false );
     }
 
     ShowProject( aFrame, wxString( g_project ) );
@@ -704,6 +707,7 @@ bool RESULT_VIEW::Open( wxWindow* aFrame, const wxString& aFile )
     // Puede no estar guardada todavía: se irá a ella en cuanto esté.
     g_wanted = aFile;
     g_solid = false;
+    view->pick( false );
 
     if( wxFileName( g_project ).GetPath() == wxFileName( aFile ).GetPath() )
         ShowProject( aFrame, wxString( g_project ) );
@@ -714,12 +718,50 @@ bool RESULT_VIEW::Open( wxWindow* aFrame, const wxString& aFile )
 }
 
 
-void RESULT_VIEW::SetResearch( wxWindow* aFrame, std::function<void()> aShow )
+void RESULT_VIEW::SetResearch( std::function<void( bool )> aShow )
 {
     g_research = std::move( aShow );
+}
 
+
+void RESULT_VIEW::ResearchShown( wxWindow* aFrame, bool aShown )
+{
     if( RESULT_VIEW* view = Find( aFrame ) )
-        view->seat();
+        view->pick( aShown );
+    else
+        g_reading = aShown;
+}
+
+
+void RESULT_VIEW::pick( bool aResearch )
+{
+    if( std::exchange( g_reading, aResearch ) != aResearch )
+    {
+        // Lo que se estuviera editando se guarda.
+        if( aResearch )
+            rest();
+
+        if( g_research )
+            g_research( aResearch );
+    }
+
+    m_tabs->SetSelection( aResearch );
+
+    if( m_canvas )
+        m_canvas->Show( !aResearch );
+
+    if( m_fab )
+        m_fab->Show( !aResearch && m_shot.fab );
+
+    seat();
+    Refresh();
+}
+
+
+wxRect RESULT_VIEW::Below() const
+{
+    const int head = FromDIP( 36 );
+    return wxRect( GetScreenPosition() + wxPoint( 1, head ), wxSize( std::max( 1, GetClientSize().x - 2 ), std::max( 1, GetClientSize().y - head - 1 ) ) );
 }
 
 
@@ -794,11 +836,10 @@ void RESULT_VIEW::Renew()
 
 void RESULT_VIEW::seat()
 {
-    const bool any = m_index < static_cast<int>( g_shots.size() );
+    const bool any = !g_reading && m_index < static_cast<int>( g_shots.size() );
+    m_tabs->SetSize( m_tabs->GetBestSize() );
+    m_tabs->SetPosition( wxPoint( FromDIP( 6 ), ( FromDIP( 36 ) - m_tabs->GetSize().y ) / 2 ) );
     m_up->Show( any && parent() >= 0 );
-    m_up->SetSize( m_up->GetBestSize() );
-    m_up->SetPosition( wxPoint( FromDIP( 4 ), ( FromDIP( 36 ) - m_up->GetSize().y ) / 2 ) );
-    m_research->Show( any && g_research );
     m_flip->Show( any && m_shot.solid );
     m_edit->Show( any && !m_nested && g_edit && !m_shot.solid && !m_shot.fab );
     m_done->Show( !!m_nested );
@@ -809,9 +850,23 @@ void RESULT_VIEW::seat()
     for( FLAT_BUTTON* button : { m_less, m_fit, m_plus } )
         button->Show( any && !m_shot.fab );
 
-    int x = GetClientSize().x - FromDIP( 6 );
+    const std::initializer_list<FLAT_BUTTON*> all = { m_plus, m_fit, m_less, m_flip, m_editor, m_edit, m_done, m_up };
+    const int                                 from = m_tabs->GetRect().GetRight() + FromDIP( 8 );
+    int                                       x = GetClientSize().x - FromDIP( 6 );
 
-    for( FLAT_BUTTON* button : { m_plus, m_fit, m_less, m_flip, m_editor, m_edit, m_done, m_research } )
+    // En un panel estrecho sobran los que ya hacen la rueda y el doble clic.
+    for( FLAT_BUTTON* spare : { m_less, m_plus, m_fit } )
+    {
+        int need = 0;
+
+        for( FLAT_BUTTON* button : all )
+            need += button->IsShown() ? button->GetBestSize().x : 0;
+
+        if( x - need < from )
+            spare->Hide();
+    }
+
+    for( FLAT_BUTTON* button : all )
     {
         if( !button->IsShown() )
             continue;
@@ -869,7 +924,7 @@ void RESULT_VIEW::show( int aIndex, bool aKeep )
 
 void RESULT_VIEW::load()
 {
-    if( !std::exchange( m_due, false ) || m_index >= static_cast<int>( g_shots.size() ) )
+    if( g_reading || !std::exchange( m_due, false ) || m_index >= static_cast<int>( g_shots.size() ) )
         return;
 
     if( m_nested )
@@ -983,7 +1038,7 @@ wxRect RESULT_VIEW::column() const
     for( const PART& part : g_parts )
         wide = std::max( wide, g_parts.size() > 1 ? GetTextExtent( part.name ).x + FromDIP( 44 ) : 0 );
 
-    wide = g_shots.size() > 1 || g_parts.size() > 1
+    wide = !g_reading && ( g_shots.size() > 1 || g_parts.size() > 1 )
                    ? std::clamp( wide, FromDIP( 110 ), std::max( FromDIP( 110 ), GetClientSize().x / 3 ) ) : 0;
     return wxRect( 0, head, wide, std::max( 0, GetClientSize().y - head ) );
 }
@@ -1192,8 +1247,20 @@ void RESULT_VIEW::onPaint()
     dc.Clear();
 
     const wxSize size = GetClientSize();
-    const int    head = FromDIP( 36 );
     const bool   any = m_index < static_cast<int>( g_shots.size() );
+
+    if( g_reading )
+    {
+        // Encima va la mesa de investigación; esto se ve si todavía no hay nada en ella.
+        dc.SetFont( theme.Font() );
+        dc.SetTextForeground( theme.Muted() );
+        dc.DrawLabel( T( "Aún no hay nada investigado.\nAquí quedan las hojas de datos que lea la IA y lo que saque de cada una." ), wxRect( size ),
+                      wxALIGN_CENTER );
+        dc.SetPen( wxPen( theme.Line() ) );
+        dc.SetBrush( *wxTRANSPARENT_BRUSH );
+        dc.DrawRectangle( 0, 0, size.x, size.y );
+        return;
+    }
 
     if( m_due )
         CallAfter( [this]() { load(); } );
@@ -1241,38 +1308,6 @@ void RESULT_VIEW::onPaint()
             dc.SetTextForeground( theme.OnAccent() );
             dc.DrawLabel( T( "Preguntar" ), button, wxALIGN_CENTER );
         }
-    }
-
-    if( any )
-    {
-        int right = size.x;
-
-        for( FLAT_BUTTON* button : { m_research, m_done, m_edit, m_editor, m_flip, m_less } )
-        {
-            if( button->IsShown() )
-                right = std::min( right, button->GetPosition().x );
-        }
-
-        wxString title = g_shots[m_index].title;
-
-        if( g_shots[m_index].solid || g_shots[m_index].fab )
-            title = wxFileName( g_shots[m_index].project ).GetName() + T( "  ›  " ) + title;
-
-        // De dónde cuelga: «Placa › Sensor».
-        for( int i = m_index, depth = g_shots[m_index].depth; i >= 0 && depth > 1; --i )
-        {
-            if( g_shots[i].depth == depth - 1 && !g_shots[i].board )
-            {
-                title = g_shots[i].title + T( "  ›  " ) + title;
-                --depth;
-            }
-        }
-
-        dc.SetFont( theme.BoldFont() );
-        dc.SetTextForeground( theme.Text() );
-        const int left = m_up->IsShown() ? m_up->GetRect().GetRight() + FromDIP( 4 ) : FromDIP( 12 );
-        dc.DrawText( wxControl::Ellipsize( title, dc, wxELLIPSIZE_START, std::max( 1, right - left - FromDIP( 8 ) ), wxELLIPSIZE_FLAGS_NONE ), left,
-                     ( head - dc.GetCharHeight() ) / 2 );
     }
 
     if( !m_canvas && !( m_shot.fab && m_fab ) )

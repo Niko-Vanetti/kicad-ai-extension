@@ -1495,6 +1495,12 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     {
         m_drawer = MakeDrawer( MANAGER_NAME, aManager );
         m_boardTimer.Start( 1000 );
+        RESULT_VIEW::SetResearch(
+                [panel = wxWeakRef<AI_CHAT_PANEL>( this )]( bool aShow )
+                {
+                    if( panel && panel->Researched() )
+                        panel->m_work->ShowResearch( aShow );
+                } );
         RESULT_VIEW::SetAsk(
                 [panel = wxWeakRef<AI_CHAT_PANEL>( this )]( const wxString& aText )
                 {
@@ -1792,6 +1798,10 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
             wxWindow* whole = wxGetTopLevelParent( this );
             auto      beside = [this, whole]()
             {
+                // Las pestañas del lateral quedan a la vista: por ellas se vuelve al diseño.
+                if( const RESULT_VIEW* view = RESULT_VIEW::Find( m_manager ); view && view->IsShownOnScreen() )
+                    return wxRect( whole->ScreenToClient( view->Below().GetPosition() ), view->Below().GetSize() );
+
                 const wxPoint at = whole->ScreenToClient( GetScreenPosition() );
                 const int     end = at.x + GetSize().x;
                 return wxRect( end, at.y, whole->GetClientSize().x - end, GetSize().y );
@@ -1799,7 +1809,10 @@ void AI_CHAT_PANEL::setBusy( bool aBusy )
 
             // El mismo de una respuesta a otra: guarda lo que se investigó.
             if( !m_work || m_work->Gone() )
+            {
                 m_work = std::make_unique<WORK_VIEW>( whole, beside );
+                m_work->OnResearch = [this]( bool aShown ) { RESULT_VIEW::ResearchShown( m_manager, aShown ); };
+            }
         }
 
         follow( watched, false );
@@ -2665,6 +2678,14 @@ void AI_CHAT_PANEL::loadChat( wxString aProject )
     }
 
     const bool arrived = m_chatProject != project;
+
+    // Lo investigado para otro proyecto no viene con este.
+    if( m_manager && m_chatLoaded && !m_chatProject.IsEmpty() && arrived && !m_busy && m_work )
+    {
+        m_work.reset();
+        RESULT_VIEW::ResearchShown( m_manager, false );
+    }
+
     m_chatLoaded = true;
     m_chatProject = project;
 
@@ -3086,17 +3107,9 @@ void AI_CHAT_PANEL::onTurn( const nlohmann::json& aEvent )
     {
         if( m_manager )
         {
-            // El resultado se ve al momento; lo que investigó queda a un botón.
+            // El resultado se ve al momento; lo que investigó queda en su pestaña.
             if( aEvent.value( "first", false ) && m_work && !m_work->Gone() && m_work->HasResearch() )
-            {
                 m_work->ShowResearch( false );
-                RESULT_VIEW::SetResearch( m_manager,
-                                          [panel = wxWeakRef<AI_CHAT_PANEL>( this )]()
-                                          {
-                                              if( panel && panel->m_work && !panel->m_work->Gone() )
-                                                  panel->m_work->ShowResearch( true );
-                                          } );
-            }
 
             RESULT_VIEW::ShowMade( m_manager, Str( aEvent, "what" ) == "pcb", WStr( aEvent, "path" ), aEvent.value( "first", false ) );
         }
@@ -3348,7 +3361,13 @@ void AI_CHAT_PANEL::updateLayoutButton()
 
 bool AI_CHAT_PANEL::Researching() const
 {
-    return m_work && !m_work->Gone() && m_work->Covering();
+    return m_work && !m_work->Gone() && m_work->ResearchShown();
+}
+
+
+bool AI_CHAT_PANEL::Researched() const
+{
+    return m_work && !m_work->Gone() && ( m_work->Covering() || m_work->HasResearch() );
 }
 
 

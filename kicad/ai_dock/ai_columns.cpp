@@ -56,7 +56,7 @@ void COLUMNS::look()
         return;
 
     AI_CHAT_PANEL* chat = dynamic_cast<AI_CHAT_PANEL*>( m_auiMgr.GetPane( ASSISTANT_PANE_NAME ).window );
-    const bool     has = RESULT_VIEW::Any() || ( chat && chat->Researching() );
+    const bool     has = RESULT_VIEW::Any() || ( chat && chat->Researched() );
     const bool     side = !chat || !m_auiMgr.GetPane( ASSISTANT_PANE_NAME ).IsShown() || ( has && SidePanelWanted() )
                           || ( CurrentLook() == LOOK::SIDE && chat->Researching() );
 

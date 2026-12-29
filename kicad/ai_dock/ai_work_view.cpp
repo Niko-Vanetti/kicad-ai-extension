@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <utility>
 
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
@@ -633,6 +634,10 @@ WORK_VIEW::WORK_VIEW( wxWindow* aCanvas, std::function<wxRect()> aBeside ) :
         m_beside( static_cast<bool>( aBeside ) )
 {
     m_chip->Where = aBeside;
+
+    if( m_beside )
+        m_board->SetTabbed();
+
     m_board->OnShown = [this]() { m_chip->Front(); };
     m_chip->OnFollow = [this]( bool aOn )
     {
@@ -667,10 +672,15 @@ void WORK_VIEW::Begin( bool aCover )
     {
         m_board->Work( false, "think", T( "Preparando el trabajo" ), wxEmptyString );
         m_board->Open();
+        m_board->SetHidden( false );
     }
 
+    // Lo de otra respuesta no vuelve solo: la mesa se enseña cuando en esta se lee algo.
+    m_reading = aCover;
+    m_aside = false;
     m_chip->SetButton( !m_beside || aCover );
     m_chip->Begin();
+    tell();
 }
 
 
@@ -688,10 +698,26 @@ bool WORK_VIEW::HasResearch() const
 
 void WORK_VIEW::ShowResearch( bool aShow )
 {
-    if( aShow )
+    m_aside = !aShow;
+
+    if( aShow && !m_board->Up() )
         m_board->Return();
-    else
-        m_board->Leave();
+
+    m_board->SetHidden( !aShow );
+    tell();
+}
+
+
+bool WORK_VIEW::ResearchShown() const
+{
+    return m_board->Up() && !m_board->Hidden();
+}
+
+
+void WORK_VIEW::tell()
+{
+    if( std::exchange( m_told, ResearchShown() ) != ResearchShown() && OnResearch )
+        OnResearch( m_told );
 }
 
 
@@ -716,12 +742,14 @@ void WORK_VIEW::End( bool aStopped )
     if( m_beside && m_board->Up() && m_board->Any() )
     {
         m_board->Finish( aStopped );
-        m_board->SetHidden( false );
+        m_board->SetHidden( m_aside || ( !m_reading && m_board->Hidden() ) );
     }
     else
     {
         m_board->Leave();
     }
+
+    tell();
 }
 
 
@@ -736,9 +764,11 @@ void WORK_VIEW::Step( const std::string& aKind, const wxString& aText, const wxS
     // En la ventana principal no hay dibujo que tapar: al empezar a investigar se abre la mesa.
     if( reads && m_beside )
     {
+        m_reading = true;
         m_board->Open();
-        m_board->SetHidden( !m_following );
+        m_board->SetHidden( !m_following || m_aside );
         m_chip->SetButton( true );
+        tell();
     }
 
     m_board->Work( reads, aKind, aText, aDetail );
@@ -775,7 +805,11 @@ void WORK_VIEW::SetFollowing( bool aOn )
     m_chip->SetFollowing( aOn );
 
     if( m_beside )
-        m_board->SetHidden( !aOn );
+    {
+        m_aside = !aOn;
+        m_board->SetHidden( !aOn || ( !m_reading && m_board->Hidden() ) );
+        tell();
+    }
 }
 
 } // namespace AI_DOCK
