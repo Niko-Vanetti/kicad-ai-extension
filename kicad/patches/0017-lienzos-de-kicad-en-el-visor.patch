@@ -1,0 +1,117 @@
+diff --git a/eeschema/CMakeLists.txt b/eeschema/CMakeLists.txt
+index 6d8b9df2..ee899d0e 100644
+--- a/eeschema/CMakeLists.txt
++++ b/eeschema/CMakeLists.txt
+@@ -610,7 +610,7 @@ target_link_libraries( eeschema_kiface_objects
+         pcm )
+ 
+ # KiCad AI: los «!» de la IA y colocar piezas desde el panel (usan clases de eeschema)
+-target_sources( eeschema_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_locator.cpp ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_placer.cpp ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_drawer.cpp )
++target_sources( eeschema_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_locator.cpp ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_placer.cpp ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_drawer.cpp ${CMAKE_SOURCE_DIR}/ai_dock/sch/ai_sch_viewer.cpp )
+ 
+ # Since we're not using target_link_libraries, we need to explicitly
+ # declare the dependency
+diff --git a/eeschema/eeschema.cpp b/eeschema/eeschema.cpp
+index b08b36ec..3c71a24d 100644
+--- a/eeschema/eeschema.cpp
++++ b/eeschema/eeschema.cpp
+@@ -23,6 +23,7 @@
+  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
+  */
+ 
++#include <ai_live_canvas.h>           // KiCad AI
+ #include <core/json_serializers.h>
+ #include <pgm_base.h>
+ #include <kiface_base.h>
+@@ -138,6 +139,9 @@ static struct IFACE : public KIFACE_BASE, public UNITS_PROVIDER
+             return frame;
+         }
+ 
++        case AI_DOCK::LIVE_SHEET:           // KiCad AI: the canvas alone, to look at
++            return AI_DOCK::NewSheetCanvas( aParent );
++
+         case FRAME_SCH_SYMBOL_EDITOR:
+             return new SYMBOL_EDIT_FRAME( aKiway, aParent );
+ 
+diff --git a/eeschema/schematic.cpp b/eeschema/schematic.cpp
+index 860140b9..c92088c3 100644
+--- a/eeschema/schematic.cpp
++++ b/eeschema/schematic.cpp
+@@ -97,6 +97,10 @@ SCHEMATIC::SCHEMATIC( PROJECT* aPrj ) :
+                 if( !symbol || aProperty->Name() != _HKI( "Text" ) )
+                     return;
+ 
++                // KiCad AI: the viewer keeps a schematic of its own; each one looks after its symbols.
++                if( symbol->Schematic() != this )
++                    return;
++
+                 // TODO(JE) This will need to get smarter to enable API access
+                 SCH_SHEET_PATH sheetPath = CurrentSheet();
+ 
+diff --git a/kicad/tools/kicad_manager_control.cpp b/kicad/tools/kicad_manager_control.cpp
+index 9cf2daee..15eb7e66 100644
+--- a/kicad/tools/kicad_manager_control.cpp
++++ b/kicad/tools/kicad_manager_control.cpp
+@@ -826,6 +826,16 @@ int KICAD_MANAGER_CONTROL::ShowPlayer( const TOOL_EVENT& aEvent )
+ 
+         wxBusyCursor busy;
+         player->Show( true );
++
++        // KiCad AI: the sheet was fitted before the window had its size, so fit it again
++        if( playerType == FRAME_SCH )
++        {
++            player->CallAfter(
++                    [player]()
++                    {
++                        player->GetToolManager()->RunAction( ACTIONS::zoomFitScreen );
++                    } );
++        }
+     }
+ 
+     // Needed on Windows, other platforms do not use it, but it creates no issue
+diff --git a/pcbnew/CMakeLists.txt b/pcbnew/CMakeLists.txt
+index a33bfe77..212f40b9 100644
+--- a/pcbnew/CMakeLists.txt
++++ b/pcbnew/CMakeLists.txt
+@@ -840,7 +840,8 @@ make_lexer(
+     DSN
+     )
+ 
+-target_sources( pcbnew_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/ai_pcb_probe.cpp ${CMAKE_SOURCE_DIR}/ai_dock/pcb/ai_pcb_drawer.cpp )
++target_sources( pcbnew_kiface_objects PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock/ai_pcb_probe.cpp ${CMAKE_SOURCE_DIR}/ai_dock/pcb/ai_pcb_drawer.cpp ${CMAKE_SOURCE_DIR}/ai_dock/pcb/ai_pcb_viewer.cpp )
++set_property( SOURCE ${CMAKE_SOURCE_DIR}/ai_dock/pcb/ai_pcb_viewer.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/3d-viewer ${CMAKE_SOURCE_DIR}/3d-viewer/3d_rendering )
+ 
+ target_link_libraries( pcbnew_kiface_objects
+     PRIVATE
+@@ -906,6 +907,8 @@ target_link_libraries( pcbnew_kiface
+         ${PCBNEW_KIFACE_LIBRARIES}
+     )
+ 
++target_include_directories( pcbnew_kiface PRIVATE ${CMAKE_SOURCE_DIR}/ai_dock )      # KiCad AI
++
+ #The KIFACE is in pcbnew.cpp, export it:
+ set_source_files_properties( pcbnew.cpp PROPERTIES
+     COMPILE_DEFINITIONS     "BUILD_KIWAY_DLL;COMPILING_DLL"
+diff --git a/pcbnew/pcbnew.cpp b/pcbnew/pcbnew.cpp
+index 9845a691..6b624c3c 100644
+--- a/pcbnew/pcbnew.cpp
++++ b/pcbnew/pcbnew.cpp
+@@ -23,6 +23,7 @@
+  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
+  */
+ 
++#include <ai_live_canvas.h>           // KiCad AI
+ #include <pcbnew_scripting_helpers.h>
+ #include <pgm_base.h>
+ #include <eda_pattern_match.h>
+@@ -268,6 +269,10 @@ static struct IFACE : public KIFACE_BASE, public UNITS_PROVIDER
+             return frame;
+         }
+ 
++        case AI_DOCK::LIVE_BOARD:           // KiCad AI: the canvas alone, to look at
++        case AI_DOCK::LIVE_SOLID:
++            return AI_DOCK::NewBoardCanvas( aParent, aClassId == AI_DOCK::LIVE_SOLID );
++
+         case FRAME_FOOTPRINT_EDITOR:
+             return new FOOTPRINT_EDIT_FRAME( aKiway, aParent );
+ 

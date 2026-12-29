@@ -5,28 +5,27 @@
  */
 
 #include "ai_result_view.h"
+#include "ai_sheet_logic.h"
 #include "ai_dock.h"
 #include "ai_dock_theme.h"
 #include "ai_dock_widgets.h"
 
 #include <algorithm>
 #include <climits>
-#include <cmath>
 #include <map>
 #include <memory>
 #include <utility>
 
 #include <bitmaps.h>
+#include <kiway.h>
+#include <kiway_holder.h>
 #include <wx/bmpbndl.h>
 #include <wx/dcbuffer.h>
-#include <wx/dcmemory.h>
 #include <wx/dir.h>
 #include <wx/ffile.h>
 #include <wx/filename.h>
 #include <wx/graphics.h>
 #include <wx/log.h>
-#include <wx/process.h>
-#include <wx/stdpaths.h>
 #include <wx/tokenzr.h>
 #include <wx/utils.h>
 #include <wx/weakref.h>
@@ -37,15 +36,13 @@ namespace AI_DOCK
 namespace
 {
 
-/// Lo exportado de una placa.
+/// Lo que hay para ver de una placa.
 struct PART
 {
     wxString                 project;
     wxString                 name;
     wxString                 stamp;             ///< cómo estaban sus archivos
     std::vector<RESULT_SHOT> shots;
-    bool                     waiting = false;   ///< hay que exportarla
-    bool                     running = false;   ///< exportándose
 };
 
 /// Aparte de la ventana: al cambiar de modo se vuelve a crear y lo que se veía sigue.
@@ -55,7 +52,6 @@ wxString                                  g_project;     ///< la placa abierta e
 wxString                                  g_wanted;      ///< la hoja a la que se quiere ir en cuanto esté
 wxString                                  g_made[2];     ///< lo último que hizo la IA y puede no estar guardado: esquema y placa
 bool                                      g_solid = false;       ///< y verla en 3D
-int                                       g_running = 0;         ///< cuántas se exportan a la vez
 std::map<wxString, bool>                  g_open;                ///< qué está desplegado en la lista
 std::function<void( const wxString&, const wxString& )> g_hand;  ///< abrir en su editor
 std::function<void( const wxString&, const wxString& )> g_menu;
@@ -80,14 +76,32 @@ std::string ReadFile( const wxString& aPath )
 }
 
 
-wxString CacheFolder( const wxString& aProject )
+/**
+ * Una copia del .kicad_pro, donde el lienzo pueda leerlo: KiCad bloquea y a veces reescribe el que abre, y ese ya lo
+ * tiene abierto la ventana principal.
+ */
+wxString SettingsCopy( const wxFileName& aProject )
 {
-    wxString home;
+    wxLogNull quiet;
+    wxString  home;
 
     if( !wxGetEnv( wxS( "KICAD_AI_HOME" ), &home ) || home.IsEmpty() )
         home = wxFileName::GetHomeDir() + wxS( "/.kicad-ai" );
 
-    return home + wxS( "/cache/vista/" ) + wxString::Format( wxS( "%zx" ), std::hash<std::string>()( std::string( aProject.ToUTF8() ) ) );
+    home += wxS( "/cache" );
+
+    // Lo que exportaban las versiones de antes.
+    static const bool cleaned = wxFileName::DirExists( home + wxS( "/vista" ) ) && wxFileName::Rmdir( home + wxS( "/vista" ), wxPATH_RMDIR_RECURSIVE );
+    wxUnusedVar( cleaned );
+
+    wxFileName copy( home + wxS( "/visor/" ) + wxString::Format( wxS( "%zx" ), std::hash<std::string>()( std::string( aProject.GetFullPath().ToUTF8() ) ) ),
+                     aProject.GetFullName() );
+    copy.Mkdir( wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL );
+
+    if( aProject.FileExists() )
+        wxCopyFile( aProject.GetFullPath(), copy.GetFullPath() );
+
+    return copy.GetFullPath();
 }
 
 
@@ -97,8 +111,7 @@ struct SOURCES
     wxFileName project;
     wxFileName sch;
     wxFileName pcb;
-    wxString   stamp;       ///< si no cambia, lo exportado sigue valiendo
-    wxString   folder;      ///< donde se exporta
+    wxString   stamp;       ///< si no cambia, lo leído sigue valiendo
 };
 
 
@@ -142,116 +155,62 @@ SOURCES Look( const wxFileName& aProject )
     }
 
     out.stamp = wxString::Format( wxS( "%zx" ), std::hash<std::string>()( all ) );
-    out.folder = CacheFolder( aProject.GetFullPath() ) + wxS( "/" ) + out.stamp;
     return out;
 }
 
 
-/// kicad-cli en segundo plano y sin ventana. aDone se llama al acabar, haya salido bien o no.
-void Export( const wxString& aArguments, std::function<void()> aDone )
+/// La jerarquía de un esquema, en el orden en que se lee.
+void Walk( std::vector<RESULT_SHOT>& aOut, const RESULT_SHOT& aThis )
 {
-    class RUN : public wxProcess
-    {
-    public:
-        explicit RUN( std::function<void()> aThen ) : wxProcess( wxPROCESS_REDIRECT ), m_then( std::move( aThen ) ) {}
-
-        void OnTerminate( int, int ) override
-        {
-            m_then();
-            delete this;
-        }
-
-    private:
-        std::function<void()> m_then;
-    };
-
-    wxFileName tool( wxStandardPaths::Get().GetExecutablePath() );
-    tool.SetName( wxS( "kicad-cli" ) );
-
-    wxLogNull quiet;
-    RUN*      run = new RUN( aDone );
-
-    if( wxExecute( wxS( "\"" ) + tool.GetFullPath() + wxS( "\" " ) + aArguments, wxEXEC_ASYNC | wxEXEC_HIDE_CONSOLE, run ) <= 0 )
-    {
-        delete run;
-        aDone();
-    }
-}
-
-
-wxString Quoted( const wxString& aPath )
-{
-    return wxS( " \"" ) + aPath + wxS( "\"" );
-}
-
-
-/// La jerarquía de un esquema, en el orden en que se lee, con el SVG que exportó KiCad para cada hoja.
-void Walk( std::vector<RESULT_SHOT>& aOut, const wxString& aProject, const wxFileName& aSheet, const wxString& aFolder, const wxString& aStem,
-           const wxString& aTitle, int aDepth )
-{
-    if( aDepth > 8 || aOut.size() > 80 )
+    if( aThis.depth > 8 || aOut.size() > 80 )
         return;
 
-    const SHEET_INFO info = ReadSheet( ReadFile( aSheet.GetFullPath() ) );
-    const wxString   svg = aFolder + wxS( "/" ) + aStem + wxS( ".svg" );
+    const SHEET_INFO info = ReadSheet( ReadFile( aThis.source ) );
 
     // La principal sale aunque aún no tenga nada: es la que se abre para empezar.
-    if( ( !aDepth || !info.links.empty() || !info.parts.empty() ) && wxFileName::FileExists( svg ) )
-        aOut.push_back( { aProject, false, aTitle, svg, aDepth, aSheet.GetFullPath() } );
+    if( !aThis.depth || !info.links.empty() || !info.parts.empty() )
+        aOut.push_back( aThis );
 
     for( const SHEET_LINK& link : info.links )
     {
-        wxFileName child( wxString::FromUTF8( link.file ) );
-        wxString   name = wxString::FromUTF8( link.name );
-        child.MakeAbsolute( aSheet.GetPath() );
-        wxString   part = name;
-
-        for( const char bad : std::string( "\\/:*?\"<>|" ) )
-            part.Replace( wxString( bad ), wxS( "_" ) );
-
-        Walk( aOut, aProject, child, aFolder, aStem + wxS( "-" ) + part, name, aDepth + 1 );
+        wxFileName  file( wxString::FromUTF8( link.file ) );
+        RESULT_SHOT child = aThis;
+        file.MakeAbsolute( wxFileName( aThis.source ).GetPath() );
+        child.source = file.GetFullPath();
+        child.title = wxString::FromUTF8( link.name );
+        child.path.push_back( child.title );
+        ++child.depth;
+        Walk( aOut, child );
     }
 }
 
 
-/// Lo que ya hay exportado de una placa.
 std::vector<RESULT_SHOT> ShotsOf( const SOURCES& aFrom )
 {
     std::vector<RESULT_SHOT> shots;
-    const wxString           project = aFrom.project.GetFullPath(), name = aFrom.project.GetName();
+    RESULT_SHOT              one;
+    one.project = aFrom.project.GetFullPath();
+    one.title = aFrom.project.GetName();
+    one.stamp = aFrom.stamp;
 
-    if( const wxString board = aFrom.folder + wxS( "/placa.svg" ); wxFileName::FileExists( board ) )
+    if( ReadFile( aFrom.pcb.GetFullPath() ).find( "(footprint " ) != std::string::npos )
     {
-        shots.push_back( { project, true, name, board, 0, aFrom.pcb.GetFullPath() } );
-        shots.push_back( { project, true, T( "Vista en 3D" ), aFrom.folder + wxS( "/vista3d.png" ), 0, aFrom.pcb.GetFullPath(), true } );
+        RESULT_SHOT board = one;
+        board.board = true;
+        board.source = board.root = aFrom.pcb.GetFullPath();
+        shots.push_back( board );
+        board.solid = true;
+        board.title = T( "Vista en 3D" );
+        shots.push_back( board );
     }
 
     if( aFrom.sch.FileExists() )
-        Walk( shots, project, aFrom.sch, aFrom.folder, aFrom.sch.GetName(), name, 0 );
-
-    return shots;
-}
-
-
-/// Lo exportado de antes ya no sirve.
-void Prune( const SOURCES& aFrom )
-{
-    wxLogNull             quiet;
-    const wxString        home = CacheFolder( aFrom.project.GetFullPath() );
-    std::vector<wxString> stale;
-    wxString              name;
-    wxDir                 dir( home );
-
-    for( bool more = dir.IsOpened() && dir.GetFirst( &name, wxEmptyString, wxDIR_DIRS ); more; more = dir.GetNext( &name ) )
     {
-        if( name != aFrom.stamp )
-            stale.push_back( home + wxS( "/" ) + name );
+        one.source = one.root = aFrom.sch.GetFullPath();
+        Walk( shots, one );
     }
 
-    dir.Close();
-
-    for( const wxString& path : stale )
-        wxFileName::Rmdir( path, wxPATH_RMDIR_RECURSIVE );
+    return shots;
 }
 
 } // namespace
@@ -271,82 +230,58 @@ static wxString OnDisk( const RESULT_SHOT& aShot )
 
 
 RESULT_VIEW::RESULT_VIEW( wxWindow* aParent ) :
-        wxWindow( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxFULL_REPAINT_ON_RESIZE, RESULT_WINDOW_NAME ),
-        m_timer( this )
+        wxWindow( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxFULL_REPAINT_ON_RESIZE | wxCLIP_CHILDREN, RESULT_WINDOW_NAME )
 {
     SetBackgroundStyle( wxBG_STYLE_PAINT );
     SetBackgroundColour( THEME::Get().Bg1() );
     SetFont( THEME::Get().Font() );
     SetMinSize( FromDIP( wxSize( 200, 380 ) ) );
 
-    m_up = new FLAT_BUTTON( this, wxID_ANY, T( "‹" ), FLAT_BUTTON::KIND::GHOST );
-    m_up->SetSquare( FromDIP( 28 ) );
-    m_up->SetToolTip( T( "Volver a la hoja de la que cuelga" ) );
-    m_up->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { up(); } );
-    m_research = new FLAT_BUTTON( this, wxID_ANY, T( "Investigación" ), FLAT_BUTTON::KIND::GHOST );
-    m_research->SetToolTip( T( "Volver a ver las hojas que leyó la IA y lo que sacó de ellas" ) );
-    m_research->Bind( wxEVT_BUTTON, []( wxCommandEvent& ) { if( g_research ) g_research(); } );
-    m_editor = new FLAT_BUTTON( this, wxID_ANY, T( "Abrir en el editor" ), FLAT_BUTTON::KIND::GHOST );
-    m_editor->Bind( wxEVT_BUTTON,
-                    [this]( wxCommandEvent& )
-                    {
-                        if( g_hand && m_picture )
-                            g_hand( m_shot.project, OnDisk( m_shot ) );
-                    } );
-    m_less = new FLAT_BUTTON( this, wxID_ANY, T( "−" ), FLAT_BUTTON::KIND::GHOST );
-    m_fit = new FLAT_BUTTON( this, wxID_ANY, T( "Ver entero" ), FLAT_BUTTON::KIND::GHOST );
-    m_plus = new FLAT_BUTTON( this, wxID_ANY, wxS( "+" ), FLAT_BUTTON::KIND::GHOST );
-    m_less->SetToolTip( T( "Alejar" ) );
-    m_plus->SetToolTip( T( "Acercar" ) );
+    auto button = [this]( const wxString& aText, const wxString& aTip, std::function<void()> aDo )
+    {
+        FLAT_BUTTON* one = new FLAT_BUTTON( this, wxID_ANY, aText, FLAT_BUTTON::KIND::GHOST );
+        one->SetToolTip( aTip );
+        one->Bind( wxEVT_BUTTON, [aDo]( wxCommandEvent& ) { aDo(); } );
+        one->Hide();
+        return one;
+    };
 
-    for( FLAT_BUTTON* button : { m_less, m_plus } )
-        button->SetSquare( FromDIP( 28 ) );
+    auto canvas = [this]( auto aDo ) { return [this, aDo]() { if( m_canvas ) aDo( m_canvas ); }; };
 
-    auto centre = [this]() { return stage().GetPosition() + stage().GetSize() / 2; };
-    m_less->Bind( wxEVT_BUTTON, [this, centre]( wxCommandEvent& ) { zoom( 1 / 1.5, centre() ); } );
-    m_plus->Bind( wxEVT_BUTTON, [this, centre]( wxCommandEvent& ) { zoom( 1.5, centre() ); } );
-    m_fit->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { m_fits = true; go( whole() ); } );
+    m_up = button( T( "‹" ), T( "Volver a la hoja de la que cuelga" ), [this]() { up(); } );
+    m_research = button( T( "Investigación" ), T( "Volver a ver las hojas que leyó la IA y lo que sacó de ellas" ),
+                         []() { if( g_research ) g_research(); } );
+    m_editor = button( T( "Abrir en el editor" ), wxEmptyString,
+                       [this]()
+                       {
+                           if( g_hand && m_index < static_cast<int>( g_shots.size() ) )
+                               g_hand( m_shot.project, OnDisk( m_shot ) );
+                       } );
+    m_flip = button( T( "Dar la vuelta" ), T( "Ver la placa por el otro lado" ), canvas( []( LIVE_CANVAS* c ) { c->Flip(); } ) );
+    m_less = button( T( "−" ), T( "Alejar" ), canvas( []( LIVE_CANVAS* c ) { c->Zoom( false ); } ) );
+    m_fit = button( T( "Ver entero" ), wxEmptyString, canvas( []( LIVE_CANVAS* c ) { c->Fit(); } ) );
+    m_plus = button( wxS( "+" ), T( "Acercar" ), canvas( []( LIVE_CANVAS* c ) { c->Zoom( true ); } ) );
 
-    m_painter = std::make_unique<PICTURE_PAINTER>(
-            [this]( const PICTURE_PAINTER::JOB& aJob, std::vector<unsigned char> aPixels )
-            {
-                auto pixels = std::make_shared<std::vector<unsigned char>>( std::move( aPixels ) );
-                CallAfter(
-                        [this, job = aJob, pixels]()
-                        {
-                            if( job.picture != m_picture )
-                                return;
-
-                            m_drawn = wxBitmap( wxImage( job.size, pixels->data(), true ) );
-                            m_drawnAt = { job.x + job.size.x / job.scale / 2, job.y + job.size.y / job.scale / 2, job.scale };
-                            Refresh();
-                        } );
-            } );
+    for( FLAT_BUTTON* one : { m_up, m_less, m_plus } )
+        one->SetSquare( FromDIP( 28 ) );
 
     Bind( wxEVT_PAINT, [this]( wxPaintEvent& ) { onPaint(); } );
-    Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { beat(); }, m_timer.GetId() );
     Bind( wxEVT_SIZE,
           [this]( wxSizeEvent& aEvent )
           {
               aEvent.Skip();
               seat();
-
-              if( m_picture )
-                  go( m_fits ? whole() : hold( m_to ), true );
           } );
     Bind( wxEVT_MOUSEWHEEL,
           [this]( wxMouseEvent& e )
           {
               if( tree().Contains( e.GetPosition() ) )
                   slide( m_scroll - e.GetWheelRotation() * FromDIP( 28 ) * 3 / 120 );
-              else if( stage().Contains( e.GetPosition() ) )
-                  zoom( std::pow( 1.25, e.GetWheelRotation() / 120.0 ), e.GetPosition() );
           } );
 
-    for( const auto& type : { wxEVT_MOTION, wxEVT_LEFT_DOWN, wxEVT_LEFT_DCLICK, wxEVT_LEFT_UP, wxEVT_RIGHT_UP, wxEVT_LEAVE_WINDOW } )
+    for( const auto& type : { wxEVT_MOTION, wxEVT_LEFT_DOWN, wxEVT_LEFT_DCLICK, wxEVT_RIGHT_UP, wxEVT_LEAVE_WINDOW } )
         Bind( type, &RESULT_VIEW::onMouse, this );
 
-    Bind( wxEVT_MOUSE_CAPTURE_LOST, [this]( wxMouseCaptureLostEvent& ) { m_down = m_moving = false; } );
     show( 0 );
 }
 
@@ -395,88 +330,6 @@ void Join()
 }
 
 
-void Pump();
-
-
-/// Exporta una placa entera: primero las hojas, que salen antes, y luego la placa.
-void Run( const SOURCES& aFrom )
-{
-    auto keep = [from = aFrom]( bool aDone )
-    {
-        PART* part = PartOf( from.project.GetFullPath() );
-
-        if( part && aDone )
-            part->running = false;
-
-        if( part && part->stamp == from.stamp )
-        {
-            part->shots = ShotsOf( from );
-            Join();
-
-            if( aDone )
-                Prune( from );
-        }
-    };
-
-    auto finish = [from = aFrom, keep]()
-    {
-        wxFFile( from.folder + wxS( "/listo" ), wxS( "w" ) ).Write( wxS( "1" ) );
-        --g_running;
-        keep( true );
-        Pump();
-    };
-
-    auto board = [from = aFrom, keep, finish]()
-    {
-        keep( false );
-
-        if( ReadFile( from.pcb.GetFullPath() ).find( "(footprint " ) == std::string::npos )
-        {
-            finish();
-            return;
-        }
-
-        Export( wxS( "pcb export svg --mode-single --page-size-mode 2 --exclude-drawing-sheet "
-                     "-l F.Cu,F.Mask,F.Silkscreen,Edge.Cuts -o" )
-                        + Quoted( from.folder + wxS( "/placa.svg" ) ) + Quoted( from.pcb.GetFullPath() ),
-                finish );
-    };
-
-    ++g_running;
-    wxFileName::Mkdir( aFrom.folder, wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL );
-
-    if( aFrom.sch.FileExists() )
-        Export( wxS( "sch export svg --exclude-drawing-sheet -o" ) + Quoted( aFrom.folder ) + Quoted( aFrom.sch.GetFullPath() ), board );
-    else
-        board();
-}
-
-
-/// La siguiente que espere: antes la abierta, y nunca más de dos a la vez.
-void Pump()
-{
-    while( g_running < 2 )
-    {
-        PART* next = nullptr;
-
-        for( PART& part : g_parts )
-        {
-            if( part.waiting && !part.running && ( !next || part.project == g_project ) )
-                next = &part;
-        }
-
-        if( !next )
-            return;
-
-        const SOURCES from = Look( wxFileName( next->project ) );
-        next->waiting = false;
-        next->running = true;
-        next->stamp = from.stamp;
-        Run( from );
-    }
-}
-
-
 /// Mira si algo cambió en el disco.
 void Check()
 {
@@ -487,20 +340,11 @@ void Check()
         if( from.stamp == part.stamp )
             continue;
 
-        if( wxFileName::FileExists( from.folder + wxS( "/listo" ) ) )
-        {
-            part.stamp = from.stamp;
-            part.shots = ShotsOf( from );
-            part.waiting = false;
-        }
-        else
-        {
-            part.waiting = true;
-        }
+        part.stamp = from.stamp;
+        part.shots = ShotsOf( from );
     }
 
     Join();
-    Pump();
 }
 
 
@@ -669,7 +513,7 @@ bool RESULT_VIEW::Open( wxWindow* aFrame, const wxString& aFile )
     if( !view )
         return false;
 
-    // Todavía puede no estar exportada: se irá a ella en cuanto esté.
+    // Puede no estar guardada todavía: se irá a ella en cuanto esté.
     g_wanted = aFile;
     g_solid = false;
 
@@ -714,7 +558,7 @@ void RESULT_VIEW::Renew()
         {
             g_wanted.clear();
 
-            if( g_solid && g_shots[i].board && i + 1 < g_shots.size() && g_shots[i + 1].make )
+            if( g_solid && g_shots[i].board && i + 1 < g_shots.size() && g_shots[i + 1].solid )
                 ++i;
 
             show( static_cast<int>( i ) );
@@ -722,29 +566,22 @@ void RESULT_VIEW::Renew()
         }
     }
 
-    for( size_t i = 0; m_picture && i < g_shots.size(); ++i )
+    for( size_t i = 0; !m_shot.project.IsEmpty() && i < g_shots.size(); ++i )
     {
         const RESULT_SHOT& shot = g_shots[i];
 
-        if( shot.project != m_shot.project || shot.title != m_shot.title || shot.depth != m_shot.depth || !same( shot.source, m_shot.source ) )
+        if( shot.project != m_shot.project || shot.title != m_shot.title || shot.path != m_shot.path || !same( shot.source, m_shot.source ) )
             continue;
 
         if( shot == m_shot )
         {
             m_index = static_cast<int>( i );
             Refresh();
-            return;
         }
-
-        // La misma hoja con cambios: se queda donde se estaba mirando.
-        const LOOKING at = m_to;
-        const bool    fits = m_fits;
-        show( static_cast<int>( i ) );
-
-        if( m_picture && !fits )
+        else
         {
-            m_fits = false;
-            go( hold( at ), true );
+            // La misma hoja con cambios: se queda donde se estaba mirando.
+            show( static_cast<int>( i ), true );
         }
 
         return;
@@ -762,19 +599,19 @@ void RESULT_VIEW::Renew()
 
 void RESULT_VIEW::seat()
 {
-    const bool any = static_cast<bool>( m_picture );
+    const bool any = m_index < static_cast<int>( g_shots.size() );
     m_up->Show( any && parent() >= 0 );
     m_up->SetSize( m_up->GetBestSize() );
     m_up->SetPosition( wxPoint( FromDIP( 4 ), ( FromDIP( 36 ) - m_up->GetSize().y ) / 2 ) );
     m_research->Show( any && g_research );
-    m_editor->Show( any );
+    m_flip->Show( any && m_shot.solid );
 
-    for( FLAT_BUTTON* button : { m_less, m_fit, m_plus } )
+    for( FLAT_BUTTON* button : { m_editor, m_less, m_fit, m_plus } )
         button->Show( any );
 
     int x = GetClientSize().x - FromDIP( 6 );
 
-    for( FLAT_BUTTON* button : { m_plus, m_fit, m_less, m_editor, m_research } )
+    for( FLAT_BUTTON* button : { m_plus, m_fit, m_less, m_flip, m_editor, m_research } )
     {
         if( !button->IsShown() )
             continue;
@@ -783,54 +620,94 @@ void RESULT_VIEW::seat()
         x -= button->GetSize().x;
         button->SetPosition( wxPoint( x, ( FromDIP( 36 ) - button->GetSize().y ) / 2 ) );
     }
+
+    if( m_canvas )
+        m_canvas->SetSize( stage() );
 }
 
 
-void RESULT_VIEW::show( int aIndex )
+void RESULT_VIEW::show( int aIndex, bool aKeep )
 {
     const int count = static_cast<int>( g_shots.size() );
     m_index = std::clamp( aIndex, 0, std::max( 0, count - 1 ) );
-    m_picture.reset();
-    m_shot = {};
-    m_info = {};
-    m_drawn = wxBitmap();
-    m_link = m_part = m_chosen = m_next = -1;
-    m_fits = true;
+    m_shot = count ? g_shots[m_index] : RESULT_SHOT();
+    m_part = {};
+    m_failed = false;
 
-    if( count )
+    // Leerla espera a que se vea: con el panel escondido no gasta nada.
+    m_due = count > 0;
+    m_keep = aKeep;
+
+    if( !count && m_canvas )
     {
-        const RESULT_SHOT shot = g_shots[m_index];
-        m_shot = shot;
-
-        if( shot.make && !wxFileName::FileExists( shot.file ) )
-        {
-            Export( wxS( "pcb render --side top --quality high --background transparent -w 2400 -h 2400 --zoom 0.9 -o" )
-                            + Quoted( shot.file ) + Quoted( shot.source ),
-                    [frame = wxWeakRef<wxWindow>( wxGetTopLevelParent( this ) ), shot]()
-                    {
-                        RESULT_VIEW* view = Find( frame.get() );
-
-                        if( view && view->m_index < static_cast<int>( g_shots.size() ) && g_shots[view->m_index] == shot
-                                && wxFileName::FileExists( shot.file ) )
-                        {
-                            view->show( view->m_index );
-                        }
-                    } );
-        }
-        else
-        {
-            m_picture = PICTURE::Load( shot.file );
-        }
-
-        if( !shot.board )
-            m_info = ReadSheet( ReadFile( shot.source ) );
+        m_canvas->Hide();
+        m_canvas = nullptr;
     }
 
     seat();
+    Refresh();
+}
 
-    if( m_picture )
-        go( whole(), true );
 
+void RESULT_VIEW::load()
+{
+    if( !std::exchange( m_due, false ) || m_index >= static_cast<int>( g_shots.size() ) )
+        return;
+
+    const int     kind = m_shot.solid ? 2 : m_shot.board ? 1 : 0;
+    LIVE_CANVAS*& canvas = m_canvases[kind];
+    wxBusyCursor  busy;
+
+    if( !canvas )
+    {
+        KIWAY_HOLDER* holder = dynamic_cast<KIWAY_HOLDER*>( wxGetTopLevelParent( this ) );
+
+        try
+        {
+            if( KIFACE* face = holder ? holder->Kiway().KiFACE( kind ? KIWAY::FACE_PCB : KIWAY::FACE_SCH ) : nullptr )
+                canvas = static_cast<LIVE_CANVAS*>( face->CreateKiWindow( this, kind == 2 ? LIVE_SOLID : kind ? LIVE_BOARD : LIVE_SHEET, &holder->Kiway() ) );
+        }
+        catch( ... )
+        {
+        }
+
+        if( canvas )
+        {
+            canvas->Hide();
+            canvas->OnUp = [this]() { up(); };
+            canvas->OnSheet = [this]( const wxString& aName )
+            {
+                if( const int child = childOf( aName ); child >= 0 )
+                    show( child );
+            };
+            canvas->OnPart = [this]( const LIVE_PART* aPart )
+            {
+                m_part = aPart ? *aPart : LIVE_PART();
+                seat();
+                Refresh();
+            };
+        }
+    }
+
+    const wxFileName  project( m_shot.project );
+    const LIVE_SOURCE from{ SettingsCopy( project ), project.GetPath(), m_shot.root, m_shot.stamp, m_shot.path };
+    LIVE_CANVAS*      before = m_canvas;
+    m_canvas = canvas;
+
+    if( canvas )
+        canvas->SetSize( stage() );
+
+    m_failed = !canvas || !canvas->Open( from, m_keep && before == canvas );
+
+    if( before && ( before != canvas || m_failed ) )
+        before->Hide();
+
+    if( m_failed )
+        m_canvas = nullptr;
+    else
+        canvas->Show();
+
+    seat();
     Refresh();
 }
 
@@ -848,7 +725,7 @@ wxRect RESULT_VIEW::tree() const
         wide = std::max( wide, g_parts.size() > 1 ? GetTextExtent( part.name ).x + FromDIP( 44 ) : 0 );
 
     wide = g_shots.size() > 1 || g_parts.size() > 1
-                   ? std::clamp( wide, FromDIP( 110 ), std::max( FromDIP( 110 ), GetClientSize().x * 2 / 5 ) ) : 0;
+                   ? std::clamp( wide, FromDIP( 110 ), std::max( FromDIP( 110 ), GetClientSize().x / 3 ) ) : 0;
     return wxRect( 0, head, wide, std::max( 0, GetClientSize().y - head ) );
 }
 
@@ -856,16 +733,15 @@ wxRect RESULT_VIEW::tree() const
 wxRect RESULT_VIEW::stage() const
 {
     const wxRect left = tree();
-    const int    gap = FromDIP( 8 );
-    return wxRect( left.width + gap, left.y, std::max( 1, GetClientSize().x - left.width - 2 * gap ), std::max( 1, left.height - gap ) );
+    const int    gap = FromDIP( 8 ), foot = m_part.ref.IsEmpty() ? 0 : FromDIP( 92 ) + gap;
+    return wxRect( left.width + gap, left.y, std::max( 1, GetClientSize().x - left.width - 2 * gap ), std::max( 1, left.height - gap - foot ) );
 }
 
 
 wxRect RESULT_VIEW::card() const
 {
     const wxRect area = stage();
-    const int    gap = FromDIP( 12 ), wide = std::min( FromDIP( 420 ), area.width - 2 * gap ), high = FromDIP( 92 );
-    return wxRect( area.x + gap, area.GetBottom() + 1 - gap - high, wide, high );
+    return wxRect( area.x, area.GetBottom() + 1 + FromDIP( 8 ), area.width, FromDIP( 92 ) );
 }
 
 
@@ -928,19 +804,12 @@ void RESULT_VIEW::menu( const wxPoint& aAt )
 }
 
 
-int RESULT_VIEW::childOf( const SHEET_LINK& aLink ) const
+int RESULT_VIEW::childOf( const wxString& aName ) const
 {
-    wxFileName file( wxString::FromUTF8( aLink.file ) );
-    file.MakeAbsolute( wxFileName( g_shots[m_index].source ).GetPath() );
-
-    // La suya: con el mismo nombre y colgando de esta. El mismo archivo puede estar en varios cuadros.
-    for( size_t i = m_index + 1; i < g_shots.size() && g_shots[i].depth > g_shots[m_index].depth; ++i )
+    for( size_t i = m_index + 1; i < g_shots.size() && !g_shots[i].board && g_shots[i].depth > m_shot.depth; ++i )
     {
-        if( g_shots[i].depth == g_shots[m_index].depth + 1 && g_shots[i].title == wxString::FromUTF8( aLink.name )
-                && wxFileName( g_shots[i].source ).SameAs( file ) )
-        {
+        if( g_shots[i].depth == m_shot.depth + 1 && g_shots[i].title == aName )
             return static_cast<int>( i );
-        }
     }
 
     return -1;
@@ -964,188 +833,8 @@ int RESULT_VIEW::parent() const
 
 void RESULT_VIEW::up()
 {
-    const int from = m_index, to = parent();
-
-    if( to < 0 || m_next >= 0 )
-        return;
-
-    show( to );
-
-    if( !m_picture )
-        return;
-
-    // Se sale por el cuadro por el que se entraría.
-    for( const SHEET_LINK& link : m_info.links )
-    {
-        if( childOf( link ) == from )
-        {
-            const SHEET_BOX& box = link.box;
-            m_now = { box.x + box.w / 2, box.y + box.h / 2, std::min( stage().width / box.w, stage().height / box.h ) };
-            go( whole() );
-            return;
-        }
-    }
-}
-
-
-RESULT_VIEW::LOOKING RESULT_VIEW::whole() const
-{
-    const SHEET_BOX& box = m_picture->Box();
-    return { box.x + box.w / 2, box.y + box.h / 2, std::min( stage().width / box.w, stage().height / box.h ) };
-}
-
-
-/// Que el dibujo no se vaya de la vista.
-RESULT_VIEW::LOOKING RESULT_VIEW::hold( LOOKING aView ) const
-{
-    const SHEET_BOX& box = m_picture->Box();
-    const double     least = whole().scale;
-    aView.scale = std::clamp( aView.scale, least, std::max( least, m_picture->MostScale() ) );
-
-    auto keep = []( double aAt, double aFrom, double aAll, double aSeen )
-    { return aSeen >= aAll ? aFrom + aAll / 2 : std::clamp( aAt, aFrom + aSeen / 2, aFrom + aAll - aSeen / 2 ); };
-    aView.x = keep( aView.x, box.x, box.w, stage().width / aView.scale );
-    aView.y = keep( aView.y, box.y, box.h, stage().height / aView.scale );
-    return aView;
-}
-
-
-void RESULT_VIEW::go( const LOOKING& aTo, bool aNow )
-{
-    m_to = aTo;
-
-    if( aNow )
-        m_now = aTo;
-
-    m_fit->Enable( m_to.scale > whole().scale * 1.001 );
-    ask();
-    Refresh();
-
-    if( !( m_now == m_to ) && !m_timer.IsRunning() )
-    {
-        m_beatAt = wxGetUTCTimeMillis();
-        m_timer.Start( 12 );
-    }
-}
-
-
-/// Un paso de la animación: se acerca al destino, y lo nítido va llegando por el camino.
-void RESULT_VIEW::beat()
-{
-    // Según el tiempo que pasó: dura lo mismo en un equipo lento.
-    const wxLongLong now = wxGetUTCTimeMillis();
-    const double     share = 1 - std::exp( -std::clamp( ( now - m_beatAt ).ToDouble(), 1.0, 60.0 ) / 45 );
-    m_beatAt = now;
-    const double     grow = std::log( m_to.scale / m_now.scale );
-
-    if( std::abs( grow ) < 0.004 && std::abs( m_to.x - m_now.x ) * m_to.scale < 0.6 && std::abs( m_to.y - m_now.y ) * m_to.scale < 0.6 )
-    {
-        m_now = m_to;
-        m_timer.Stop();
-
-        if( m_next >= 0 )
-        {
-            show( m_next );
-
-            // Llega creciendo, como si se siguiera entrando.
-            if( m_picture )
-            {
-                m_now.scale *= 0.8;
-                go( whole() );
-            }
-
-            return;
-        }
-    }
-    else
-    {
-        // El punto que no se mueve en la pantalla es el mismo durante todo el recorrido.
-        const double scale = m_now.scale * std::exp( grow * share );
-        const double part = std::abs( grow ) < 1e-6 ? share
-                                                    : ( 1 / m_now.scale - 1 / scale ) / ( 1 / m_now.scale - 1 / m_to.scale );
-        m_now.x += ( m_to.x - m_now.x ) * part;
-        m_now.y += ( m_to.y - m_now.y ) * part;
-        m_now.scale = scale;
-    }
-
-    ask();
-    Refresh();
-}
-
-
-void RESULT_VIEW::ask()
-{
-    if( !m_picture )
-        return;
-
-    // Un poco más de lo que se ve: al arrastrar no asoma el hueco.
-    const wxSize size = stage().GetSize() + wxSize( FromDIP( 160 ), FromDIP( 160 ) );
-    m_painter->Ask( { m_picture, m_now.x - size.x / m_now.scale / 2, m_now.y - size.y / m_now.scale / 2, m_now.scale, size } );
-}
-
-
-/// Acerca o aleja sin que se mueva lo que hay bajo el ratón.
-void RESULT_VIEW::zoom( double aTimes, const wxPoint& aAt )
-{
-    if( !m_picture || m_next >= 0 )
-        return;
-
-    LOOKING      to = m_to;
-    const double least = whole().scale;
-    to.scale = std::clamp( to.scale * aTimes, least, std::max( least, m_picture->MostScale() ) );
-    const wxPoint2DDouble off( aAt - stage().GetPosition() - stage().GetSize() / 2 );
-    to.x += off.m_x / m_to.scale - off.m_x / to.scale;
-    to.y += off.m_y / m_to.scale - off.m_y / to.scale;
-    m_fits = to.scale <= least * 1.001;
-    go( hold( to ) );
-}
-
-
-wxPoint2DDouble RESULT_VIEW::under( const wxPoint& aAt ) const
-{
-    const wxRect area = stage();
-    return { m_now.x + ( aAt.x - area.x - area.width / 2.0 ) / m_now.scale, m_now.y + ( aAt.y - area.y - area.height / 2.0 ) / m_now.scale };
-}
-
-
-wxRect2DDouble RESULT_VIEW::over( const SHEET_BOX& aBox ) const
-{
-    const wxRect area = stage();
-    return { area.x + area.width / 2.0 + ( aBox.x - m_now.x ) * m_now.scale, area.y + area.height / 2.0 + ( aBox.y - m_now.y ) * m_now.scale,
-             aBox.w * m_now.scale, aBox.h * m_now.scale };
-}
-
-
-void RESULT_VIEW::onClick( const wxPoint& aAt )
-{
-    if( m_chosen >= 0 && card().Contains( aAt ) )
-    {
-        const SHEET_PART& part = m_info.parts[m_chosen];
-        const wxString    ref = wxString::FromUTF8( part.ref );
-
-        // El botón está a la derecha de la ficha.
-        if( g_ask && aAt.x > card().GetRight() - FromDIP( 110 ) )
-            g_ask( wxString::Format( T( "¿Qué hace %s (%s) en este circuito y por qué se eligió?" ), ref, wxString::FromUTF8( part.value ) ) );
-
-        return;
-    }
-
-    if( m_link >= 0 )
-    {
-        // Se entra en el cuadro y, ya dentro, sale su hoja.
-        if( const int child = childOf( m_info.links[m_link] ); child >= 0 )
-        {
-            const SHEET_BOX box = m_info.links[m_link].box;
-            m_next = child;
-            m_link = -1;
-            go( { box.x + box.w / 2, box.y + box.h / 2, std::min( stage().width / box.w, stage().height / box.h ) } );
-        }
-
-        return;
-    }
-
-    m_chosen = m_part;
-    Refresh();
+    if( const int to = parent(); to >= 0 )
+        show( to );
 }
 
 
@@ -1153,86 +842,32 @@ void RESULT_VIEW::onMouse( wxMouseEvent& aEvent )
 {
     aEvent.Skip();
     const wxPoint at = aEvent.GetPosition();
+    const int     row = aEvent.Leaving() ? -1 : rowAt( at );
+    const bool    ask = !aEvent.Leaving() && !m_part.ref.IsEmpty() && g_ask && askButton().Contains( at );
 
-    if( m_down )
-    {
-        const wxPoint far_ = at - m_grab;
-
-        if( !m_moving && std::max( std::abs( far_.x ), std::abs( far_.y ) ) > FromDIP( 3 ) )
-            m_moving = true;
-
-        if( m_moving )
-        {
-            m_fits = false;
-            go( hold( { m_grabbed.x - far_.x / m_grabbed.scale, m_grabbed.y - far_.y / m_grabbed.scale, m_grabbed.scale } ), true );
-        }
-
-        if( aEvent.LeftUp() )
-        {
-            const bool click = !m_moving;
-            m_down = m_moving = false;
-
-            if( HasCapture() )
-                ReleaseMouse();
-
-            if( click )
-                onClick( at );
-        }
-
-        return;
-    }
-
-    const bool inside = !aEvent.Leaving() && m_picture && m_next < 0 && stage().Contains( at );
-    const int  row = aEvent.Leaving() ? -1 : rowAt( at );
-    int        link = -1, part = -1;
-
-    if( inside && !( m_chosen >= 0 && card().Contains( at ) ) )
-    {
-        const wxPoint2DDouble here = under( at );
-
-        for( size_t i = 0; i < m_info.links.size(); ++i )
-        {
-            if( m_info.links[i].box.Has( here.m_x, here.m_y ) )
-                link = static_cast<int>( i );
-        }
-
-        // La más pequeña de las que hay debajo.
-        for( size_t i = 0; link < 0 && i < m_info.parts.size(); ++i )
-        {
-            const SHEET_BOX& box = m_info.parts[i].box;
-
-            if( box.Has( here.m_x, here.m_y ) && ( part < 0 || box.w * box.h < m_info.parts[part].box.w * m_info.parts[part].box.h ) )
-                part = static_cast<int>( i );
-        }
-    }
-
-    if( row != m_hover || link != m_link || part != m_part )
-    {
-        m_hover = row;
-        m_link = link;
-        m_part = part;
+    if( std::exchange( m_hover, row ) != row )
         Refresh();
-    }
 
-    SetCursor( row >= 0 || link >= 0 || part >= 0 || ( inside && m_chosen >= 0 && card().Contains( at ) ) ? wxCursor( wxCURSOR_HAND )
-                                                                                                           : wxNullCursor );
+    SetCursor( row >= 0 || ask ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
 
-    if( ( aEvent.LeftDown() || aEvent.LeftDClick() ) && row >= 0 )
+    if( aEvent.LeftDown() || aEvent.LeftDClick() )
     {
-        press( at );
+        if( row >= 0 )
+            press( at );
+        else if( ask )
+            g_ask( wxString::Format( T( "¿Qué hace %s (%s) en este circuito y por qué se eligió?" ), m_part.ref, m_part.value ) );
     }
     else if( aEvent.RightUp() && row >= 0 )
     {
         menu( at );
     }
-    else if( ( aEvent.LeftDown() || aEvent.LeftDClick() ) && inside )
-    {
-        m_grab = at;
-        m_grabbed = m_now;
-        m_to = m_now;
-        m_down = true;
-        CaptureMouse();
-    }
+}
+
+
+wxRect RESULT_VIEW::askButton() const
+{
+    const wxRect box = card();
+    return wxRect( box.GetRight() - FromDIP( 102 ), box.y + ( box.height - FromDIP( 32 ) ) / 2, FromDIP( 90 ), FromDIP( 32 ) );
 }
 
 
@@ -1244,100 +879,54 @@ void RESULT_VIEW::onPaint()
     dc.Clear();
 
     const wxSize size = GetClientSize();
-    const wxRect view = stage();
     const int    head = FromDIP( 36 );
     const bool   any = m_index < static_cast<int>( g_shots.size() );
 
-    if( m_picture && view.height > FromDIP( 20 ) )
+    if( m_due )
+        CallAfter( [this]() { load(); } );
+
+    if( !m_part.ref.IsEmpty() )
     {
-        wxDCClipper clip( dc, view );
-        dc.SetPen( *wxTRANSPARENT_PEN );
-        dc.SetBrush( wxBrush( m_picture->Paper() ) );
-        dc.DrawRectangle( view );
-
-        if( m_drawn.IsOk() )
+        if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) ); gc )
         {
-            // Lo último pintado, llevado a donde toca ahora; al llegar lo nítido coincide píxel a píxel.
-            const double times = m_now.scale / m_drawnAt.scale;
-            const double w = m_drawn.GetWidth() * times, h = m_drawn.GetHeight() * times;
-            const int    x = static_cast<int>( std::lround( view.x + view.width / 2.0 + ( m_drawnAt.x - m_now.x ) * m_now.scale - w / 2 ) );
-            const int    y = static_cast<int>( std::lround( view.y + view.height / 2.0 + ( m_drawnAt.y - m_now.y ) * m_now.scale - h / 2 ) );
+            const wxRect box = card(), button = askButton();
+            const int    pad = FromDIP( 14 ), wide = box.width - 2 * pad - FromDIP( 104 );
+            FillRoundRect( gc.get(), wxRect2DDouble( box ), FromDIP( 10 ), theme.Bg3(), theme.Line() );
+            gc->Flush();
 
-            if( std::abs( times - 1 ) < 1e-6 )
+            dc.SetFont( theme.BoldFont() );
+            dc.SetTextForeground( theme.Text() );
+            const int line = dc.GetCharHeight();
+            dc.DrawText( wxControl::Ellipsize( m_part.ref + T( "  ·  " ) + m_part.value, dc, wxELLIPSIZE_END, wide, wxELLIPSIZE_FLAGS_NONE ),
+                         box.x + pad, box.y + FromDIP( 12 ) );
+            dc.SetFont( theme.SmallFont() );
+            dc.SetTextForeground( theme.Muted() );
+
+            // Lo que dice de ella su ficha, en dos líneas.
+            wxString lines[2];
+            int      at = 0;
+
+            for( wxStringTokenizer words( m_part.about.IsEmpty() ? T( "Sin descripción" ) : m_part.about, wxS( " " ) ); words.HasMoreTokens(); )
             {
-                dc.DrawBitmap( m_drawn, x, y );
+                const wxString word = words.GetNextToken();
+
+                if( at == 0 && dc.GetTextExtent( lines[0] + wxS( " " ) + word ).x > wide )
+                    at = 1;
+
+                lines[at] += ( lines[at].IsEmpty() ? wxString() : wxString( wxS( " " ) ) ) + word;
             }
-            else
+
+            for( int i = 0; i < 2; ++i )
             {
-                wxMemoryDC from( m_drawn );
-                dc.StretchBlit( x, y, static_cast<int>( std::lround( w ) ), static_cast<int>( std::lround( h ) ), &from, 0, 0,
-                                m_drawn.GetWidth(), m_drawn.GetHeight() );
+                dc.DrawText( wxControl::Ellipsize( lines[i], dc, wxELLIPSIZE_END, wide, wxELLIPSIZE_FLAGS_NONE ), box.x + pad,
+                             box.y + FromDIP( 16 ) + line + i * dc.GetCharHeight() );
             }
-        }
 
-        if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) ); gc && m_next < 0 )
-        {
-            const wxColour a = theme.Accent();
-            auto           mark = [&]( const SHEET_BOX& aBox, int aFill )
-            {
-                wxRect2DDouble box = over( aBox );
-                box.Inset( -FromDIP( 3 ), -FromDIP( 3 ) );
-                FillRoundRect( gc.get(), box, FromDIP( 5 ), wxColour( a.Red(), a.Green(), a.Blue(), aFill ), a );
-            };
-
-            if( m_link >= 0 )
-                mark( m_info.links[m_link].box, 34 );
-
-            if( m_part >= 0 && m_part != m_chosen )
-                mark( m_info.parts[m_part].box, 22 );
-
-            if( m_chosen >= 0 )
-            {
-                const SHEET_PART& part = m_info.parts[m_chosen];
-                mark( part.box, 40 );
-
-                const wxRect box = card();
-                const double pad = FromDIP( 14 ), wide = box.width - 2 * pad - FromDIP( 104 );
-                FillRoundRect( gc.get(), wxRect2DDouble( box ), FromDIP( 10 ), theme.Bg3(), theme.Line() );
-                gc->Flush();
-
-                dc.SetFont( theme.BoldFont() );
-                dc.SetTextForeground( theme.Text() );
-                const int line = dc.GetCharHeight();
-                dc.DrawText( wxControl::Ellipsize( wxString::FromUTF8( part.ref + "  ·  " + part.value ), dc, wxELLIPSIZE_END, static_cast<int>( wide ),
-                                                   wxELLIPSIZE_FLAGS_NONE ),
-                             box.x + static_cast<int>( pad ), box.y + FromDIP( 12 ) );
-                dc.SetFont( theme.SmallFont() );
-                dc.SetTextForeground( theme.Muted() );
-
-                // Lo que dice de ella su ficha, en dos líneas.
-                wxString lines[2];
-                int      at = 0;
-
-                for( wxStringTokenizer words( wxString::FromUTF8( part.about.empty() ? std::string( "Sin descripción" ) : part.about ), wxS( " " ) );
-                     words.HasMoreTokens(); )
-                {
-                    const wxString word = words.GetNextToken();
-
-                    if( at == 0 && dc.GetTextExtent( lines[0] + wxS( " " ) + word ).x > wide )
-                        at = 1;
-
-                    lines[at] += ( lines[at].IsEmpty() ? wxString() : wxString( wxS( " " ) ) ) + word;
-                }
-
-                for( int i = 0; i < 2; ++i )
-                {
-                    dc.DrawText( wxControl::Ellipsize( lines[i], dc, wxELLIPSIZE_END, static_cast<int>( wide ), wxELLIPSIZE_FLAGS_NONE ),
-                                 box.x + static_cast<int>( pad ), box.y + FromDIP( 16 ) + line + i * dc.GetCharHeight() );
-                }
-
-                const wxRect button( box.GetRight() - FromDIP( 102 ), box.y + ( box.height - FromDIP( 32 ) ) / 2, FromDIP( 90 ), FromDIP( 32 ) );
-                FillRoundRect( gc.get(), wxRect2DDouble( button ), FromDIP( 8 ), theme.Accent() );
-                gc->Flush();
-                dc.SetFont( theme.Font() );
-                dc.SetTextForeground( theme.OnAccent() );
-                dc.DrawLabel( T( "Preguntar" ), button, wxALIGN_CENTER );
-            }
+            FillRoundRect( gc.get(), wxRect2DDouble( button ), FromDIP( 8 ), theme.Accent() );
+            gc->Flush();
+            dc.SetFont( theme.Font() );
+            dc.SetTextForeground( theme.OnAccent() );
+            dc.DrawLabel( T( "Preguntar" ), button, wxALIGN_CENTER );
         }
     }
 
@@ -1345,7 +934,7 @@ void RESULT_VIEW::onPaint()
     {
         int right = size.x;
 
-        for( FLAT_BUTTON* button : { m_research, m_editor, m_less } )
+        for( FLAT_BUTTON* button : { m_research, m_editor, m_flip, m_less } )
         {
             if( button->IsShown() )
                 right = std::min( right, button->GetPosition().x );
@@ -1353,7 +942,7 @@ void RESULT_VIEW::onPaint()
 
         wxString title = g_shots[m_index].title;
 
-        if( g_shots[m_index].make )
+        if( g_shots[m_index].solid )
             title = wxFileName( g_shots[m_index].project ).GetName() + T( "  ›  " ) + title;
 
         // De dónde cuelga: «Placa › Sensor».
@@ -1373,12 +962,13 @@ void RESULT_VIEW::onPaint()
                      ( head - dc.GetCharHeight() ) / 2 );
     }
 
-    if( !m_picture )
+    if( !m_canvas )
     {
         dc.SetFont( theme.Font() );
         dc.SetTextForeground( theme.Muted() );
-        dc.DrawLabel( any && g_shots[m_index].make ? T( "Preparando la vista en 3D…" ) : std::any_of( g_parts.begin(), g_parts.end(), []( const PART& p ) { return p.running || p.waiting; } ) ? T( "Preparando el dibujo…" ) : T( "Pide algo en el chat.\nAquí verás cómo va y cómo queda." ),
-                      any ? view : wxRect( size ), wxALIGN_CENTER );
+        dc.DrawLabel( !any ? T( "Pide algo en el chat.\nAquí verás cómo va y cómo queda." )
+                      : m_failed ? T( "No pude leer este archivo. Ábrelo en el editor para ver qué le pasa." ) : T( "Preparando el dibujo…" ),
+                      any ? stage() : wxRect( size ), wxALIGN_CENTER );
     }
 
     if( tree().width )
@@ -1405,7 +995,7 @@ void RESULT_VIEW::onPaint()
         {
             const ROW& row = rows[i];
             const int  x = FromDIP( 24 + 14 * std::min( row.depth, 7 ) );
-            const bool here = row.shot >= 0 && row.shot == ( m_next >= 0 ? m_next : m_index );
+            const bool here = row.shot >= 0 && row.shot == m_index;
 
             if( y + tall < tree().y || y > tree().GetBottom() )
                 continue;

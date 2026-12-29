@@ -29,7 +29,6 @@ add_library( ai_dock STATIC
     ai_research_board.cpp
     ai_work_view.cpp
     ai_result_view.cpp
-    ai_vector_picture.cpp
     ai_glide.cpp
     ai_sound.cpp
     ai_ask_card.cpp

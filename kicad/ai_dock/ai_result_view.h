@@ -6,22 +6,19 @@
 
 /**
  * @file ai_result_view.h
- * El proyecto al lado del chat, para verlo entero sin abrir ningún editor: las hojas del esquema y la placa, con la
- * jerarquía a la izquierda. Se amplía sin perder nitidez, un clic en un cuadro entra en su hoja y un clic en una pieza
- * dice qué es.
+ * El proyecto al lado del chat, para recorrerlo entero sin abrir ningún editor: la jerarquía a la izquierda y, al lado,
+ * el lienzo de KiCad con la hoja, la placa o la placa en 3D (ver ai_live_canvas.h). Un clic en un cuadro entra en su
+ * hoja y un clic en una pieza dice qué es.
  */
 
 #ifndef AI_RESULT_VIEW_H
 #define AI_RESULT_VIEW_H
 
-#include "ai_vector_picture.h"
+#include "ai_live_canvas.h"
 
 #include <functional>
-#include <memory>
 #include <vector>
 
-#include <wx/bitmap.h>
-#include <wx/timer.h>
 #include <wx/window.h>
 
 namespace AI_DOCK
@@ -42,13 +39,15 @@ struct RESULT_PART
 
 struct RESULT_SHOT
 {
-    wxString project;        ///< de qué placa es
-    bool     board = false;
-    wxString title;
-    wxString file;           ///< el SVG o la imagen
-    int      depth = 0;      ///< cuánto cuelga la hoja
-    wxString source;         ///< el .kicad_sch o .kicad_pcb del que sale
-    bool     make = false;   ///< tarda: se prepara al pedirla
+    wxString              project;          ///< de qué placa es
+    bool                  board = false;
+    bool                  solid = false;    ///< la placa en 3D
+    wxString              title;
+    int                   depth = 0;        ///< cuánto cuelga la hoja
+    wxString              source;           ///< el .kicad_sch o .kicad_pcb que se ve
+    wxString              root;             ///< el esquema principal, o la misma placa
+    std::vector<wxString> path;             ///< de cuadro en cuadro hasta la hoja
+    wxString              stamp;            ///< cómo estaban los archivos
 
     bool operator==( const RESULT_SHOT& ) const = default;
 };
@@ -97,64 +96,40 @@ public:
     void Renew();
 
 private:
-    /// Qué trozo se ve: el punto del centro y cuántos píxeles mide cada unidad.
-    struct LOOKING
-    {
-        double x = 0, y = 0, scale = 1;
-        bool   operator==( const LOOKING& ) const = default;
-    };
+    void   show( int aIndex, bool aKeep = false );
+    void   load();                           ///< la abre en su lienzo
+    void   onPaint();
+    void   onMouse( wxMouseEvent& aEvent );
+    void   seat();                           ///< los botones de arriba y el lienzo
+    wxRect tree() const;
+    wxRect stage() const;
+    wxRect card() const;                     ///< la ficha de la pieza elegida
+    wxRect askButton() const;
+    int    rowAt( const wxPoint& aAt ) const;
+    void   press( const wxPoint& aAt );      ///< en la lista
+    void   menu( const wxPoint& aAt );
+    void   slide( int aTo );
+    int    childOf( const wxString& aName ) const;
+    int    parent() const;
+    void   up();                             ///< a la hoja que contiene a esta
 
-    void         show( int aIndex );
-    void         onPaint();
-    void         onMouse( wxMouseEvent& aEvent );
-    void         onClick( const wxPoint& aAt );
-    void         beat();
-    void         seat();                     ///< los botones de arriba
-    void         ask();                      ///< pinta nítido lo que se ve
-    void         go( const LOOKING& aTo, bool aNow = false );
-    LOOKING      whole() const;
-    LOOKING      hold( LOOKING aView ) const;
-    void         zoom( double aTimes, const wxPoint& aAt );
-    wxPoint2DDouble under( const wxPoint& aAt ) const;       ///< qué punto del dibujo hay ahí
-    wxRect2DDouble  over( const SHEET_BOX& aBox ) const;     ///< dónde cae en la ventana
-    wxRect       tree() const;
-    wxRect       stage() const;
-    wxRect       card() const;               ///< la ficha de la pieza elegida
-    int          rowAt( const wxPoint& aAt ) const;
-    void         press( const wxPoint& aAt );            ///< en la lista
-    void         menu( const wxPoint& aAt );
-    void         slide( int aTo );
-    int          childOf( const SHEET_LINK& aLink ) const;
-    int          parent() const;
-    void         up();                       ///< a la hoja que contiene a esta
-
-    std::shared_ptr<const PICTURE> m_picture;
-    SHEET_INFO                     m_info;
-    RESULT_SHOT                    m_shot;              ///< la que se ve
-    int                            m_index = 0;
-    int                            m_hover = -1;
-    int                            m_link = -1;         ///< el cuadro bajo el ratón
-    int                            m_part = -1;         ///< la pieza bajo el ratón
-    int                            m_chosen = -1;       ///< la pieza con ficha
-    int                            m_next = -1;         ///< la hoja en la que se está entrando
-    LOOKING                        m_now, m_to;
-    LOOKING                        m_drawnAt;           ///< con qué vista se pintó m_drawn
-    wxBitmap                       m_drawn;
-    wxPoint                        m_grab;
-    LOOKING                        m_grabbed;
-    bool                           m_down = false;
-    bool                           m_moving = false;
-    bool                           m_fits = true;       ///< sigue entero al cambiar el tamaño
-    wxTimer                        m_timer;
-    wxLongLong                     m_beatAt = 0;
-    int                            m_scroll = 0;        ///< lo que se ha bajado la lista
-    FLAT_BUTTON*                   m_up;
-    FLAT_BUTTON*                   m_research;
-    FLAT_BUTTON*                   m_editor;
-    FLAT_BUTTON*                   m_less;
-    FLAT_BUTTON*                   m_fit;
-    FLAT_BUTTON*                   m_plus;
-    std::unique_ptr<PICTURE_PAINTER> m_painter;         ///< el último: su hilo usa lo demás
+    LIVE_CANVAS* m_canvases[3] = {};         ///< esquema, placa y 3D: cada uno nace la primera vez que se mira
+    LIVE_CANVAS* m_canvas = nullptr;         ///< el que se ve
+    RESULT_SHOT  m_shot;                     ///< la que se ve
+    LIVE_PART    m_part;                     ///< la pieza con ficha
+    int          m_index = 0;
+    int          m_hover = -1;
+    int          m_scroll = 0;               ///< lo que se ha bajado la lista
+    bool         m_due = false;              ///< falta abrirla
+    bool         m_keep = false;
+    bool         m_failed = false;
+    FLAT_BUTTON* m_up;
+    FLAT_BUTTON* m_research;
+    FLAT_BUTTON* m_editor;
+    FLAT_BUTTON* m_flip;
+    FLAT_BUTTON* m_less;
+    FLAT_BUTTON* m_fit;
+    FLAT_BUTTON* m_plus;
 };
 
 } // namespace AI_DOCK
