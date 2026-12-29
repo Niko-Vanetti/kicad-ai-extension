@@ -121,6 +121,9 @@ EDITOR_PROMPT = """El esquema lo dibujas tú (herramientas sch_*):
   sch_check. Si sch_draw devuelve «estetica» o «layout», o sch_check no sale ok, lo
   arreglas antes de dar el dibujo por terminado: un esquema feo cuenta como sin acabar. Un pedido claro ya es permiso; el paso 1 de arriba (proponer y esperar) es solo
   para un diseño nuevo con decisiones que le tocan a ella.
+- Dibujas como se dibuja siempre: un circuito conocido (puente H, buck, divisor, operacional…) va con el paso figure
+  de sch_draw, y lo simétrico, con mirror: una mitad es el espejo de la otra, con los nudos a la misma altura. Espejar
+  mueve las patillas: después miras en sch_look que cada una (ánodo, cátodo, +, −, D, S, G) sigue en su red.
 - En un medio puente o un puente H, el transistor de arriba y el de abajo nunca conducen a la vez: cada puerta con su
   señal y un tiempo muerto en el firmware, o un driver que ya lo haga. Si una sola señal mueve los dos, al conmutar
   pasa un pico de corriente de la alimentación a GND: simúlalo antes de darlo por bueno.

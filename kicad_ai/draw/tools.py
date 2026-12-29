@@ -14,7 +14,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from . import cells, spots, tree, unused, wiring
+from . import cells, figures, mirror, spots, tree, unused, wiring
 from .attach import attach, in_order
 from .compact import by_hand, compact, far, tidy, tidy_all
 from .link import EditorBusy, EditorError, EditorLink, EditorStopped
@@ -22,7 +22,7 @@ from .sheet import PAGES, LiveSheet, SheetError
 from .spots import grow as _grow, room, touch as _touch
 from .wiring import Cell, cell
 
-_ACTIONS = ("open", "page", "place", "attach", "power", "connect", "label", "set", "move", "disconnect", "nc", "delete", "block", "compact", "letters", "clear")
+_ACTIONS = ("open", "page", "place", "attach", "power", "connect", "label", "set", "move", "disconnect", "nc", "delete", "block", "compact", "letters", "clear", "figure", "mirror")
 
 
 def _mm(box) -> list[float]:
@@ -46,12 +46,22 @@ def theirs(state: dict) -> str:
     return "en esta hoja" if who.get("here") else f"en la hoja «{title or 'principal'}»"
 
 
+def _touched(step: dict) -> list:
+    """Las piezas que coloca una figura o un espejo, con sus gemelas."""
+    if step.get("do") == "figure":
+        return [r for p in step.get("parts") or [] for r in (p.get("ref"), p.get("twin")) if r]
+    if step.get("do") == "mirror":
+        return [r for r in (list((step.get("map") or {}).values()) if step.get("map") is not None else step.get("refs") or []) if r]
+    return []
+
+
 def _hands_off(sheet: LiveSheet, step: dict) -> None:
     """Un paso que toca el bloque donde está la persona no se empieza: se queda para después."""
     who = sheet.state.get("person") or {}
     if not (box := who.get("box")):
         return
     refs = {str(r).partition(".")[0].strip().lower() for key in ("ref", "pin", "from", "to", "under") for r in [step.get(key)] if r}
+    refs |= {str(r).strip().lower() for r in _touched(step)}
     refs |= {str(r).partition(".")[0].strip().lower() for key in ("refs", "pins") for r in step.get(key) or []}
     inside = [s["ref"] for s in sheet.state["symbols"] if not s["power"] and _touch(room(s), box)]
     at = (step["x"], step["y"]) if step.get("x") is not None and step.get("y") is not None else None
@@ -162,6 +172,8 @@ def layout_report(state: dict) -> dict[str, Any]:
                 crosses[j] += 1
     out: dict[str, dict[str, int]] = {}
     for i, net in enumerate(nets):
+        if all(s["power"] or s["id"] in state.get("fixed", ()) for s, _p in net.pins):
+            continue                            # una figura de libro ya tiene su forma
         ends: dict[Cell, list[bool]] = defaultdict(list)
         for w in net.wires:
             a, b = cell(w["a"]), cell(w["b"])
@@ -350,6 +362,10 @@ def say(step: dict) -> str:
         return "Colocando las letras de cada pieza"
     if do == "clear":
         return "Vaciando la hoja"
+    if do == "figure":
+        return f"Dibujando {str(step.get('name', '')).replace('_', ' ')}"
+    if do == "mirror":
+        return "Espejando " + ", ".join(step.get("refs") or [])
     return str(do)
 
 
@@ -427,8 +443,9 @@ def _facing(steps: list[dict], step: dict, state: dict) -> Callable[[dict], floa
 
 def _placed_by_hand(sheet: LiveSheet, step: dict) -> None:
     """Lo que colocó la persona no se mueve por estética: solo si ella lo pide."""
-    refs = {"move": [step.get("ref")], "attach": [p.get("ref") for p in step.get("parts") or []], "compact": step.get("refs") or []}.get(step.get("do"), [])
-    refs = [str(r) for r in refs if r]
+    refs = {"move": [step.get("ref")], "attach": [p.get("ref") for p in step.get("parts") or []], "compact": step.get("refs") or [], "figure": _touched(step), "mirror": _touched(step)}.get(step.get("do"), [])
+    here = {s["ref"].lower() for s in sheet.state["symbols"]}
+    refs = [str(r) for r in refs if r and (step.get("do") not in ("figure", "mirror") or str(r).lower() in here)]
     if refs and not step.get("force") and by_hand(sheet, refs):
         raise SheetError(f"La persona colocó a mano algo de {', '.join(refs)}: respeta su dibujo. Solo si te ha pedido moverlo, repite el paso con force.")
 
@@ -443,7 +460,7 @@ def _fixable(state: dict) -> list[str]:
 
 def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> dict:
     do = step.get("do")
-    if do in ("place", "attach", "power", "label", "connect", "block") and tree.only_boxes(sheet.state):
+    if do in ("place", "attach", "power", "label", "connect", "block", "figure", "mirror") and tree.only_boxes(sheet.state):
         raise SheetError(f"La hoja principal solo lleva cuadros y los conectores que pone sch_hierarchy: entra antes con open en «{tree.MAIN}» o en el "
                          "cuadro que toque.")
     if do == "page":
@@ -457,7 +474,25 @@ def run_step(sheet: LiveSheet, step: dict, steps: list[dict] | None = None) -> d
         if step.get("ref") and done["ref"] != step["ref"]:
             note = f"{step['ref']} ya existía; quedó como {done['ref']}. " + note
         return {**out, "note": note.strip()} if note else out
-    if do == "attach":
+    if do in ("move", "delete", "disconnect"):          # quien la toca pieza a pieza ya no quiere la figura entera
+        hit = {str(r).partition(".")[0].strip().lower() for r in (step.get("ref"), *(step.get("refs") or []), *(step.get("pins") or [])) if r}
+        sheet.link.figures = [f for f in sheet.link.figures if not f & hit]
+    if do == "figure":
+        name, parts = _need(step, "name", "parts")
+        done = figures.figure(sheet, name, parts, step.get("nets"), step.get("x"), step.get("y"), step.get("kind") or "local")
+        note = f"{', '.join(done['refs'])} en su sitio de libro; comprobé la red de cada patilla"
+        if done["unused"]:
+            note += f"; no usé {', '.join(done['unused'])}: esa red no tiene patilla libre en la figura"
+        if step.get("title"):
+            note = "; ".join(filter(None, (note, sheet.block(step["title"], done["refs"]))))
+    elif do == "mirror":
+        [refs] = _need(step, "refs")
+        axis = step.get("mirror") or "y"
+        done = mirror.mirror(sheet, refs, axis, step.get("map"), step.get("nets"), step.get("x") if axis == "y" else step.get("y"))
+        note = f"{', '.join(done['refs'])} en espejo; cada patilla quedó en la red que le toca"
+        if done["open"]:
+            note += f"; faltan por unir {', '.join(done['open'])}"
+    elif do == "attach":
         pin, parts = _need(step, "pin", "parts")
         done = attach(sheet, pin, parts, step.get("to") or "GND")
         note = "; ".join(filter(None, (f"quedaron {', '.join(done['refs'])}", done["note"])))
@@ -532,7 +567,7 @@ def _first_tidy(link: EditorLink, state: dict, steps: list[dict]) -> None:
     soon = {str(r).strip().lower() for s in steps if s.get("do") == "block" for r in s.get("refs") or []}
     alone = [r for r in left.get("sin_marco", []) if r.lower() not in soon]
     ugly = left.get("arreglar", [])
-    if not any(s.get("do") == "place" for s in steps) or link.refused >= 2 \
+    if not any(s.get("do") in ("place", "figure") for s in steps) or link.refused >= 2 \
             or (len(alone) <= LOOSE_PARTS and len(ugly) <= MESS):
         link.refused = 0
         return
@@ -546,7 +581,7 @@ def _first_tidy(link: EditorLink, state: dict, steps: list[dict]) -> None:
 
 
 # Tras estos pasos cambia lo que ocupa un bloque: al acabar hay que volver a alinear los de esa hoja.
-_CHANGES = {"place", "attach", "delete", "block", "move", "compact", "connect", "disconnect", "label", "power"}
+_CHANGES = {"place", "attach", "delete", "block", "move", "compact", "connect", "disconnect", "label", "power", "figure", "mirror"}
 
 
 def draw_steps(link: EditorLink, steps: list[dict], pause_s: float | None = None) -> dict:
@@ -712,7 +747,7 @@ _STEP = {"type": "object", "properties": {
     "x": {"type": "number", "description": "mm, centro de la pieza"},
     "y": {"type": "number", "description": "mm; crece hacia abajo"},
     "rot": {"type": "number", "enum": [0, 90, 180, 270]},
-    "mirror": {"type": "string", "enum": ["x", "y"]},
+    "mirror": {"type": "string", "enum": ["x", "y"], "description": "place, move, mirror: y cambia izquierda por derecha; x, arriba por abajo"},
     "unit": {"type": "integer"},
     "footprint": {"type": "string"},
     "fields": {"type": "object", "description": "Otros campos: {'Sim.Params': 'dc=0 ampl=5 f=1k'}"},
@@ -720,16 +755,19 @@ _STEP = {"type": "object", "properties": {
     "from": {"type": "string", "description": "connect: pin, p. ej. R1.2 o D1.K"},
     "to": {"type": "string", "description": "connect: pin. attach: a qué van las piezas, GND (por defecto) o +3V3…"},
     "pin": {"type": "string", "description": "power, label y attach: pin al que va"},
-    "parts": {"type": "array", "description": "attach: piezas de dos pines, nuevas (lib, ref, value) o ya puestas (ref). under: va en serie, debajo de esa ref",
-              "items": {"type": "object", "properties": {k: {"type": "string"} for k in ("lib", "ref", "value", "footprint", "under")}}},
-    "name": {"type": "string", "description": "power: GND, +5V, +3V3, VCC..."},
+    "parts": {"type": "array", "description": "attach: piezas de dos pines, nuevas (lib, ref, value) o ya puestas (ref). under: va en serie, debajo de esa ref. figure: role de cada pieza y, en puente_h, twin: su gemela de la derecha",
+              "items": {"type": "object", "properties": {**{k: {"type": "string"} for k in ("lib", "ref", "value", "footprint", "under", "role", "twin", "canal")},
+              "pins": {"type": "object", "description": "figure: solo si no reconoce una patilla, {G: «4»}"}}}},
+    "name": {"type": "string", "description": "power: GND, +5V, +3V3, VCC... figure: " + ", ".join(figures.FIGURES)},
+    "nets": {"type": "object", "description": "figure: nombre de cada red, {vcc: «+12V», in: [«IN_A», «IN_B»], salida: [«OUT_A», «OUT_B»]}. mirror: red -> nombre en el espejo"},
+    "map": {"type": "object", "description": "mirror: pieza -> gemela, ya puesta o nueva, {Q1: «Q3»}. Sin map, se reflejan en su sitio"},
     "text": {"type": "string", "description": "label: nombre de la red"},
     "kind": {"type": "string", "enum": ["local", "global", "hier"]},
     "pins": {"type": "array", "items": {"type": "string"}, "description": "disconnect: pines a soltar. nc: pines que no se usan, para marcarlos con la X"},
     "refs": {"type": "array", "items": {"type": "string"}, "description": "delete y block: piezas"},
     "force": {"type": "boolean", "description": "move, attach y compact: también lo que la persona colocó a mano. Solo si ella lo pidió"},
     "size": {"type": "string", "enum": [p[0] for p in PAGES], "description": "page: tamaño de la hoja"},
-    "title": {"type": "string", "description": "block: título del marco, p. ej. Fuente 3,3 V. open: title del cuadro, o / para la hoja principal"}},
+    "title": {"type": "string", "description": "block y figure: título del marco, p. ej. Fuente 3,3 V. open: title del cuadro, o / para la hoja principal"}},
     "required": ["do"]}
 
 
@@ -832,7 +870,12 @@ def register_draw_tools(tool: Callable, link: EditorLink,
           "etiquetas, cambia valores, mueve, suelta y borra; «open» entra en la hoja de un cuadro y lo que sigue se dibuja ahí; «page» cambia el tamaño de la hoja; «nc» marca con una X las patillas que no se usan y que el datasheet deja al aire (SBU de un USB-C, NC): si no, el ERC da error; «block» enmarca unas piezas con su título; «compact» junta lo que cuelga de cada pin (desacoplos, divisores, filtros, pull-ups) sin tocar conexiones y ajusta los marcos; «letters» limpia las letras de un dibujo que ya estaba (ninguna debajo de un cable, GND sin letrero) "
           "sin mover piezas: úsalo al arreglar un esquema que no acabas de dibujar tú; «clear» vacía la hoja entera, para "
           "empezar de cero cuando la persona lo pide. Lo que la persona colocó a mano se respeta. Tus pasos los deshace sch_undo; Ctrl+Z solo deshace lo de la persona. No "
-          "guarda el archivo. Colocación: entrada a la izquierda y salida a la derecha; "
+          "guarda el archivo. Los circuitos de siempre se dibujan como en los libros: antes de poner piezas sueltas mira si es una «figure» y pídela con "
+          "sus papeles (role), también para rehacer uno ya dibujado (con sus ref). " + figures.guide() + " Lo demás que sea simétrico (par "
+          "diferencial, dos canales enfrentados) lo dibujas una vez y sacas la otra mitad con «mirror», que copia piezas, giro y cables y da a "
+          "cada pieza su gemela. Las dos comprueban pin a pin la red de cada patilla y no dibujan nada si una polaridad saldría al revés: si se "
+          "niegan, corriges la pieza o el papel, nunca lo esquivas con move. A una figura no le muevas piezas sueltas: lo que falte se cuelga con attach o connect. "
+          "Colocación: entrada a la izquierda y salida a la derecha; "
           "alimentación arriba y masa abajo. Lo que va de un pin a masa o a la alimentación (desacoplos, "
           "TVS y condensadores de una entrada, colgados todos juntos del fusible o del conector, pull-ups, resistencias CC, de configuración) va siempre con «attach», no con place: lo pega a su pin, "
           "con la forma más compacta que cabe (en fila, tumbadas una sobre otra o en línea) y las letras hacia fuera, y ya lo une todo. También las redes: un divisor es R6 y R7 con under R6; "
