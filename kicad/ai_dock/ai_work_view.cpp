@@ -749,6 +749,7 @@ void WORK_VIEW::End( bool aStopped )
         m_board->Leave();
     }
 
+    m_reading = false;
     tell();
 }
 
