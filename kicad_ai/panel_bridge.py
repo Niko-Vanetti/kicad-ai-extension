@@ -94,8 +94,10 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import threading
+from pathlib import Path
 from typing import Any, Callable, Iterable, TextIO
 
 from .chat_log import ChatLog
@@ -467,7 +469,6 @@ class PanelBridge:
             return
 
         def make(say) -> tuple:
-            from pathlib import Path
             from .sim.live import LiveSim
             from .sim.live_firmware import start_program
             from .sim.panel import prepare
@@ -667,8 +668,13 @@ class PanelBridge:
             elif action == "folder":
                 out = fab.set_folder(board, str(request.get("path") or ""))
             elif action == "prepare":
-                out = fab.prepare(board, int(request.get("boards") or 5),
-                                  request.get("kicad_cli") or None)
+                shot = request.get("shot") or None
+                try:
+                    out = fab.prepare(board, int(request.get("boards") or 5), request.get("kicad_cli") or None, shot=shot)
+                finally:
+                    folder = Path(shot["path"]).parent if shot else None
+                    if folder and folder.name.startswith("kicad-ai-fab-"):
+                        shutil.rmtree(folder, ignore_errors=True)
             else:
                 raise ValueError(f"Acción desconocida: {action}")
             return {"type": "fab", "action": action, **out}
@@ -697,7 +703,7 @@ class PanelBridge:
         where = (str(request.get("board_path") or ""), str(request.get("schematic_path") or ""),
                  str(request.get("editor") or "pcbnew"))
         cli = request.get("kicad_cli") or None
-        slow = action == "live_start"
+        slow = action in ("live_start", "device_start")
         if slow and self._flasher is not None and self._flasher.is_alive():
             raise RuntimeError("Ya estoy subiendo el firmware; espera a que termine.")
 
@@ -716,6 +722,10 @@ class PanelBridge:
                                      kicad_cli=cli)
             elif action == "live_start":
                 out = fw.live_start(*where, kicad_cli=cli)
+            elif action == "devices":
+                out = fw.devices()
+            elif action == "device_start":
+                out = fw.device_start(*where, str(request.get("port") or ""), kicad_cli=cli)
             elif action == "live_status":
                 out = fw.live_status(str(request.get("session", "")))
             elif action == "live_serial":

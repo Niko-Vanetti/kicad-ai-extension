@@ -180,6 +180,7 @@ def overview(board_path: str = "", schematic_path: str = "", editor: str = "pcbn
         "target": {"id": target.id, "name": target.name},
         "folder": _folder_info(folder, source),
         "live": mgr.live_status()["sessions"],
+        "devices": mgr.devices(),
     }
     if mcu is None:
         where = "la placa" if out["source"]["kind"] == "pcb" else "el esquema"
@@ -293,6 +294,23 @@ def live_start(board_path: str, schematic_path: str, editor: str,
     session = mgr.start_live(_folder(source, state), view["target"]["id"], plug=state.plug,
                              schematic=_netlist(source, mgr), mcu_ref=view["mcu"]["ref"],
                              wait_s=30.0)
+    return {"session": session.status(max_lines=CONSOLE_LINES), **view}
+
+
+def devices() -> dict:
+    return {"devices": manager().devices()}
+
+
+def device_start(board_path: str, schematic_path: str, editor: str, port: str, kicad_cli: str | None = None) -> dict:
+    """Graba el código en la placa enchufada en ese puerto. Los pasos se leen con live_status."""
+    mgr = manager(kicad_cli)
+    source = _source(board_path, schematic_path, editor)
+    view = overview(board_path, schematic_path, editor, kicad_cli)
+    if view.get("mcu") is None:
+        raise FirmwareError(view.get("upload_error") or "No hay un ESP32 en el proyecto.")
+    if not view["folder"]["kind"]:
+        raise FirmwareError(f"No hay código en {view['folder']['shown']}: pídeselo a la IA o elige la carpeta de tu firmware.")
+    session = mgr.flash_device(_folder(source, _load_state(source)), view["target"]["id"], port)
     return {"session": session.status(max_lines=CONSOLE_LINES), **view}
 
 

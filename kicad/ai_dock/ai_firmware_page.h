@@ -119,6 +119,13 @@ private:
     void chooseFolder();
     void openFolder();
     void togglePower();
+
+    /// Graba la placa enchufada por USB, o cierra su consola.
+    void toggleDevice();
+    void flashOn( const std::string& aPort );
+
+    /// Si se enchufó o quitó algo, vuelve a preguntar qué placas hay.
+    void lookAtPorts();
     void openPage();
     void askAssistant();
     void setNote( wxStaticText* aLabel, const wxString& aText, const wxColour& aColour );
@@ -134,6 +141,7 @@ private:
     wxStaticText* m_chipTitle;
     wxStaticText* m_chipSub;
     FLAT_BUTTON*  m_run;
+    FLAT_BUTTON*  m_flash;
     FLAT_BUTTON*  m_openPage;
     FLAT_BUTTON*  m_askAi;
     wxStaticText* m_runNote;
@@ -163,7 +171,11 @@ private:
     std::vector<std::string> m_statusKeys;   ///< a dónde lleva cada fila de m_status
     std::string              m_session;      ///< placa encendida en tiempo real
     std::string              m_pageUrl;      ///< página que sirve el firmware
+    std::string              m_device;       ///< puerto de la placa física de esa sesión
+    bool                     m_flashed = false;
+    wxString                 m_portsSeen;    ///< los puertos serie que había la última vez
     wxTimer                  m_poll;
+    wxTimer                  m_watch;        ///< mira si se enchufa una placa
     long long                m_serialSeen = 0;    ///< líneas de la consola ya puestas
     wxString                 m_serialOpen;        ///< la última, si el programa aún no la acaba
     int                      m_endingPick = 1;    ///< qué se añade al enviar

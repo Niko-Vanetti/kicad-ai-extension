@@ -4,6 +4,7 @@ entregan a cualquier proveedor (y, en la fase 2, al servidor MCP)."""
 from __future__ import annotations
 
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -326,6 +327,35 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
           {"id": {"type": "string"}})
     def _(args):
         return {"stopped": firmware.stop_live(args.get("id"))}
+
+    @tool("firmware_devices",
+          "Las placas de verdad enchufadas por USB: puerto y adaptador. Solo mira: no abre el puerto ni reinicia nada. El chip que "
+          "lleva cada una se sabe al grabarla.")
+    def _(args):
+        return {"devices": firmware.devices()}
+
+    @tool("firmware_flash",
+          "Graba el programa en una placa física enchufada por USB y deja abierta su consola. La reinicia y borra el programa que "
+          "tuviera, así que solo se usa cuando la persona pide grabar su placa; con varias enchufadas, pregunta en cuál. Compila "
+          "solo (la primera vez descarga el compilador, unos 400 MB), comprueba que el chip sea el del proyecto y no graba si no lo es. "
+          "Sigue la consola con firmware_live_status y ciérrala con firmware_live_stop.",
+          {"project": {"type": "string", "description": "Carpeta del proyecto o sketch"}, "target": _target,
+           "port": {"type": "string", "description": "Puerto, tal como lo da firmware_devices"}}, ["project", "target", "port"])
+    def _(args):
+        session = firmware.flash_device(Path(args["project"]), args["target"], args["port"])
+        told = ""
+        while session.running() and not session.flashed:
+            stage = session.status(0)["device"]["stage"]
+            if editor is not None and stage != told:
+                editor.progress(stage)
+                told = stage
+            time.sleep(0.3)
+        out = session.status()
+        if out.get("error"):
+            firmware.stop_live(session.id)
+            raise RuntimeError(out["error"])
+        time.sleep(2.0)                     # lo primero que escribe el programa
+        return session.status()
     if projects is not None:
         projects(tool)
     if editor is not None:
@@ -340,7 +370,7 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
         register_live_tools(tool, live)
     # Fabricación (kicad_ai/fab): reglas y tolerancias de la fábrica, BOM, CPL, stock.
     from .fab.agent_tools import register_fab_tools
-    register_fab_tools(tool, bridge)
+    register_fab_tools(tool, bridge, editor)
     # Auditoría contra la matriz del manual y datos para la carcasa (kicad_ai/audit).
     from .audit import register_audit_tools
     register_audit_tools(tool, bridge)

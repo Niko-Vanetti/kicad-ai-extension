@@ -27,6 +27,10 @@
 #include <wx/utils.h>
 #include <wx/wrapsizer.h>
 
+#ifdef __WXMSW__
+#include <wx/msw/registry.h>
+#endif
+
 namespace AI_DOCK
 {
 
@@ -153,7 +157,8 @@ FIRMWARE_PAGE::FIRMWARE_PAGE( wxWindow* aParent ) :
         wxScrolledWindow( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                           wxBORDER_NONE | wxTAB_TRAVERSAL ),
         m_alive( std::make_shared<bool>( true ) ),
-        m_poll( this )
+        m_poll( this ),
+        m_watch( this )
 {
     SetBackgroundColour( THEME::Get().Well() );
 
@@ -190,6 +195,8 @@ FIRMWARE_PAGE::FIRMWARE_PAGE( wxWindow* aParent ) :
           },
           m_poll.GetId() );
 
+    Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { lookAtPorts(); }, m_watch.GetId() );
+
     showOverview();
 }
 
@@ -198,6 +205,54 @@ FIRMWARE_PAGE::~FIRMWARE_PAGE()
 {
     *m_alive = false;
     m_poll.Stop();
+    m_watch.Stop();
+}
+
+
+/// Los puertos serie de ahora, sin abrir ninguno.
+static wxString SerialPorts()
+{
+    wxString out;
+
+#ifdef __WXMSW__
+    wxRegKey key( wxRegKey::HKLM, wxS( "HARDWARE\\DEVICEMAP\\SERIALCOMM" ) );
+    wxString name;
+    long     index = 0;
+
+    if( key.Exists() && key.Open( wxRegKey::Read ) )
+    {
+        for( bool more = key.GetFirstValue( name, index ); more; more = key.GetNextValue( name, index ) )
+        {
+            wxString port;
+            key.QueryValue( name, port );
+            out << port << wxS( ' ' );
+        }
+    }
+#else
+    for( const wxString& kind : { wxS( "/dev/ttyUSB*" ), wxS( "/dev/ttyACM*" ), wxS( "/dev/cu.usb*" ) } )
+    {
+        for( wxString file = wxFindFirstFile( kind, 0 ); !file.IsEmpty(); file = wxFindNextFile() )
+            out << file << wxS( ' ' );
+    }
+#endif
+
+    return out;
+}
+
+
+void FIRMWARE_PAGE::lookAtPorts()
+{
+    if( !IsShownOnScreen() )
+    {
+        m_watch.Stop();
+        return;
+    }
+
+    if( const wxString now = SerialPorts(); now != m_portsSeen )
+    {
+        m_portsSeen = now;
+        send( "devices" );
+    }
 }
 
 
@@ -216,6 +271,7 @@ wxWindow* FIRMWARE_PAGE::buildProgramColumn()
     m_chipSub = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
 
     m_run = new FLAT_BUTTON( col, wxID_ANY, T( "Compilar y subir" ), FLAT_BUTTON::KIND::PRIMARY );
+    m_flash = new FLAT_BUTTON( col, wxID_ANY, T( "Grabar en la placa" ), FLAT_BUTTON::KIND::SECONDARY );
     m_openPage = new FLAT_BUTTON( col, wxID_ANY, T( "Abrir página" ), FLAT_BUTTON::KIND::GHOST );
     m_runNote = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
 
@@ -262,6 +318,7 @@ wxWindow* FIRMWARE_PAGE::buildProgramColumn()
     first->Add( m_run, 0, wxALIGN_CENTER_VERTICAL );
 
     wxWrapSizer* live = new wxWrapSizer( wxHORIZONTAL, wxREMOVE_LEADING_SPACES );
+    live->Add( m_flash, 0, wxTOP | wxRIGHT, FromDIP( 6 ) );
     live->Add( m_openPage, 0, wxTOP, FromDIP( 6 ) );
 
     wxSizer* vs = col->Body();
@@ -276,6 +333,8 @@ wxWindow* FIRMWARE_PAGE::buildProgramColumn()
     vs->Add( m_status, 1, wxEXPAND | wxTOP, FromDIP( 6 ) );
 
     m_run->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { togglePower(); } );
+    m_flash->Bind( wxEVT_BUTTON,
+                   [this]( wxCommandEvent& ) { CallAfter( [this]() { toggleDevice(); } ); } );
     m_openPage->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { openPage(); } );
     m_askAi->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { askAssistant(); } );
 
@@ -432,7 +491,13 @@ void FIRMWARE_PAGE::SetActive( bool aActive )
         if( m_overview.empty() )
             m_status->SetEmptyText( T( "Buscando el chip de tu proyecto…" ) );
 
+        m_portsSeen = SerialPorts();
         send( "overview" );
+        m_watch.Start( 2000 );
+    }
+    else if( !aActive )
+    {
+        m_watch.Stop();
     }
 }
 
@@ -512,7 +577,7 @@ void FIRMWARE_PAGE::onReply( const std::string& aAction, const nlohmann::json& a
     const bool     error = Str( aEvent, "type" ) != "firmware";
     const wxString text = W( Str( aEvent, "text" ) );
 
-    if( aAction == "live_start" )
+    if( aAction == "live_start" || aAction == "device_start" )
         m_running = false;
 
     if( aAction == "live_status" )
@@ -532,6 +597,7 @@ void FIRMWARE_PAGE::onReply( const std::string& aAction, const nlohmann::json& a
         {
             // La sesión ya no existe: la placa se apagó.
             m_session.clear();
+            m_device.clear();
             m_pageUrl.clear();
             m_poll.Stop();
             setNote( m_runNote, text, theme.Error() );
@@ -545,6 +611,14 @@ void FIRMWARE_PAGE::onReply( const std::string& aAction, const nlohmann::json& a
 
     if( aAction == "plug" )
         setNote( m_runNote, wxEmptyString, theme.Muted() );
+
+    if( aAction == "devices" )
+    {
+        m_overview["devices"] = Array( aEvent, "devices" );
+        showStatus();
+        showButtons();
+        return;
+    }
 
     if( aAction == "live_status" || aAction == "live_serial" )
     {
@@ -560,7 +634,12 @@ void FIRMWARE_PAGE::onReply( const std::string& aAction, const nlohmann::json& a
         m_session.clear();
         m_pageUrl.clear();
         m_poll.Stop();
-        setNote( m_runNote, T( "Apagaste la placa simulada." ), theme.Muted() );
+        setNote( m_runNote,
+                 m_device.empty() ? T( "Apagaste la placa simulada." )
+                 : m_flashed      ? T( "Cerraste la consola. El programa sigue grabado en la placa." )
+                                  : T( "No se grabó la placa." ),
+                 theme.Muted() );
+        m_device.clear();
         showButtons();
         return;
     }
@@ -578,9 +657,11 @@ void FIRMWARE_PAGE::onReply( const std::string& aAction, const nlohmann::json& a
                  theme.Ok() );
     }
 
-    if( aAction == "live_start" )
+    if( aAction == "live_start" || aAction == "device_start" )
     {
         const nlohmann::json session = Object( aEvent, "session" );
+        m_device = Str( Object( session, "device" ), "port" );
+        m_flashed = false;
         m_session = Str( session, "id" );
         m_serial->Clear();
         m_serialSeen = 0;
@@ -774,6 +855,18 @@ void FIRMWARE_PAGE::showStatus()
         m_statusKeys.push_back( "wiring" );
     }
 
+    // Una placa de verdad enchufada a la PC.
+    const nlohmann::json devices = Array( m_overview, "devices" );
+
+    if( !devices.empty() && !Object( m_overview, "mcu" ).empty() )
+    {
+        const nlohmann::json& one = devices.front();
+        rows.push_back( { theme.Ok(), T( "Placa conectada" ), wxEmptyString,
+                          devices.size() > 1 ? wxString::Format( T( "%d puertos" ), (int) devices.size() )
+                                             : W( Str( one, "text" ) ) + wxS( " · " ) + W( Str( one, "port" ) ) } );
+        m_statusKeys.push_back( "device" );
+    }
+
     if( !Object( m_overview, "source" ).empty() )
     {
         const nlohmann::json folder = Object( m_overview, "folder" );
@@ -897,13 +990,31 @@ void FIRMWARE_PAGE::showLive( const nlohmann::json& aSession )
                           W( PinStateText( level ) ) } );
     }
 
-    m_pins->SetEmptyText( T( "El chip no tiene pines conectados a una red." ) );
+    const nlohmann::json device = Object( aSession, "device" );
+    m_pins->SetEmptyText( !device.empty() ? T( "Los pines de una placa física se miden en ella." )
+                                          : T( "El chip no tiene pines conectados a una red." ) );
     m_pins->SetRows( rows );
     showSerial( aSession );
 
     wxString note;
 
-    if( Bool( aSession, "running" ) )
+    if( !device.empty() && Bool( aSession, "running" ) )
+    {
+        const double part = device.contains( "progress" ) && device["progress"].is_number()
+                                    ? device["progress"].get<double>() : -1.0;
+        m_flashed = Bool( device, "flashed" );
+        note = W( Str( device, "stage" ) );
+
+        if( m_flashed )
+            note << wxS( " · " ) << W( Str( device, "chip" ) ) << T( " en " ) << W( Str( device, "port" ) );
+        else if( part >= 0.0 )
+            note << wxString::Format( wxS( " · %d %%" ), wxRound( part * 100.0 ) );
+        else
+            note << wxS( "…" );
+
+        setNote( m_runNote, note, m_flashed ? theme.Ok() : theme.Muted() );
+    }
+    else if( Bool( aSession, "running" ) )
     {
         note = wxString::Format( T( "Encendida hace %s" ),
                                  W( FormatDuration( std::llround(
@@ -916,6 +1027,15 @@ void FIRMWARE_PAGE::showLive( const nlohmann::json& aSession )
             note << wxS( "\n" ) << W( Str( aSession, "warning" ) );
 
         setNote( m_runNote, note, theme.Muted() );
+    }
+    else if( !device.empty() )
+    {
+        const wxString error = W( Str( aSession, "error" ) );
+        m_session.clear();
+        m_device.clear();
+        m_poll.Stop();
+        setNote( m_runNote, error.IsEmpty() ? W( Str( aSession, "note" ) ) : error,
+                 error.IsEmpty() ? theme.Muted() : theme.Error() );
     }
     else
     {
@@ -1003,9 +1123,17 @@ void FIRMWARE_PAGE::showButtons()
     const bool hasMcu = !Object( m_overview, "mcu" ).empty();
     const bool live = !m_session.empty();
 
-    m_run->SetLabel( live ? T( "Apagar" ) : m_running ? T( "Compilando…" ) : T( "Compilar y subir" ) );
-    m_run->Enable( live || ( hasCode && hasMcu && !m_running ) );
-    m_send->Enable( live );
+    const bool real = live && !m_device.empty();
+    const bool plugged = !Array( m_overview, "devices" ).empty();
+
+    m_flash->SetLabel( !real ? T( "Grabar en la placa" ) : m_flashed ? T( "Cerrar consola" ) : T( "Cancelar" ) );
+    m_flash->Show( real || ( hasCode && hasMcu && plugged ) );
+    m_flash->Enable( real || ( !live && !m_running ) );
+    m_flash->SetToolTip( T( "Compila el código y lo graba en la placa enchufada por USB. Sustituye el programa que tenga" ) );
+
+    m_run->SetLabel( live && !real ? T( "Apagar" ) : m_running && m_device.empty() ? T( "Compilando…" ) : T( "Compilar y subir" ) );
+    m_run->Enable( ( live && !real ) || ( !live &&  hasCode && hasMcu && !m_running ) );
+    m_send->Enable( live && ( !real || m_flashed ) );
 
     if( !hasCode && hasMcu )
         m_run->SetToolTip( T( "Primero crea un proyecto o elige la carpeta de tu firmware en "
@@ -1046,6 +1174,8 @@ void FIRMWARE_PAGE::onStatusClicked( int aRow )
 
     if( key == "wiring" )
         showView( VIEW::WIRING );
+    else if( key == "device" )
+        toggleDevice();
     else if( key == "unplug" )
     {
         if( !m_running && m_session.empty() )
@@ -1168,6 +1298,46 @@ void FIRMWARE_PAGE::togglePower()
     setNote( m_runNote, T( "Compilando el código y subiéndolo a la placa simulada…" ), THEME::Get().Muted() );
     showButtons();
     send( "live_start" );
+}
+
+
+void FIRMWARE_PAGE::toggleDevice()
+{
+    if( !m_session.empty() )
+    {
+        if( !m_device.empty() )
+        {
+            m_poll.Stop();
+            send( "live_stop", { { "session", m_session } } );
+        }
+
+        return;
+    }
+
+    const nlohmann::json devices = Array( m_overview, "devices" );
+
+    if( m_running || devices.empty() || Str( Object( m_overview, "folder" ), "kind" ).empty() )
+        return;
+
+    // Grabar borra lo que la placa tenía: siempre se elige en cuál, también si solo hay una.
+    std::vector<CHOICE> rows;
+
+    for( const nlohmann::json& one : devices )
+        rows.push_back( { T( "Grabar en " ) + W( Str( one, "text" ) ) + wxS( " · " ) + W( Str( one, "port" ) ),
+                          T( "Sustituye el programa que tenga" ) } );
+
+    if( const int picked = PickChoice( m_flash, rows, -1, m_flash ); picked >= 0 )
+        flashOn( Str( devices[picked], "port" ) );
+}
+
+
+void FIRMWARE_PAGE::flashOn( const std::string& aPort )
+{
+    m_running = true;
+    m_device = aPort;
+    setNote( m_runNote, T( "Preparando…" ), THEME::Get().Muted() );
+    showButtons();
+    send( "device_start", { { "port", aPort } } );
 }
 
 

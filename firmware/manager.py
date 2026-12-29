@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import build as build_mod
+from . import device, esp_tools
 from .backends import (HostBackend, QemuBackend, QemuGpioBackend, SimBackend, SimResult,
                        SimRun, SimulationError)
 from .live import LiveSession, start_process
@@ -51,7 +52,7 @@ class FirmwareManager:
         self._detect = detect
         self._tools: ToolStatus | None = None
         self.pins = pins or PinBridge()
-        self.live: dict[str, LiveSession | HostSession] = {}
+        self.live: dict[str, LiveSession | HostSession | device.DeviceSession] = {}
         self._live_ids = itertools.count(1)
 
     # ---- herramientas ----------------------------------------------------
@@ -255,6 +256,30 @@ class FirmwareManager:
         if not self.live:
             atexit.register(self.stop_live)
         self.live[session_id] = session
+        return session
+
+    # ---- una placa de verdad ----------------------------------------------
+
+    @staticmethod
+    def devices() -> list[dict]:
+        """Las placas enchufadas por USB. Mirarlo no abre ningún puerto."""
+        return [p.to_dict() for p in device.ports()]
+
+    def flash_device(self, project: Path, target_id: str, port: str) -> device.DeviceSession:
+        """Compila y graba en la placa de ese puerto, y deja abierta su consola. No espera a que acabe."""
+        target, project = get_target(target_id), Path(project)
+        if port not in {p.name for p in device.ports()}:
+            raise FirmwareError(f"En {port} no hay ninguna placa enchufada.")
+        kind = "arduino" if any(project.glob("*.ino")) else "idf"
+        native = None
+        if kind == "idf" and self.tools().idf is not None:      # con ESP-IDF instalado, el suyo
+            native = lambda folder, one, fqbn, say, halt: (say("Compilando el código", None), self.build(folder, one.id, "idf"))[1]
+        elif target.id not in esp_tools.chips():
+            raise FirmwareError(f"Todavía no sé grabar un {target.name}: el núcleo de Espressif para Arduino no lo cubre.")
+        session = device.DeviceSession(project, target, port, native)
+        if not self.live:
+            atexit.register(self.stop_live)
+        self.live[session.id] = session
         return session
 
     def write_live(self, session_id: str, text: str) -> None:

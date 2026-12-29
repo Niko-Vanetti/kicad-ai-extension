@@ -158,6 +158,21 @@ red Wi-Fi simulada, antes de compilar se aplica
 `firmware/qemu-patches/0001-esp32-wifi-router-wpa2.patch`
 (`git apply` sobre la rama `picsimlab-esp32`; GPL-2.0-or-later, como QEMU).
 
+### Grabar una placa física por USB
+
+Con la placa enchufada, el panel de Firmware muestra «Placa conectada» y el
+botón **Grabar en la placa**. Verla no abre el puerto ni la reinicia. Al
+grabar, KiCad AI compila el código, pregunta al chip qué es (si no es el del
+proyecto no graba), escribe el programa sin borrar los datos guardados (NVS) y
+deja abierta su consola, en los dos sentidos. La IA hace lo mismo con
+`firmware_devices` y `firmware_flash`, solo cuando se lo piden.
+
+No hay que instalar nada: la primera vez descarga arduino-cli, el núcleo de
+Espressif y el compilador de ese chip (unos 400 MB, en `~/.kicad-ai/esp`), con
+sus huellas SHA-256 fijas en el repositorio. Cubre ESP32, S2, S3, C3, C5, C6,
+H2 y P4, con sketches de Arduino y proyectos de ESP-IDF; los que usan
+`EMBED_FILES` o `idf_component.yml` necesitan ESP-IDF instalado.
+
 ### Red Wi-Fi simulada: la página del ESP32 en el navegador de la PC
 
 Si el firmware se conecta al Wi-Fi y sirve una página, la placa simulada se
