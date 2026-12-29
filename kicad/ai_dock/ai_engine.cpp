@@ -313,26 +313,30 @@ void AI_ENGINE::readOutput()
     if( !m_process )
         return;
 
-    std::string chunk;
+    std::string       chunk;
+    std::vector<char> block( 65536 );
 
+    // Por bloques: Read devuelve lo que haya sin esperar a llenarlo. Letra a letra, una imagen dejaba parada la ventana.
     while( m_process->IsInputAvailable() )
     {
-        int c = m_process->GetInputStream()->GetC();
+        m_process->GetInputStream()->Read( block.data(), block.size() );
+        const size_t got = m_process->GetInputStream()->LastRead();
 
-        if( m_process->GetInputStream()->LastRead() == 0 )
+        if( got == 0 )
             break;
 
-        chunk.push_back( static_cast<char>( c ) );
+        chunk.append( block.data(), got );
     }
 
     while( m_process->IsErrorAvailable() )
     {
-        int c = m_process->GetErrorStream()->GetC();
+        m_process->GetErrorStream()->Read( block.data(), block.size() );
+        const size_t got = m_process->GetErrorStream()->LastRead();
 
-        if( m_process->GetErrorStream()->LastRead() == 0 )
+        if( got == 0 )
             break;
 
-        m_stderrTail.push_back( static_cast<char>( c ) );
+        m_stderrTail.append( block.data(), got );
     }
 
     if( m_stderrTail.size() > STDERR_TAIL )

@@ -12,6 +12,8 @@
 #include "ai_live_hand.h"
 #include "ai_bare_part.h"
 
+#include <algorithm>
+#include <deque>
 #include <memory>
 
 #include <3d_rendering/opengl/render_3d_opengl.h>       // antes que cualquier otra cabecera de OpenGL
@@ -54,6 +56,8 @@ namespace AI_DOCK
 
 namespace
 {
+
+constexpr size_t KEPT_BOARDS = 2;       ///< cada una ocupa memoria
 
 /// Una placa leída aparte de los editores, con su proyecto.
 struct OWN_BOARD
@@ -137,6 +141,7 @@ private:
     PCB_DRAW_PANEL_GAL*        m_panel;
     std::unique_ptr<OWN_BOARD> m_own;
     LIVE_SOURCE                m_from;
+    std::deque<std::pair<LIVE_SOURCE, std::unique_ptr<OWN_BOARD>>> m_before;     ///< las últimas vistas: volver a su pestaña no las lee otra vez
     FOOTPRINT*                 m_chosen = nullptr;
     LSET                       m_hidden;                ///< las que la persona apagó en esta placa
     PCB_LAYER_ID               m_top = F_Cu;
@@ -212,7 +217,28 @@ bool BOARD_CANVAS::Open( const LIVE_SOURCE& aFrom, bool aKeep )
     }
 
     m_panel->GetView()->Clear();
-    m_own = OWN_BOARD::Read( aFrom );
+
+    // De la misma placa solo vale la última versión.
+    if( m_own && m_from.file != aFrom.file )
+        m_before.emplace_front( m_from, std::move( m_own ) );
+
+    m_own.reset();
+    auto kept = std::find_if( m_before.begin(), m_before.end(), [&]( const auto& aOne ) { return aOne.first.file == aFrom.file; } );
+
+    if( kept != m_before.end() )
+    {
+        if( kept->first.stamp == aFrom.stamp )
+            m_own = std::move( kept->second );
+
+        m_before.erase( kept );
+    }
+
+    while( m_before.size() > KEPT_BOARDS )
+        m_before.pop_back();
+
+    if( !m_own )
+        m_own = OWN_BOARD::Read( aFrom );
+
     m_from = m_own ? aFrom : LIVE_SOURCE();
 
     if( !m_own )
@@ -227,12 +253,13 @@ bool BOARD_CANVAS::Open( const LIVE_SOURCE& aFrom, bool aKeep )
     PCB_DISPLAY_OPTIONS options;
     options.m_ZoneOpacity = 0.6;
     static_cast<KIGFX::PCB_VIEW*>( m_panel->GetView() )->UpdateDisplayOptions( options );
+    // Antes de nada que repinte: después, toda la placa se dibujaría dos veces.
+    m_panel->GetView()->UpdateAllItems( KIGFX::ALL );
     sync();
 
     if( !aKeep )
         Fit();
 
-    m_panel->GetView()->UpdateAllItems( KIGFX::ALL );
     m_panel->ForceRefresh();
     return true;
 }

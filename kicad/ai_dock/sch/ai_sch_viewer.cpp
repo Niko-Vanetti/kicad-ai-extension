@@ -293,11 +293,11 @@ bool SHEET_CANVAS::Open( const LIVE_SOURCE& aFrom, bool aKeep )
         box.Merge( item->GetBoundingBox() );
 
     m_box = box;
+    view().UpdateAllItems( KIGFX::ALL );    // antes de que Fit repinte, o se dibujaría dos veces
 
     if( !aKeep )
         Fit();
 
-    view().UpdateAllItems( KIGFX::ALL );
     m_panel->ForceRefresh();
     return true;
 }
