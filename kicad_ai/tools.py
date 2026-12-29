@@ -23,13 +23,15 @@ def _num(desc: str) -> dict:
 def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
                 firmware: FirmwareManager | None = None, editor=None,
                 project: Callable[[], str] = lambda: "",
-                projects: Callable[[Callable], None] | None = None, desk=None
+                projects: Callable[[Callable], None] | None = None, desk=None,
+                words: Callable[[], str] | None = None, topic: Callable[[], str] | None = None
                 ) -> tuple[list[ToolSpec], Callable[[str, dict], Any]]:
     """live: función que devuelve la sesión en vivo (ver kicad_ai/live).
     editor: canal con el esquema abierto (ver kicad_ai/draw).
     project: ruta del esquema o la placa abiertos y guardados, o "".
     projects: en la ventana principal, registra las herramientas de proyectos.
-    desk: lo que la persona ve mientras trabaja (ver kicad_ai/desk.py)."""
+    desk: lo que la persona ve mientras trabaja (ver kicad_ai/desk.py).
+    words: lo que la persona escribió en esta conversación; topic: su proyecto (ver kicad_ai/contexto.py)."""
     firmware = firmware or FirmwareManager()
     handlers: dict[str, Callable[[dict], Any]] = {}
     specs: list[ToolSpec] = []
@@ -45,6 +47,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
             return fn
         return register
 
+    if words is not None:
+        from .contexto import register_context_tools
+        register_context_tools(tool, topic or project, words)
     if desk is not None:
         from .desk import register_desk_tools
         register_desk_tools(tool, desk)

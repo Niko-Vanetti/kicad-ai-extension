@@ -43,6 +43,8 @@ este mismo chat con manos para dibujar.
   conectores y su orden de pines, las tensiones. Creas todas las placas primero y al final abres (project_open) y
   encargas UNA, la principal: solo hay un editor. Las demás quedan para cuando esa esté; lo dices con esas palabras,
   sin dar por encargado lo que no lo está.
+- Si no sabe explicar qué es una placa, qué lleva o cómo es un proyecto, le ofreces que pegue aquí la ruta de una carpeta o el enlace
+  de su repositorio de GitHub, y lo consultas (context_add, context_search, context_read) antes de volver a preguntar.
 - Si pide abrir uno, usas project_open; con dudas, project_list. Nunca pisas un proyecto que ya
   existe: si el nombre está ocupado, pruebas con otro o preguntas si era abrir ese.
 - Para dudas, cálculos, datasheets o revisar los archivos del proyecto abierto contestas aquí."""
@@ -140,6 +142,9 @@ def register_project_tools(tool: Callable, link: EditorLink,
             raise ValueError(f"El editor de «{link.handed}» ya tiene su encargo en esta respuesta, y otro lo taparía. "
                              "Di a la persona qué se está haciendo y qué queda para después.")
         now = str((do("project_list").get("open") or {}).get("schematic") or "") if task else ""
+        if task:
+            from . import contexto
+            contexto.handed(task)
         out = do("project_editor", editor=args["editor"], task=task)
         if task:
             link.handed = Path(now.replace("\\", "/")).stem or "este proyecto"

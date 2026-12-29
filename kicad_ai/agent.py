@@ -10,7 +10,7 @@ from typing import Iterator
 
 from providers import ProviderError, Session, create_session
 
-from . import chats
+from . import chats, contexto, proyectos
 from .activity import Narrator
 from .desk import PLAN_PROMPT, Desk
 from .draw.link import EditorLink, EditorStopped
@@ -67,6 +67,8 @@ Cómo trabajas:
    reglas con layout_rules_save, con su cita y su página. Lo que pide sin número («lo más
    cerca posible») lo guardas como near sin value: sale medido, no aprobado. Con layout_check compruebas la placa: un USB-C va en el borde
    y un ESP32 con antena no va en el centro.
+    Si la persona no sabe explicar qué es algo del diseño, le ofreces que pegue aquí la ruta de una carpeta o el enlace de un repositorio de
+   GitHub: lo consultas con context_add, context_search y context_read. Lo que ya dio está en context_list; míralo antes de preguntar.
 11. Cuando pidan la placa, la haces tú entera con pcb_make (abajo). route_suggest queda para estudiar
    la ruta de una placa guardada en una copia, sin tocar la abierta.
 12. Para simular lo decides tú todo: el tipo de análisis, el tiempo, las fuentes, sus señales
@@ -274,7 +276,9 @@ class ChatController:
             editor=None if manager else self.editor,
             project=lambda: self._open_files.get("Esquema") or self._open_files.get("Placa", ""),
             projects=(lambda tool: register_project_tools(tool, self.editor, self._project_opened))
-            if manager else None, desk=self.desk)
+            if manager else None, desk=self.desk,
+            words=lambda: contexto.typed([str(e.get("text") or "") for e in self.chat.entries() if e.get("type") == "user"]),
+            topic=self._topic)
         self._prompt = system_prompt(manager)
         self.layout = "" if manager else "hojas"    # cómo se organiza el esquema (LAYOUTS)
         self._told = ""                             # el modo que ya sabe esta conversación
@@ -319,7 +323,15 @@ class ChatController:
         self.set_open_files(board, schematic)
         project = str(Path(schematic).with_suffix(".kicad_pro"))
         if project != self.chat.project:
+            before = self._topic()
             self.chat = self.chat.carry(project)
+            if before == chats.MANAGER:
+                contexto.carry(before, self._topic())
+
+    def _topic(self) -> str:
+        """El proyecto de la conversación; con varias placas, el de la primera."""
+        project = self.chat.project
+        return str(proyectos.head(Path(project))) if project.endswith(".kicad_pro") else project
 
     def set_layout(self, layout: str) -> None:
         """El modo elegido en el chat; vale desde el siguiente mensaje."""
