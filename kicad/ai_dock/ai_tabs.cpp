@@ -40,6 +40,31 @@
 namespace AI_DOCK
 {
 
+bool SamePath( const std::string& aOne, const std::string& aOther )
+{
+    if( aOne == aOther )
+        return true;
+
+    static std::map<std::string, wxString> s_full;
+
+    auto full = [&]( const std::string& aPath ) -> const wxString&
+    {
+        auto [it, isNew] = s_full.try_emplace( aPath );
+
+        if( isNew )
+        {
+            wxFileName fn( wxString::FromUTF8( aPath ) );
+            fn.Normalize( wxPATH_NORM_DOTS | wxPATH_NORM_ABSOLUTE | wxPATH_NORM_LONG | wxPATH_NORM_TILDE );
+            it->second = wxFileName::IsCaseSensitive() ? fn.GetFullPath() : fn.GetFullPath().Lower();
+        }
+
+        return it->second;
+    };
+
+    return full( aOne ) == full( aOther );
+}
+
+
 namespace
 {
 
@@ -106,7 +131,7 @@ bool Same( const std::string& aOne, const std::string& aOther )
     if( aOne.empty() || aOther.empty() )
         return aOne.empty() && aOther.empty();
 
-    return aOne == aOther || wxFileName( wxString::FromUTF8( aOne ) ).SameAs( wxFileName( wxString::FromUTF8( aOther ) ) );
+    return SamePath( aOne, aOther );
 }
 
 

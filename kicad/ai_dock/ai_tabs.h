@@ -32,6 +32,9 @@ class wxGraphicsContext;
 namespace AI_DOCK
 {
 
+/// ¿Es el mismo archivo? Cada ruta se averigua en el disco una sola vez: esto se pregunta en cada dibujado.
+bool SamePath( const std::string& aOne, const std::string& aOther );
+
 struct PROJECT_TAB
 {
     enum class STATE

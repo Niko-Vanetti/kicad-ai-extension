@@ -87,7 +87,7 @@ std::string foldKey( const PROJECT_ROW& aRow )
 
 bool Same( const std::string& aOne, const std::string& aOther )
 {
-    return !aOne.empty() && !aOther.empty() && wxFileName( W( aOne ) ).SameAs( wxFileName( W( aOther ) ) );
+    return !aOne.empty() && !aOther.empty() && SamePath( aOne, aOther );
 }
 
 
