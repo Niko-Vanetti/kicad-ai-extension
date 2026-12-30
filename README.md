@@ -21,7 +21,8 @@ Esta es la base (fase 1 del plan):
 
 - Botón en el editor de PCB que abre la ventana del chat.
 - Chat con galería de proveedores de IA: Claude, ChatGPT, Gemini, OpenCode y otras
-  APIs compatibles con OpenAI, y modelos locales.
+  APIs compatibles con OpenAI, y modelos locales. El selector tiene favoritos, recientes
+  y búsqueda, y deja elegir qué modelos salen de cada proveedor.
 - Herramientas que ya funcionan: leer la PCB abierta (resumen, huellas, redes,
   longitud de una red) y calculadoras (resistencia de LED, divisor, ancho de
   pista IPC-2221, impedancia de microcinta).
@@ -182,16 +183,25 @@ repositorio público de GitHub en el chat y lo leerá como contexto. Si le
 pides que escriba en esa carpeta, antes sale una tarjeta con lo que va a
 cambiar: **Permitir**, **Permitir siempre en este proyecto** o **No**. De lo
 que reemplaza guarda copia en `~/.kicad-ai/respaldo`. En Preferencias ›
-Permisos de la IA eliges entre pedir aprobación y acceso completo.
+Configuración de la IA › Permisos eliges entre pedir aprobación y acceso completo.
 
 ### Tu GitHub
 
-En Preferencias › Permisos de la IA está **Conectar GitHub…**, y la IA también
+En Preferencias › Configuración de la IA está **Conectar GitHub…**, y la IA también
 lo ofrece cuando le pides algo que lo necesita. Se abre tu navegador con la
 cuenta que ya tengas abierta, pulsas **Authorize**, eliges a qué repositorios
 puede entrar y vuelves a KiCad AI: no hay códigos ni claves que copiar. Con eso
 lee tus repositorios y sube tus placas, su código y su documentación, siempre
 con tu permiso. Desde ese mismo menú se desvincula.
+
+### Sugerencias para empezar
+
+Con el chat vacío salen unas ideas incluidas, que no gastan nada. Debajo se
+pueden quitar o pedir **personalizadas con GitHub Copilot**: las piensa según
+los nombres de tus proyectos, con tu cuenta de GitHub, y **consume créditos de
+tu plan de Copilot, también del gratis** (una pregunta al día como mucho). La
+primera vez descarga el programa oficial de Copilot (160 MB). Nunca usa otra
+cuenta de GitHub que haya en el equipo, solo la que conectaste aquí.
 
 ### Grabar una placa física por USB
 

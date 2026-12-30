@@ -42,6 +42,11 @@ struct PICK_ROW
     bool        toggle = false;  ///< eligiendo cuáles se ven: lleva un interruptor
     bool        off = false;     ///< apagado: no sale en la lista
     bool        logo = false;    ///< delante, el logo de su proveedor
+    std::string by = {};         ///< de quién es, en gris junto al nombre
+    std::string tag = {};        ///< una etiqueta corta: «Gratis»
+    bool        starred = false; ///< de los favoritos
+    bool        card = false;    ///< el título de un grupo que se pliega y lleva «…»
+    bool        closed = false;  ///< grupo plegado; sus modelos solo salen al buscar
 
     bool Pickable() const { return kind == KIND::MODEL || kind == KIND::ACTION; }
 };
@@ -105,6 +110,13 @@ inline std::string ModelName( const std::string& aId )
 }
 
 
+/// ¿Lo da gratis quien lo sirve? Solo si lo dice su nombre: «qwen/qwen3-coder:free», «glm-5.3-flash-free».
+inline bool IsFreeModel( const std::string& aId )
+{
+    return aId.size() > 5 && ( aId.ends_with( ":free" ) || aId.ends_with( "-free" ) );
+}
+
+
 /// Minúsculas de las letras sin tilde; basta para buscar nombres de modelos.
 inline std::string LowerAscii( std::string aText )
 {
@@ -131,7 +143,12 @@ inline std::vector<PICK_ROW> FilterRows( const std::vector<PICK_ROW>& aRows, con
         words.push_back( word );
 
     if( words.empty() )
-        return aRows;
+    {
+        std::vector<PICK_ROW> open;
+        std::copy_if( aRows.begin(), aRows.end(), std::back_inserter( open ),
+                      []( const PICK_ROW& row ) { return row.kind == PICK_ROW::KIND::HEADER || !row.closed; } );
+        return open;
+    }
 
     std::string typed;
 
@@ -153,7 +170,7 @@ inline std::vector<PICK_ROW> FilterRows( const std::vector<PICK_ROW>& aRows, con
         if( !row.Pickable() )
             continue;
 
-        const std::string text = LowerAscii( row.label + ' ' + row.value + ' ' + row.detail + ' '
+        const std::string text = LowerAscii( row.label + ' ' + row.value + ' ' + row.detail + ' ' + row.by + ' ' + row.tag + ' '
                                              + ( header ? header->label : std::string() ) );
 
         if( !std::all_of( words.begin(), words.end(),
@@ -174,7 +191,10 @@ inline std::vector<PICK_ROW> FilterRows( const std::vector<PICK_ROW>& aRows, con
         }
 
         if( header )
+        {
             out.push_back( *header );
+            out.back().closed = false;
+        }
 
         header = nullptr;
 
@@ -253,6 +273,19 @@ inline void PushRecent( RECENT_MODELS& aRecents, const std::string& aProvider, c
     aRecents.erase( std::remove( aRecents.begin(), aRecents.end(), item ), aRecents.end() );
     aRecents.insert( aRecents.begin(), item );
     aRecents.resize( std::min<size_t>( aRecents.size(), 4 ) );
+}
+
+
+/// Lo pone o lo quita de una lista de modelos; devuelve si quedó puesto.
+inline bool ToggleModel( RECENT_MODELS& aList, const std::string& aProvider, const std::string& aModel )
+{
+    const std::pair<std::string, std::string> item( aProvider, aModel );
+
+    if( std::erase( aList, item ) )
+        return false;
+
+    aList.push_back( item );
+    return true;
 }
 
 } // namespace AI_DOCK

@@ -46,6 +46,7 @@ using nlohmann::json;
 struct PROJECT_ERROR
 {
     wxString text;
+    bool     elsewhere = false;     ///< ya se fue a la ventana que lo tiene: no hay nada que avisar
 };
 
 
@@ -174,6 +175,13 @@ private:
 
         if( !m_frame->LoadProject( aProject ) )
         {
+            if( m_frame->WasOpenElsewhere() )
+            {
+                throw PROJECT_ERROR{ wxString::Format( T( "«%s» ya está abierto en otra ventana de KiCad: se trabaja ahí." ),
+                                                       aProject.GetName() ),
+                                     true };
+            }
+
             throw PROJECT_ERROR{ wxString::Format( T( "KiCad no abrió «%s»: la persona lo canceló o el "
                                                       "proyecto está en uso." ),
                                                    aProject.GetName() ) };
@@ -433,7 +441,7 @@ DRAWER MakeProjectHands( EDA_BASE_FRAME* aFrame )
         }
         catch( const PROJECT_ERROR& err )
         {
-            return { { "ok", false }, { "error", U( err.text ) } };
+            return { { "ok", false }, { "error", U( err.text ) }, { "elsewhere", err.elsewhere } };
         }
         catch( const std::exception& err )
         {

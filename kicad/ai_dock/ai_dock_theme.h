@@ -155,7 +155,12 @@ enum class ICON
     TRASH,
     EYE,           ///< se ve
     EYE_OFF,       ///< escondida
-    BLANK          ///< una hoja sin nada
+    BLANK,         ///< una hoja sin nada
+    STAR,
+    STAR_ON,       ///< de las favoritas
+    SLIDERS,       ///< ajustes de una lista
+    CHEVRON_RIGHT,
+    CHEVRON_LEFT
 };
 
 

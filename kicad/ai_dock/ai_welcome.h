@@ -24,9 +24,6 @@
 namespace AI_DOCK
 {
 
-/// La entrada del menú Preferencias.
-constexpr int CHOOSE_GOAL_ID = 29347;
-
 struct GOAL
 {
     const char* id;         ///< los de kicad_ai/agent.py (GOALS)
@@ -55,12 +52,15 @@ bool KeepProjectsFolder( wxWindow* aParent, const wxString& aFolder );
 class WELCOME_PAGE : public wxWindow
 {
 public:
-    /// La enseña si nunca se eligió, y deja puesto el menú.
+    /// La enseña si nunca se eligió.
     static void Install( wxWindow* aFrame );
     static void Open( wxWindow* aFrame );
 
     /// Está abierta y tapa esa ventana. Lo que flota sobre ella (la investigación, los avisos) se esconde mientras tanto.
     static bool Over( const wxWindow* aFrame );
+
+    /// Pregunta dónde guardar los proyectos y lo cambia.
+    static void ChooseFolder( wxWindow* aParent );
 
     /// Se eligió otra carpeta de proyectos.
     static std::function<void()> OnFolder;

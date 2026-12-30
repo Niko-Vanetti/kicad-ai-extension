@@ -16,6 +16,7 @@
 #include "ai_ask_card.h"
 #include "ai_choice_menu.h"
 #include "ai_opening.h"
+#include "ai_settings_menu.h"
 #include "ai_welcome.h"
 #include "ai_libraries_window.h"
 #include "ai_result_view.h"
@@ -278,6 +279,13 @@ void CHAT_VIEW::SetWelcome( const wxString& aSubtitle, const std::vector<wxStrin
 }
 
 
+void CHAT_VIEW::SetFooter( const wxString& aText )
+{
+    m_footer = aText;
+    Refresh();
+}
+
+
 CHAT_MESSAGE* CHAT_VIEW::findStep( int aStep )
 {
     for( auto it = m_messages.rbegin(); it != m_messages.rend(); ++it )
@@ -484,8 +492,8 @@ void CHAT_VIEW::relayout()
         // Ejemplos centrados en la vista vacía; la posición vertical se ajusta al pintar.
         const int rowW = width - 2 * margin;
         const int textW = rowW - FromDIP( 40 );
-        // Título y subtítulo de paintEmpty, con sus huecos.
-        const int room = GetClientSize().y - FromDIP( 24 ) - lineH - FromDIP( 44 );
+        // Título y subtítulo de paintEmpty, con sus huecos, y el renglón de abajo.
+        const int room = GetClientSize().y - FromDIP( 24 ) - lineH - FromDIP( 44 ) - FromDIP( 36 );
         y = 0;
 
         for( const wxString& example : m_examples )
@@ -713,6 +721,20 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
 
         aGc->PopState();
     }
+
+    m_footerRect = wxRect();
+
+    if( m_footer.IsEmpty() )
+        return;
+
+    const double   last = in( 2 + static_cast<int>( m_exampleRects.size() ) );
+    const wxFont   small = theme.SmallFont();
+    const wxString text = wxControl::Ellipsize( m_footer, dc, wxELLIPSIZE_END, aSize.x - 2 * margin );
+    aGc->SetFont( small, tint( m_hoverFooter ? theme.Text() : theme.Muted(), last ) );
+    aGc->GetTextExtent( text, &tw, &th );
+    const int y = m_exampleRects.empty() ? top : m_exampleRects.back().GetBottom() + FromDIP( 14 );
+    aGc->DrawText( text, ( aSize.x - tw ) / 2.0, y );
+    m_footerRect = wxRect( wxRound( ( aSize.x - tw ) / 2.0 ), y, wxRound( tw ), wxRound( th ) ).Inflate( FromDIP( 6 ) );
 }
 
 
@@ -1071,10 +1093,19 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
         return;
     }
 
-    if( hit != m_hoverExample )
+    const bool footer = !aEvent.Leaving() && m_footerRect.Contains( aEvent.GetPosition() );
+
+    if( aEvent.LeftUp() && footer && OnFooter )
+    {
+        OnFooter();
+        return;
+    }
+
+    if( hit != m_hoverExample || footer != m_hoverFooter )
     {
         m_hoverExample = hit;
-        SetCursor( hit >= 0 ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
+        m_hoverFooter = footer;
+        SetCursor( hit >= 0 || footer ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
         Refresh();
     }
 }
@@ -1316,6 +1347,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     if( aManager )
     {
         // La bienvenida, según para qué se usa: updateOptions().
+        m_view->OnFooter = [this]() { onIdeasMenu(); };
     }
     else
     {
@@ -1359,12 +1391,19 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     {
         const wxWeakRef<AI_CHAT_PANEL> alive( this );
         wxGetTopLevelParent( this )->Bind( wxEVT_MENU,
-                                           [alive]( wxCommandEvent& )
+                                           [alive]( wxCommandEvent& aEvent )
                                            {
                                                if( alive )
-                                                   alive->onPermits();
+                                                   alive->onSetting( aEvent );
                                            },
-                                           PERMITS_ID );
+                                           SET_FIRST, SET_LAST );
+        wxGetTopLevelParent( this )->Bind( wxEVT_UPDATE_UI,
+                                           [alive]( wxUpdateUIEvent& aEvent )
+                                           {
+                                               if( alive )
+                                                   alive->onSettingShown( aEvent );
+                                           },
+                                           SET_FIRST, SET_LAST );
     }
 
     // Cómo se organiza el esquema lo decide la persona, no la IA.
@@ -2137,6 +2176,7 @@ void AI_CHAT_PANEL::loadSettings()
     m_model = values["modelo"];
     m_recents = ParseRecents( values["recientes"] );
     m_hiddenModels = ParseRecents( values["apagados"] );
+    m_stars = ParseRecents( values["favoritos"] );
     m_sheets = values["organizacion"] != "bloques";
     m_clickKey = ParseClickKey( values["tecla_recomendacion"] );
     m_followAi = values["seguir_a_la_ia"] != "no";
@@ -2159,6 +2199,7 @@ void AI_CHAT_PANEL::saveSettings() const
                                                  { "modelo", m_model },
                                                  { "recientes", SerializeRecents( m_recents ) },
                                                  { "apagados", SerializeRecents( m_hiddenModels ) },
+                                                 { "favoritos", SerializeRecents( m_stars ) },
                                                  { "organizacion", m_sheets ? "hojas" : "bloques" },
                                                  { "tecla_recomendacion", ClickKeyId( m_clickKey ) },
                                                  { "seguir_a_la_ia", m_followAi ? "si" : "no" },
@@ -2254,9 +2295,9 @@ void AI_CHAT_PANEL::nameAccounts()
 }
 
 
-void AI_CHAT_PANEL::addAccount()
+void AI_CHAT_PANEL::addAccount( const std::string& aProvider )
 {
-    const PROVIDER_INFO* current = findProvider( m_provider );
+    const PROVIDER_INFO* current = findProvider( aProvider );
 
     if( !current )
         return;
@@ -2290,9 +2331,9 @@ void AI_CHAT_PANEL::addAccount()
 }
 
 
-void AI_CHAT_PANEL::renameAccount()
+void AI_CHAT_PANEL::renameAccount( const std::string& aProvider )
 {
-    const PROVIDER_INFO* current = findProvider( m_provider );
+    const PROVIDER_INFO* current = findProvider( aProvider );
 
     if( !current )
         return;
@@ -2308,9 +2349,9 @@ void AI_CHAT_PANEL::renameAccount()
 
     // Las de más se distinguen por él; la primera puede volver a llamarse como su proveedor.
     if( !name.IsEmpty() )
-        m_accounts[m_provider] = std::string( name.ToUTF8() );
-    else if( m_provider.find( '#' ) == std::string::npos )
-        m_accounts.erase( m_provider );
+        m_accounts[aProvider] = std::string( name.ToUTF8() );
+    else if( aProvider.find( '#' ) == std::string::npos )
+        m_accounts.erase( aProvider );
 
     saveAccounts();
     nameAccounts();
@@ -2349,23 +2390,30 @@ void AI_CHAT_PANEL::storeKey( const std::string& aProvider, const wxString& aKey
 }
 
 
-void AI_CHAT_PANEL::forgetKey()
+void AI_CHAT_PANEL::forgetKey( const std::string& aProvider )
 {
-    KIPLATFORM::SECRETS::DeleteSecret( SECRET_SERVICE, wxString::FromUTF8( m_provider ) );
-    m_sessionKeys.erase( m_provider );
-    m_models.erase( m_provider );
-    m_configured = false;
+    const std::string gone = aProvider;
+    const bool        inUse = gone == m_provider;
+    KIPLATFORM::SECRETS::DeleteSecret( SECRET_SERVICE, wxString::FromUTF8( gone ) );
+    m_sessionKeys.erase( gone );
+    m_models.erase( gone );
+    m_configured = m_configured && !inUse;
     m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, T( "Olvidé la clave de API de este proveedor." ) } );
 
     // Una cuenta de más no es nada sin su clave.
-    if( m_provider.find( '#' ) != std::string::npos )
+    if( gone.find( '#' ) != std::string::npos )
     {
-        const std::string gone = m_provider;
-        std::erase_if( m_recents, [&]( const auto& one ) { return one.first == gone; } );
-        std::erase_if( m_hiddenModels, [&]( const auto& one ) { return one.first == gone; } );
+        for( RECENT_MODELS* list : { &m_recents, &m_hiddenModels, &m_stars } )
+            std::erase_if( *list, [&]( const auto& one ) { return one.first == gone; } );
+
         m_accounts.erase( gone );
-        m_provider.clear();
-        m_model.clear();
+
+        if( inUse )
+        {
+            m_provider.clear();
+            m_model.clear();
+        }
+
         saveAccounts();
         saveSettings();
         nameAccounts();
@@ -3640,12 +3688,91 @@ void AI_CHAT_PANEL::updateOptions()
     m_lookButton->SetToolTip( T( "Dónde dibuja la IA" ) );
     m_goalButton->GetParent()->Layout();
 
+    m_ideas.clear();
+    showIdeas();
+    CallAfter( [this]() { askIdeas(); askAccount( nlohmann::json::object() ); } );      // al crear la ventana, KiCad aún no puede arrancar el motor
+}
+
+
+void AI_CHAT_PANEL::showIdeas()
+{
+    const int             goal = CurrentGoal();
+    const bool            copilot = m_ideasFrom == "copilot";
     std::vector<wxString> examples;
 
-    for( const char* example : one.examples )
-        examples.push_back( T( example ) );
+    if( copilot && !m_ideas.empty() )
+        examples = m_ideas;
+    else if( m_ideasFrom != "none" )
+    {
+        for( const char* example : Goals()[goal < 0 ? 2 : goal].examples )
+            examples.push_back( T( example ) );
+    }
 
     m_view->SetWelcome( T( "Creo el proyecto y empiezo el esquema." ), examples );
+    m_view->SetFooter( copilot && !m_ideas.empty() ? T( "Sugerencias de GitHub Copilot · usan los créditos de tu plan" )
+                       : copilot && !m_ideasWhy.IsEmpty() ? T( "Copilot no dio sugerencias · ver por qué" )
+                       : m_ideasFrom == "none" ? T( "Mostrar sugerencias" )
+                                               : T( "Cambiar las sugerencias" ) );
+}
+
+
+void AI_CHAT_PANEL::askIdeas( const std::string& aMode )
+{
+    const int      goal = CurrentGoal();
+    nlohmann::json order = { { "cmd", "ideas" }, { "goal", Goals()[goal < 0 ? 2 : goal].id } };
+
+    if( !aMode.empty() )
+        order["mode"] = aMode;
+
+    m_engine->Request( order,
+            [this, turn = ++m_ideasTurn]( const nlohmann::json& aEvent )
+            {
+                if( turn != m_ideasTurn || Str( aEvent, "type" ) != "ideas" )
+                    return;
+
+                m_ideas.clear();
+
+                for( const nlohmann::json& one : aEvent.value( "items", nlohmann::json::array() ) )
+                {
+                    if( one.is_string() )
+                        m_ideas.push_back( wxString::FromUTF8( one.get<std::string>() ) );
+                }
+
+                m_ideasFrom = Str( aEvent, "mode" );
+                m_ideasAccount = Str( aEvent, "github" );
+                m_ideasWhy = WStr( aEvent, "why" );
+                m_ideasReady = aEvent.value( "ready", false );
+                showIdeas();
+            } );
+}
+
+
+void AI_CHAT_PANEL::onIdeasMenu()
+{
+    std::vector<CHOICE> choices = {
+        { T( "Las incluidas" ), T( "Ideas para empezar, según para qué lo usas. No gastan nada" ), ICON::SPARKLE },
+        { T( "Ninguna" ), T( "El chat vacío, sin sugerencias" ), ICON::CLOSE } };
+
+    // Solo si esta copia trae la conexión con GitHub.
+    if( m_ideasReady )
+        choices.push_back( { T( "Personalizadas con GitHub Copilot" ),
+                             m_ideasFrom == "copilot" && !m_ideasWhy.IsEmpty()
+                                 ? m_ideasWhy
+                                 : T( "Consume créditos de tu plan de GitHub Copilot, también del gratis: una pregunta al día. "
+                                      "Le envía los nombres de tus proyectos. La primera vez descarga 160 MB" ),
+                             ICON::BULB } );
+
+    ShowChoices( m_goalButton, std::move( choices ), m_ideasFrom == "copilot" ? 2 : m_ideasFrom == "none" ? 1 : 0,
+                 [this]( int aPicked ) { chooseIdeas( aPicked ); }, T( "Sugerencias para empezar" ) );
+}
+
+
+void AI_CHAT_PANEL::chooseIdeas( int aPicked )
+{
+    if( aPicked == 2 && m_ideasAccount.empty() )
+        linkGitHub( [this]() { askIdeas( "copilot" ); } );
+    else
+        askIdeas( aPicked == 2 ? "copilot" : aPicked == 1 ? "none" : "own" );
 }
 
 
@@ -3681,73 +3808,148 @@ void AI_CHAT_PANEL::onLookMenu()
 }
 
 
-void AI_CHAT_PANEL::onPermits()
+bool AI_CHAT_PANEL::settingOn( int aId ) const
 {
-    m_engine->Request( { { "cmd", "account" } },
-            [this]( const nlohmann::json& aEvent )
-            {
-                if( Str( aEvent, "type" ) != "account" )
-                {
-                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
-                    return;
-                }
+    if( aId < SET_LOOK )
+        return CurrentGoal() == aId - SET_GOAL;
 
-                const bool     full = Str( aEvent, "mode" ) == "full";
-                const wxString account = WStr( aEvent, "github" );
+    if( aId < SET_SHEETS )
+        return ( CurrentLook() == LOOK::SIDE ) == ( aId - SET_LOOK == 1 );
 
-                std::vector<CHOICE> choices = {
-                    { T( "Pedir aprobación" ), T( "Pregunta antes de escribir en tus carpetas o subir algo a tu GitHub" ), ICON::EYE },
-                    { T( "Acceso completo" ), T( "Escribe sin preguntar. Crear un repositorio o publicar algo lo pregunta siempre" ),
-                      ICON::PENCIL } };
+    if( aId < SET_IDEAS )
+        return m_sheets == ( aId == SET_SHEETS );
 
-                if( !account.IsEmpty() )
-                {
-                    CHOICE unlink{ wxString::Format( T( "Desvincular GitHub (%s)" ), account ),
-                                   T( "La IA deja de ver tus repositorios" ), ICON::CLOSE };
-                    unlink.line = true;
-                    choices.push_back( unlink );
-                }
-                else if( aEvent.value( "ready", false ) )
-                {
-                    CHOICE link{ T( "Conectar GitHub…" ),
-                                 T( "Se abre tu navegador y autorizas con tu cuenta. Sirve para leer tus repositorios y subir tus placas" ),
-                                 ICON::PLUS };
-                    link.line = true;
-                    choices.push_back( link );
-                }
+    if( aId < SET_PERMITS )
+        return ( m_ideasFrom == "copilot" ? 2 : m_ideasFrom == "none" ? 1 : 0 ) == aId - SET_IDEAS;
 
-                ShowChoices( m_goalButton, std::move( choices ), full ? 1 : 0,
-                             [this, account]( int aPicked )
-                             {
-                                 nlohmann::json order = { { "cmd", "account" } };
+    if( aId < SET_GITHUB )
+        return m_fullAccess == ( aId - SET_PERMITS == 1 );
 
-                                 if( aPicked == 2 && account.IsEmpty() )
-                                 {
-                                     linkGitHub();
-                                     return;
-                                 }
+    if( aId == SET_FOLLOW )
+        return m_followAi;
 
-                                 if( aPicked == 2 )
-                                     order["unlink"] = true;
-                                 else
-                                     order["mode"] = aPicked == 1 ? "full" : "ask";
+    if( aId == SET_SOUND )
+        return m_sound;
 
-                                 m_engine->Request( order, []( const nlohmann::json& ) {} );
-                             },
-                             T( "Permisos de la IA" ) );
-            } );
+    if( aId >= SET_CLICK && aId < SET_MODELS )
+        return static_cast<int>( m_clickKey ) == aId - SET_CLICK;
+
+    return aId >= SET_KEEP && aId < SET_FOLDER && KEEP_CHOICES[aId - SET_KEEP] == m_keepDays;
 }
 
 
-void AI_CHAT_PANEL::linkGitHub()
+void AI_CHAT_PANEL::onSettingShown( wxUpdateUIEvent& aEvent )
+{
+    const int id = aEvent.GetId();
+
+    if( id == SET_GITHUB )
+    {
+        aEvent.Enable( m_ideasReady || !m_ideasAccount.empty() );
+        aEvent.SetText( m_ideasAccount.empty() ? T( "Conectar GitHub…" )
+                                               : wxString::Format( T( "Desvincular GitHub (%s)" ), wxString::FromUTF8( m_ideasAccount ) ) );
+    }
+    else if( id != SET_MODELS && id != SET_FOLDER )
+    {
+        aEvent.Check( settingOn( id ) );
+
+        if( id == SET_IDEAS + 2 )
+            aEvent.Enable( m_ideasReady );
+    }
+}
+
+
+void AI_CHAT_PANEL::onSetting( wxCommandEvent& aEvent )
+{
+    const int id = aEvent.GetId();
+
+    if( id < SET_LOOK )
+    {
+        SetCurrentGoal( id - SET_GOAL );
+        updateOptions();
+    }
+    else if( id < SET_SHEETS )
+    {
+        SetCurrentLook( id - SET_LOOK == 1 ? LOOK::SIDE : LOOK::CHAT );
+        updateOptions();
+    }
+    else if( id < SET_IDEAS )
+    {
+        m_sheets = id == SET_SHEETS;
+        updateLayoutButton();
+        saveSettings();
+    }
+    else if( id < SET_PERMITS )
+        chooseIdeas( id - SET_IDEAS );
+    else if( id < SET_GITHUB )
+        askAccount( { { "mode", id - SET_PERMITS == 1 ? "full" : "ask" } } );
+    else if( id == SET_GITHUB && m_ideasAccount.empty() )
+        linkGitHub();
+    else if( id == SET_GITHUB )
+        askAccount( { { "unlink", true } } );
+    else if( id == SET_FOLLOW )
+        follow( !m_followAi, true );
+    else if( id == SET_SOUND )
+    {
+        m_sound = !m_sound;
+        saveSettings();
+
+        if( m_sound )
+            Chime( false );
+    }
+    else if( id < SET_MODELS )
+    {
+        m_clickKey = static_cast<CLICK_KEY>( id - SET_CLICK );
+        saveSettings();
+    }
+    else if( id == SET_MODELS )
+        withProviders( [this]() { openPicker( std::string(), true ); } );
+    else if( id < SET_FOLDER )
+    {
+        m_keepDays = KEEP_CHOICES[id - SET_KEEP];
+        m_engine->Request( { { "cmd", "libraries" }, { "action", "keep" }, { "days", m_keepDays } }, nullptr );
+    }
+    else if( id == SET_FOLDER )
+        WELCOME_PAGE::ChooseFolder( this );
+}
+
+
+void AI_CHAT_PANEL::askAccount( nlohmann::json aChange )
+{
+    aChange["cmd"] = "account";
+    m_engine->Request( std::move( aChange ), [this]( const nlohmann::json& aEvent ) { takeAccount( aEvent ); } );
+}
+
+
+void AI_CHAT_PANEL::takeAccount( const nlohmann::json& aEvent )
+{
+    if( Str( aEvent, "type" ) != "account" )
+    {
+        m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
+        return;
+    }
+
+    m_ideasAccount = Str( aEvent, "github" );
+    m_ideasReady = aEvent.value( "ready", m_ideasReady );
+    m_fullAccess = Str( aEvent, "mode" ) == "full";
+    m_keepDays = aEvent.value( "keep", m_keepDays );
+}
+
+
+void AI_CHAT_PANEL::linkGitHub( std::function<void()> aLinked )
 {
     m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
                    T( "Abrí tu navegador para conectar GitHub: pulsa «Authorize» y elige tus repositorios. Luego vuelve aquí." ) } );
 
     m_engine->Request( { { "cmd", "account" }, { "link", true } },
-            [this]( const nlohmann::json& aEvent )
+            [this, aLinked]( const nlohmann::json& aEvent )
             {
                 const bool done = Str( aEvent, "type" ) == "account";
+
+                if( done )
+                    m_ideasAccount = Str( aEvent, "github" );
+
+                if( done && aLinked )
+                    aLinked();
 
                 m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
                                done ? wxString::Format( T( "GitHub conectado como %s." ), WStr( aEvent, "github" ) )
@@ -3806,7 +4008,7 @@ bool AI_CHAT_PANEL::connected( const PROVIDER_INFO& aProvider ) const
 }
 
 
-void AI_CHAT_PANEL::openPicker( const std::string& aFocus )
+void AI_CHAT_PANEL::openPicker( const std::string& aFocus, bool aManage )
 {
     if( m_busy )
         return;
@@ -3820,8 +4022,25 @@ void AI_CHAT_PANEL::openPicker( const std::string& aFocus )
 
     if( !m_picker )
     {
-        MODEL_PICKER* picker = new MODEL_PICKER( m_modelButton,
+        using MODE = MODEL_PICKER::MODE;
+        const bool    any = std::any_of( m_providers.begin(), m_providers.end(), [this]( const PROVIDER_INFO& p ) { return connected( p ); } );
+        MODEL_PICKER* picker = new MODEL_PICKER( m_modelButton, !any ? MODE::CONNECT : aManage ? MODE::MANAGE : MODE::PICK,
                                                  [this]( const PICK_ROW& aRow ) { onPicked( aRow ); } );
+        picker->OnMode = [this]() { fillPicker(); };
+        picker->OnMore = [this]( const PICK_ROW& aRow ) { providerMenu( aRow.provider ); };
+        picker->OnStar = [this]( const PICK_ROW& aRow )
+        {
+            ToggleModel( m_stars, aRow.provider, aRow.value );
+            saveSettings();
+            fillPicker();
+        };
+        picker->OnFold = [this]( const PICK_ROW& aRow )
+        {
+            if( !m_folded.erase( aRow.provider ) )
+                m_folded.insert( aRow.provider );
+
+            fillPicker();
+        };
         picker->OnClosed = [this]()
         {
             m_pickerClosed = wxGetUTCTimeMillis();
@@ -3895,10 +4114,13 @@ void AI_CHAT_PANEL::fillPicker()
     auto title = [&]( const PROVIDER_INFO& aProvider )
     { return shortName( aProvider ) + ( aProvider.account.IsEmpty() ? "" : " · " + utf( aProvider.brand.BeforeFirst( '(' ).Trim() ) ); };
 
+    if( !m_picker )
+        return;
+
     std::vector<PICK_ROW> rows;
     auto add = [&]( KIND aKind, const std::string& aLabel, const std::string& aDetail = "",
-                    const std::string& aProvider = "", const std::string& aValue = "" )
-    { rows.push_back( { aKind, aLabel, aDetail, aProvider, aValue, false } ); };
+                    const std::string& aProvider = "", const std::string& aValue = "" ) -> PICK_ROW&
+    { return rows.emplace_back( PICK_ROW{ aKind, aLabel, aDetail, aProvider, aValue } ); };
 
     // Primero el proveedor en uso, o el que se acaba de conectar.
     std::vector<const PROVIDER_INFO*> on;
@@ -3912,176 +4134,235 @@ void AI_CHAT_PANEL::fillPicker()
             off.push_back( &provider );
     }
 
-    auto hidden = [this]( const std::string& aProvider, const std::string& aModel )
-    { return std::find( m_hiddenModels.begin(), m_hiddenModels.end(), std::make_pair( aProvider, aModel ) ) != m_hiddenModels.end(); };
+    auto in = []( const RECENT_MODELS& aList, const std::string& aProvider, const std::string& aModel )
+    { return std::find( aList.begin(), aList.end(), std::make_pair( aProvider, aModel ) ) != aList.end(); };
 
-    // Cuáles salen en la lista: cada uno con su interruptor, y uno por proveedor para todos a la vez.
-    if( m_picker->Managing() )
+    m_picker->SetCustomTarget( "", "" );
+
+    if( m_picker->Mode() == MODEL_PICKER::MODE::CONNECT )
     {
-        add( KIND::ACTION, utf( T( "‹  Listo" ) ), "", m_provider, "managed" );
+        for( const PROVIDER_INFO* provider : off )
+        {
+            add( KIND::ACTION, title( *provider ),
+                 utf( provider->NeedsKey() ? T( "Clave de API" )
+                                           : provider->UsesLogin() ? T( "Entrar con tu cuenta" ) : T( "En tu equipo" ) ),
+                 provider->id, "connect" ).logo = true;
+        }
+
+        // Otra cuenta del mismo; las que ya son otra cuenta no se repiten.
+        bool titled = false;
 
         for( const PROVIDER_INFO* provider : on )
         {
-            auto it = m_models.find( provider->id );
-
-            if( it == m_models.end() || it->second.empty() )
+            if( !provider->NeedsKey() || provider->id.find( '#' ) != std::string::npos )
                 continue;
 
-            const auto seen = std::count_if( it->second.begin(), it->second.end(), [&]( const std::string& m ) { return !hidden( provider->id, m ); } );
-            add( KIND::HEADER, title( *provider ), "", provider->id );
-            rows.back().logo = true;
-            add( KIND::ACTION, utf( T( "Todos" ) ), std::to_string( seen ) + " de " + std::to_string( it->second.size() ), provider->id, "all" );
-            rows.back().toggle = true;
-            rows.back().off = !seen;
+            if( !std::exchange( titled, true ) )
+                add( KIND::HEADER, utf( T( "Ya conectados" ) ) );
 
-            for( const std::string& model : it->second )
-            {
-                add( KIND::MODEL, ModelName( model ), "", provider->id, model );
-                rows.back().toggle = true;
-                rows.back().off = hidden( provider->id, model );
-            }
+            add( KIND::ACTION, utf( provider->brand.BeforeFirst( '(' ).Trim() ), utf( T( "Añadir otra clave" ) ), provider->id, "add" ).logo = true;
         }
 
-        m_picker->SetCustomTarget( "", "" );
         m_picker->SetRows( std::move( rows ) );
         return;
     }
 
-    // Con un solo proveedor y una lista corta los recientes estorban.
-    if( m_pickFocus == m_provider && m_recents.size() > 1 )
+    // Lo que falta de un proveedor: la lista está de camino o no llegó.
+    auto state = [&]( const PROVIDER_INFO& aProvider, bool aNone ) -> std::string
+    {
+        if( m_loading.count( aProvider.id ) )
+            return utf( T( "Pidiendo la lista de modelos…" ) );
+
+        if( auto it = m_modelErrors.find( aProvider.id ); it != m_modelErrors.end() )
+            return it->second.empty() ? utf( T( "No pude pedir la lista de modelos." ) ) : it->second;
+
+        return aNone ? utf( T( "Este proveedor no dio ningún modelo." ) ) : std::string();
+    };
+
+    if( m_picker->Mode() == MODEL_PICKER::MODE::MANAGE )
+    {
+        for( const PROVIDER_INFO* provider : on )
+        {
+            const std::vector<std::string>& models = m_models.count( provider->id ) ? m_models.at( provider->id ) : std::vector<std::string>();
+            const bool                      closed = m_folded.count( provider->id ) > 0;
+            const auto seen = std::count_if( models.begin(), models.end(), [&]( const std::string& m ) { return !in( m_hiddenModels, provider->id, m ); } );
+
+            PICK_ROW& head = add( KIND::HEADER, title( *provider ), models.empty() ? "" : std::to_string( seen ) + " de " + std::to_string( models.size() ), provider->id );
+            head.logo = head.card = true;
+            head.closed = closed;
+
+            for( const std::string& model : models )
+            {
+                PICK_ROW& row = add( KIND::MODEL, ModelName( model ), "", provider->id, model );
+                row.toggle = true;
+                row.off = in( m_hiddenModels, provider->id, model );
+                row.closed = closed;
+                row.tag = IsFreeModel( model ) ? utf( T( "Gratis" ) ) : "";
+            }
+
+            if( const std::string text = state( *provider, models.empty() ); !text.empty() )
+            {
+                PICK_ROW& note = add( KIND::NOTE, text );
+                note.toggle = true;
+                note.closed = closed;
+            }
+        }
+
+        m_picker->SetRows( std::move( rows ) );
+        return;
+    }
+
+    auto addModel = [&]( const PROVIDER_INFO& aProvider, const std::string& aModel, bool aNamed )
+    {
+        PICK_ROW& row = add( KIND::MODEL, ModelName( aModel ), "", aProvider.id, aModel );
+        row.current = aProvider.id == m_provider && aModel == m_model;
+        row.starred = in( m_stars, aProvider.id, aModel );
+        row.by = aNamed ? shortName( aProvider ) : "";
+        row.tag = IsFreeModel( aModel ) ? utf( T( "Gratis" ) ) : aProvider.auth == "none" ? utf( T( "En tu equipo" ) ) : "";
+    };
+
+    // Arriba los suyos; un modelo sale una sola vez.
+    RECENT_MODELS shown;
+
+    for( const auto& [name, list] : { std::pair( T( "Favoritos" ), &m_stars ), std::pair( T( "Recientes" ), &m_recents ) } )
     {
         bool titled = false;
 
-        for( const auto& [id, model] : m_recents )
+        for( const auto& [id, model] : *list )
         {
             const PROVIDER_INFO* provider = findProvider( id );
 
-            if( !provider || !connected( *provider ) || hidden( id, model ) )
+            if( !provider || !connected( *provider ) || in( m_hiddenModels, id, model ) || in( shown, id, model ) )
                 continue;
 
-            if( !titled )
-                add( KIND::HEADER, utf( T( "Recientes" ) ) );
+            if( !std::exchange( titled, true ) )
+                add( KIND::HEADER, utf( name ) );
 
-            titled = true;
-            add( KIND::MODEL, ModelName( model ), shortName( *provider ), id, model );
-            rows.back().current = id == m_provider && model == m_model;
-            rows.back().logo = true;
+            shown.emplace_back( id, model );
+            addModel( *provider, model, true );
         }
     }
 
     for( const PROVIDER_INFO* provider : on )
     {
-        add( KIND::HEADER, title( *provider ), "", provider->id );
-        rows.back().logo = true;
         std::vector<std::string> models;
 
         if( auto it = m_models.find( provider->id ); it != m_models.end() )
             models = it->second;
 
-        const size_t every = models.size();
-        std::erase_if( models, [&]( const std::string& m ) { return hidden( provider->id, m ); } );
+        const std::string text = state( *provider, models.empty() );
 
         // El que está en uso se ve aunque la lista no haya llegado o ya no lo traiga.
-        // y va primero, para que al abrir no haya que buscarlo.
-        if( provider->id == m_provider && !m_model.empty() )
-        {
-            std::erase( models, m_model );
+        if( provider->id == m_provider && !m_model.empty() && std::find( models.begin(), models.end(), m_model ) == models.end() )
             models.insert( models.begin(), m_model );
-        }
+
+        std::erase_if( models, [&]( const std::string& m )
+                       {
+                           const bool inUse = provider->id == m_provider && m == m_model;
+                           return in( shown, provider->id, m ) || ( !inUse && in( m_hiddenModels, provider->id, m ) );
+                       } );
+
+        if( models.empty() && text.empty() )
+            continue;
+
+        add( KIND::HEADER, title( *provider ), "", provider->id ).logo = true;
 
         for( const std::string& model : models )
-        {
-            const std::string name = ModelName( model );
-            add( KIND::MODEL, name, "", provider->id, model );
-            rows.back().current = provider->id == m_provider && model == m_model;
-        }
+            addModel( *provider, model, false );
 
-        if( m_loading.count( provider->id ) )
-            add( KIND::NOTE, utf( T( "Pidiendo la lista de modelos…" ) ) );
-        else if( auto it = m_modelErrors.find( provider->id ); it != m_modelErrors.end() )
-            add( KIND::NOTE, it->second.empty() ? utf( T( "No pude pedir la lista de modelos." ) ) : it->second );
-        else if( models.empty() && every )
-            add( KIND::NOTE, utf( T( "Los apagaste todos." ) ) );
-        else if( models.empty() )
-            add( KIND::NOTE, utf( T( "Este proveedor no dio ningún modelo." ) ) );
+        if( !text.empty() )
+            add( KIND::NOTE, text );
     }
 
-    if( std::any_of( m_models.begin(), m_models.end(), []( const auto& m ) { return !m.second.empty(); } ) )
-    {
-        add( KIND::ACTION, utf( T( "Elegir qué modelos salen…" ) ),
-             m_hiddenModels.empty() ? "" : std::to_string( m_hiddenModels.size() ) + utf( m_hiddenModels.size() == 1 ? T( " apagado" ) : T( " apagados" ) ),
-             m_provider, "manage" );
-    }
-
-    if( !off.empty() )
-        add( KIND::HEADER, utf( on.empty() ? T( "Elige con qué IA hablar" ) : T( "Conectar otro proveedor" ) ) );
-
-    for( const PROVIDER_INFO* provider : off )
-    {
-        add( KIND::ACTION, title( *provider ),
-             utf( provider->NeedsKey() ? T( "Clave de API" )
-                                       : provider->UsesLogin() ? T( "Entrar con tu cuenta" ) : T( "En tu equipo" ) ),
-             provider->id, "connect" );
-        rows.back().logo = true;
-    }
-
-    if( const PROVIDER_INFO* current = findProvider( m_provider ); current && connected( *current ) )
-    {
-        const bool saved = current->NeedsKey() && !loadKey( m_provider ).IsEmpty();
-
-        if( saved || current->UsesLogin() )
-            add( KIND::HEADER, utf( T( "Tu cuenta" ) ) );
-
-        if( saved )
-        {
-            add( KIND::ACTION, utf( current->account.IsEmpty() ? T( "Ponerle un sobrenombre…" ) : T( "Cambiar el sobrenombre…" ) ), shortName( *current ), m_provider, "rename" );
-            add( KIND::ACTION, utf( T( "Añadir otra clave…" ) ), utf( current->brand.BeforeFirst( '(' ).Trim() ), m_provider, "add" );
-        }
-
-        if( saved )
-            add( KIND::ACTION, utf( T( "Olvidar la clave de API" ) ), shortName( *current ), m_provider, "forget" );
-
-        if( current->UsesLogin() )
-        {
-            add( KIND::ACTION, utf( T( "Ver el uso de mi plan de ChatGPT" ) ), "", m_provider, "usage" );
-            add( KIND::ACTION, utf( T( "Usar otra cuenta de ChatGPT…" ) ), "", m_provider, "account" );
-            add( KIND::ACTION, utf( T( "Cerrar sesión de ChatGPT" ) ), "", m_provider, "logout" );
-        }
-    }
+    if( rows.empty() )
+        add( KIND::NOTE, utf( T( "Los apagaste todos. Enciende alguno en los ajustes de arriba." ) ) );
 
     const PROVIDER_INFO* focus = findProvider( m_pickFocus );
-    m_picker->SetCustomTarget( focus && connected( *focus ) ? focus->id : std::string(),
-                               focus ? shortName( *focus ) : std::string() );
+
+    if( focus && connected( *focus ) )
+        m_picker->SetCustomTarget( focus->id, shortName( *focus ) );
+
     m_picker->SetRows( std::move( rows ) );
+}
+
+
+void AI_CHAT_PANEL::providerMenu( const std::string& aProvider )
+{
+    const PROVIDER_INFO* provider = findProvider( aProvider );
+
+    if( !provider || !m_picker )
+        return;
+
+    std::vector<CHOICE>      choices;
+    std::vector<std::string> values;
+    auto add = [&]( const wxString& aTitle, const char* aValue, bool aLine = false )
+    {
+        CHOICE choice;
+        choice.title = aTitle;
+        choice.line = aLine;
+        choices.push_back( choice );
+        values.push_back( aValue );
+    };
+
+    if( m_models.count( aProvider ) )
+    {
+        add( T( "Activar todos los modelos" ), "on" );
+        add( T( "Desactivar todos los modelos" ), "off" );
+    }
+
+    if( provider->NeedsKey() && !loadKey( aProvider ).IsEmpty() )
+    {
+        add( provider->account.IsEmpty() ? T( "Ponerle un sobrenombre…" ) : T( "Cambiar el sobrenombre…" ), "rename", !choices.empty() );
+        add( T( "Añadir otra clave…" ), "add" );
+        add( T( "Olvidar la clave de API" ), "forget" );
+    }
+    else if( provider->UsesLogin() )
+    {
+        add( T( "Ver el uso de mi plan de ChatGPT" ), "usage", !choices.empty() );
+        add( T( "Usar otra cuenta de ChatGPT…" ), "account" );
+        add( T( "Cerrar sesión de ChatGPT" ), "logout" );
+    }
+
+    const int picked = choices.empty() ? -1 : m_picker->Ask( choices );
+
+    if( picked < 0 || !m_picker )
+        return;
+
+    if( values[picked] == "on" || values[picked] == "off" )
+    {
+        std::erase_if( m_hiddenModels, [&]( const auto& one ) { return one.first == aProvider; } );
+
+        if( values[picked] == "off" )
+        {
+            for( const std::string& model : m_models[aProvider] )
+                m_hiddenModels.emplace_back( aProvider, model );
+        }
+
+        saveSettings();
+        fillPicker();
+        return;
+    }
+
+    m_picker->Dismiss();
+
+    PICK_ROW row;
+    row.kind = PICK_ROW::KIND::ACTION;
+    row.provider = aProvider;
+    row.value = values[picked];
+    onPicked( row );
 }
 
 
 void AI_CHAT_PANEL::onPicked( const PICK_ROW& aRow )
 {
-    if( m_picker && ( aRow.toggle || aRow.value == "manage" || aRow.value == "managed" ) )
+    if( aRow.toggle )
     {
-        if( !aRow.toggle )
-        {
-            m_picker->SetManaging( aRow.value == "manage" );
-        }
+        if( aRow.off )
+            std::erase( m_hiddenModels, std::make_pair( aRow.provider, aRow.value ) );
         else
-        {
-            std::vector<std::string> which{ aRow.value };
+            m_hiddenModels.emplace_back( aRow.provider, aRow.value );
 
-            if( aRow.kind == PICK_ROW::KIND::ACTION )
-                which = m_models[aRow.provider];
-
-            for( const std::string& model : which )
-            {
-                std::erase( m_hiddenModels, std::make_pair( aRow.provider, model ) );
-
-                if( !aRow.off )
-                    m_hiddenModels.emplace_back( aRow.provider, model );
-            }
-
-            saveSettings();
-        }
-
+        saveSettings();
         fillPicker();
         return;
     }
@@ -4091,25 +4372,30 @@ void AI_CHAT_PANEL::onPicked( const PICK_ROW& aRow )
     if( m_busy || !provider )
         return;
 
+    const std::string id = aRow.provider;
+
     if( aRow.kind == PICK_ROW::KIND::MODEL )
     {
-        if( aRow.value != m_model || aRow.provider != m_provider || !m_configured )
-            configure( aRow.provider, aRow.value, announce( aRow.provider ) );
+        if( aRow.value != m_model || id != m_provider || !m_configured )
+            configure( id, aRow.value, announce( id ) );
     }
     else if( aRow.value == "connect" )
         chooseProvider( *provider );
     else if( aRow.value == "rename" )
-        renameAccount();
+    {
+        renameAccount( id );
+        openPicker( id, true );
+    }
     else if( aRow.value == "add" )
-        addAccount();
+        addAccount( id );
     else if( aRow.value == "forget" )
-        forgetKey();
+        forgetKey( id );
     else if( aRow.value == "usage" )
         wxLaunchDefaultBrowser( wxS( "https://chatgpt.com/settings/usage" ) );
     else if( aRow.value == "account" )
-        login( m_provider, true, [this]() { openPicker(); } );
+        login( id, true, [this]() { openPicker(); } );
     else if( aRow.value == "logout" )
-        logout( m_provider );
+        logout( id );
 }
 
 

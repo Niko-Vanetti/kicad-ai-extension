@@ -36,6 +36,7 @@ Peticiones (entrada):
     {"id": 24, "cmd": "page", "path": "hoja.pdf", "page": 4}   (la imagen de esa página y cuántas hay)
     {"id": 22, "cmd": "permit", "permit": "p1-1", "answer": "Permitir"}   (contesta a un "ask" que traía "permit")
     {"id": 23, "cmd": "account", "mode": "ask", "link": false, "unlink": false}          (cuenta de GitHub y permiso para escribir)
+    {"id": 24, "cmd": "ideas", "goal": "proyecto", "mode": "copilot"}      (sugerencias de la conversación vacía; mode, solo para cambiarlo)
     {"cmd": "canvas_result", "call": 3, "result": {"ok": true}}
     {"cmd": "quit"}
 
@@ -187,7 +188,7 @@ class PanelBridge:
                 self.controller().permits.answer(str(request.get("permit") or ""), str(request.get("answer") or ""))
                 self._reply(rid, {"type": "ok"})
             elif cmd == "account":              # la cuenta de GitHub y el permiso, para Preferencias
-                from . import github, permisos
+                from . import bibliotecas, github, permisos
                 if request.get("link"):
                     self._link(rid)
                     return True
@@ -195,7 +196,9 @@ class PanelBridge:
                     github.unlink()
                 if request.get("mode"):
                     permisos.set_mode(str(request["mode"]))
-                self._reply(rid, {"type": "account", "github": github.who(), "ready": github.ready(), "mode": permisos.mode()})
+                self._reply(rid, {"type": "account", "github": github.who(), "ready": github.ready(), "mode": permisos.mode(), "keep": bibliotecas.keep_days()})
+            elif cmd == "ideas":                # las sugerencias de la conversación vacía
+                self._ideas(rid, request)
             elif cmd == "canvas_result":
                 editor = getattr(self.controller(), "editor", None)
                 if editor is not None:
@@ -313,6 +316,17 @@ class PanelBridge:
             except Exception as exc:  # noqa: BLE001
                 self._reply(rid, _error(exc))
         threading.Thread(target=run, name="kicad-ai-github", daemon=True).start()
+
+    def _ideas(self, rid, request: dict) -> None:
+        def run() -> None:
+            from . import ideas
+            try:
+                if request.get("mode"):
+                    ideas.set_mode(str(request["mode"]))
+                self._reply(rid, {"type": "ideas", **ideas.ideas(str(request.get("goal") or ""))})
+            except Exception as exc:  # noqa: BLE001
+                self._reply(rid, _error(exc))
+        threading.Thread(target=run, name="kicad-ai-ideas", daemon=True).start()
 
     def _send(self, rid, text: str, request: dict) -> None:
         if not text:

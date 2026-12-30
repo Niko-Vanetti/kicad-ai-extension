@@ -637,7 +637,7 @@ bool TABS::load( const std::string& aPath )
     const json                 done = m_hands( aPath.empty() ? json{ { "op", "project_close" } }
                                              : json{ { "op", "project_open" }, { "project", aPath } } );
 
-    if( !done.value( "ok", false ) )
+    if( !done.value( "ok", false ) && !done.value( "elsewhere", false ) )
         wxMessageBox( wxString::FromUTF8( done.value( "error", "" ) ), wxS( "KiCad AI" ), wxOK | wxICON_INFORMATION, m_frame );
 
     return done.value( "ok", false );
@@ -738,6 +738,26 @@ void TABS::Open( std::string aPath )      // copia: gather() rehace la lista de 
     }
 
     start( aPath );
+}
+
+
+bool TABS::GoTo( const wxString& aPath )
+{
+    const std::string path = U( aPath );
+    look();
+
+    for( const PEER& peer : m_peers )
+    {
+        if( !Same( peer.project, path ) )
+            continue;
+
+        m_going = path;
+        handTo( peer.pid, json::object() );
+        m_closeAfter = project().empty() && rests();    // se abrió solo para esto
+        return true;
+    }
+
+    return false;
 }
 
 

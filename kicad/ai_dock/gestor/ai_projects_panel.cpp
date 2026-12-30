@@ -1985,16 +1985,11 @@ void PROJECTS_PANEL::moreMenu()
     menu.Add( ICON::CHECK, T( "Elegir todos" ), [this]() { m_list->SelectAll(); }, !m_projects.empty() );
     menu.Add( ICON::SHEETS, T( "Archivos del proyecto abierto" ), [this]() { showFiles( !filesShown() ); }, true,
               filesShown() );
+    menu.Add( ICON::RESET, T( "Historial del proyecto abierto" ), [this]() { m_frame->ToggleLocalHistory(); }, true,
+              m_frame->HistoryPanelShown() );
     menu.Line();
     menu.Add( ICON::FOLDER, T( "Dónde se guardan tus proyectos…" ),
-              [this]()
-              {
-                  const wxString folder = AskProjectsFolder( m_frame, PATHS::GetDefaultUserProjectsPath() );
-
-                  if( !folder.IsEmpty() && KeepProjectsFolder( m_frame, folder ) )
-                      refresh();
-              } );
-    menu.Add( ICON::BULB, T( "Para qué lo usas…" ), [this]() { WELCOME_PAGE::Open( m_frame ); } );
+              [this]() { WELCOME_PAGE::ChooseFolder( m_frame ); } );
     menu.Add( ICON::RESET, T( "Buscar actualizaciones" ), [this]() { m_update->Look( true ); } );
     menu.Show( this );
 }

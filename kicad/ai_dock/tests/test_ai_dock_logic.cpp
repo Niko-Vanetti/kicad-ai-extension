@@ -373,6 +373,19 @@ static void TestClusterMarks()
 }
 
 
+static void TestHistory()
+{
+    CHECK( HistoryIsAutomatic( "Autosave" ) );
+    CHECK( !HistoryIsAutomatic( "PCB Save" ) );
+    CHECK( HistoryTitle( "PCB Save" ) == "Guardaste la placa" );
+    CHECK( HistoryTitle( "Restored from 8da581b: 3 files changed\na.kicad_sch 0/0/2" ) == "Volviste a una versión anterior" );
+    CHECK( HistoryTitle( "" ) == "Versión guardada" );
+    CHECK( HistoryTitle( "Mi nota" ) == "Mi nota" );
+    CHECK( HistoryFiles( "Pre-restore backup: 2 files changed\nmi placa.kicad_pcb 0/11/343\nb.kicad_sch 0/0/1\n" ) == "mi placa.kicad_pcb, b.kicad_sch" );
+    CHECK( HistoryFiles( "Autosave" ).empty() );
+}
+
+
 static void TestClickKey()
 {
     CHECK( ParseClickKey( "" ) == CLICK_KEY::ALT );
@@ -1117,6 +1130,18 @@ static void testModelList()
     CHECK( NextPickable( {}, -1, 1 ) == -1 );
     CHECK( NextPickable( { { KIND::NOTE, "x" } }, 0, 1 ) == -1 );
 
+    // Un grupo plegado no enseña los suyos hasta que se buscan.
+    std::vector<PICK_ROW> folded = flash;
+    folded[0].closed = folded[1].closed = folded[2].closed = true;
+    CHECK( FilterRows( folded, "" ).size() == 1 );
+    CHECK( FilterRows( folded, "lite" ).size() == 2 );
+    CHECK( !FilterRows( folded, "lite" )[0].closed );
+    CHECK( IsFreeModel( "qwen/qwen3-coder:free" ) && !IsFreeModel( "gemini-4-neon" ) && !IsFreeModel( "-free" ) );
+
+    RECENT_MODELS stars;
+    CHECK( ToggleModel( stars, "gemini", "a" ) && stars.size() == 1 );
+    CHECK( !ToggleModel( stars, "gemini", "a" ) && stars.empty() );
+
     RECENT_MODELS recents = ParseRecents( "gemini|a;;|b;openai|;ollama|qwen3:8b" );
     CHECK( recents.size() == 2 );
     PushRecent( recents, "ollama", "qwen3:8b" );
@@ -1272,6 +1297,7 @@ int main()
     TestHitMark();
     TestClusterMarks();
     TestClickKey();
+    TestHistory();
     TestFormatEng();
     TestTicks();
     TestStats();

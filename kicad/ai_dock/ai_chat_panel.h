@@ -135,6 +135,10 @@ public:
     /// Lo que se ve con la conversación vacía.
     void SetWelcome( const wxString& aSubtitle, const std::vector<wxString>& aExamples );
 
+    /// Renglón pequeño debajo de los ejemplos: al pulsarlo se llama a OnFooter.
+    void SetFooter( const wxString& aText );
+    std::function<void()> OnFooter;
+
 private:
     struct LAYOUT_ITEM
     {
@@ -196,6 +200,9 @@ private:
     mutable RICH_FONTS        m_fonts;
     std::string               m_pressedLink;   ///< enlace sobre el que se bajó el botón
     std::vector<wxRect>       m_exampleRects;
+    wxString                  m_footer;
+    wxRect                    m_footerRect;     ///< donde quedó pintado
+    bool                      m_hoverFooter = false;
     int                       m_hoverExample = -1;
     int                       m_contentHeight = 0;
     bool                      m_busy = false;
@@ -315,7 +322,8 @@ private:
     /// Abre el selector con el grupo de aFocus primero, o con el que está en uso.
     void onLayoutMenu( wxCommandEvent& aEvent );
     void updateLayoutButton();
-    void openPicker( const std::string& aFocus = std::string() );
+    void openPicker( const std::string& aFocus = std::string(), bool aManage = false );
+    void providerMenu( const std::string& aProvider );     ///< el «…» de su grupo
     void fillPicker();
     void onPicked( const PICK_ROW& aRow );
 
@@ -352,7 +360,7 @@ private:
     void pickModel( const PROVIDER_INFO& aProvider );
     /// Con aName pregunta también el sobrenombre.
     bool ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey, wxString* aName = nullptr );
-    void forgetKey();
+    void forgetKey( const std::string& aProvider );
 
     /// Entra en ChatGPT por el navegador y, si sale bien, llama a aThen.
     void login( const std::string& aProvider, bool aNewAccount, std::function<void()> aThen );
@@ -408,8 +416,8 @@ private:
     void                 loadAccounts();
     void                 saveAccounts() const;
     void                 nameAccounts();
-    void                 addAccount();
-    void                 renameAccount();
+    void                 addAccount( const std::string& aProvider );
+    void                 renameAccount( const std::string& aProvider );
     void                 storeKey( const std::string& aProvider, const wxString& aKey );
     void                 loadSettings();
     void                 saveSettings() const;
@@ -419,8 +427,18 @@ private:
     void     updateOptions();        ///< para qué se usa y dónde dibuja, en sus botones
     void     onGoalMenu();
     void     onLookMenu();
-    void     onPermits();
-    void     linkGitHub();
+    void     linkGitHub( std::function<void()> aLinked = nullptr );
+    void     askIdeas( const std::string& aMode = "" );  ///< las sugerencias del chat vacío; con aMode, de quién son
+    void     showIdeas();
+    void     onIdeasMenu();
+    void     chooseIdeas( int aPicked );    ///< las incluidas, ninguna, las de Copilot
+
+    /// Preferencias › Configuración de la IA (ai_settings_menu.h): qué está elegido y elegirlo.
+    bool     settingOn( int aId ) const;
+    void     onSettingShown( wxUpdateUIEvent& aEvent );
+    void     onSetting( wxCommandEvent& aEvent );
+    void     askAccount( nlohmann::json aChange );
+    void     takeAccount( const nlohmann::json& aEvent );
     void     showQuestions( const nlohmann::json& aEvent );
     wxString boardPath() const;
     wxString  schematicPath() const; ///< vacío fuera del editor de esquemas
@@ -440,6 +458,14 @@ private:
     FLAT_BUTTON* m_sideButton;       ///< enseña o esconde el panel de la derecha
     bool         m_sideShown = false;
     int          m_options = -1;     ///< lo que dicen ya esos botones
+    std::vector<wxString> m_ideas;   ///< las de Copilot; vacío, las incluidas
+    std::string  m_ideasFrom = "own";
+    std::string  m_ideasAccount;
+    wxString     m_ideasWhy;         ///< por qué no hay de Copilot
+    bool         m_ideasReady = false;
+    bool         m_fullAccess = false;  ///< escribe sin preguntar
+    int          m_keepDays = 30;       ///< lo que duran las bibliotecas sin usar
+    int          m_ideasTurn = 0;    ///< solo vale la última respuesta
     double       m_part = 0.0;        ///< lo hecho de la tarea en marcha
     std::unique_ptr<WORK_VIEW> m_work;  ///< los cuadros sobre el dibujo
     bool         m_followAi = true;     ///< la persona quiere que la vista vaya detrás
@@ -481,6 +507,8 @@ private:
     std::set<std::string>      m_loading;                     ///< listas pedidas y sin contestar
     RECENT_MODELS              m_recents;
     RECENT_MODELS              m_hiddenModels;      ///< los que la persona apagó en la lista
+    RECENT_MODELS              m_stars;             ///< sus favoritos
+    std::set<std::string>      m_folded;            ///< grupos plegados al elegir cuáles salen
     wxWeakRef<MODEL_PICKER>    m_picker;
     std::string                m_pickFocus;
     wxLongLong                 m_pickerClosed = 0;
