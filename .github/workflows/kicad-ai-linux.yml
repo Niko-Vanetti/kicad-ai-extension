@@ -32,6 +32,12 @@ jobs:
         shell: bash
         run: |
           printf 'v%s\n' "$(tr -d ' \r\n' < kicad/VERSION)" > kicad_ai/release.txt
+      # Sin el secreto (en una copia del repositorio) se compila igual, sin la conexión con GitHub.
+      - name: Conexión con GitHub
+        shell: bash
+        env:
+          APP: ${{ secrets.KICAD_AI_GITHUB_APP }}
+        run: if [ -n "$APP" ]; then printf '%s' "$APP" > kicad_ai/github_app.json; fi
       - name: Código de KiCad con los paneles
         run: kicad/preparar.sh "$RUNNER_TEMP/kicad-src"
       - uses: actions/cache/restore@v4

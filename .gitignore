@@ -8,3 +8,6 @@ build/
 # Copia del motor que hacen preparar.sh y preparar.ps1
 kicad/ai_dock/motor/
 *.kicad_sch.lck
+
+# La GitHub App de KiCad AI (kicad/registrar_github.py)
+kicad_ai/github_app.json

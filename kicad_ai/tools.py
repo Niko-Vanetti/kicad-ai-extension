@@ -53,8 +53,8 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
         from .contexto import register_context_tools
         register_context_tools(tool, topic or project, words, permits)
     if permits is not None:
-        from .github import CLIENT_ID, register_github_tools
-        if CLIENT_ID:       # sin ella no hay con qué entrar: que la IA no lo ofrezca
+        from .github import ready, register_github_tools
+        if ready():       # sin ella no hay con qué entrar: que la IA no lo ofrezca
             register_github_tools(tool, permits, project, topic or project, lambda text: editor.progress(text) if editor is not None else None)
     if desk is not None:
         from .desk import register_desk_tools
