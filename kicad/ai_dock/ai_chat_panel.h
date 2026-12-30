@@ -135,6 +135,10 @@ public:
     /// Lo que se ve con la conversación vacía.
     void SetWelcome( const wxString& aSubtitle, const std::vector<wxString>& aExamples );
 
+    /// Renglón pequeño debajo de los ejemplos: al pulsarlo se llama a OnFooter.
+    void SetFooter( const wxString& aText );
+    std::function<void()> OnFooter;
+
 private:
     struct LAYOUT_ITEM
     {
@@ -196,6 +200,9 @@ private:
     mutable RICH_FONTS        m_fonts;
     std::string               m_pressedLink;   ///< enlace sobre el que se bajó el botón
     std::vector<wxRect>       m_exampleRects;
+    wxString                  m_footer;
+    wxRect                    m_footerRect;     ///< donde quedó pintado
+    bool                      m_hoverFooter = false;
     int                       m_hoverExample = -1;
     int                       m_contentHeight = 0;
     bool                      m_busy = false;
@@ -420,7 +427,10 @@ private:
     void     onGoalMenu();
     void     onLookMenu();
     void     onPermits();
-    void     linkGitHub();
+    void     linkGitHub( std::function<void()> aLinked = nullptr );
+    void     askIdeas( const std::string& aMode = "" );  ///< las sugerencias del chat vacío; con aMode, de quién son
+    void     showIdeas();
+    void     onIdeasMenu();
     void     showQuestions( const nlohmann::json& aEvent );
     wxString boardPath() const;
     wxString  schematicPath() const; ///< vacío fuera del editor de esquemas
@@ -440,6 +450,12 @@ private:
     FLAT_BUTTON* m_sideButton;       ///< enseña o esconde el panel de la derecha
     bool         m_sideShown = false;
     int          m_options = -1;     ///< lo que dicen ya esos botones
+    std::vector<wxString> m_ideas;   ///< las de Copilot; vacío, las incluidas
+    std::string  m_ideasFrom = "own";
+    std::string  m_ideasAccount;
+    wxString     m_ideasWhy;         ///< por qué no hay de Copilot
+    bool         m_ideasReady = false;
+    int          m_ideasTurn = 0;    ///< solo vale la última respuesta
     double       m_part = 0.0;        ///< lo hecho de la tarea en marcha
     std::unique_ptr<WORK_VIEW> m_work;  ///< los cuadros sobre el dibujo
     bool         m_followAi = true;     ///< la persona quiere que la vista vaya detrás

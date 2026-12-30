@@ -193,6 +193,15 @@ puede entrar y vuelves a KiCad AI: no hay códigos ni claves que copiar. Con eso
 lee tus repositorios y sube tus placas, su código y su documentación, siempre
 con tu permiso. Desde ese mismo menú se desvincula.
 
+### Sugerencias para empezar
+
+Con el chat vacío salen unas ideas incluidas, que no gastan nada. Debajo se
+pueden quitar o pedir **personalizadas con GitHub Copilot**: las piensa según
+los nombres de tus proyectos, con tu cuenta de GitHub, y **consume créditos de
+tu plan de Copilot, también del gratis** (una pregunta al día como mucho). La
+primera vez descarga el programa oficial de Copilot (160 MB). Nunca usa otra
+cuenta de GitHub que haya en el equipo, solo la que conectaste aquí.
+
 ### Grabar una placa física por USB
 
 Con la placa enchufada, el panel de Firmware muestra «Placa conectada» y el

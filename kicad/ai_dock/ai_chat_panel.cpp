@@ -278,6 +278,13 @@ void CHAT_VIEW::SetWelcome( const wxString& aSubtitle, const std::vector<wxStrin
 }
 
 
+void CHAT_VIEW::SetFooter( const wxString& aText )
+{
+    m_footer = aText;
+    Refresh();
+}
+
+
 CHAT_MESSAGE* CHAT_VIEW::findStep( int aStep )
 {
     for( auto it = m_messages.rbegin(); it != m_messages.rend(); ++it )
@@ -484,8 +491,8 @@ void CHAT_VIEW::relayout()
         // Ejemplos centrados en la vista vacía; la posición vertical se ajusta al pintar.
         const int rowW = width - 2 * margin;
         const int textW = rowW - FromDIP( 40 );
-        // Título y subtítulo de paintEmpty, con sus huecos.
-        const int room = GetClientSize().y - FromDIP( 24 ) - lineH - FromDIP( 44 );
+        // Título y subtítulo de paintEmpty, con sus huecos, y el renglón de abajo.
+        const int room = GetClientSize().y - FromDIP( 24 ) - lineH - FromDIP( 44 ) - FromDIP( 36 );
         y = 0;
 
         for( const wxString& example : m_examples )
@@ -713,6 +720,20 @@ void CHAT_VIEW::paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize )
 
         aGc->PopState();
     }
+
+    m_footerRect = wxRect();
+
+    if( m_footer.IsEmpty() )
+        return;
+
+    const double   last = in( 2 + static_cast<int>( m_exampleRects.size() ) );
+    const wxFont   small = theme.SmallFont();
+    const wxString text = wxControl::Ellipsize( m_footer, dc, wxELLIPSIZE_END, aSize.x - 2 * margin );
+    aGc->SetFont( small, tint( m_hoverFooter ? theme.Text() : theme.Muted(), last ) );
+    aGc->GetTextExtent( text, &tw, &th );
+    const int y = m_exampleRects.empty() ? top : m_exampleRects.back().GetBottom() + FromDIP( 14 );
+    aGc->DrawText( text, ( aSize.x - tw ) / 2.0, y );
+    m_footerRect = wxRect( wxRound( ( aSize.x - tw ) / 2.0 ), y, wxRound( tw ), wxRound( th ) ).Inflate( FromDIP( 6 ) );
 }
 
 
@@ -1071,10 +1092,19 @@ void CHAT_VIEW::onMouse( wxMouseEvent& aEvent )
         return;
     }
 
-    if( hit != m_hoverExample )
+    const bool footer = !aEvent.Leaving() && m_footerRect.Contains( aEvent.GetPosition() );
+
+    if( aEvent.LeftUp() && footer && OnFooter )
+    {
+        OnFooter();
+        return;
+    }
+
+    if( hit != m_hoverExample || footer != m_hoverFooter )
     {
         m_hoverExample = hit;
-        SetCursor( hit >= 0 ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
+        m_hoverFooter = footer;
+        SetCursor( hit >= 0 || footer ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
         Refresh();
     }
 }
@@ -1316,6 +1346,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     if( aManager )
     {
         // La bienvenida, según para qué se usa: updateOptions().
+        m_view->OnFooter = [this]() { onIdeasMenu(); };
     }
     else
     {
@@ -3640,12 +3671,89 @@ void AI_CHAT_PANEL::updateOptions()
     m_lookButton->SetToolTip( T( "Dónde dibuja la IA" ) );
     m_goalButton->GetParent()->Layout();
 
+    m_ideas.clear();
+    showIdeas();
+    CallAfter( [this]() { askIdeas(); } );      // al crear la ventana, KiCad aún no puede arrancar el motor
+}
+
+
+void AI_CHAT_PANEL::showIdeas()
+{
+    const int             goal = CurrentGoal();
+    const bool            copilot = m_ideasFrom == "copilot";
     std::vector<wxString> examples;
 
-    for( const char* example : one.examples )
-        examples.push_back( T( example ) );
+    if( copilot && !m_ideas.empty() )
+        examples = m_ideas;
+    else if( m_ideasFrom != "none" )
+    {
+        for( const char* example : Goals()[goal < 0 ? 2 : goal].examples )
+            examples.push_back( T( example ) );
+    }
 
     m_view->SetWelcome( T( "Creo el proyecto y empiezo el esquema." ), examples );
+    m_view->SetFooter( copilot && !m_ideas.empty() ? T( "Sugerencias de GitHub Copilot · usan los créditos de tu plan" )
+                       : copilot && !m_ideasWhy.IsEmpty() ? T( "Copilot no dio sugerencias · ver por qué" )
+                       : m_ideasFrom == "none" ? T( "Mostrar sugerencias" )
+                                               : T( "Cambiar las sugerencias" ) );
+}
+
+
+void AI_CHAT_PANEL::askIdeas( const std::string& aMode )
+{
+    const int      goal = CurrentGoal();
+    nlohmann::json order = { { "cmd", "ideas" }, { "goal", Goals()[goal < 0 ? 2 : goal].id } };
+
+    if( !aMode.empty() )
+        order["mode"] = aMode;
+
+    m_engine->Request( order,
+            [this, turn = ++m_ideasTurn]( const nlohmann::json& aEvent )
+            {
+                if( turn != m_ideasTurn || Str( aEvent, "type" ) != "ideas" )
+                    return;
+
+                m_ideas.clear();
+
+                for( const nlohmann::json& one : aEvent.value( "items", nlohmann::json::array() ) )
+                {
+                    if( one.is_string() )
+                        m_ideas.push_back( wxString::FromUTF8( one.get<std::string>() ) );
+                }
+
+                m_ideasFrom = Str( aEvent, "mode" );
+                m_ideasAccount = Str( aEvent, "github" );
+                m_ideasWhy = WStr( aEvent, "why" );
+                m_ideasReady = aEvent.value( "ready", false );
+                showIdeas();
+            } );
+}
+
+
+void AI_CHAT_PANEL::onIdeasMenu()
+{
+    std::vector<CHOICE> choices = {
+        { T( "Las incluidas" ), T( "Ideas para empezar, según para qué lo usas. No gastan nada" ), ICON::SPARKLE },
+        { T( "Ninguna" ), T( "El chat vacío, sin sugerencias" ), ICON::CLOSE } };
+
+    // Solo si esta copia trae la conexión con GitHub.
+    if( m_ideasReady )
+        choices.push_back( { T( "Personalizadas con GitHub Copilot" ),
+                             m_ideasFrom == "copilot" && !m_ideasWhy.IsEmpty()
+                                 ? m_ideasWhy
+                                 : T( "Consume créditos de tu plan de GitHub Copilot, también del gratis: una pregunta al día. "
+                                      "Le envía los nombres de tus proyectos. La primera vez descarga 160 MB" ),
+                             ICON::BULB } );
+
+    ShowChoices( m_goalButton, std::move( choices ), m_ideasFrom == "copilot" ? 2 : m_ideasFrom == "none" ? 1 : 0,
+                 [this]( int aPicked )
+                 {
+                     if( aPicked == 2 && m_ideasAccount.empty() )
+                         linkGitHub( [this]() { askIdeas( "copilot" ); } );
+                     else
+                         askIdeas( aPicked == 2 ? "copilot" : aPicked == 1 ? "none" : "own" );
+                 },
+                 T( "Sugerencias para empezar" ) );
 }
 
 
@@ -3739,15 +3847,18 @@ void AI_CHAT_PANEL::onPermits()
 }
 
 
-void AI_CHAT_PANEL::linkGitHub()
+void AI_CHAT_PANEL::linkGitHub( std::function<void()> aLinked )
 {
     m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
                    T( "Abrí tu navegador para conectar GitHub: pulsa «Authorize» y elige tus repositorios. Luego vuelve aquí." ) } );
 
     m_engine->Request( { { "cmd", "account" }, { "link", true } },
-            [this]( const nlohmann::json& aEvent )
+            [this, aLinked]( const nlohmann::json& aEvent )
             {
                 const bool done = Str( aEvent, "type" ) == "account";
+
+                if( done && aLinked )
+                    aLinked();
 
                 m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
                                done ? wxString::Format( T( "GitHub conectado como %s." ), WStr( aEvent, "github" ) )
