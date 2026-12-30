@@ -367,7 +367,10 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
         from .draw.tools import register_draw_tools
         register_draw_tools(tool, editor, project)
         from .pcb.tools import register_pcb_tools
-        register_pcb_tools(tool, editor)
+        maker = register_pcb_tools(tool, editor)
+        if words is not None:
+            from .pcb.outline_tool import register_outline_tool
+            register_outline_tool(tool, maker, topic or project, words, desk.plan_view if desk is not None else None)
         from .projects import register_block_tools
         register_block_tools(tool, editor, project)
     if live is not None:

@@ -129,6 +129,11 @@ class Desk:
             return {**result, "plan": "Si esto lleva varios pasos, apunta ahora tu lista con work_plan: la persona la sigue."}
         return result
 
+    def plan_view(self, path: str, title: str) -> None:
+        """Un plano que hizo la IA, en el mismo sitio donde se ven los datasheets."""
+        self.name(path, title)
+        self.show(path, [1])
+
     def _found(self, args: dict, result: dict) -> None:
         """Si la IA apunta un dato con su cita, se enseña de dónde salió."""
         path = next((v for v in (args.get("path"), args.get("pdf"), result.get("path"), self._last)

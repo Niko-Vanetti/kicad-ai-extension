@@ -184,7 +184,9 @@ def test_folder_names_are_the_ones_the_base_accepts():
         assert folder_name(mpn) == name
 
 
-def test_relay_speaks_like_the_service():
+def test_relay_speaks_like_the_service(tmp_path, monkeypatch):
+    monkeypatch.setenv("KICAD_AI_HOME", str(tmp_path))
+    (tmp_path / "community-index.json").write_text(json.dumps({"components": [{"id": "OTRA"}]}), encoding="utf-8")
     seen = []
 
     def opener(req):

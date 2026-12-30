@@ -14,7 +14,7 @@ from .maker import STAGES, Maker
 from .swap import swap
 
 
-def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
+def register_pcb_tools(tool: Callable, link: EditorLink) -> Maker:
     maker = Maker(link)
 
     @tool("pcb_look",
@@ -127,3 +127,4 @@ def register_pcb_tools(tool: Callable, link: EditorLink) -> None:
           {"stage": {"type": "string", "enum": list(STAGES)}})
     def _(args) -> Any:
         return {"undone": maker.undo(str(args.get("stage") or ""))}
+    return maker

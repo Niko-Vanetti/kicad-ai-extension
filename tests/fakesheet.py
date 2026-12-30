@@ -8,14 +8,15 @@ import math
 import os
 import shutil
 import tempfile
+from pathlib import Path
 
 from kicad_ai.draw.link import EditorLink
 from kicad_ai.draw import names as lettering
 from kicad_ai.draw.spots import label_box
 
-if "KICAD_AI_HOME" not in os.environ:       # lo que la IA apunta de estas hojas no va a los datos de nadie
-    os.environ["KICAD_AI_HOME"] = tempfile.mkdtemp(prefix="kicad_ai_draw_")
-    atexit.register(shutil.rmtree, os.environ["KICAD_AI_HOME"], ignore_errors=True)
+HOME = tempfile.mkdtemp(prefix="kicad_ai_draw_")     # lo que la IA apunta de estas hojas no va a los datos de nadie
+os.environ["KICAD_AI_HOME"] = HOME
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)
 
 # cuerpo (x0, y0, x1, y1) y pines {número: (nombre, x, y)} en rotación 0
 LIBS = {
@@ -65,6 +66,8 @@ def _flipped(rot, had, more):
 
 class FakeEditor:
     def __init__(self) -> None:
+        for name in ("de-la-ia.json", "a-mano.json"):       # hoja nueva: sin lo apuntado en la de otra prueba
+            (Path(HOME) / name).unlink(missing_ok=True)
         self.items: dict[str, dict] = {}
         self.wires: dict[str, dict] = {}
         self.labels: dict[str, dict] = {}

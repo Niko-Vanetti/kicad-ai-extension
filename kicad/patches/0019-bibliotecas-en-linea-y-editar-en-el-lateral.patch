@@ -103,10 +103,10 @@ index 4b7afb90..43630997 100644
  
 diff --git a/common/libraries/online_libraries.cpp b/common/libraries/online_libraries.cpp
 new file mode 100644
-index 00000000..aba434b3
+index 00000000..fe54cc7c
 --- /dev/null
 +++ b/common/libraries/online_libraries.cpp
-@@ -0,0 +1,905 @@
+@@ -0,0 +1,906 @@
 +/*
 + * This program source code file is part of KiCad, a free EDA CAD application.
 + *
@@ -139,6 +139,7 @@ index 00000000..aba434b3
 +#include <wx/graphics.h>
 +#include <wx/log.h>
 +#include <wx/mstream.h>
++#include <wx/settings.h>
 +#include <wx/thread.h>
 +#include <wx/tokenzr.h>
 +#include <wx/utils.h>
@@ -251,12 +252,12 @@ index 00000000..aba434b3
 +
 +        wxLogNull silence;
 +        wxFFile   file( indexFolder + wxS( "version" ), wxS( "rb" ) );
-+        wxString  read;
++        wxString  number;
 +
-+        if( !file.IsOpened() || !file.ReadAll( &read ) || read.Trim().IsEmpty() )
++        if( !file.IsOpened() || !file.ReadAll( &number ) || number.Trim().IsEmpty() )
 +            return;
 +
-+        version = read.utf8_string();
++        version = number.utf8_string();
 +
 +        // Another place to download from, for a mirror or a test
 +        if( wxString other; wxGetEnv( wxS( "KICAD_AI_BIBLIOTECAS_URL" ), &other ) && !other.IsEmpty() )
@@ -265,7 +266,7 @@ index 00000000..aba434b3
 +        home = PATHS::GetUserCachePath() + wxS( "bibliotecas" ) + wxFileName::GetPathSeparator();
 +
 +        for( size_t i = 0; i < KINDS; ++i )
-+            folder[i] = home + read + wxFileName::GetPathSeparator() + FOLDERS[i] + wxFileName::GetPathSeparator();
++            folder[i] = home + number + wxFileName::GetPathSeparator() + FOLDERS[i] + wxFileName::GetPathSeparator();
 +
 +        active = true;
 +    }

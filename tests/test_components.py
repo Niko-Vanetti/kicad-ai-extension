@@ -18,6 +18,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -294,7 +295,9 @@ class CommunityTests(unittest.TestCase):
                 body = {}
             return Resp(json.dumps(body).encode())
 
-        out = GitHubBackend("base/componentes", "tok", opener).submit(self.rec)
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"KICAD_AI_HOME": home}):
+            (Path(home) / "community-index.json").write_text(json.dumps({"components": [{"id": "OTRA"}]}), encoding="utf-8")
+            out = GitHubBackend("base/componentes", "tok", opener).submit(self.rec)
         self.assertEqual(out["pull_request"], "https://github.com/base/componentes/pull/7")
         put = [c for c in calls if c[0] == "PUT"][0]
         self.assertIn("/contents/Components/EJ-N1/Sim/simulacion.json", put[1])

@@ -380,7 +380,9 @@ class Maker:
         side = 5 * math.ceil(math.sqrt(area * 2) / 5)
         return (f"Falta la medida y la decide la persona. Pregúntala con ask_person: primero «Menor tamaño posible» (por lo que ocupan las piezas, unos "
                 f"{side:g} x {side:g} mm, o algo más), después una o dos medidas redondas mayores con lo que cambia (cuesta más; más fácil de soldar y de "
-                "atornillar) y «Tiene que caber en algo que ya tengo», para que diga la caja o sus medidas. Con lo que conteste: size, o smallest.")
+                "atornillar) y «Tiene que caber en algo que ya tengo», para que diga la caja o sus medidas. En la misma tarjeta pregunta la "
+                "forma: rectangular, o irregular a partir de una imagen, un plano DXF o un 3D cuya ruta pegue aquí. Con lo que conteste: size, smallest, o "
+                "pcb_outline si es irregular.")
 
     def look(self) -> dict:
         state = self.do("state")

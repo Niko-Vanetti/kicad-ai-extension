@@ -47,6 +47,7 @@ _KINDS = (
     ("pcb_look", "read", "Mirando la placa"),
     ("pcb_shop", "fab", "Eligiendo las piezas en la tienda"),
     ("pcb_make", "route", "Haciendo la placa"),
+    ("pcb_outline", "draw", "Preparando el contorno de la placa"),
     ("pcb_move", "draw", "Moviendo piezas de la placa"),
     ("pcb_swap", "route", "Cambiando una pieza de la placa"),
     ("pcb_check", "check", "Pasando el DRC"),

@@ -49,7 +49,7 @@ jobs:
           -DKICAD_SCRIPTING_WXPYTHON=OFF -DKICAD_USE_SENTRY=OFF -DKICAD_USE_PCH=OFF
       - name: Compilar
         id: compilar
-        run: cmake --build "$RUNNER_TEMP/build" --parallel 4
+        run: cmake --build "$RUNNER_TEMP/build" --parallel 4 -- -k 0
       # Una ejecución cancelada antes de compilar guardaba una caché vacía, y como la siguiente
       # toma la más reciente, volvía a compilar KiCad entero.
       - uses: actions/cache/save@v4
