@@ -158,6 +158,13 @@ red Wi-Fi simulada, antes de compilar se aplica
 `firmware/qemu-patches/0001-esp32-wifi-router-wpa2.patch`
 (`git apply` sobre la rama `picsimlab-esp32`; GPL-2.0-or-later, como QEMU).
 
+### Varias cuentas de la misma IA
+
+En la lista de modelos, «Añadir otra clave…» guarda una segunda clave del
+mismo proveedor con su sobrenombre: «Gemini 4 Helium · Trabajo» y
+«Gemini 4 Helium · Casa» salen por separado. Cada clave va en el almacén seguro
+del sistema.
+
 ### Placas con cualquier forma y archivos de contexto
 
 La IA pregunta el tamaño antes de hacer una placa. Si no es un rectángulo, saca

@@ -1789,7 +1789,12 @@ void AI_CHAT_PANEL::updateChip()
     else if( !m_provider.empty() )
         name = wxString::FromUTF8( m_provider );
 
-    m_modelButton->SetLabel( ChipLabel( name, wxString::FromUTF8( m_model ) ) );
+    wxString label = ChipLabel( name, wxString::FromUTF8( m_model ) );
+
+    if( provider && !provider->account.IsEmpty() && !m_model.empty() )
+        label << wxS( " · " ) << provider->account;
+
+    m_modelButton->SetLabel( label );
 
     wxString tip = T( "Elegir con qué IA hablar y su modelo" );
 
@@ -2080,6 +2085,7 @@ namespace
 {
 
 const wxString SETTINGS_FILE_NAME = wxS( "kicad_ai_asistente.txt" );
+const wxString ACCOUNTS_FILE_NAME = wxS( "kicad_ai_cuentas.json" );
 const wxString SECRET_SERVICE = wxS( "KiCad AI" );
 
 
@@ -2093,6 +2099,15 @@ std::string Str( const nlohmann::json& aEvent, const char* aKey )
 {
     auto it = aEvent.find( aKey );
     return it != aEvent.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+
+/// Sin lo que se usa para separar el nombre del proveedor.
+wxString AccountName( wxString aText )
+{
+    aText.Replace( wxS( "(" ), wxS( " " ) );
+    aText.Replace( wxS( ")" ), wxS( " " ) );
+    return aText.Trim().Trim( false );
 }
 
 
@@ -2155,6 +2170,154 @@ void AI_CHAT_PANEL::saveSettings() const
 }
 
 
+/// Las cuentas y sus sobrenombres, {"gemini": "Niko", "gemini#2": "F"}. Va aparte para que las ventanas no se la pisen.
+void AI_CHAT_PANEL::loadAccounts()
+{
+    const wxFileName fn( PATHS::GetUserSettingsPath(), ACCOUNTS_FILE_NAME );
+    m_accounts.clear();
+
+    if( !fn.FileExists() )
+        return;
+
+    wxLogNull noLog;
+    wxFFile   file( fn.GetFullPath(), wxS( "rb" ) );
+    wxString  content;
+
+    if( !file.IsOpened() || !file.ReadAll( &content, wxConvUTF8 ) )
+        return;
+
+    const nlohmann::json all = nlohmann::json::parse( std::string( content.ToUTF8() ), nullptr, false );
+
+    if( !all.is_object() )
+        return;
+
+    for( const auto& [id, name] : all.items() )
+    {
+        if( name.is_string() )
+            m_accounts[id] = name.get<std::string>();
+    }
+}
+
+
+void AI_CHAT_PANEL::saveAccounts() const
+{
+    wxFileName fn( PATHS::GetUserSettingsPath(), ACCOUNTS_FILE_NAME );
+
+    if( !fn.DirExists() )
+        fn.Mkdir( wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL );
+
+    if( wxFFile file( fn.GetFullPath(), wxS( "wb" ) ); file.IsOpened() )
+    {
+        const std::string text = nlohmann::json( m_accounts ).dump( 1 );
+        file.Write( text.data(), text.size() );
+    }
+}
+
+
+/// Pone los sobrenombres y añade las cuentas de más, cada una detrás de la suya. Invalida lo que dio findProvider.
+void AI_CHAT_PANEL::nameAccounts()
+{
+    std::vector<PROVIDER_INFO> all;
+
+    auto named = [this]( PROVIDER_INFO aInfo )
+    {
+        const auto it = m_accounts.find( aInfo.id );
+        aInfo.account = it == m_accounts.end() ? wxString() : wxString::FromUTF8( it->second );
+        aInfo.name = aInfo.account.IsEmpty() ? aInfo.brand
+                                             : aInfo.account + wxS( " (" ) + aInfo.brand.BeforeFirst( '(' ).Trim() + wxS( ")" );
+        return aInfo;
+    };
+
+    for( PROVIDER_INFO& info : m_providers )
+    {
+        if( info.id.find( '#' ) != std::string::npos )
+            continue;
+
+        if( info.brand.IsEmpty() )
+            info.brand = info.name;
+
+        all.push_back( named( info ) );
+
+        for( const auto& [id, name] : m_accounts )
+        {
+            if( id.starts_with( info.id + "#" ) )
+            {
+                PROVIDER_INFO other = info;
+                other.id = id;
+                other.hasEnvKey = false;
+                all.push_back( named( other ) );
+            }
+        }
+    }
+
+    m_providers = std::move( all );
+}
+
+
+void AI_CHAT_PANEL::addAccount()
+{
+    const PROVIDER_INFO* current = findProvider( m_provider );
+
+    if( !current )
+        return;
+
+    PROVIDER_INFO     other = *current;
+    const std::string base = current->id.substr( 0, current->id.find( '#' ) );
+    int               number = 2;
+
+    while( m_accounts.count( base + "#" + std::to_string( number ) ) )
+        ++number;
+
+    other.id = base + "#" + std::to_string( number );
+    other.name = other.brand;
+    other.account.clear();
+    other.hasEnvKey = false;
+
+    // De una cuenta que se quitó a medias pudo quedar la clave.
+    KIPLATFORM::SECRETS::DeleteSecret( SECRET_SERVICE, wxString::FromUTF8( other.id ) );
+    m_sessionKeys.erase( other.id );
+
+    wxString key;
+    wxString name = wxString::Format( T( "%s, cuenta %d" ), other.brand.BeforeFirst( '(' ).Trim(), number );
+
+    if( !ensureKey( other, key, &name ) )
+        return;
+
+    m_accounts[other.id] = std::string( name.ToUTF8() );
+    saveAccounts();
+    nameAccounts();
+    openPicker( other.id );
+}
+
+
+void AI_CHAT_PANEL::renameAccount()
+{
+    const PROVIDER_INFO* current = findProvider( m_provider );
+
+    if( !current )
+        return;
+
+    wxTextEntryDialog dialog( wxGetTopLevelParent( this ), T( "Cómo quieres que salga en la lista de modelos:" ),
+                              T( "Sobrenombre" ), current->account );
+    dialog.SetMaxLength( 24 );
+
+    if( dialog.ShowModal() != wxID_OK )
+        return;
+
+    const wxString name = AccountName( dialog.GetValue() );
+
+    // Las de más se distinguen por él; la primera puede volver a llamarse como su proveedor.
+    if( !name.IsEmpty() )
+        m_accounts[m_provider] = std::string( name.ToUTF8() );
+    else if( m_provider.find( '#' ) == std::string::npos )
+        m_accounts.erase( m_provider );
+
+    saveAccounts();
+    nameAccounts();
+    updateChip();
+}
+
+
 wxString AI_CHAT_PANEL::loadKey( const std::string& aProvider ) const
 {
     auto it = m_sessionKeys.find( aProvider );
@@ -2193,6 +2356,21 @@ void AI_CHAT_PANEL::forgetKey()
     m_models.erase( m_provider );
     m_configured = false;
     m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, T( "Olvidé la clave de API de este proveedor." ) } );
+
+    // Una cuenta de más no es nada sin su clave.
+    if( m_provider.find( '#' ) != std::string::npos )
+    {
+        const std::string gone = m_provider;
+        std::erase_if( m_recents, [&]( const auto& one ) { return one.first == gone; } );
+        std::erase_if( m_hiddenModels, [&]( const auto& one ) { return one.first == gone; } );
+        m_accounts.erase( gone );
+        m_provider.clear();
+        m_model.clear();
+        saveAccounts();
+        saveSettings();
+        nameAccounts();
+        updateChip();
+    }
 }
 
 
@@ -2308,6 +2486,9 @@ void AI_CHAT_PANEL::withProviders( std::function<void()> aThen, std::function<vo
                         m_providers.push_back( std::move( info ) );
                 }
 
+                loadAccounts();
+                nameAccounts();
+
                 if( !m_provider.empty() && !findProvider( m_provider ) )
                 {
                     m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
@@ -2416,7 +2597,7 @@ void AI_CHAT_PANEL::configure( const std::string& aProvider, const std::string& 
 }
 
 
-bool AI_CHAT_PANEL::ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey )
+bool AI_CHAT_PANEL::ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey, wxString* aName )
 {
     aKey = loadKey( aProvider.id );
 
@@ -2442,10 +2623,24 @@ bool AI_CHAT_PANEL::ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey )
                     0, wxLEFT | wxRIGHT | wxBOTTOM, dlg.FromDIP( 12 ) );
     }
 
+    wxTextCtrl* name = nullptr;
+
+    if( aName )
+    {
+        sizer->Add( new wxStaticText( &dlg, wxID_ANY, T( "Sobrenombre, para distinguirla en la lista" ) ), 0, wxLEFT | wxRIGHT, dlg.FromDIP( 12 ) );
+        name = new wxTextCtrl( &dlg, wxID_ANY, *aName );
+        name->SetMaxLength( 24 );
+        name->SelectAll();
+        name->MoveBeforeInTabOrder( entry );
+        sizer->Add( name, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, dlg.FromDIP( 12 ) );
+        sizer->Add( new wxStaticText( &dlg, wxID_ANY, T( "Clave de API" ) ), 0, wxLEFT | wxRIGHT | wxTOP, dlg.FromDIP( 12 ) );
+        sizer->AddSpacer( dlg.FromDIP( 6 ) );
+    }
+
     sizer->Add( entry, 0, wxEXPAND | wxLEFT | wxRIGHT, dlg.FromDIP( 12 ) );
     sizer->Add( dlg.CreateButtonSizer( wxOK | wxCANCEL ), 0, wxEXPAND | wxALL, dlg.FromDIP( 12 ) );
     dlg.SetSizerAndFit( sizer );
-    entry->SetFocus();
+    ( name ? name : entry )->SetFocus();
     dlg.CentreOnParent();
 
     if( dlg.ShowModal() != wxID_OK )
@@ -2455,6 +2650,9 @@ bool AI_CHAT_PANEL::ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey )
 
     if( aKey.IsEmpty() )
         return false;
+
+    if( name && !AccountName( name->GetValue() ).IsEmpty() )
+        *aName = AccountName( name->GetValue() );
 
     storeKey( aProvider.id, aKey );
     return true;
@@ -3582,6 +3780,10 @@ void AI_CHAT_PANEL::openPicker( const std::string& aFocus )
     if( m_busy )
         return;
 
+    // Otra ventana pudo añadir una cuenta.
+    loadAccounts();
+    nameAccounts();
+
     m_pickFocus = aFocus.empty() ? m_provider : aFocus;
     m_modelErrors.clear();
 
@@ -3658,6 +3860,10 @@ void AI_CHAT_PANEL::fillPicker()
     auto shortName = [&]( const PROVIDER_INFO& aProvider )
     { return utf( aProvider.name.BeforeFirst( '(' ).Trim() ); };
 
+    // El título de un grupo: con sobrenombre lleva también de quién es.
+    auto title = [&]( const PROVIDER_INFO& aProvider )
+    { return shortName( aProvider ) + ( aProvider.account.IsEmpty() ? "" : " · " + utf( aProvider.brand.BeforeFirst( '(' ).Trim() ) ); };
+
     std::vector<PICK_ROW> rows;
     auto add = [&]( KIND aKind, const std::string& aLabel, const std::string& aDetail = "",
                     const std::string& aProvider = "", const std::string& aValue = "" )
@@ -3691,7 +3897,8 @@ void AI_CHAT_PANEL::fillPicker()
                 continue;
 
             const auto seen = std::count_if( it->second.begin(), it->second.end(), [&]( const std::string& m ) { return !hidden( provider->id, m ); } );
-            add( KIND::HEADER, shortName( *provider ) );
+            add( KIND::HEADER, title( *provider ), "", provider->id );
+            rows.back().logo = true;
             add( KIND::ACTION, utf( T( "Todos" ) ), std::to_string( seen ) + " de " + std::to_string( it->second.size() ), provider->id, "all" );
             rows.back().toggle = true;
             rows.back().off = !seen;
@@ -3727,12 +3934,14 @@ void AI_CHAT_PANEL::fillPicker()
             titled = true;
             add( KIND::MODEL, ModelName( model ), shortName( *provider ), id, model );
             rows.back().current = id == m_provider && model == m_model;
+            rows.back().logo = true;
         }
     }
 
     for( const PROVIDER_INFO* provider : on )
     {
-        add( KIND::HEADER, shortName( *provider ) );
+        add( KIND::HEADER, title( *provider ), "", provider->id );
+        rows.back().logo = true;
         std::vector<std::string> models;
 
         if( auto it = m_models.find( provider->id ); it != m_models.end() )
@@ -3778,10 +3987,11 @@ void AI_CHAT_PANEL::fillPicker()
 
     for( const PROVIDER_INFO* provider : off )
     {
-        add( KIND::ACTION, shortName( *provider ),
+        add( KIND::ACTION, title( *provider ),
              utf( provider->NeedsKey() ? T( "Clave de API" )
                                        : provider->UsesLogin() ? T( "Entrar con tu cuenta" ) : T( "En tu equipo" ) ),
              provider->id, "connect" );
+        rows.back().logo = true;
     }
 
     if( const PROVIDER_INFO* current = findProvider( m_provider ); current && connected( *current ) )
@@ -3790,6 +4000,12 @@ void AI_CHAT_PANEL::fillPicker()
 
         if( saved || current->UsesLogin() )
             add( KIND::HEADER, utf( T( "Tu cuenta" ) ) );
+
+        if( saved )
+        {
+            add( KIND::ACTION, utf( current->account.IsEmpty() ? T( "Ponerle un sobrenombre…" ) : T( "Cambiar el sobrenombre…" ) ), shortName( *current ), m_provider, "rename" );
+            add( KIND::ACTION, utf( T( "Añadir otra clave…" ) ), utf( current->brand.BeforeFirst( '(' ).Trim() ), m_provider, "add" );
+        }
 
         if( saved )
             add( KIND::ACTION, utf( T( "Olvidar la clave de API" ) ), shortName( *current ), m_provider, "forget" );
@@ -3851,6 +4067,10 @@ void AI_CHAT_PANEL::onPicked( const PICK_ROW& aRow )
     }
     else if( aRow.value == "connect" )
         chooseProvider( *provider );
+    else if( aRow.value == "rename" )
+        renameAccount();
+    else if( aRow.value == "add" )
+        addAccount();
     else if( aRow.value == "forget" )
         forgetKey();
     else if( aRow.value == "usage" )

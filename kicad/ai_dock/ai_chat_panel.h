@@ -230,8 +230,10 @@ class PROBLEM_LIST;
 /// Un proveedor del catálogo del motor (providers/catalog.json).
 struct PROVIDER_INFO
 {
-    std::string id;
+    std::string id;            ///< con otra cuenta del mismo, «gemini#2»
     wxString    name;
+    wxString    account;       ///< el sobrenombre que le puso la persona
+    wxString    brand;         ///< el nombre del catálogo, si name lleva el sobrenombre
     std::string auth;          ///< "api_key", "chatgpt_login", "none"
     std::string status;        ///< "planned" si aún no está disponible
     std::string defaultModel;
@@ -348,7 +350,8 @@ private:
 
     void chooseProvider( const PROVIDER_INFO& aProvider );
     void pickModel( const PROVIDER_INFO& aProvider );
-    bool ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey );
+    /// Con aName pregunta también el sobrenombre.
+    bool ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey, wxString* aName = nullptr );
     void forgetKey();
 
     /// Entra en ChatGPT por el navegador y, si sale bien, llama a aThen.
@@ -402,6 +405,11 @@ private:
 
     const PROVIDER_INFO* findProvider( const std::string& aId ) const;
     wxString             loadKey( const std::string& aProvider ) const;
+    void                 loadAccounts();
+    void                 saveAccounts() const;
+    void                 nameAccounts();
+    void                 addAccount();
+    void                 renameAccount();
     void                 storeKey( const std::string& aProvider, const wxString& aKey );
     void                 loadSettings();
     void                 saveSettings() const;
@@ -480,6 +488,7 @@ private:
 
     /// Claves que no se pudieron guardar en el almacén del sistema: solo en memoria.
     std::map<std::string, wxString> m_sessionKeys;
+    std::map<std::string, std::string> m_accounts;  ///< sobrenombre de cada cuenta, y las que hay de más (gemini#2)
 
     PROBLEM_LIST*                m_problemList = nullptr;
     std::unique_ptr<CANVAS_LINK> m_canvas;

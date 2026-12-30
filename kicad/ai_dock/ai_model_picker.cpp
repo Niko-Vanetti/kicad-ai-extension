@@ -5,7 +5,9 @@
  */
 
 #include "ai_model_picker.h"
+#include "ai_provider_logos.h"
 
+#include <wx/bmpbndl.h>
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
 #include <wx/display.h>
@@ -13,6 +15,7 @@
 #include <wx/sizer.h>
 #include <wx/textctrl.h>
 
+#include <map>
 #include <memory>
 
 namespace AI_DOCK
@@ -202,11 +205,24 @@ private:
             if( top + h < 0 || top > size.y )
                 continue;
 
-            const int left = side + pad;
-            const int room = size.x - 2 * left;
+            int left = side + pad;
+            int room = size.x - 2 * left;
+
+            // Los logos se dibujan sobre el fondo de la fila, después de señalarla.
+            const int mark = row.logo ? FromDIP( 15 ) : 0;
+            const int markX = left;
+            left += mark ? mark + FromDIP( 8 ) : 0;
+            room -= mark ? mark + FromDIP( 8 ) : 0;
+
+            auto drawLogo = [&]( const wxColour& aColour, int aTop, int aHeight )
+            {
+                if( const wxBitmap& bitmap = logo( row.provider, aColour, mark ); bitmap.IsOk() )
+                    gc->DrawBitmap( bitmap, markX, aTop + ( aHeight - mark ) / 2, mark, mark );
+            };
 
             if( row.kind == PICK_ROW::KIND::HEADER )
             {
+                drawLogo( theme.Muted(), top + FromDIP( 3 ), h - FromDIP( 3 ) );
                 text( row.label, theme.SmallFont(), theme.Muted(), left, room, top + FromDIP( 3 ),
                       h - FromDIP( 3 ), false );
                 continue;
@@ -224,6 +240,7 @@ private:
                                FromDIP( 5 ), theme.Bg3() );
             }
 
+            drawLogo( theme.Text(), top, h );
             int right = room;
 
             if( row.toggle )
@@ -259,6 +276,29 @@ private:
         m_scroll.Paint( gc.get() );
     }
 
+    /// El logo de aProvider de ese color y tamaño; se dibuja una vez.
+    const wxBitmap& logo( const std::string& aProvider, const wxColour& aColour, int aSize )
+    {
+        static const wxBitmap none;
+
+        if( aSize <= 0 )
+            return none;
+
+        const std::string color( aColour.GetAsString( wxC2S_HTML_SYNTAX ).ToUTF8() );
+        const std::string key = aProvider + color + std::to_string( aSize );
+
+        if( auto it = m_logos.find( key ); it != m_logos.end() )
+            return it->second;
+
+        std::string svg = ProviderLogo( aProvider );
+
+        for( size_t at = 0; ( at = svg.find( "currentColor", at ) ) != std::string::npos; )
+            svg.replace( at, 12, color );
+
+        return m_logos[key] = svg.empty() ? wxBitmap() : wxBitmapBundle::FromSVG( svg.c_str(), wxSize( aSize, aSize ) ).GetBitmap( wxSize( aSize, aSize ) );
+    }
+
+    std::map<std::string, wxBitmap> m_logos;
     std::vector<PICK_ROW> m_rows;
     int                   m_selected = -1;
     int                   m_pressed = -1;
