@@ -26,6 +26,14 @@ try {
     & (Join-Path $bin "python.exe") -c "import wx, pcbnew, numpy, ssl, sqlite3; print('pcbnew', pcbnew.Version(), 'wx', wx.version())"
     if ($LASTEXITCODE -ne 0) { throw "Python no carga pcbnew o wx" }
 
+    # Las bibliotecas no van dentro: el índice está y una de cada se baja y queda en su sitio.
+    $env:KICAD_CACHE_HOME = Join-Path $config "cache"
+    Push-Location (Join-Path $bin "scripting\plugins\org.niko.kicad-ai")
+    try {
+        & (Join-Path $bin "python.exe") -c "from kicad_ai import bibliotecas as b; assert b.active(); print([b.use(b.path_of(k, n)).stat().st_size for k, n in (('symbols', 'Device'), ('footprints', 'Resistor_SMD'))])"
+        if ($LASTEXITCODE -ne 0) { throw "No se pudo bajar una biblioteca" }
+    } finally { Pop-Location }
+
     foreach ($nombre in "kicad", "pcbnew", "eeschema") {
         $p = Start-Process (Join-Path $bin "$nombre.exe") -PassThru
         $limite = (Get-Date).AddSeconds(60)

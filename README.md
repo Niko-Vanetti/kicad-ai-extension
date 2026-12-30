@@ -55,11 +55,18 @@ equipo. Detalles en `docs/componentes.md`.
 
 1. Descarga el paquete de la [última versión](https://github.com/Niko-Vanetti/kicad-ai-extension/releases/latest)
    y extráelo en una carpeta nueva.
-2. En Windows abre `bin\kicad.exe`. Trae Python, símbolos, huellas y modelos 3D. En Linux
+2. En Windows abre `bin\kicad.exe`. Trae Python y todo lo que usa la IA. En Linux
    (Ubuntu 24.04) hacen falta los paquetes de `kicad/dependencias-ubuntu.txt` y las bibliotecas de KiCad.
 3. En Preferencias > Plugins activa el servidor de API y elige tu IA en el asistente.
 
 Convive con el KiCad oficial y usa la misma configuración.
+
+En Windows las bibliotecas de símbolos, huellas y modelos 3D (4 GB) no se
+instalan: el programa sabe qué hay en cada una y baja la que uses, de los
+repositorios oficiales de KiCad y en su misma versión. En **Preferencias ›
+Bibliotecas** ves qué trae cada una antes de bajarla, guardas las que quieras
+para trabajar sin internet (también paquetes de fabricantes como Espressif) y
+eliges si lo que solo usaste se borra a los 15 días, al mes o nunca.
 
 ## Instalar solo el plugin (KiCad 10.0.9 o posterior)
 

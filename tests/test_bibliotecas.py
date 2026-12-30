@@ -143,6 +143,19 @@ class Bibliotecas(unittest.TestCase):
             self.assertIn("sin conexión", down.state()["error"])
         self.assertEqual([p for p in b.home().rglob("*") if p.is_file()], [])
 
+    def test_el_antivirus_sujeta_lo_recien_bajado(self):
+        real, denied = Path.rename, []
+
+        def rename(this, target):
+            if len(denied) < 2:
+                denied.append(target)
+                raise PermissionError(5, "Acceso denegado")
+            return real(this, target)
+        with mock.patch.object(Path, "rename", rename), mock.patch.object(b.time, "sleep"):
+            path = b.use(b.path_of("footprints", "SOIC"))
+        self.assertEqual([f.name for f in path.iterdir()], ["SO-8.kicad_mod"])
+        self.assertEqual(len(denied), 2)
+
     def test_sin_indice_todo_sigue_como_en_kicad(self):
         with mock.patch.dict(os.environ, {"KICAD_AI_INDICE": self.tmp.name}):
             self.assertFalse(b.active())

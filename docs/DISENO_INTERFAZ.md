@@ -103,6 +103,15 @@ No hay pestaña aparte: se mejoró la ventana de KiCad que ya hacía esto (tecla
 
 En símbolos de alimentación no hay ficha ni tipos: no se compran ni se simulan.
 
+## Bibliotecas
+
+Preferencias › Bibliotecas. A la izquierda, todas las oficiales y los paquetes
+de fabricantes, con buscador; a la derecha, qué trae la elegida, sin bajarla.
+Desde ahí se guarda en el equipo o se quita. Arriba se elige cuánto duran las
+que solo se usaron: 15 días, un mes o siempre. Mientras baja algo sale
+«Cargando bibliotecas» con lo que falta. Sin conexión se trabaja con lo que ya
+está en el equipo, y la revisión no se queja de lo que no puede comparar.
+
 ## Fabricación
 
 El pedido a la fábrica (JLCPCB por ahora) es un archivo más del proyecto,

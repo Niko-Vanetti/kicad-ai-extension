@@ -245,7 +245,14 @@ def _note(path: Path, ending: str) -> Path:
 
 def _keep(temp: Path, path: Path) -> None:
     try:
-        temp.rename(path)
+        for attempt in range(26):
+            try:
+                temp.rename(path)
+                return
+            except PermissionError:             # el antivirus sujeta un momento lo recién escrito
+                if attempt == 25 or path.exists():
+                    raise
+                time.sleep(0.12)
     except OSError:
         if temp.is_dir():
             shutil.rmtree(temp, ignore_errors=True)

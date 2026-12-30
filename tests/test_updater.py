@@ -511,6 +511,8 @@ class WindowsHelperTests(HelperBase):
         deep = Path(u._long(self.app / "share" / ("a" * 90) / ("b" * 90) / ("c" * 90)))
         deep.mkdir(parents=True)
         (deep / "hondo.txt").write_text("x")
+        (self.app / "herramientas").mkdir(exist_ok=True)        # son del programa, no de la persona
+        (self.app / "herramientas" / "vieja.txt").write_text("x")
         os.chmod(deep / "hondo.txt", stat.S_IREAD)
         outside = self.root / "fuera"
         outside.mkdir()
@@ -526,6 +528,7 @@ class WindowsHelperTests(HelperBase):
             self.assertEqual((self.app / (PLUGIN + u.MARK)).read_text().strip(), "v1.0.9")
             time.sleep(0.1)
         self.success(helper)
+        self.assertFalse((self.app / "herramientas" / "vieja.txt").exists())
         self.assertTrue((outside / "intacto.txt").exists())
         self.assertEqual([p.name for p in self.anterior.iterdir()], ["ajena.txt"])
         self.assertFalse(self.anterior.with_name(self.anterior.name + "-2").exists())

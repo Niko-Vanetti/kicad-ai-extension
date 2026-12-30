@@ -50,6 +50,12 @@ Name: "asociar"; Description: "{cm:AssocFileExtension,KiCad AI,.kicad_pro .kicad
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\bin\scripting\plugins\org.niko.kicad-ai"
+; Hasta la 1.0.0 las bibliotecas venían dentro; ahora se bajan al usarlas.
+Type: filesandordirs; Name: "{app}\share\kicad\symbols"
+Type: filesandordirs; Name: "{app}\share\kicad\footprints"
+Type: filesandordirs; Name: "{app}\share\kicad\footprints-pack"
+Type: filesandordirs; Name: "{app}\share\kicad\3dmodels"
+Type: filesandordirs; Name: "{app}\share\kicad\demos"
 
 [Files]
 Source: "{#Arbol}\*"; DestDir: "{app}"; Excludes: "__pycache__"; Flags: ignoreversion recursesubdirs createallsubdirs

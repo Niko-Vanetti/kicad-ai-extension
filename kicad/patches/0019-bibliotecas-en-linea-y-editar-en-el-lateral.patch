@@ -221,10 +221,10 @@ index 4b7afb90..43630997 100644
  
 diff --git a/common/libraries/online_libraries.cpp b/common/libraries/online_libraries.cpp
 new file mode 100644
-index 00000000..fe54cc7c
+index 00000000..02a8f2e8
 --- /dev/null
 +++ b/common/libraries/online_libraries.cpp
-@@ -0,0 +1,906 @@
+@@ -0,0 +1,947 @@
 +/*
 + * This program source code file is part of KiCad, a free EDA CAD application.
 + *
@@ -359,6 +359,7 @@ index 00000000..fe54cc7c
 +    std::mutex                                             mutex;
 +    std::map<wxString, std::shared_ptr<std::mutex>>        busy;
 +    std::map<wxString, std::chrono::steady_clock::time_point> failed;
++    std::chrono::steady_clock::time_point                  unplugged;   ///< Last time there was no connection.
 +    std::map<wxString, bool>                               noted;       ///< Used in this session.
 +
 +    STORE()
@@ -551,6 +552,13 @@ index 00000000..fe54cc7c
 +
 +        if( result == 0 && status >= 400 && status < 500 && status != 429 )
 +            return false;
++
++        if( attempt == 2 && status == 0 )
++        {
++            STORE&          all = store();
++            std::lock_guard lock( all.mutex );
++            all.unplugged = std::chrono::steady_clock::now();
++        }
 +    }
 +
 +    return false;
@@ -734,7 +742,15 @@ index 00000000..fe54cc7c
 +            good = good && write( temp + wxFileName::GetPathSeparator() + name, contents );
 +    }
 +
-+    good = good && ( onDisk( aPlace ) || wxRenameFile( temp, aPlace.path, false ) || onDisk( aPlace ) );
++    // The antivirus can hold for a moment what has just been written
++    if( good )
++    {
++        for( int attempt = 0; !( good = onDisk( aPlace ) || wxRenameFile( temp, aPlace.path, false ) ) && attempt < 25;
++             ++attempt )
++        {
++            wxMilliSleep( 120 );
++        }
++    }
 +
 +    if( wxDirExists( temp ) )
 +        wxFileName::Rmdir( temp, wxPATH_RMDIR_RECURSIVE );
@@ -771,6 +787,13 @@ index 00000000..fe54cc7c
 +
 +            if( it != all.failed.end() && std::chrono::steady_clock::now() - it->second < 15s )
 +                return false;
++
++            // Nor would each library of a design
++            if( all.unplugged.time_since_epoch().count()
++                && std::chrono::steady_clock::now() - all.unplugged < 15s )
++            {
++                return false;
++            }
 +        }
 +
 +        const bool      good = download( aPlace );
@@ -1006,6 +1029,24 @@ index 00000000..fe54cc7c
 +}
 +
 +
++bool ONLINE_LIBS::Has( const wxString& aPath, const wxString& aName )
++{
++    const PLACE       place = locate( aPath );
++    const std::string name = aName.utf8_string();
++
++    if( !place.known || name.empty() )
++        return false;
++
++    for( std::string_view line : split( place.contents, '\n' ) )
++    {
++        if( line.substr( 0, line.find( '\t' ) ) == name )
++            return true;
++    }
++
++    return false;
++}
++
++
 +std::vector<ONLINE_LIBS::ENTRY> ONLINE_LIBS::Contents( const wxString& aPath )
 +{
 +    std::vector<ENTRY> out;
@@ -1176,6 +1217,47 @@ index bb2a12fa..7f775443 100644
      wxFileName fn;
      
      fn.AssignDir( GetStockEDALibraryPath() );
+diff --git a/eeschema/erc/erc.cpp b/eeschema/erc/erc.cpp
+index aa940077..81233576 100644
+--- a/eeschema/erc/erc.cpp
++++ b/eeschema/erc/erc.cpp
+@@ -59,6 +59,7 @@
+ #include <kiway.h>
+ #include <pgm_base.h>
+ #include <libraries/symbol_library_adapter.h>
++#include <libraries/online_libraries.h>    // KiCad AI
+ 
+ 
+ /* ERC tests :
+@@ -1818,6 +1819,13 @@ int ERC_TESTER::TestLibSymbolIssues()
+             }
+             else if( !adapter->EnsureLoaded( libName ) )
+             {
++                // KiCad AI: without connection an official library is not lost, it just cannot be compared
++                if( ONLINE_LIBS::Missing( manager.GetFullURI( LIBRARY_TABLE_TYPE::SYMBOL, libName, true )
++                                                  .value_or( wxEmptyString ) ) )
++                {
++                    continue;
++                }
++
+                 if( m_settings.IsTestEnabled( ERCE_LIB_SYMBOL_ISSUES ) )
+                 {
+                     std::shared_ptr<ERC_ITEM> ercItem = ERC_ITEM::Create( ERCE_LIB_SYMBOL_ISSUES );
+@@ -1940,6 +1948,14 @@ int ERC_TESTER::TestFootprintLinkIssues( KIFACE* aCvPcb, PROJECT* aProject )
+ 
+             wxString libName = fpID.GetLibNickname();
+             wxString fpName = fpID.GetLibItemName();
++
++            // KiCad AI: the index is enough to know it exists; the library is not downloaded for this
++            if( ONLINE_LIBS::Has( Pgm().GetLibraryManager().GetFullURI( LIBRARY_TABLE_TYPE::FOOTPRINT, libName, true )
++                                          .value_or( wxEmptyString ), fpName ) )
++            {
++                continue;
++            }
++
+             int      ret = (linkTester)( footprint, aProject );
+ 
+             if( ret == KIFACE_TEST_FOOTPRINT_LINK_NO_LIBRARY )
 diff --git a/eeschema/libraries/symbol_library_adapter.cpp b/eeschema/libraries/symbol_library_adapter.cpp
 index 634e8b04..f6a69b58 100644
 --- a/eeschema/libraries/symbol_library_adapter.cpp
@@ -1873,10 +1955,10 @@ index 50dce820..280fbd6e 100644
  
 diff --git a/include/libraries/online_libraries.h b/include/libraries/online_libraries.h
 new file mode 100644
-index 00000000..94909adb
+index 00000000..bf5fef77
 --- /dev/null
 +++ b/include/libraries/online_libraries.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,83 @@
 +/*
 + * This program source code file is part of KiCad, a free EDA CAD application.
 + *
@@ -1937,6 +2019,9 @@ index 00000000..94909adb
 +
 +/// True if the path is an official library, downloaded or not.
 +KICOMMON_API bool IsOfficial( const wxString& aPath );
++
++/// True if the index says that the official library of that path has that symbol or footprint.
++KICOMMON_API bool Has( const wxString& aPath, const wxString& aName );
 +
 +/// What an official library contains, from the index.
 +KICOMMON_API std::vector<ENTRY> Contents( const wxString& aPath );
@@ -2116,6 +2201,29 @@ index 7acc5fb4..9e1cce1f 100644
  }
  
  
+diff --git a/pcbnew/drc/drc_test_provider_library_parity.cpp b/pcbnew/drc/drc_test_provider_library_parity.cpp
+index be9eb790..9f16bf90 100644
+--- a/pcbnew/drc/drc_test_provider_library_parity.cpp
++++ b/pcbnew/drc/drc_test_provider_library_parity.cpp
+@@ -27,6 +27,7 @@
+ #include <macros.h>
+ #include <netlist_reader/pcb_netlist.h>
+ #include <footprint_library_adapter.h>
++#include <libraries/online_libraries.h>    // KiCad AI
+ #include <board.h>
+ #include <pcb_shape.h>
+ #include <pcb_barcode.h>
+@@ -1137,6 +1138,10 @@ bool DRC_TEST_PROVIDER_LIBRARY_PARITY::Run()
+         }
+         else if( !adapter->EnsureLoaded( libName ) )
+         {
++            // KiCad AI: without connection an official library is not lost, it just cannot be compared
++            if( ONLINE_LIBS::Missing( LIBRARY_MANAGER::GetFullURI( libTableRow, true ) ) )
++                continue;
++
+             if( !m_drcEngine->IsErrorLimitExceeded( DRCE_LIB_FOOTPRINT_ISSUES ) )
+             {
+                 std::shared_ptr<DRC_ITEM> drcItem = DRC_ITEM::Create( DRCE_LIB_FOOTPRINT_ISSUES );
 diff --git a/pcbnew/exporters/step/exporter_step.cpp b/pcbnew/exporters/step/exporter_step.cpp
 index 21e83163..2c0d01df 100644
 --- a/pcbnew/exporters/step/exporter_step.cpp
