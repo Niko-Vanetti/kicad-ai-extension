@@ -95,7 +95,7 @@ void FitNested( wxTopLevelWindow* aWindow, const wxRect& aWhere );
 /// Vuelve a ser una ventana como las demás, con lo que tenía; queda abierta sin que nadie la vea (ver Unveil).
 void Unnest( wxTopLevelWindow* aWindow );
 
-/// No hay nadie mirándola: minimizada, escondida o cerrada.
+/// No hay nadie mirándola: minimizada, escondida, cerrada o debajo de la bienvenida.
 bool Unseen( const wxTopLevelWindow* aWindow );
 
 } // namespace AI_DOCK

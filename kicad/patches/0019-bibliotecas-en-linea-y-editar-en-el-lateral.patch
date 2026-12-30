@@ -41,10 +41,18 @@ index a8dfd1cc..4c158fe0 100644
            && !m_boardAdapter.m_Cfg->m_Render.show_footprints_normal
            && !m_boardAdapter.m_Cfg->m_Render.show_footprints_insert
 diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
-index 0144ac4f..8def1812 100644
+index 0144ac4f..74ad8cdc 100644
 --- a/common/CMakeLists.txt
 +++ b/common/CMakeLists.txt
-@@ -176,6 +176,7 @@ set( KICOMMON_SRCS
+@@ -169,6 +169,7 @@ set( KICOMMON_SRCS
+ 
+     local_history.cpp
+     history_lock.cpp
++    kicad_process.cpp
+ 
+     kicad_curl/kicad_curl.cpp
+     kicad_curl/kicad_curl_easy.cpp
+@@ -176,6 +177,7 @@ set( KICOMMON_SRCS
      libraries/library_manager.cpp
      libraries/library_table.cpp
      libraries/library_table_parser.cpp
@@ -74,6 +82,116 @@ index b0b7efaf..ea4f0553 100644
      wxFileName tmpFN( tname );
  
      // this case covers full paths, leading expanded vars, and paths relative to the current
+diff --git a/common/kicad_process.cpp b/common/kicad_process.cpp
+new file mode 100644
+index 00000000..f8e3eafa
+--- /dev/null
++++ b/common/kicad_process.cpp
+@@ -0,0 +1,104 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright (C) 2026 Niko Vanetti y colaboradores (KiCad AI)
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <core/kicad_process.h>
++
++#include <wx/process.h>
++
++#ifdef __WINDOWS__
++#include <wx/filename.h>
++#include <wx/msw/wrapwin.h>
++#include <wx/stdpaths.h>
++#include <tlhelp32.h>
++
++namespace
++{
++/// Full path of a running program.  Empty if Windows does not tell.
++wxString programOf( DWORD aPid )
++{
++    wxString path;
++
++    if( HANDLE process = ::OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, aPid ) )
++    {
++        wchar_t name[2048];
++        DWORD   length = 2048;
++        DWORD   code = 0;
++
++        if( ::GetExitCodeProcess( process, &code ) && code == STILL_ACTIVE
++            && ::QueryFullProcessImageNameW( process, 0, name, &length ) )
++        {
++            path = wxString( name, length );
++        }
++
++        ::CloseHandle( process );
++    }
++
++    return path;
++}
++
++
++bool isKicadName( const wxString& aPath )
++{
++    const wxString name = wxFileName( aPath ).GetName().Lower();
++
++    return name == wxS( "kicad" ) || name == wxS( "eeschema" ) || name == wxS( "pcbnew" );
++}
++}
++#endif
++
++
++bool KICAD_PROCESS::IsKicad( long aPid )
++{
++    if( !wxProcess::Exists( static_cast<int>( aPid ) ) )
++        return false;
++
++#ifdef __WINDOWS__
++    const wxString path = programOf( static_cast<DWORD>( aPid ) );
++    return path.IsEmpty() || isKicadName( path );
++#else
++    return true;
++#endif
++}
++
++
++bool KICAD_PROCESS::OriginalRunning()
++{
++#ifdef __WINDOWS__
++    const wxString mine = wxFileName( wxStandardPaths::Get().GetExecutablePath() ).GetPath();
++    HANDLE         all = ::CreateToolhelp32Snapshot( TH32CS_SNAPPROCESS, 0 );
++    bool           found = false;
++
++    if( all == INVALID_HANDLE_VALUE )
++        return true;
++
++    PROCESSENTRY32W one = {};
++    one.dwSize = sizeof( one );
++
++    for( BOOL more = ::Process32FirstW( all, &one ); more && !found; more = ::Process32NextW( all, &one ) )
++    {
++        if( isKicadName( one.szExeFile ) )
++            found = !wxFileName( programOf( one.th32ProcessID ) ).GetPath().IsSameAs( mine, false );
++    }
++
++    ::CloseHandle( all );
++    return found;
++#else
++    return true;
++#endif
++}
 diff --git a/common/libraries/library_manager.cpp b/common/libraries/library_manager.cpp
 index 4b7afb90..43630997 100644
 --- a/common/libraries/library_manager.cpp
@@ -1631,6 +1749,47 @@ index db9c943a..a9cc7dbd 100644
      AI_DOCK::TEXT_BOX*        m_search;
      std::vector<AI_DOCK::FLAT_BUTTON*>    m_kinds;          ///< the first one, all
      std::function<bool( LIB_TREE_NODE& )> m_kindFilter;
+diff --git a/include/core/kicad_process.h b/include/core/kicad_process.h
+new file mode 100644
+index 00000000..8bfa4c13
+--- /dev/null
++++ b/include/core/kicad_process.h
+@@ -0,0 +1,35 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright (C) 2026 Niko Vanetti y colaboradores (KiCad AI)
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef KICAD_PROCESS_H
++#define KICAD_PROCESS_H
++
++#include <kicommon.h>
++
++/// KiCad AI: who may still hold a lock file on this computer.
++namespace KICAD_PROCESS
++{
++/// @return true if that process is running and is a KiCad program.  In doubt, true.
++KICOMMON_API bool IsKicad( long aPid );
++
++/// @return true if a KiCad that is not this installation is running.  In doubt, true.
++KICOMMON_API bool OriginalRunning();
++}
++
++#endif // KICAD_PROCESS_H
 diff --git a/include/libraries/library_summary.h b/include/libraries/library_summary.h
 index 50dce820..280fbd6e 100644
 --- a/include/libraries/library_summary.h
@@ -1847,6 +2006,39 @@ index 00000000..64108d3b
 +}
 +
 +#endif // ONLINE_MODELS_H
+diff --git a/include/lockfile.h b/include/lockfile.h
+index c6bd29bf..d5ae3154 100644
+--- a/include/lockfile.h
++++ b/include/lockfile.h
+@@ -36,6 +36,7 @@
+ #include <wx/filename.h>
+ #include <wx/process.h>
+ #include <wx/utils.h>
++#include <core/kicad_process.h>    // KiCad AI
+ #include <json_common.h>
+ #include <wildcards_and_files_ext.h>
+ 
+@@ -252,12 +253,17 @@ public:
+     /**
+      * KiCad AI keeps one process per project, so "no other KiCad is running" is not enough to tell a stale lock.
+      *
+-     * @return true if this computer's process that took the lock is gone.  Locks without a process never count.
++     * @return true if nobody else on this computer holds the lock: the process that took it is this one, is gone, or its
++     *         number now belongs to another program.  Without a process, it is a lock of the original KiCad: it counts
++     *         only if none is running.
+      */
+     bool OwnerIsGone() const
+     {
+-        return m_pid > 0 && m_username == wxGetUserId() && m_hostname == wxGetHostName()
+-               && !wxProcess::Exists( static_cast<int>( m_pid ) );
++        if( m_username != wxGetUserId() || m_hostname != wxGetHostName() )
++            return false;
++
++        return m_pid > 0 ? m_pid == static_cast<long>( wxGetProcessId() ) || !KICAD_PROCESS::IsKicad( m_pid )
++                         : !KICAD_PROCESS::OriginalRunning();
+     }
+ 
+     /**
 diff --git a/kicad/kicad_manager_frame.cpp b/kicad/kicad_manager_frame.cpp
 index fbe0f47c..8138de5d 100644
 --- a/kicad/kicad_manager_frame.cpp

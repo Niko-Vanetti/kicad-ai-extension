@@ -411,6 +411,7 @@ private:
     void     updateOptions();        ///< para qué se usa y dónde dibuja, en sus botones
     void     onGoalMenu();
     void     onLookMenu();
+    void     onPermits();
     void     showQuestions( const nlohmann::json& aEvent );
     wxString boardPath() const;
     wxString  schematicPath() const; ///< vacío fuera del editor de esquemas
@@ -424,6 +425,7 @@ private:
     CHAT_VIEW*   m_view;
     PLAN_LIST*   m_plan;
     ASK_CARD*    m_ask;
+    std::string  m_permit;                  ///< el permiso que espera la tarjeta, si es uno
     FLAT_BUTTON* m_goalButton;
     FLAT_BUTTON* m_lookButton;
     FLAT_BUTTON* m_sideButton;       ///< enseña o esconde el panel de la derecha

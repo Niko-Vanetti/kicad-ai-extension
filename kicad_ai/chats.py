@@ -197,7 +197,7 @@ class Chat:
                                                "summary", "text", "fixes") if event.get(k) not in (None, "")})
         elif kind == "plan":
             self._write({"type": "plan", "steps": event.get("steps") or []})
-        elif kind == "ask":         # las opciones no vuelven a salir: quedan escritas
+        elif kind == "ask" and not event.get("permit") and event["questions"]:         # las opciones no vuelven a salir: quedan escritas
             self._write({"type": "text", "text": "\n\n".join(
                 f"**{q['question']}**\n" + "\n".join(f"- {o['label']}" for o in q["options"]) for q in event["questions"])})
         elif kind == "done":
@@ -304,7 +304,9 @@ class Chat:
                 for step in e.get("fixes") or []:
                     if row := steps.get((e.get("by"), step)):
                         row["fixed"] = True
-        plan = next((e.get("steps") for e in reversed(entries) if e.get("type") == "plan"), None) or []
+        at, plan = next(((i, e.get("steps") or []) for i, e in reversed(list(enumerate(entries))) if e.get("type") == "plan"), (0, []))
+        if all(s.get("state") == "done" for s in plan) and any(e.get("type") == "user" for e in entries[at:]):
+            plan = []       # acabada, y ya se habla de otra cosa
         last = entries[-1] if entries else {}
         return {"rows": [r for r in rows if r["text"]][-SHOWN:], "cut": self.cut(entries), "plan": plan,
                 "elsewhere": bool(last) and last.get("by") not in (None, self.me) and last.get("type") != "done"

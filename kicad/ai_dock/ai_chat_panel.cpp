@@ -17,6 +17,7 @@
 #include "ai_choice_menu.h"
 #include "ai_opening.h"
 #include "ai_welcome.h"
+#include "ai_libraries_window.h"
 #include "ai_result_view.h"
 #include "ai_sound.h"
 
@@ -1303,7 +1304,14 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     m_view = new CHAT_VIEW( chat );
     m_plan = new PLAN_LIST( chat );
     m_ask = new ASK_CARD( chat );
-    m_ask->OnAnswer = [this]( const wxString& aText ) { Ask( aText ); };
+    m_ask->OnAnswer = [this]( const wxString& aText )
+    {
+        // Un permiso lo espera la herramienta que lo pidió: no es un mensaje.
+        if( const std::string permit = std::exchange( m_permit, std::string() ); !permit.empty() )
+            m_engine->Request( { { "cmd", "permit" }, { "permit", permit }, { "answer", std::string( aText.ToUTF8() ) } }, nullptr );
+        else
+            Ask( aText );
+    };
 
     if( aManager )
     {
@@ -1346,6 +1354,18 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     m_lookButton = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST, ICON::PANEL, ICON::CHEVRON_DOWN );
     m_lookButton->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { onLookMenu(); } );
     m_lookButton->Show( aManager );
+
+    if( aManager )
+    {
+        const wxWeakRef<AI_CHAT_PANEL> alive( this );
+        wxGetTopLevelParent( this )->Bind( wxEVT_MENU,
+                                           [alive]( wxCommandEvent& )
+                                           {
+                                               if( alive )
+                                                   alive->onPermits();
+                                           },
+                                           PERMITS_ID );
+    }
 
     // Cómo se organiza el esquema lo decide la persona, no la IA.
     m_layoutButton = new FLAT_BUTTON( m_input, wxID_ANY, wxEmptyString, FLAT_BUTTON::KIND::GHOST,
@@ -3014,6 +3034,11 @@ void AI_CHAT_PANEL::sendToEngine( const wxString& aText, bool aFromBox )
         m_engine->Request( { { "cmd", "reset" }, { "project", std::string( projectFile().ToUTF8() ) } }, nullptr );
 
     m_ask->SetQuestions( {} );
+
+    // La lista del encargo anterior, ya acabada, no es de este.
+    if( PlanShare( m_plan->Plan(), 0.0 ) >= 1.0 )
+        m_plan->SetPlan( {} );
+
     m_answering = true;
     m_stopped = false;
     m_failed = false;
@@ -3458,6 +3483,50 @@ void AI_CHAT_PANEL::onLookMenu()
 }
 
 
+void AI_CHAT_PANEL::onPermits()
+{
+    m_engine->Request( { { "cmd", "account" } },
+            [this]( const nlohmann::json& aEvent )
+            {
+                if( Str( aEvent, "type" ) != "account" )
+                {
+                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
+                    return;
+                }
+
+                const bool     full = Str( aEvent, "mode" ) == "full";
+                const wxString account = WStr( aEvent, "github" );
+
+                std::vector<CHOICE> choices = {
+                    { T( "Pedir aprobación" ), T( "Pregunta antes de escribir en tus carpetas o subir algo a tu GitHub" ), ICON::EYE },
+                    { T( "Acceso completo" ), T( "Escribe sin preguntar. Crear un repositorio o publicar algo lo pregunta siempre" ),
+                      ICON::PENCIL } };
+
+                if( !account.IsEmpty() )
+                {
+                    CHOICE unlink{ wxString::Format( T( "Desvincular GitHub (%s)" ), account ),
+                                   T( "La IA deja de ver tus repositorios" ), ICON::CLOSE };
+                    unlink.line = true;
+                    choices.push_back( unlink );
+                }
+
+                ShowChoices( m_goalButton, std::move( choices ), full ? 1 : 0,
+                             [this]( int aPicked )
+                             {
+                                 nlohmann::json order = { { "cmd", "account" } };
+
+                                 if( aPicked == 2 )
+                                     order["unlink"] = true;
+                                 else
+                                     order["mode"] = aPicked == 1 ? "full" : "ask";
+
+                                 m_engine->Request( order, []( const nlohmann::json& ) {} );
+                             },
+                             T( "Permisos de la IA" ) );
+            } );
+}
+
+
 void AI_CHAT_PANEL::showQuestions( const nlohmann::json& aEvent )
 {
     std::vector<ASK_QUESTION> questions;
@@ -3472,7 +3541,8 @@ void AI_CHAT_PANEL::showQuestions( const nlohmann::json& aEvent )
         questions.push_back( std::move( question ) );
     }
 
-    m_ask->SetQuestions( std::move( questions ) );
+    m_permit = Str( aEvent, "permit" );
+    m_ask->SetQuestions( std::move( questions ), !m_permit.empty() );
 }
 
 

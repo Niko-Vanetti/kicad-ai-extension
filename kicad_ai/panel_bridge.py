@@ -34,6 +34,8 @@ Peticiones (entrada):
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew", "instance": "..."}
     {"id": 25, "cmd": "libraries", "action": "contents", "library": "SOIC", "query": ""}
     {"id": 24, "cmd": "page", "path": "hoja.pdf", "page": 4}   (la imagen de esa página y cuántas hay)
+    {"id": 22, "cmd": "permit", "permit": "p1-1", "answer": "Permitir"}   (contesta a un "ask" que traía "permit")
+    {"id": 23, "cmd": "account", "mode": "ask", "unlink": false}          (cuenta de GitHub y permiso para escribir)
     {"cmd": "canvas_result", "call": 3, "result": {"ok": true}}
     {"cmd": "quit"}
 
@@ -181,6 +183,16 @@ class PanelBridge:
             elif cmd == "interrupt":
                 self._interrupt_send()
                 self._reply(rid, {"type": "ok"})
+            elif cmd == "permit":               # la persona contestó a una tarjeta de permiso
+                self.controller().permits.answer(str(request.get("permit") or ""), str(request.get("answer") or ""))
+                self._reply(rid, {"type": "ok"})
+            elif cmd == "account":              # la cuenta de GitHub y el permiso, para Preferencias
+                from . import github, permisos
+                if request.get("unlink"):
+                    github.unlink()
+                if request.get("mode"):
+                    permisos.set_mode(str(request["mode"]))
+                self._reply(rid, {"type": "account", "github": github.who(), "mode": permisos.mode()})
             elif cmd == "canvas_result":
                 editor = getattr(self.controller(), "editor", None)
                 if editor is not None:

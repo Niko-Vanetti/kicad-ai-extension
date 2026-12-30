@@ -135,6 +135,13 @@ void WELCOME_PAGE::Open( wxWindow* aFrame )
 }
 
 
+bool WELCOME_PAGE::Over( const wxWindow* aFrame )
+{
+    const wxWindowList& all = aFrame->GetChildren();
+    return std::any_of( all.begin(), all.end(), []( const wxWindow* one ) { return one->GetName() == PAGE_NAME; } );
+}
+
+
 WELCOME_PAGE::WELCOME_PAGE( wxWindow* aFrame ) :
         wxWindow( aFrame, wxID_ANY, wxPoint( 0, 0 ), aFrame->GetClientSize(), wxFULL_REPAINT_ON_RESIZE | wxWANTS_CHARS, PAGE_NAME ),
         m_folder( PATHS::GetDefaultUserProjectsPath() ),
@@ -154,24 +161,19 @@ WELCOME_PAGE::WELCOME_PAGE( wxWindow* aFrame ) :
               if( m_leaving != 0 && now - m_leaving > 260 )
                   leave();
               else if( m_leaving == 0 && now - m_since > 1000 )
-                  m_timer.Stop();
+              {
+                  // Ya quieta, solo vigila que nada nuevo (la mesa de la investigación, un visor) le quite sitio.
+                  if( m_timer.GetInterval() != 150 )
+                      m_timer.Start( 150 );
+                  else if( !cover() )
+                      return;
+              }
 
               Refresh( false );
           } );
 
     for( const auto& type : { wxEVT_MOTION, wxEVT_LEFT_UP, wxEVT_LEAVE_WINDOW } )
         Bind( type, &WELCOME_PAGE::onMouse, this );
-
-    // Sin esto los paneles de al lado pintarían encima.
-    for( wxWindow* other : aFrame->GetChildren() )
-    {
-#ifdef __WXMSW__
-        const HWND window = static_cast<HWND>( other->GetHandle() );
-        ::SetWindowLongPtr( window, GWL_STYLE, ::GetWindowLongPtr( window, GWL_STYLE ) | WS_CLIPSIBLINGS );
-#else
-        other->SetWindowStyleFlag( other->GetWindowStyleFlag() | wxCLIP_SIBLINGS );
-#endif
-    }
 
     // Tapa la ventana entera mientras se elige.
     const wxWeakRef<WELCOME_PAGE> alive( this );
@@ -182,13 +184,55 @@ WELCOME_PAGE::WELCOME_PAGE( wxWindow* aFrame ) :
 
                       if( alive )
                       {
-                          alive->SetSize( wxRect( wxPoint( 0, 0 ), aFrame->GetClientSize() ) );
-                          alive->Raise();
+                          alive->cover();
                       }
                   } );
-    Raise();
+    cover();
     SetFocus();
     m_timer.Start( 15 );
+}
+
+
+bool WELCOME_PAGE::cover()
+{
+    bool moved = false;
+
+    // Sin esto los paneles de al lado pintarían encima.
+    for( wxWindow* other : GetParent()->GetChildren() )
+    {
+        if( other->IsTopLevel() )
+            continue;
+
+#ifdef __WXMSW__
+        const HWND     window = static_cast<HWND>( other->GetHandle() );
+        const LONG_PTR style = ::GetWindowLongPtr( window, GWL_STYLE );
+
+        if( !( style & WS_CLIPSIBLINGS ) )
+        {
+            ::SetWindowLongPtr( window, GWL_STYLE, style | WS_CLIPSIBLINGS );
+            moved = true;
+        }
+#else
+        other->SetWindowStyleFlag( other->GetWindowStyleFlag() | wxCLIP_SIBLINGS );
+#endif
+    }
+
+    if( const wxRect all( wxPoint( 0, 0 ), GetParent()->GetClientSize() ); GetRect() != all )
+    {
+        SetSize( all );
+        moved = true;
+    }
+
+#ifdef __WXMSW__
+    for( HWND above = ::GetWindow( static_cast<HWND>( GetHandle() ), GW_HWNDPREV ); above && !moved; above = ::GetWindow( above, GW_HWNDPREV ) )
+        moved = ::IsWindowVisible( above );
+
+    if( !moved )
+        return false;
+#endif
+
+    Raise();
+    return moved;
 }
 
 
@@ -269,7 +313,7 @@ void WELCOME_PAGE::onPaint()
         m_cards.push_back( box );
         gc->PushState();
         gc->Translate( 0, ( 1 - here ) * u( 18 ) );
-        FillRoundRect( gc.get(), wxRect2DDouble( box ), u( 14 ), back, tint( on ? theme.Accent() : over ? theme.Dim() : theme.Line(), here, theme.Bg0() ) );
+        FillRoundRect( gc.get(), Rect2D( box ), u( 14 ), back, tint( on ? theme.Accent() : over ? theme.Dim() : theme.Line(), here, theme.Bg0() ) );
 
         const double tile = u( 40 ), pad = u( 18 );
         const wxColour glow = tint( theme.Accent(), 0.2 * here, back );
@@ -323,7 +367,7 @@ void WELCOME_PAGE::onPaint()
         const wxString lead = T( "Tus proyectos se guardan en" ), action = T( "Cambiar" );
         double         w = 0, h = 0, wide_action = 0;
         m_cards.push_back( box );
-        FillRoundRect( gc.get(), wxRect2DDouble( box ), u( 12 ), back, tint( over ? theme.Dim() : theme.Line(), here, theme.Bg0() ) );
+        FillRoundRect( gc.get(), Rect2D( box ), u( 12 ), back, tint( over ? theme.Dim() : theme.Line(), here, theme.Bg0() ) );
         DrawIcon( gc.get(), ICON::FOLDER, wxRect2DDouble( box.x + pad, box.y + ( box.height - icon ) / 2, icon, icon ),
                   tint( theme.Muted(), here, back ) );
 

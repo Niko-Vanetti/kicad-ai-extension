@@ -24,13 +24,15 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
                 firmware: FirmwareManager | None = None, editor=None,
                 project: Callable[[], str] = lambda: "",
                 projects: Callable[[Callable], None] | None = None, desk=None,
-                words: Callable[[], str] | None = None, topic: Callable[[], str] | None = None
+                words: Callable[[], str] | None = None, topic: Callable[[], str] | None = None,
+                permits=None
                 ) -> tuple[list[ToolSpec], Callable[[str, dict], Any]]:
     """live: función que devuelve la sesión en vivo (ver kicad_ai/live).
     editor: canal con el esquema abierto (ver kicad_ai/draw).
     project: ruta del esquema o la placa abiertos y guardados, o "".
     projects: en la ventana principal, registra las herramientas de proyectos.
     desk: lo que la persona ve mientras trabaja (ver kicad_ai/desk.py).
+    permits: lo que solo se hace si la persona pulsa que sí (ver kicad_ai/permisos.py).
     words: lo que la persona escribió en esta conversación; topic: su proyecto (ver kicad_ai/contexto.py)."""
     firmware = firmware or FirmwareManager()
     handlers: dict[str, Callable[[dict], Any]] = {}
@@ -49,7 +51,11 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
 
     if words is not None:
         from .contexto import register_context_tools
-        register_context_tools(tool, topic or project, words)
+        register_context_tools(tool, topic or project, words, permits)
+    if permits is not None:
+        from .github import CLIENT_ID, register_github_tools
+        if CLIENT_ID:       # sin ella no hay con qué entrar: que la IA no lo ofrezca
+            register_github_tools(tool, permits, project, topic or project, lambda text: editor.progress(text) if editor is not None else None)
     if desk is not None:
         from .desk import register_desk_tools
         register_desk_tools(tool, desk)

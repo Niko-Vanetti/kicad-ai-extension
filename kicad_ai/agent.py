@@ -14,6 +14,7 @@ from . import chats, contexto, proyectos
 from .activity import Narrator
 from .desk import PLAN_PROMPT, Desk
 from .draw.link import EditorLink, EditorStopped
+from .permisos import Permits
 from .kicad_bridge import KiCadBridge, NoBoard
 from .live.adapter import BoardGone
 from .projects import MANAGER_PROMPT, register_project_tools
@@ -69,6 +70,7 @@ Cómo trabajas:
    y un ESP32 con antena no va en el centro.
     Si la persona no sabe explicar qué es algo del diseño, le ofreces que pegue aquí la ruta de una carpeta o el enlace de un repositorio de
    GitHub: lo consultas con context_add, context_search y context_read. Lo que ya dio está en context_list; míralo antes de preguntar.
+   En esas carpetas solo escribes con folder_write y cuando te lo pida; el programa le pregunta por ti, así que no pidas permiso en el chat.
 11. Cuando pidan la placa, la haces tú entera con pcb_make (abajo). route_suggest queda para estudiar
    la ruta de una placa guardada en una copia, sin tocar la abierta.
 12. Para simular lo decides tú todo: el tipo de análisis, el tiempo, las fuentes, sus señales
@@ -274,6 +276,7 @@ class ChatController:
         self.editor = EditorLink()
         self.narrator = Narrator()
         self.desk = Desk()
+        self.permits = Permits(lambda event: self.desk.say(event), self._halted)
         self._tools, self._run = build_tools(
             self._bridge, None if manager else self.live_session,
             editor=None if manager else self.editor,
@@ -281,7 +284,7 @@ class ChatController:
             projects=(lambda tool: register_project_tools(tool, self.editor, self._project_opened))
             if manager else None, desk=self.desk,
             words=lambda: contexto.typed([str(e.get("text") or "") for e in self.chat.entries() if e.get("type") == "user"]),
-            topic=self._topic)
+            topic=self._topic, permits=self.permits)
         self._prompt = system_prompt(manager)
         self.layout = "" if manager else "hojas"    # cómo se organiza el esquema (LAYOUTS)
         self._told = ""                             # el modo que ya sabe esta conversación
@@ -418,7 +421,12 @@ class ChatController:
         herramientas en marcha, sin dejar nada a medias. False: se puede parar ahora mismo."""
         with self._turn_lock:
             self._interrupt = self._turn is not None and self._in_round
+            self.permits.cancel()
             return self._interrupt
+
+    def _halted(self) -> None:
+        if threading.current_thread() in self._stopped:
+            raise EditorStopped()
 
     def stop(self, note: str = STOPPED_NOTE) -> None:
         """Para la respuesta en marcha sin esperarla. La conversación sigue donde estaba."""

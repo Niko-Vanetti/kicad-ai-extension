@@ -99,6 +99,13 @@ private:
 void ApplyTheme( wxWindow* aWindow );
 
 
+/// Donde wxWidgets usa GTK, wxRect2DDouble no se hace solo desde un wxRect.
+inline wxRect2DDouble Rect2D( const wxRect& aRect )
+{
+    return wxRect2DDouble( aRect.x, aRect.y, aRect.width, aRect.height );
+}
+
+
 /// Rectángulo redondeado relleno, con borde opcional.
 void FillRoundRect( wxGraphicsContext* aGc, const wxRect2DDouble& aRect, double aRadius,
                     const wxColour& aFill, const wxColour& aBorder = wxNullColour );

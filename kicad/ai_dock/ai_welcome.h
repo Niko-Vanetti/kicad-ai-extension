@@ -59,6 +59,9 @@ public:
     static void Install( wxWindow* aFrame );
     static void Open( wxWindow* aFrame );
 
+    /// Está abierta y tapa esa ventana. Lo que flota sobre ella (la investigación, los avisos) se esconde mientras tanto.
+    static bool Over( const wxWindow* aFrame );
+
     /// Se eligió otra carpeta de proyectos.
     static std::function<void()> OnFolder;
 
@@ -72,6 +75,7 @@ private:
     void choose( int aCard );
     void changeFolder();
     void leave();
+    bool cover();                           ///< encima de todo y a todo el ancho; true si algo cambió
 
     std::vector<wxRect> m_cards;
     int                 m_hover = -1;       ///< después de las tarjetas, la carpeta

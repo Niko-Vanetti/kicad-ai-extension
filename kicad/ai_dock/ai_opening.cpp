@@ -7,6 +7,7 @@
 #include "ai_opening.h"
 
 #include "ai_dock_theme.h"
+#include "ai_welcome.h"
 
 #include <wx/aui/framemanager.h>
 #include <wx/frame.h>
@@ -769,7 +770,7 @@ namespace AI_DOCK
 
 bool Unseen( const wxTopLevelWindow* aWindow )
 {
-    return !aWindow || !aWindow->IsShown() || aWindow->IsIconized() || Veiled( aWindow );
+    return !aWindow || !aWindow->IsShown() || aWindow->IsIconized() || Veiled( aWindow ) || WELCOME_PAGE::Over( aWindow );
 }
 
 } // namespace AI_DOCK

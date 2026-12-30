@@ -1271,7 +1271,7 @@ void RESULT_VIEW::onPaint()
         {
             const wxRect box = card(), button = askButton();
             const int    pad = FromDIP( 14 ), wide = box.width - 2 * pad - FromDIP( 104 );
-            FillRoundRect( gc.get(), wxRect2DDouble( box ), FromDIP( 10 ), theme.Bg3(), theme.Line() );
+            FillRoundRect( gc.get(), Rect2D( box ), FromDIP( 10 ), theme.Bg3(), theme.Line() );
             gc->Flush();
 
             dc.SetFont( theme.BoldFont() );
@@ -1302,7 +1302,7 @@ void RESULT_VIEW::onPaint()
                              box.y + FromDIP( 16 ) + line + i * dc.GetCharHeight() );
             }
 
-            FillRoundRect( gc.get(), wxRect2DDouble( button ), FromDIP( 8 ), theme.Accent() );
+            FillRoundRect( gc.get(), Rect2D( button ), FromDIP( 8 ), theme.Accent() );
             gc->Flush();
             dc.SetFont( theme.Font() );
             dc.SetTextForeground( theme.OnAccent() );

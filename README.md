@@ -164,8 +164,11 @@ La IA pregunta el tamaño antes de hacer una placa. Si no es un rectángulo, sac
 el contorno de una imagen (enseña el plano con medidas y espera tu visto
 bueno), de un DXF o del hueco de una caja en STL o STEP. Los conectores y la
 antena quedan en el borde, también si es curvo. Dale una carpeta o un
-repositorio público de GitHub en el chat y lo leerá como contexto, sin
-cambiar nada.
+repositorio público de GitHub en el chat y lo leerá como contexto. Si le
+pides que escriba en esa carpeta, antes sale una tarjeta con lo que va a
+cambiar: **Permitir**, **Permitir siempre en este proyecto** o **No**. De lo
+que reemplaza guarda copia en `~/.kicad-ai/respaldo`. En Preferencias ›
+Permisos de la IA eliges entre pedir aprobación y acceso completo.
 
 ### Grabar una placa física por USB
 

@@ -165,6 +165,12 @@ void AddLibrariesToMenu( ACTION_MENU* aMenu, EDA_BASE_FRAME* aFrame )
     aMenu->Add( T( "Bibliotecas…" ), T( "Todas en línea: ver qué trae cada una y cuáles guardar en este equipo" ),
                 LIBRARIES_ID, BITMAPS::library );
 
+    if( aFrame->IsType( KICAD_MAIN_FRAME_T ) )
+    {
+        aMenu->Add( T( "Permisos de la IA…" ), T( "Si pregunta antes de escribir en tus carpetas o en tu GitHub" ), PERMITS_ID,
+                    BITMAPS::locked );
+    }
+
     // El menú se rehace a menudo; la orden se atiende una sola vez.
     if( !Bound().emplace( aFrame, aFrame ).second )
         return;

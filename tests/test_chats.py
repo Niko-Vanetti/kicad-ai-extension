@@ -160,6 +160,11 @@ class ChatsTests(unittest.TestCase):
         chat.add({"type": "done"})
         self.assertEqual(self.view(self.window())["plan"][1]["text"], "Revisar")
         self.assertIn("Revisar [falta]", chats.Chat(str(self.project)).recall(True))
+        # Acabada se queda hasta el encargo siguiente.
+        chat.add({"type": "plan", "steps": [{"text": "Dibujar", "state": "done"}]})
+        self.assertEqual(len(self.view(self.window())["plan"]), 1)
+        chat.said("¿Y cuánto cuesta?")
+        self.assertEqual(self.view(self.window())["plan"], [])
 
     def test_new_chat_starts_from_zero(self):
         window = self.window()

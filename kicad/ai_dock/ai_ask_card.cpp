@@ -10,10 +10,12 @@
 #include "ai_dock_widgets.h"
 
 #include <memory>
+#include <tuple>
 
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
 #include <wx/graphics.h>
+#include <wx/textctrl.h>
 
 namespace AI_DOCK
 {
@@ -33,15 +35,38 @@ ASK_CARD::ASK_CARD( wxWindow* aParent ) :
 
     for( const auto& type : { wxEVT_MOTION, wxEVT_LEFT_DOWN, wxEVT_LEFT_DCLICK, wxEVT_LEAVE_WINDOW } )
         Bind( type, &ASK_CARD::onMouse, this );
+
+    m_other = new wxTextCtrl( this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER | wxBORDER_NONE );
+    m_other->SetHint( T( "Escribe tu respuesta y pulsa Enter" ) );
+    m_other->SetMaxLength( 500 );
+    m_other->Hide();
+    m_other->Bind( wxEVT_TEXT_ENTER,
+                   [this]( wxCommandEvent& )
+                   {
+                       wxString said = m_other->GetValue();
+
+                       if( !said.Trim().Trim( false ).IsEmpty() )
+                           answer( said );
+                   } );
+    m_other->Bind( wxEVT_KEY_DOWN,
+                   [this]( wxKeyEvent& e )
+                   {
+                       if( e.GetKeyCode() == WXK_ESCAPE )
+                           write( false );
+                       else
+                           e.Skip();
+                   } );
 }
 
 
-void ASK_CARD::SetQuestions( std::vector<ASK_QUESTION> aQuestions )
+void ASK_CARD::SetQuestions( std::vector<ASK_QUESTION> aQuestions, bool aFixed )
 {
     std::erase_if( aQuestions, []( const ASK_QUESTION& q ) { return q.text.IsEmpty() || q.options.empty(); } );
     m_questions = std::move( aQuestions );
     m_answers.clear();
     m_hover = -1;
+    m_fixed = aFixed;
+    m_other->Hide();
 
     if( IsShown() == m_questions.empty() )
         Show( !m_questions.empty() );
@@ -148,7 +173,7 @@ int ASK_CARD::draw( wxDC& aDC, bool aPaint )
 
         if( gc )
         {
-            FillRoundRect( gc.get(), wxRect2DDouble( box ), FromDIP( 6 ), m_hover == static_cast<int>( m_spots.size() ) ? theme.Bg3() : theme.Bg1(),
+            FillRoundRect( gc.get(), Rect2D( box ), FromDIP( 6 ), m_hover == static_cast<int>( m_spots.size() ) ? theme.Bg3() : theme.Bg1(),
                            i == 0 ? theme.Accent() : theme.Line() );
             gc->Flush();
             words();
@@ -158,18 +183,51 @@ int ASK_CARD::draw( wxDC& aDC, bool aPaint )
         y = box.GetBottom() + 1 + FromDIP( 6 );
     }
 
-    const wxString skip = T( "Decide tú el resto" );
-    aDC.SetFont( theme.SmallFont() );
-    const wxRect box( pad, y, aDC.GetTextExtent( skip ).x + FromDIP( 8 ), aDC.GetCharHeight() + FromDIP( 8 ) );
+    if( m_fixed )
+        return y + pad - FromDIP( 6 );
 
-    if( aPaint )
+    // La persona escribe la suya, o deja esta en manos de la IA.
+    aDC.SetFont( theme.Font() );
+    const int    high = aDC.GetCharHeight() + FromDIP( 14 ), inner = FromDIP( 10 );
+    const wxRect line( pad, y, wide - 2 * pad, high );
+
+    if( m_other->IsShown() )
     {
-        aDC.SetTextForeground( m_hover == static_cast<int>( m_spots.size() ) ? theme.Text() : theme.Muted() );
-        aDC.DrawText( skip, box.x, box.y + FromDIP( 4 ) );
+        if( gc )
+        {
+            FillRoundRect( gc.get(), Rect2D( line ), FromDIP( 6 ), theme.Bg1(), theme.Accent() );
+            gc->Flush();
+        }
+
+        const wxRect field( line.x + inner, line.y + ( high - m_other->GetBestSize().y ) / 2, line.width - 2 * inner, m_other->GetBestSize().y );
+
+        if( m_other->GetRect() != field )
+            m_other->SetSize( field );
+
+        return line.GetBottom() + 1 + pad;
     }
 
-    m_spots.push_back( { box, SKIP } );
-    return box.GetBottom() + 1 + FromDIP( 6 );
+    const int gap = FromDIP( 6 ), half = ( line.width - gap ) / 2;
+
+    for( const auto& [option, label, x, width] : { std::tuple{ OTHER, T( "Otra opción…" ), line.x, half },
+                                                   std::tuple{ ANY, T( "La que tú quieras" ), line.x + half + gap, line.width - half - gap } } )
+    {
+        const wxRect box( x, y, width, high );
+        const bool   over = m_hover == static_cast<int>( m_spots.size() );
+
+        if( gc )
+        {
+            FillRoundRect( gc.get(), Rect2D( box ), FromDIP( 6 ), over ? theme.Bg3() : theme.Bg2(), theme.Line() );
+            gc->Flush();
+            aDC.SetFont( theme.Font() );
+            aDC.SetTextForeground( over ? theme.Text() : theme.Muted() );
+            aDC.DrawText( label, box.x + inner, box.y + FromDIP( 7 ) );
+        }
+
+        m_spots.push_back( { box, option } );
+    }
+
+    return line.GetBottom() + 1 + pad;
 }
 
 
@@ -197,15 +255,40 @@ void ASK_CARD::onMouse( wxMouseEvent& aEvent )
 
 void ASK_CARD::pick( int aOption )
 {
-    if( aOption != SKIP )
-        m_answers.push_back( m_questions[m_answers.size()].options[aOption].label );
+    if( aOption == OTHER )
+        write( true );
+    else
+        answer( aOption == ANY ? T( "La que tú quieras" ) : m_questions[m_answers.size()].options[aOption].label );
+}
 
+
+void ASK_CARD::write( bool aOn )
+{
+    const THEME& theme = THEME::Get();
+    m_other->SetFont( theme.Font() );
+    m_other->SetBackgroundColour( theme.Bg1() );
+    m_other->SetForegroundColour( theme.Text() );
+    m_other->ChangeValue( wxEmptyString );
+    m_other->Show( aOn );
     m_hover = -1;
+    fit();
+    Refresh();
 
-    if( aOption != SKIP && m_answers.size() < m_questions.size() )
+    if( aOn )
+        m_other->SetFocus();
+}
+
+
+void ASK_CARD::answer( const wxString& aText )
+{
+    if( m_answers.size() >= m_questions.size() )
+        return;
+
+    m_answers.push_back( aText );
+
+    if( m_answers.size() < m_questions.size() )
     {
-        fit();
-        Refresh();
+        write( false );
         return;
     }
 
@@ -216,9 +299,6 @@ void ASK_CARD::pick( int aOption )
         out += ( out.IsEmpty() ? wxString() : wxString( wxS( "\n" ) ) )
                + ( m_questions.size() > 1 ? m_questions[i].text + wxS( " → " ) : wxString() ) + m_answers[i];
     }
-
-    if( aOption == SKIP )
-        out += ( out.IsEmpty() ? wxString() : wxString( wxS( "\n" ) ) ) + T( "Lo que falta decídelo tú, con lo que recomiendas." );
 
     CallAfter(
             [this, out]()
