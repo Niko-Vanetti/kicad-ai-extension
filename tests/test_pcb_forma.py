@@ -110,3 +110,20 @@ def test_a_box_goes_straight_with_its_gap(bench):
     assert plan["size_mm"] == pytest.approx([55.2, 35.2], abs=0.01) and plan["cutouts"] == 0
     outline({"plan": plan["plan"]})
     assert editor.outline[2] - editor.outline[0] == pytest.approx(55.2, abs=0.01)
+
+
+def test_an_antenna_reaches_a_curved_edge_and_a_plug_does_not():
+    """En un disco de 60 mm: un módulo de 24 mm deja salir su antena; un conector igual de ancho pide borde recto."""
+    from kicad_ai.pcb.place import Item, Table
+    rows = [(y, 30 - math.sqrt(900 - (y + 0.5 - 30) ** 2)) for y in range(60)]
+    voids = [v for y, x in rows for v in ((0, y, x, y + 1), (60 - x, y, 60, y + 1))]
+
+    def edge(**more):
+        it = Item("U1", (-12, -8, 12, 8), [], rim=5.0, x=30, y=40, **more)
+        return Table([it], {}, frame=(0, 0, 60, 60), voids=voids), it
+    table, module = edge(away=[(-12, 5, 12, 8)])
+    table._settle(module, None)
+    assert table._clash(module) == 0 and 53 < module.y + module.rim < 58
+    table, plug = edge()
+    table._settle(plug, None)
+    assert table._clash(plug) > 0

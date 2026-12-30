@@ -354,10 +354,11 @@ class Table:
         a, b = max(at[1 - k], f[1 - k]), min(at[3 - k], f[3 - k])
         ends = [e for e in self.ends[it.rot] if e[1] < b and e[2] > a] + [(way * (f[k + 2] if way > 0 else f[k]), a, b)]
         here = way * (it.y if k else it.x) + it.rim
+        bulge = 4.0 if it.away else 1.0             # en un borde curvo, lo que puede quedar de placa por delante: bajo una antena, más
         for line in sorted({e[0] for e in ends}, key=lambda v: abs(v - here)):
             covered, last = 0.0, a
             low = bisect_left(ends, (line - 0.01,))
-            for _, x0, x1 in sorted(ends[low:bisect_right(ends, (line + 1.0, math.inf))], key=lambda e: e[1]):
+            for _, x0, x1 in sorted(ends[low:bisect_right(ends, (line + bulge, math.inf))], key=lambda e: e[1]):
                 covered += max(0.0, min(b, x1) - max(last, x0))
                 last = max(last, min(b, x1))
             if covered >= 0.95 * (b - a) > 0:

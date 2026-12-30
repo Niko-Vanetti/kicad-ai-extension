@@ -158,6 +158,15 @@ red Wi-Fi simulada, antes de compilar se aplica
 `firmware/qemu-patches/0001-esp32-wifi-router-wpa2.patch`
 (`git apply` sobre la rama `picsimlab-esp32`; GPL-2.0-or-later, como QEMU).
 
+### Placas con cualquier forma y archivos de contexto
+
+La IA pregunta el tamaño antes de hacer una placa. Si no es un rectángulo, saca
+el contorno de una imagen (enseña el plano con medidas y espera tu visto
+bueno), de un DXF o del hueco de una caja en STL o STEP. Los conectores y la
+antena quedan en el borde, también si es curvo. Dale una carpeta o un
+repositorio público de GitHub en el chat y lo leerá como contexto, sin
+cambiar nada.
+
 ### Grabar una placa física por USB
 
 Con la placa enchufada, el panel de Firmware muestra «Placa conectada» y el
