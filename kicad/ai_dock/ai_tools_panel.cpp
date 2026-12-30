@@ -5,8 +5,7 @@
  */
 
 #include "ai_tools_panel.h"
-#include "ai_components_page.h"
-#include "ai_fab_page.h"
+#include "ai_choice_menu.h"
 #include "ai_firmware_page.h"
 #include "ai_modules_page.h"
 #include "ai_dock_logic.h"
@@ -1153,13 +1152,8 @@ void ROW_LIST::onPaint( wxPaintEvent& )
         if( static_cast<int>( index ) == m_selected )
         {
             gc->SetPen( *wxTRANSPARENT_PEN );
-            gc->SetBrush( wxBrush( theme.Bg2() ) );
-            gc->DrawRoundedRectangle( -FromDIP( 4 ), y, size.x - FromDIP( 2 ), h - FromDIP( 2 ),
-                                      FromDIP( 4 ) );
-            // Una raya de acento a la derecha: el gris solo no se distingue bien.
-            gc->SetBrush( wxBrush( theme.Accent() ) );
-            gc->DrawRectangle( size.x - FromDIP( 5 ), y + FromDIP( 3 ), FromDIP( 2 ),
-                               h - FromDIP( 8 ) );
+            gc->SetBrush( wxBrush( theme.Bg3() ) );
+            gc->DrawRoundedRectangle( 0, y, size.x - FromDIP( 6 ), h - FromDIP( 2 ), FromDIP( 6 ) );
         }
 
         if( row.colour.IsOk() )
@@ -1426,8 +1420,7 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
     bar->SetBackgroundColour( theme.Bg1() );
 
     m_tabs = new TAB_STRIP( bar, wxID_ANY,
-                            { T( "Simulación" ), T( "Componentes" ), T( "Fabricación" ),
-                              T( "Firmware" ), T( "Módulos" ) },
+                            { T( "Simulación" ), T( "Firmware" ), T( "Módulos" ) },
                             TAB_STRIP::STYLE::TABS );
 
     FLAT_BUTTON* simulate = new FLAT_BUTTON( bar, wxID_ANY, T( "Simular" ),
@@ -1476,13 +1469,8 @@ AI_TOOLS_PANEL::AI_TOOLS_PANEL( wxWindow* aParent ) :
     m_book = new wxSimplebook( this );
     m_book->SetBackgroundColour( theme.Well() );
     m_book->AddPage( buildSimulationPage( m_book ), T( "Simulación" ) );
-    m_components = new COMPONENTS_PAGE( m_book );
-    m_book->AddPage( m_components, T( "Componentes" ) );
-    m_fab = new FAB_PAGE( m_book );
-    m_fab->KicadCli = [this]() { return kicadCliPath(); };
-    m_book->AddPage( m_fab, T( "Fabricación" ) );
     m_firmware = new FIRMWARE_PAGE( m_book );
-    m_firmware->KicadCli = [this]() { return kicadCliPath(); };
+    m_firmware->KicadCli = []() { return KicadCliPath(); };
     m_firmware->OnDragCable = [this]( const SIM_PROBE& aCable, const wxPoint& aScreen )
     {
         return OnDragProbe ? OnDragProbe( aCable, aScreen ) : wxString();
@@ -1696,8 +1684,6 @@ void AI_TOOLS_PANEL::SetPage( int aPage )
 
     // Los controles del simulador solo tienen sentido en su pestaña.
     m_simToolbar->ShowItems( aPage == SIMULATION );
-    m_components->SetActive( aPage == COMPONENTS );
-    m_fab->SetActive( aPage == FABRICATION );
     m_firmware->SetActive( aPage == FIRMWARE );
     m_modules->SetActive( aPage == MODULES );
     fitToolbar();
@@ -1756,8 +1742,6 @@ void AI_TOOLS_PANEL::AttachEngine( AI_ENGINE* aEngine, EDA_BASE_FRAME* aFrame,
     m_engine = aEngine;
     m_frame = aFrame;
     m_drawer = aEditor == wxS( "eeschema" ) ? MakeDrawer( aEditor, aFrame ) : nullptr;
-    m_components->AttachEngine( aEngine, aFrame, aEditor );
-    m_fab->AttachEngine( aEngine, aFrame );
     m_firmware->AttachEngine( aEngine, aFrame, aEditor );
     m_modules->AttachEngine( aEngine, aFrame, aEditor );
 }
@@ -1775,19 +1759,6 @@ wxString AI_TOOLS_PANEL::schematicPath() const
 
     project.SetExt( wxS( "kicad_sch" ) );
     return project.FileExists() ? project.GetFullPath() : wxString();
-}
-
-
-wxString AI_TOOLS_PANEL::kicadCliPath() const
-{
-    // kicad-cli viene junto a los programas de KiCad AI.
-    wxFileName exe( wxStandardPaths::Get().GetExecutablePath() );
-#ifdef __WINDOWS__
-    wxFileName cli( exe.GetPath(), wxS( "kicad-cli.exe" ) );
-#else
-    wxFileName cli( exe.GetPath(), wxS( "kicad-cli" ) );
-#endif
-    return cli.FileExists() ? cli.GetFullPath() : wxString();
 }
 
 
@@ -1830,7 +1801,7 @@ nlohmann::json AI_TOOLS_PANEL::schematicRequest( const wxString& aSchematic )
 {
     nlohmann::json request = { { "schematic", std::string( aSchematic.ToUTF8() ) } };
 
-    if( wxString cli = kicadCliPath(); !cli.IsEmpty() )
+    if( wxString cli = KicadCliPath(); !cli.IsEmpty() )
         request["kicad_cli"] = std::string( cli.ToUTF8() );
 
     dropSnapshot();
@@ -2300,42 +2271,37 @@ void AI_TOOLS_PANEL::onLiveState( const nlohmann::json& aEvent )
 void AI_TOOLS_PANEL::onSpeedMenu()
 {
     static const double speeds[] = { 0.125, 0.25, 0.5, 1, 2, 4, 8, 16 };
-    const int           count = static_cast<int>( std::size( speeds ) );
-    const MENU_IDS      ids( count + 3 );
-    wxMenu              menu;
+    static const int    count = static_cast<int>( std::size( speeds ) );
+    std::vector<CHOICE> choices;
+    int                 now = -1;
 
     for( int i = 0; i < count; ++i )
-        menu.AppendRadioItem( ids[i], W( FormatEng( speeds[i], "", 3 ) ) + wxS( "×" ) )
-                ->Check( speeds[i] == m_liveSpeed );
+    {
+        if( speeds[i] == m_liveSpeed )
+            now = i;
 
-    menu.AppendSeparator();
-    menu.Append( ids[count], T( "Ver el doble de tiempo" ) );
-    menu.Append( ids[count + 1], T( "Ver la mitad de tiempo" ) );
-    menu.Append( ids[count + 2], T( "Tiempo automático" ) );
+        choices.push_back( { W( FormatEng( speeds[i], "", 3 ) ) + wxS( "×" ) } );
+    }
 
-    menu.Bind( wxEVT_MENU,
-               [&]( wxCommandEvent& aEvent )
-               {
-                   if( !ids.Contains( aEvent.GetId() ) )
-                       return;
+    choices.push_back( { T( "Ver el doble de tiempo" ), {}, ICON::NONE, true, false, true } );
+    choices.push_back( { T( "Ver la mitad de tiempo" ) } );
+    choices.push_back( { T( "Tiempo automático" ) } );
 
-                   const int i = ids.Index( aEvent.GetId() );
+    ShowChoices( m_speedButton, choices, now,
+                 [this]( int aPicked )
+                 {
+                     if( aPicked < count )
+                     {
+                         sendLive( { { "action", "speed" }, { "value", speeds[aPicked] } } );
+                         return;
+                     }
 
-                   if( i < count )
-                   {
-                       sendLive( { { "action", "speed" }, { "value", speeds[i] } } );
-                       return;
-                   }
-
-                   // El paso de cálculo depende de la pantalla, así que se empieza de nuevo.
-                   m_wantedWindow = i == count       ? 2.0 * m_liveWindow
-                                    : i == count + 1 ? 0.5 * m_liveWindow
-                                                     : 0.0;
-                   startLive();
-               } );
-
-    m_speedButton->GetParent()->PopupMenu(
-            &menu, m_speedButton->GetPosition() + wxPoint( 0, m_speedButton->GetSize().y ) );
+                     // El paso de cálculo depende de la pantalla, así que se empieza de nuevo.
+                     m_wantedWindow = aPicked == count       ? 2.0 * m_liveWindow
+                                      : aPicked == count + 1 ? 0.5 * m_liveWindow
+                                                             : 0.0;
+                     startLive();
+                 } );
 }
 
 
@@ -2510,31 +2476,18 @@ void AI_TOOLS_PANEL::onControlMenu( size_t aControl )
         items.push_back( { T( "Otra tensión…" ), {}, "value" } );
     }
 
-    const MENU_IDS ids( static_cast<int>( items.size() ) );
-    wxMenu         menu;
-    int            chosen = -1;
+    std::vector<CHOICE> choices;
+    int                 now = -1;
 
     for( size_t i = 0; i < items.size(); ++i )
     {
-        if( kind == "wave" && ( i == 3 || i == 6 ) )
-            menu.AppendSeparator();
+        if( kind == "wave" && i < 3 && items[i].change["shape"] == shape )
+            now = static_cast<int>( i );
 
-        if( kind == "wave" && i < 3 )
-            menu.AppendCheckItem( ids[static_cast<int>( i )], items[i].label )
-                    ->Check( items[i].change["shape"] == shape );
-        else
-            menu.Append( ids[static_cast<int>( i )], items[i].label );
+        choices.push_back( { items[i].label, {}, ICON::NONE, true, false, kind == "wave" && ( i == 3 || i == 6 ) } );
     }
 
-    menu.Bind( wxEVT_MENU,
-               [&]( wxCommandEvent& aEvent )
-               {
-                   if( ids.Contains( aEvent.GetId() ) )
-                       chosen = ids.Index( aEvent.GetId() );
-               } );
-
-    FLAT_BUTTON* button = m_controlButtons[aControl];
-    m_controlBar->PopupMenu( &menu, button->GetPosition() + wxPoint( 0, button->GetSize().y ) );
+    const int chosen = PickChoice( m_controlBar, choices, now, m_controlButtons[aControl] );
 
     if( chosen < 0 )
         return;

@@ -33,7 +33,16 @@ _KINDS = (
     ("project_create", "draw", "Creando el proyecto"),
     ("project_add_board", "draw", "Añadiendo la placa"),
     ("project_open", "read", "Abriendo el proyecto"),
-    ("project_editor", "draw", "Abriendo el editor"),
+    ("project_editor", "draw", "Preparando el dibujo"),
+    ("context_add", "read", "Abriendo lo que me diste"),
+    ("context_search", "read", "Buscando en tu contexto"),
+    ("context_", "read", "Mirando tu contexto"),
+    ("folder_write", "draw", "Escribiendo en tu carpeta"),
+    ("github_link", "web", "Vinculando tu GitHub"),
+    ("github_publish", "web", "Subiendo el proyecto a GitHub"),
+    ("github_", "web", "Mirando tu GitHub"),
+    ("work_plan", "check", "Apuntando la lista de tareas"),
+    ("ask_person", "check", "Consultándote"),
     ("sch_look", "read", "Mirando el esquema"),
     ("sch_find_symbol", "parts", "Buscando un símbolo"),
     ("sch_draw", "draw", "Dibujando en el esquema"),
@@ -42,7 +51,9 @@ _KINDS = (
     ("pcb_look", "read", "Mirando la placa"),
     ("pcb_shop", "fab", "Eligiendo las piezas en la tienda"),
     ("pcb_make", "route", "Haciendo la placa"),
+    ("pcb_outline", "draw", "Preparando el contorno de la placa"),
     ("pcb_move", "draw", "Moviendo piezas de la placa"),
+    ("pcb_swap", "route", "Cambiando una pieza de la placa"),
     ("pcb_check", "check", "Pasando el DRC"),
     ("pcb_undo", "draw", "Deshaciendo en la placa"),
     ("datasheet_topics", "sheet", "Listando todo lo que pide el datasheet"),
@@ -95,6 +106,8 @@ _TITLES = {
     "firmware_build": "Compilando el firmware",
     "firmware_read_code": "Leyendo el programa",
     "firmware_write_code": "Escribiendo el programa",
+    "firmware_devices": "Buscando placas enchufadas",
+    "firmware_flash": "Grabando la placa",
     "firmware_run": "Corriendo el firmware",
     "fab_check_stock": "Consultando existencias",
     "fab_find_substitutes": "Buscando un sustituto",
@@ -220,6 +233,10 @@ def summarize(name: str, args: Any, result: Any) -> str:
             return "no salió" if failed == 1 else "no salió ningún paso"
         text = "1 paso hecho" if count == 1 else f"{count} pasos hechos"
         return text + (f" · {failed} sin hacer" if failed else "")
+    if name == "sch_check" and "errors" in result:
+        counts = [(len(result.get(k) or []), one, many) for k, one, many in
+                  (("errors", "error", "errores"), ("warnings", "aviso", "avisos"))]
+        return " · ".join(f"{n} {one if n == 1 else many}" for n, one, many in counts if n) or "sin errores"
     for key, one, many in _COUNTED:
         value = result.get(key)
         if isinstance(value, (list, dict)):

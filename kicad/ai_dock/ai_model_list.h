@@ -39,6 +39,9 @@ struct PICK_ROW
     std::string provider = {};
     std::string value = {};      ///< el modelo, o la acción
     bool        current = false; ///< el que está en uso
+    bool        toggle = false;  ///< eligiendo cuáles se ven: lleva un interruptor
+    bool        off = false;     ///< apagado: no sale en la lista
+    bool        logo = false;    ///< delante, el logo de su proveedor
 
     bool Pickable() const { return kind == KIND::MODEL || kind == KIND::ACTION; }
 };

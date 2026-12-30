@@ -3,6 +3,10 @@
 BOM: Comment, Designator, Footprint, JLCPCB Part # (una fila por pieza igual).
 CPL: Designator, Mid X, Mid Y, Layer, Rotation (mm, grados antihorarios).
 
+La fábrica coloca el centro de su huella en Mid X/Y y la gira según el dibujo de su
+biblioteca: si la pieza se comprobó (review.py) se usan ese centro y ese giro; si no, el
+centro de las patillas y la tabla comunitaria.
+
 Las coordenadas usan el mismo origen que los gerbers: absoluto, o el origen
 de taladros/auxiliar si se pide. El eje Y se invierte porque KiCad dibuja con
 Y hacia abajo y los gerbers usan Y hacia arriba.
@@ -16,8 +20,13 @@ import math
 import re
 from dataclasses import dataclass, field
 
+from .orient import Fit, middle
 from .pcbfile import Board, Footprint
 from .profile import FabProfile
+
+
+def short_refs(refs: list[str]) -> str:
+    return ", ".join(refs[:8]) + (f" y {len(refs) - 8} más" if len(refs) > 8 else "")
 
 
 def natural_key(ref: str):
@@ -99,7 +108,7 @@ class BomRow:
 
 
 def build_cpl(board: Board, fab: FabProfile, use_aux_origin: bool = False,
-              apply_corrections: bool = True) -> tuple[list[PlacementRow], list[str]]:
+              apply_corrections: bool = True, fits: dict[str, Fit] | None = None) -> tuple[list[PlacementRow], list[str]]:
     asm = fab.assembly
     ox, oy = (board.aux_origin if (use_aux_origin and board.aux_origin) else (0.0, 0.0))
     rows: list[PlacementRow] = []
@@ -110,10 +119,18 @@ def build_cpl(board: Board, fab: FabProfile, use_aux_origin: bool = False,
         if fp.exclude_from_pos or fp.dnp or fp.board_only:
             continue
         notes = []
+        exact = (fits or {}).get(fp.ref)
+        if exact is not None and exact.state != "ok":
+            exact = None
         field_rot = _field_float(fp, asm["rotation_fields"])
         if field_rot is not None:
             corr = field_rot
             notes.append(f"corrección de rotación del campo: {field_rot:g}°")
+            if exact and (exact.turn - corr) % 360:
+                notes.append(f"la biblioteca de la fábrica pide {exact.turn:g}°")
+        elif exact:
+            corr = exact.turn
+            notes.append(f"comprobada con la biblioteca de la fábrica: {corr:g}°")
         elif apply_corrections:
             corr = rotation_correction(fp.package, fab)
             if corr:
@@ -121,25 +138,17 @@ def build_cpl(board: Board, fab: FabProfile, use_aux_origin: bool = False,
         else:
             corr = 0.0
         if fp.bottom and asm.get("bottom_rotation") == "mirror":
-            rot = _norm(180 - fp.rotation - corr)
+            rot = _norm(180 - fp.rotation + corr)         # abajo se mide mirando esa cara de frente
         else:
             rot = _norm(fp.rotation + corr)
-        # desplazamiento: en el marco de la huella (Y hacia arriba), girado con la huella
-        off = _field_xy(fp, asm["position_fields"])
-        if off is None and apply_corrections:
-            for entry in asm.get("position_corrections", []):
-                if re.search(entry["pattern"], fp.package):
-                    off = (entry["dx"], entry["dy"])
-                    break
-        x, y = fp.x - ox, -(fp.y - oy)
-        if off:
-            a = math.radians(fp.rotation)
-            dx = off[0] * math.cos(a) - off[1] * math.sin(a)
-            dy = off[0] * math.sin(a) + off[1] * math.cos(a)
-            if fp.bottom:
-                dx = -dx
-            x, y = x + dx, y + dy
-            notes.append(f"desplazamiento {off[0]:g}, {off[1]:g} mm")
+        # En el marco de la huella sin girar (Y hacia arriba); abajo está reflejada.
+        dx, dy = (exact.dx, exact.dy) if exact else middle(fp.pads)
+        if off := _field_xy(fp, asm["position_fields"]):
+            dx, dy = dx + off[0], dy + off[1]
+            notes.append(f"desplazamiento del campo: {off[0]:g}, {off[1]:g} mm")
+        a, side = math.radians(fp.rotation), -1 if fp.bottom else 1
+        x = fp.x - ox + dx * math.cos(a) - side * dy * math.sin(a)
+        y = -(fp.y - oy) + dx * math.sin(a) + side * dy * math.cos(a)
         rows.append(PlacementRow(fp.ref, round(x, 4), round(y, 4),
                                  asm["layer_names"]["bottom" if fp.bottom else "top"],
                                  rot, notes))

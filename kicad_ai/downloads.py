@@ -1,7 +1,7 @@
 """Descarga única de una herramienta externa, en versión fija y con su huella SHA-256.
 
-KiCad no vuelve a instalar requirements.txt en un entorno que ya existe. Lo que se añade
-después se baja la primera vez que hace falta y queda en ~/.kicad-ai/tools.
+El KiCad AI instalado ya las trae todas en su carpeta `herramientas` (ver kicad_ai/incluir.py).
+Si el motor corre suelto, se bajan solas la primera vez que hacen falta, a ~/.kicad-ai/tools.
 """
 
 from __future__ import annotations
@@ -19,12 +19,25 @@ def tools_home() -> Path:
     return Path(os.environ.get("KICAD_AI_HOME") or Path.home() / ".kicad-ai") / "tools"
 
 
+def included() -> Path | None:
+    """Las herramientas que ya vienen dentro de KiCad AI (las pone kicad/empaquetar.ps1)."""
+    from .install import own_bin
+    folder = own_bin()
+    inside = folder.parent / "herramientas" if folder else None
+    return inside if inside is not None and inside.is_dir() else None
+
+
 def ensure_zip(name: str, dest: Path, probe: str, url: str, sha256: str,
                opener=urllib.request.urlopen) -> Path:
     """Ruta de dest/probe; si falta, baja el zip, comprueba su huella y lo descomprime."""
     wanted = dest / probe
     if wanted.is_file():
         return wanted
+    inside = included()
+    if inside is not None and dest.is_relative_to(tools_home()):
+        ready = inside / dest.relative_to(tools_home()) / probe
+        if ready.is_file():
+            return ready
     try:
         with opener(url, timeout=60) as r:
             data = r.read()

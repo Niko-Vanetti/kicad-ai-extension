@@ -1,9 +1,9 @@
-"""Lo que muestra la pestaña Fabricación del panel de abajo de KiCad AI.
+"""Lo que muestra un archivo de fabricación (.kicad_fab) abierto en KiCad AI.
 
 El panel en C++ solo dibuja; todo pasa por aquí con órdenes del puente
 (kicad_ai/panel_bridge.py, orden "fab"). Nada de esto sube archivos ni hace
-pedidos: deja los archivos listos en <proyecto>/fabricacion/<fábrica> y el
-pedido lo hace la persona en la web de la fábrica.
+pedidos: deja los archivos listos en <proyecto>/fabricacion/<fábrica>, o en la
+carpeta que elija la persona, y el pedido lo hace la persona en la web de la fábrica.
 
 Las decisiones de la persona (opciones del pedido, usar un sustituto, aprobar
 o rechazar lo que propuso la IA, volver a la pieza original) solo llegan desde
@@ -49,7 +49,7 @@ def _board_file(board_path: str) -> Path:
 def _effective_options(project: FabProject, board) -> FabOptions:
     """Las opciones guardadas; sin pedido guardado, las capas salen de la placa."""
     opts = project.options
-    if not project.path.is_file() and board.copper_layers in (1, 2, 4, 6):
+    if not project.configured and board.copper_layers in (1, 2, 4, 6):
         opts.layers = board.copper_layers
     return opts
 
@@ -81,6 +81,14 @@ def _bom_lines(rows: list[assembly.BomRow], overrides: dict[str, str]) -> list[d
     return out
 
 
+def open_file(board_path: str) -> dict:
+    """Abrir el archivo de fabricación de una placa; si aún no lo tiene, nace aquí."""
+    project = FabProject(_board_file(board_path))
+    if not project.path.is_file():
+        project.save()
+    return overview(board_path)
+
+
 def overview(board_path: str) -> dict:
     """Todo lo que se dibuja sin ir a internet: placa, pedido y BOM."""
     path = _board_file(board_path)
@@ -89,7 +97,7 @@ def overview(board_path: str) -> dict:
     fab, opts = load_fab(project.fab_id), _effective_options(project, board)
     overrides = project.overrides()
     rows, report = assembly.build_bom(board, fab, overrides)
-    out_dir = service.out_dir_for(str(path), fab.id)
+    out_dir = project.out_dir
     files = sorted(p.name for p in out_dir.iterdir() if p.is_file()) if out_dir.is_dir() else []
     pending = [{"id": pid, "refs": p["refs"], "original": p["original"],
                 "candidate": p["candidate"], "reason": p.get("reason", ""),
@@ -109,7 +117,7 @@ def overview(board_path: str) -> dict:
                   "footprints": len(board.footprints)},
         "fab": {"id": fab.id, "name": fab.name, "checked_on": fab.data.get("checked_on", "")},
         "fabs": [{"id": f["id"], "name": f["name"]} for f in available_fabs()],
-        "configured": project.path.is_file(), "rules_file": str(rules) if rules.is_file() else "",
+        "configured": project.configured, "rules_file": str(rules) if rules.is_file() else "",
         "options": _options(opts), "board_choices": BOARD_CHOICES, "warnings": warnings,
         "bom": _bom_lines(rows, overrides), "report": report,
         "proposals": pending, "approved": approved,
@@ -140,6 +148,12 @@ def set_option(board_path: str, key: str, value) -> dict:
         out["warnings"] = res.get("problems", []) + out["warnings"]
     out["saved_rules"] = (res.get("drc_rules") or {}).get("path", "") if res.get("ok") else ""
     return out
+
+
+def set_folder(board_path: str, folder: str) -> dict:
+    """Dónde deja «Preparar archivos» los tres archivos del pedido."""
+    FabProject(_board_file(board_path)).set_out_dir(folder)
+    return overview(board_path)
 
 
 def stock(board_path: str, boards: int) -> dict:
@@ -214,27 +228,67 @@ def revert(board_path: str, refs: list[str]) -> dict:
     return overview(str(path))
 
 
-def prepare(board_path: str, boards: int, kicad_cli: str | None = None, runner=None) -> dict:
-    """DRC, gerbers y taladros, BOM, CPL y stock en la carpeta de la fábrica."""
+def prepare(board_path: str, boards: int, kicad_cli: str | None = None, runner=None, shot: dict | None = None) -> dict:
+    """DRC, gerbers y taladros, BOM, CPL y stock en la carpeta de la fábrica. shot: copia de la placa si está abierta."""
     path = _board_file(board_path)
     project = FabProject(path)
-    if not project.path.is_file():  # primera vez: guarda el pedido y sus reglas
+    if not project.configured:  # primera vez: guarda el pedido y sus reglas
         service.setup(str(path), project.fab_id,
                       _effective_options(project, read_board(str(path))))
-    res = service.export_all(str(path), max(1, int(boards)), runner=runner, cli=kicad_cli)
+    with service.as_seen(shot, str(path)) as board:
+        res = service.export_all(board, max(1, int(boards)), runner=runner, cli=kicad_cli)
     asm = res.get("assembly", {})
     summary = {
         "out_dir": res["out_dir"],
-        "drc": {k: res.get("drc", {}).get(k) for k in ("violations", "errors", "unconnected", "by_type",
-                                                         "first", "report")},
+        "drc": {k: res.get("drc", {}).get(k) for k in ("violations", "errors", "unconnected", "by_type", "first")},
         "gerbers_zip": res.get("gerbers", {}).get("zip", ""),
         "gerber_files": len(res.get("gerbers", {}).get("files", [])),
         "bom": (asm.get("files") or {}).get("bom", ""),
         "cpl": (asm.get("files") or {}).get("cpl", ""),
         "warnings": asm.get("warnings", []),
+        "placement": asm.get("placement", {}), "file_problems": res.get("file_problems", []),
+        "missing": asm.get("bom_report", {}).get("missing_part_number", []),
         "stock_counts": (res.get("stock") or {}).get("counts", {}),
         "stock_error": (res.get("stock") or {}).get("error", ""),
         "pending_proposals": res.get("pending_proposals", []),
-        "not_done": res["not_done"],
+        "not_done": res["not_done"], "unsaved": bool(shot),
     }
-    return {"prepared": summary, **overview(str(path))}
+    return {"prepared": {**summary, **verdict(summary)}, **overview(str(path))}
+
+
+def verdict(prep: dict) -> dict:
+    """Lo que se lee al terminar: fix (hay que arreglarlo antes de pedir), look (conviene mirarlo), good (lo que
+    se comprobó) y ask (lo que se le escribe a la IA para que lo arregle)."""
+    seen, drc, stock = prep["placement"], prep["drc"], prep["stock_counts"]
+    who = lambda row: f"{assembly.short_refs(row['refs'])} ({row['part']}): {row['text']}"
+    fix, look, good = list(prep["file_problems"]), [], []
+    if errors := (drc.get("errors") or 0) + (drc.get("unconnected") or 0):
+        fix.append(f"El DRC de la fábrica encontró {errors} {'error' if errors == 1 else 'errores'}.")
+    elif drc.get("violations") is None:
+        look.append("No pude correr el DRC con kicad-cli.")
+    else:
+        good.append("DRC de la fábrica sin errores")
+    fix += [who(row) for row in seen.get("problems", [])]
+    same: dict[str, list[str]] = {}
+    for row in seen.get("unsure", []):
+        same.setdefault(row["text"], []).extend(row["refs"])
+    look += [f"{assembly.short_refs(refs)}: {text}" for text, refs in same.items()]
+    if alone := seen.get("unchecked", []):
+        refs = [ref for row in alone for ref in row["refs"]]
+        why = next(iter({row["text"] for row in alone})) if len({row["text"] for row in alone}) == 1 else ""
+        look.append(f"Sin comprobar el giro de {assembly.short_refs(refs)}{f': {why}' if why else ''}. "
+                    "Míralas en la vista previa de la fábrica.")
+    if prep["missing"]:
+        look.append(f"Sin número de pieza, así que no se montan: {assembly.short_refs(prep['missing'])}.")
+    if gone := stock.get("agotado", 0):
+        look.append("Hay una pieza agotada." if gone == 1 else f"Hay {gone} piezas agotadas.")
+    if count := seen.get("checked", 0):
+        good.append(f"huella, giro y polaridad de {count} {'pieza' if count == 1 else 'piezas'}, "
+                    "contra la biblioteca de la fábrica")
+    if prep.get("unsaved"):
+        look.append("La placa tiene cambios sin guardar. Los archivos los llevan: guárdala para que coincidan.")
+    if not prep["file_problems"]:
+        good.append("los tres archivos, leídos de nuevo: coinciden entre sí")
+    ask = "Arregla esto antes de pedir la placa y vuelve a preparar los archivos:\n" + "\n".join(
+        f"- {text}" for text in fix) if fix else ""
+    return {"fix": fix, "look": look, "good": good, "ask": ask}

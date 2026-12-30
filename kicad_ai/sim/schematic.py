@@ -58,6 +58,11 @@ class Pin:
     type: str
     net: str
 
+    @property
+    def name(self) -> str:
+        """El nombre sin el número que KiCad le añade: «IO4_9» → «IO4», «SBU1_A8» → «SBU1»."""
+        return self.function.strip().removesuffix(f"_{self.number}").upper()
+
 
 @dataclass
 class Component:

@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+from .. import bibliotecas
 from ..modules.kicad_libs import LibIndex, config_dir
 
 CACHE_VERSION = 3
@@ -239,6 +240,12 @@ class SymbolCatalog:
             by_folder.setdefault(path.parent, []).append((nick, path))
         found: dict[str, list[dict]] = {}
         for folder, items in by_folder.items():
+            if bibliotecas.active() and folder == bibliotecas.folder("symbols"):
+                # Lo dice el índice: ni se leen ni se descargan.
+                official = bibliotecas.libraries("symbols")
+                found.update({nick: bibliotecas.symbols(path.stem) if path.stem in official else []
+                              for nick, path in items})
+                continue
             found.update(self._load_folder(folder, items))
         for nick, path in sorted(self.index.sym.items()):
             self.sources[nick] = self._source_of(nick, path)

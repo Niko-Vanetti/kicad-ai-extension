@@ -29,7 +29,7 @@ from .esc import Esc, EscError
 from .engine import SimResult, SimulationError
 from .live import SEND_S, LiveSim
 from .motor import NAMES, Motor, MotorError
-from .panel import PanelSimError, Ready, _label, no_model_message, parts_without_model
+from .panel import PanelSimError, Ready, _label
 from .radios import addresses
 from .session import SimSession
 
@@ -362,9 +362,6 @@ class RealSim(LiveSim):
         return "\n".join(out) + "\n", next(iter(modes), ""), self.ready.session.folder
 
     def _explain(self, err: SimulationError) -> Exception:
-        without = [f"{b.name}: {r}" for b in self.boards.values() for r in parts_without_model(b.sim.ready.netlist)]
-        if without:
-            return PanelSimError(no_model_message(without))
         lines = [line for line in str(err).splitlines() if line.strip()]
         return PanelSimError("ngspice no pudo con la mesa. " + (lines[-1] if lines else ""))
 

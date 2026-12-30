@@ -36,7 +36,7 @@ modelo general de la familia + ajuste
 registro JSON en ~/.kicad-ai/components     → component_sim_fields: campos Sim.* del símbolo
    │  component_share_request (solo lo pone en cola)
    ▼
-ventana Componentes: el usuario ve qué se envía y pulsa Subir
+ventana «Compartir modelos»: el usuario ve qué se envía y pulsa Subir
    ▼
 PR a la base comunitaria (o enlace a GitHub con el archivo ya escrito)
 ```
@@ -80,7 +80,7 @@ El simulador de la extensión puede usar estos modelos igual: `SpiceRunner` en
 
 - Las piezas de fabricante (número de parte y datasheet público) se comparten
   por defecto con [kicad-ai-components](https://github.com/Niko-Vanetti/kicad-ai-components).
-  La primera vez, la ventana Componentes muestra un aviso con qué se envía y
+  La primera vez, la ventana «Compartir modelos» muestra un aviso con qué se envía y
   qué no; hasta que la persona lo lee no sale nada. Puede elegir "compartir
   siempre" o "preguntarme cada vez", y cambiarlo cuando quiera.
 - Las piezas propias (`propio: true` en `component_build`) nunca salen del
@@ -96,8 +96,16 @@ El simulador de la extensión puede usar estos modelos igual: `SpiceRunner` en
   servicio de subidas de la base, que abre el PR con su propia clave. Su
   dirección está en `servicio.json` de la base. Solo recibe el archivo de la
   pieza; el código está en `servidor/` de ese repositorio.
-- Si el servicio no está activo, la ventana Componentes ofrece «Abrir en
+- Si el servicio no está activo, la ventana «Compartir modelos» ofrece «Abrir en
   GitHub»: la página de la base con el archivo ya escrito.
+
+### Dónde está cada cosa en la base
+
+Una carpeta por pieza, `Components/<PIEZA>/`: la ficha en la raíz, todo el 3D en
+`3D/` y toda la simulación en `Sim/`. `CommunityIndex.components()` las lista con
+sus archivos y `CommunityIndex.fetch(id)` baja un registro de su carpeta. `parts/<id>.json` es la ruta
+que usa la versión 1.0.0: la base la mantiene igual y la sigue aceptando, y esta
+versión recurre a ella si no sabe cuál es la carpeta.
 
 ## Sincronización
 

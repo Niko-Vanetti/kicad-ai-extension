@@ -32,6 +32,10 @@ Peticiones (entrada):
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew"}
     {"id": 15, "cmd": "modules", "action": "overview", "board_path": "proyecto.kicad_pcb",
      "schematic_path": "proyecto.kicad_sch", "editor": "pcbnew", "instance": "..."}
+    {"id": 25, "cmd": "libraries", "action": "contents", "library": "SOIC", "query": ""}
+    {"id": 24, "cmd": "page", "path": "hoja.pdf", "page": 4}   (la imagen de esa página y cuántas hay)
+    {"id": 22, "cmd": "permit", "permit": "p1-1", "answer": "Permitir"}   (contesta a un "ask" que traía "permit")
+    {"id": 23, "cmd": "account", "mode": "ask", "unlink": false}          (cuenta de GitHub y permiso para escribir)
     {"cmd": "canvas_result", "call": 3, "result": {"ok": true}}
     {"cmd": "quit"}
 
@@ -43,6 +47,12 @@ o error). Cada paso lleva "step", y al empezar "activity" (el tipo de trabajo, q
 anima), "label" y "detail"; al acabar, "summary" (ver kicad_ai/activity.py). Mientras responde, la IA puede pedir cambios en el lienzo: llega un
 evento {"type": "canvas", "call": 3, "order": {...}} y el panel lo hace y contesta
 con "canvas_result" (ver kicad_ai/draw). Solo si "send" trae "canvas": true.
+Con "pictures": true, al acabar un esquema o una placa sale una copia como "result" (what, path, first).
+"goal" es para qué lo usa la persona (agent.GOALS). Lo que la IA consulta sale como "ask" (questions).
+Mientras tanto salen también "plan" (steps: la lista de tareas de la IA), "progress" (part: cuánto lleva la que está en
+marcha, de 0 a 1), "show" (title, page, image: la página del datasheet que lee) y, al acabar, "made" (what: "sch" o "pcb").
+"chat_news" devuelve la conversación («chat») si otra ventana del mismo proyecto escribió algo, y si no "ok". "follow" con
+"on": false quita las pausas del dibujo.
 Con "window": "manager" en la primera petición es el chat de la ventana principal, cuyas
 órdenes crean y abren proyectos (ver kicad_ai/projects.py).
 "problems" revisa la placa abierta en KiCad (o el archivo si KiCad no la
@@ -57,6 +67,8 @@ speed (value), set (control, change), probes y stop contestan "ok". Solo hay una
 "real" lleva la simulación real, con todas las placas del proyecto a la vez (ver kicad_ai/sim/real.py): "scene" devuelve la
 mesa guardada, "save" (scene) la guarda y "view" manda el modelo 3D y las piezas de cada placa (real_board) y de cada
 módulo o carcasa (real_thing), y termina con {"type": "done"}; las demás son las de "sim_live", y manda además real_state con motores, LED y radio.
+"libraries" es la ventana Bibliotecas (ver kicad_ai/bibliotecas.py): "browse" (query, here), "contents" (library, query),
+"download" y "remove" (ids), "state", "cancel", "keep" (days) y "clean".
 "components" busca piezas en las bibliotecas que ya tiene el usuario y
 "component" da la ficha de una (ver kicad_ai/components/panel.py); las dos
 corren en otro hilo. "shares", "share_decide" y "share_policy" llevan la cola
@@ -64,7 +76,7 @@ de subidas a la base comunitaria: solo el panel las manda, cuando la persona
 pulsa Subir, Descartar o elige qué hacer con sus piezas; el modelo de IA no
 puede aprobar una subida.
 "fab" lleva la pestaña Fabricación (ver kicad_ai/fab/panel.py) con "action":
-overview, option (key, value), stock (boards), substitutes (part, needed),
+overview, option (key, value), folder (path), stock (boards), substitutes (part, needed),
 use_substitute (part, candidate), decide (proposal, approve), revert (refs) y
 prepare (boards, kicad_cli). Todo corre en otro hilo; prepare, de uno en uno.
 Nada de esto sube archivos ni hace pedidos.
@@ -84,8 +96,10 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import threading
+from pathlib import Path
 from typing import Any, Callable, Iterable, TextIO
 
 from .chat_log import ChatLog
@@ -169,6 +183,16 @@ class PanelBridge:
             elif cmd == "interrupt":
                 self._interrupt_send()
                 self._reply(rid, {"type": "ok"})
+            elif cmd == "permit":               # la persona contestó a una tarjeta de permiso
+                self.controller().permits.answer(str(request.get("permit") or ""), str(request.get("answer") or ""))
+                self._reply(rid, {"type": "ok"})
+            elif cmd == "account":              # la cuenta de GitHub y el permiso, para Preferencias
+                from . import github, permisos
+                if request.get("unlink"):
+                    github.unlink()
+                if request.get("mode"):
+                    permisos.set_mode(str(request["mode"]))
+                self._reply(rid, {"type": "account", "github": github.who(), "mode": permisos.mode()})
             elif cmd == "canvas_result":
                 editor = getattr(self.controller(), "editor", None)
                 if editor is not None:
@@ -181,6 +205,8 @@ class PanelBridge:
                 self._sim_live(rid, request)
             elif cmd == "real":
                 self._real(rid, request)
+            elif cmd == "libraries":
+                self._libraries(rid, request)
             elif cmd == "fab":
                 self._fab(rid, request)
             elif cmd == "firmware":
@@ -189,14 +215,27 @@ class PanelBridge:
                 self._modules(rid, request)
             elif cmd == "projects":
                 self._projects(rid, request)
-            elif cmd in ("components", "component", "shares", "share_decide", "share_policy"):
+            elif cmd in ("components", "component", "component_offer", "shares", "share_decide", "share_policy"):
                 self._components(rid, cmd, request)
+            elif cmd == "chat_news":            # ¿dijo algo la otra ventana de este proyecto?
+                chat = None if self.busy() else getattr(self.controller(), "chat", None)
+                news = chat.news() if chat and chat.project == request.get("project") else None
+                self._reply(rid, {"type": "chat", **news} if news else {"type": "ok"})
+            elif cmd == "page":                 # la persona hojea el PDF que leyó la IA
+                from .desk import page_of
+                self._reply(rid, page_of(str(request.get("path") or ""), int(request.get("page") or 1)))
+            elif cmd == "follow":               # «Seguir trabajando»: sin pausas para mirar
+                if (editor := getattr(self.controller(), "editor", None)) is not None:
+                    editor.fast = not request.get("on")
+                self._reply(rid, {"type": "ok"})
             elif cmd == "chat":
                 if self.busy():
                     raise RuntimeError("Espera a que termine la respuesta anterior.")
                 self._set_project(request)
                 chat = getattr(self.controller(), "chat", None)
                 self._reply(rid, {"type": "chat", **(chat.view() if chat else {"rows": [], "cut": False})})
+                if chat:
+                    chat.keep_view()
             elif cmd == "reset":
                 if self.busy():
                     raise RuntimeError("Espera a que termine la respuesta anterior.")
@@ -272,6 +311,8 @@ class PanelBridge:
         self._set_project(request)
         if request.get("layout") and hasattr(self.controller(), "set_layout"):
             self.controller().set_layout(str(request["layout"]))
+        if request.get("goal") and hasattr(self.controller(), "set_goal"):
+            self.controller().set_goal(str(request["goal"]))
         editor = getattr(self.controller(), "editor", None)
         turn = object()
         self._turn, self._turn_id = turn, rid
@@ -286,7 +327,7 @@ class PanelBridge:
                     self._reply(rid, event)
                     log.add(event)
                     if chat is not None:
-                        chat.add(event)
+                        self.controller().chat.add(event)       # puede haber pasado al del proyecto recién creado
 
         if editor is not None:
             editor.new_turn()
@@ -295,9 +336,15 @@ class PanelBridge:
                 rid, {"type": "canvas", "call": call, "order": order}))
                 if request.get("canvas") else None)
             narrator = getattr(self.controller(), "narrator", None)
-            editor.on_progress = lambda detail: say(
-                {"type": "tool_progress", "detail": detail,
-                      "step": getattr(narrator, "current", None) or 0})
+            desk = getattr(self.controller(), "desk", None)
+
+            def progress(detail: str) -> None:
+                say({"type": "tool_progress", "detail": detail, "step": getattr(narrator, "current", None) or 0})
+                if desk is not None:
+                    desk.progress(detail)
+            editor.on_progress = progress
+            if desk is not None:
+                desk.say = say
 
         def run() -> None:
             try:
@@ -308,6 +355,7 @@ class PanelBridge:
                 if editor is not None and editor.ready and editor.dirty:
                     from .draw.arrange import settle
                     settle(editor)          # nadie tiene que pedir que el dibujo quede ordenado
+                self._made(editor, say, bool(request.get("pictures")))
             except Exception as exc:
                 say({**_error(exc), **self._retire_model(exc)})
             finally:
@@ -316,11 +364,28 @@ class PanelBridge:
                         self._turn = None
                         log.add({"type": "done"})
                         if chat is not None:
-                            chat.add({"type": "done"})
+                            self.controller().chat.add({"type": "done"})
                         self._reply(rid, {"type": "done"})
 
         self._worker = threading.Thread(target=run, name="kicad-ai-chat", daemon=True)
         self._worker.start()
+
+    def _made(self, editor, say: Callable[[dict], None], pictures: bool = False) -> None:
+        """Se acabó un esquema o una placa: suena, y la placa se abre en 3D. Con pictures no se abre nada: se ve al lado del chat."""
+        made = getattr(getattr(self.controller(), "desk", None), "made", None)
+        if not made:
+            return
+        say({"type": "made", "what": "pcb" if "pcb" in made else "sch"})
+        if editor is None or not editor.ready:
+            return
+        if pictures:
+            from .pictures import take
+            take(editor, made, getattr(getattr(self.controller(), "chat", None), "project", "") or "", say)
+        elif "pcb" in made:
+            try:
+                editor.do("view3d", editor="pcbnew")
+            except RuntimeError:
+                pass                            # es un extra: sin visor 3D la placa está igual de hecha
 
     def _retire_model(self, exc: BaseException) -> dict:
         """Si la API negó el modelo, lo quita de la lista y se lo dice al panel."""
@@ -345,6 +410,8 @@ class PanelBridge:
             if self._turn is None or not self.busy():
                 return
             self._turn, self._worker = None, None
+            if (desk := getattr(self.controller(), "desk", None)) is not None:
+                desk.halt()
             if (chat := getattr(self.controller(), "chat", None)) is not None:
                 chat.add({"type": "done"})
             self._reply(self._turn_id, {"type": "done"})
@@ -414,7 +481,6 @@ class PanelBridge:
             return
 
         def make(say) -> tuple:
-            from pathlib import Path
             from .sim.live import LiveSim
             from .sim.live_firmware import start_program
             from .sim.panel import prepare
@@ -519,6 +585,8 @@ class PanelBridge:
                     include_power=bool(request.get("include_power")))}
             if cmd == "component":
                 return {"type": "component", **panel.detail(str(request.get("lib_id", "")), project)}
+            if cmd == "component_offer":
+                return {"type": "component_offer", **panel.offer(str(request.get("lib_id", "")))}
             if cmd == "shares":
                 return {"type": "shares", **panel.shares()}
             if cmd == "share_decide":
@@ -567,6 +635,21 @@ class PanelBridge:
         self._lookups.append(thread)
         thread.start()
 
+    def _libraries(self, rid, request: dict) -> None:
+        """La ventana Bibliotecas (ver kicad_ai/bibliotecas.py)."""
+        from . import bibliotecas
+        action = str(request.get("action") or "browse")
+
+        def run() -> None:
+            try:
+                self._reply(rid, {"type": "libraries", "action": action, **bibliotecas.panel(action, request)})
+            except Exception as exc:
+                self._reply(rid, {"type": "error", "text": _message(exc)})
+
+        thread = threading.Thread(target=run, name=f"kicad-ai-bibliotecas-{action}", daemon=True)
+        self._lookups = [t for t in self._lookups if t.is_alive()] + [thread]
+        thread.start()
+
     def _fab(self, rid, request: dict) -> None:
         from .fab import panel as fab
         action = str(request.get("action") or "overview")
@@ -577,6 +660,8 @@ class PanelBridge:
         def job() -> dict:
             if action == "overview":
                 out = fab.overview(board)
+            elif action == "open":
+                out = fab.open_file(board)
             elif action == "option":
                 out = fab.set_option(board, str(request.get("key", "")), request.get("value"))
             elif action == "stock":
@@ -592,9 +677,16 @@ class PanelBridge:
                                  request.get("approve") is True)
             elif action == "revert":
                 out = fab.revert(board, [str(r) for r in request.get("refs") or []])
+            elif action == "folder":
+                out = fab.set_folder(board, str(request.get("path") or ""))
             elif action == "prepare":
-                out = fab.prepare(board, int(request.get("boards") or 5),
-                                  request.get("kicad_cli") or None)
+                shot = request.get("shot") or None
+                try:
+                    out = fab.prepare(board, int(request.get("boards") or 5), request.get("kicad_cli") or None, shot=shot)
+                finally:
+                    folder = Path(shot["path"]).parent if shot else None
+                    if folder and folder.name.startswith("kicad-ai-fab-"):
+                        shutil.rmtree(folder, ignore_errors=True)
             else:
                 raise ValueError(f"Acción desconocida: {action}")
             return {"type": "fab", "action": action, **out}
@@ -623,14 +715,13 @@ class PanelBridge:
         where = (str(request.get("board_path") or ""), str(request.get("schematic_path") or ""),
                  str(request.get("editor") or "pcbnew"))
         cli = request.get("kicad_cli") or None
-        slow = action in ("run", "live_start")
+        slow = action in ("live_start", "device_start")
         if slow and self._flasher is not None and self._flasher.is_alive():
             raise RuntimeError("Ya estoy subiendo el firmware; espera a que termine.")
 
         def job() -> dict:
             if action == "overview":
-                out = fw.overview(*where, kicad_cli=cli,
-                                  refresh_tools=request.get("refresh") is True)
+                out = fw.overview(*where, kicad_cli=cli)
             elif action == "set":
                 out = fw.set_value(*where, str(request.get("key", "")), request.get("value"),
                                    kicad_cli=cli)
@@ -641,12 +732,16 @@ class PanelBridge:
                 gpio = request.get("gpio")
                 out = fw.new_project(*where, int(gpio) if gpio is not None else None,
                                      kicad_cli=cli)
-            elif action == "run":
-                out = fw.run(*where, kicad_cli=cli)
             elif action == "live_start":
                 out = fw.live_start(*where, kicad_cli=cli)
+            elif action == "devices":
+                out = fw.devices()
+            elif action == "device_start":
+                out = fw.device_start(*where, str(request.get("port") or ""), kicad_cli=cli)
             elif action == "live_status":
                 out = fw.live_status(str(request.get("session", "")))
+            elif action == "live_serial":
+                out = fw.live_serial(str(request.get("session", "")), str(request.get("text") or ""))
             elif action == "live_stop":
                 out = fw.live_stop(str(request.get("session") or "") or None)
             else:

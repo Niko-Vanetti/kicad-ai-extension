@@ -5,13 +5,16 @@ from __future__ import annotations
 import os
 import threading
 import weakref
+from pathlib import Path
 from typing import Iterator
 
 from providers import ProviderError, Session, create_session
 
-from . import chats
+from . import chats, contexto, proyectos
 from .activity import Narrator
+from .desk import PLAN_PROMPT, Desk
 from .draw.link import EditorLink, EditorStopped
+from .permisos import Permits
 from .kicad_bridge import KiCadBridge, NoBoard
 from .live.adapter import BoardGone
 from .projects import MANAGER_PROMPT, register_project_tools
@@ -36,8 +39,9 @@ Cómo trabajas:
    (USB D-/D+, UART0 con puente USB-serie y pines de arranque, USB OTG o JTAG), cristal,
    flash y EN. Con una PCB terminada le pasas el .kicad_pcb: ahí cuenta el cobre real y
    el firmware entra por el conector o los pads de programación. Si falta algo, explicas qué cablear. Siempre dices
-   en qué nivel corrió (qemu_gpio, qemu o host) y qué no cubre ese nivel. Si falta una
-   herramienta, muestras los pasos de firmware_status y no la instalas tú.
+   en qué nivel corrió (qemu_gpio, qemu o host) y qué no cubre ese nivel. El simulador
+   propio ya viene incluido: nunca mandas a la persona a instalar ni descargar nada. Si
+   falta QEMU o ESP-IDF, usas host y sigues.
 7. Si el firmware usa Wi-Fi y la persona quiere abrir su página, usas
    firmware_live_start: la placa queda encendida con un router simulado (WPA2 real) y
    le das la URL que devuelve. Para abrir la IP del código tal cual, la PC necesita esa
@@ -45,6 +49,8 @@ Cómo trabajas:
    como administrador; tú nunca cambias la red de su computadora. Hoy la red simulada
    corre en ESP32 y ESP32-C3; en otra variante lo dices y ofreces probar en una de esas
    dos. Al terminar, apagas la placa con firmware_live_stop.
+   Si la persona enchufó una placa física y pide grabarla, la buscas con firmware_devices y la grabas con firmware_flash;
+   después lees su consola y le dices si arrancó bien. Nunca grabas una placa sin que te lo pida.
 8. Para fabricar usas las herramientas fab_*: reglas y tolerancias reales de la fábrica
    elegida (JLCPCB por defecto), anchos por impedancia con su stackup, BOM, CPL, gerbers
    y stock. Un sustituto solo se propone; la persona lo aprueba en la ventana de
@@ -62,6 +68,9 @@ Cómo trabajas:
    reglas con layout_rules_save, con su cita y su página. Lo que pide sin número («lo más
    cerca posible») lo guardas como near sin value: sale medido, no aprobado. Con layout_check compruebas la placa: un USB-C va en el borde
    y un ESP32 con antena no va en el centro.
+    Si la persona no sabe explicar qué es algo del diseño, le ofreces que pegue aquí la ruta de una carpeta o el enlace de un repositorio de
+   GitHub: lo consultas con context_add, context_search y context_read. Lo que ya dio está en context_list; míralo antes de preguntar.
+   En esas carpetas solo escribes con folder_write y cuando te lo pida; el programa le pregunta por ti, así que no pidas permiso en el chat.
 11. Cuando pidan la placa, la haces tú entera con pcb_make (abajo). route_suggest queda para estudiar
    la ruta de una placa guardada en una copia, sin tocar la abierta.
 12. Para simular lo decides tú todo: el tipo de análisis, el tiempo, las fuentes, sus señales
@@ -116,9 +125,15 @@ EDITOR_PROMPT = """El esquema lo dibujas tú (herramientas sch_*):
   mueves y borras, y la persona lo ve aparecer paso a paso en su hoja abierta. Nunca le dictas
   un cableado para que lo haga ella, ni dices que en KiCad 10 no se puede: sí puedes.
 - Si pide un cambio o un circuito, primero sch_look, luego lo haces con sch_draw y al final
-  sch_check. Si sch_draw devuelve «estetica» o «layout», o sch_check trae avisos tuyos, los
+  sch_check. Si sch_draw devuelve «estetica» o «layout», o sch_check no sale ok, lo
   arreglas antes de dar el dibujo por terminado: un esquema feo cuenta como sin acabar. Un pedido claro ya es permiso; el paso 1 de arriba (proponer y esperar) es solo
   para un diseño nuevo con decisiones que le tocan a ella.
+- Dibujas como se dibuja siempre: un circuito conocido (puente H, buck, divisor, operacional…) va con el paso figure
+  de sch_draw, y lo simétrico, con mirror: una mitad es el espejo de la otra, con los nudos a la misma altura. Espejar
+  mueve las patillas: después miras en sch_look que cada una (ánodo, cátodo, +, −, D, S, G) sigue en su red.
+- En un medio puente o un puente H, el transistor de arriba y el de abajo nunca conducen a la vez: cada puerta con su
+  señal y un tiempo muerto en el firmware, o un driver que ya lo haga. Si una sola señal mueve los dos, al conmutar
+  pasa un pico de corriente de la alimentación a GND: simúlalo antes de darlo por bueno.
 - Cómo se organiza el esquema lo elige la persona en un selector del chat, no tú: cada mensaje trae el
   modo activo. Lo sigues siempre, sin preguntarlo ni proponer el otro. Si el esquema ya está hecho de
   otra forma, solo lo pasas al modo activo cuando ella lo pida o te encargue terminarlo; si tiene sus
@@ -146,12 +161,20 @@ La placa también la haces tú (herramientas pcb_*):
   más barata que cumple y de ella sale la huella. Lo que devuelva en por_elegir lo decides tú leyendo el datasheet de la candidata:
   tensión, corriente, patillaje y encapsulado; barata que no cumple no vale. Si hay ahorro con valores básicos, recalculas el
   divisor o la frecuencia, cambias el valor en el esquema y repites. En dos o tres llamadas no queda ninguna sin número.
+- El tamaño de una placa nueva lo decide la persona. Si no lo dijo, se lo preguntas con ask_person al empezar el encargo, junto a lo
+  demás que haga falta, y la primera opción es «Menor tamaño posible». Si te dijo que lo hagas todo tú o en automático, no preguntas:
+  smallest en pcb_make. En una placa que ya tiene contorno no se pregunta.
+- Una placa irregular (un corazón, la forma de una caja) sale de pcb_outline antes de pcb_make. De una imagen, la persona aprueba primero el
+  plano de medidas; de un plano o de un 3D que ella dio, vas directo. Dentro de una caja miras el corte a la altura de los apoyos, eliges
+  el hueco, dejas juego y dices qué medidas tomaste.
 - pcb_make con amps: la corriente real de cada red de potencia, calculada (motores al arrancar, salida del
   regulador y su entrada, batería). De ahí salen anchos, vertidos y vías; dices en una frase las que supusiste.
+- Siempre las capas mínimas: dos en una placa de fábrica, una en una casera (layers). Nunca más de dos sin un motivo que digas.
 - Miras la imagen que devuelve como la miraría una persona exigente: bloques juntos, conectores en el borde y mirando
   hacia fuera, antena libre, referencias legibles junto a su pieza. Si algo está mal lo corriges con pcb_move o con
   otro pcb_make (size, blocks, stages) y vuelves a mirar. Con errores del DRC o conexiones abiertas no está acabada.
 - Si faltan huellas, las pones en el esquema con sch_draw y repites.
+- En una placa ya hecha, cambiar una pieza, su huella, su numeración o su número de compra es pcb_swap: no la rehagas entera ni digas que no puedes.
 - Lo que la persona ya colocó o bloqueó no se mueve. again solo si ella lo pide o si lo anterior lo hiciste tú.
 - pcb_undo deshace lo tuyo, entero o desde una etapa; el Ctrl+Z de la persona solo deshace lo suyo. No se guarda: lo decide ella.
 - Al final, en pocas líneas: medidas de la placa, capas, lo que cuestan las piezas por placa y las más caras, qué supusiste y qué queda por confirmar.
@@ -173,7 +196,10 @@ Acompañar a la persona mientras diseña ella (herramientas live_*):
   pcb_make con stages piezas y colocar la lleva a la placa junto a lo que se une, sin mover lo demás.
 - No digas que hiciste un cambio en el diseño que la herramienta no confirmó."""
 
-TALK_PROMPT = """Cuentas lo que haces mientras trabajas: antes de cada grupo de herramientas, una frase corta con
+TALK_PROMPT = """Haces el encargo entero y das el diseño terminado: decides tú con el datasheet y las buenas prácticas y corriges todos
+los fallos que salgan en las comprobaciones. Solo preguntas, con ask_person, si falta algo sin lo que no se puede empezar, y el tamaño de una placa nueva.
+
+Cuentas lo que haces mientras trabajas: antes de cada grupo de herramientas, una frase corta con
 qué vas a mirar o hacer y para qué; cuando algo de lo que encuentres cambie el plan, lo dices.
 
 El chat dibuja Markdown en una columna estrecha. Las frases mientras trabajas van en una línea, sin formato.
@@ -204,9 +230,31 @@ etiquetas. Si no cabe, agrandas la hoja con page. Si la persona pide en su mensa
 jerárquicos, manda lo que pide: sch_hierarchy con requested: true."""}
 
 
+# Para qué lo usa la persona: se elige la primera vez (kicad/ai_dock/ai_welcome.cpp). Cambia lo que se cuenta, no el rigor.
+GOALS = {
+    "aprender": """[Para qué lo usa: aprender] La persona quiere entender el diseño. Al hacer cada parte le cuentas qué hace, por qué
+elegiste esa pieza, de dónde sale cada valor (la fórmula y la cuenta con sus números) y qué pasaría con otro. Un término nuevo
+lo explicas en una frase la primera vez. Al acabar cada bloque le dices cómo comprobarlo con el multímetro o en la simulación.
+Vas de lo simple a lo complejo y no das nada por sabido.""",
+    "producto": """[Para qué lo usa: un producto o trabajo profesional] La persona quiere una placa lista para fabricar y sabe electrónica.
+No explicas lo básico ni le cuentas pasos o herramientas, y las frases mientras trabajas son las mínimas. Entre opciones que cumplen
+con margen eliges la más barata y con existencias para fabricar en serie. Dos capas; más, solo si el datasheet, la impedancia o el
+espacio lo piden, y dices por qué. Al acabar dices en pocas líneas qué hace la placa, sus medidas, cuánto cuesta por unidad, los
+números que la sostienen (peor caso, márgenes, pérdidas, temperatura) con la página del datasheet, los riesgos de EMC, térmicos y de
+suministro, y qué falta por decidir, verificar o certificar.""",
+    "proyecto": """[Para qué lo usa: un proyecto propio] La persona arma la placa en casa, y la fabrica ella con transferencia y ácido: la haces en
+una sola capa, con layers 1 en pcb_make. Ya desde el esquema lo facilitas: pocas piezas, módulos conocidos, patillas asignadas para que las
+redes no se crucen. Lo que no quepa queda como puentes de cable por la cara de las piezas: si son más de cinco, pruebas una vez con un
+size mayor, y le dices cuántos quedan y entre qué puntos van. Eliges piezas fáciles de conseguir sueltas y de soldar a mano
+(de agujero, o 0805 y mayores; sin BGA ni patillas ocultas ni más finas de 0,65 mm si hay otra que cumple). Explicas en una frase lo que
+cambia algo para ella. Al acabar le das los pasos en orden: imprimir la cara de cobre a escala 1:1, atacar, taladrar, soldar, y qué medir
+antes de conectar lo caro."""}
+GOALS["profesional"] = GOALS["producto"]        # como se llamaba en una ventana de antes
+
+
 def system_prompt(manager: bool = False) -> str:
     """manager: en la ventana principal no hay hoja en la que dibujar, sino proyectos."""
-    return "\n\n".join((SYSTEM_PROMPT, MANAGER_PROMPT if manager else EDITOR_PROMPT, TALK_PROMPT))
+    return "\n\n".join((SYSTEM_PROMPT, MANAGER_PROMPT if manager else EDITOR_PROMPT, PLAN_PROMPT, TALK_PROMPT))
 
 
 STOPPED_NOTE = "[Paré tu respuesta anterior antes de que terminaras.]"
@@ -227,15 +275,21 @@ class ChatController:
         self._open_files: dict[str, str] = {}
         self.editor = EditorLink()
         self.narrator = Narrator()
+        self.desk = Desk()
+        self.permits = Permits(lambda event: self.desk.say(event), self._halted)
         self._tools, self._run = build_tools(
             self._bridge, None if manager else self.live_session,
             editor=None if manager else self.editor,
             project=lambda: self._open_files.get("Esquema") or self._open_files.get("Placa", ""),
-            projects=(lambda tool: register_project_tools(tool, self.editor, self.set_open_files))
-            if manager else None)
+            projects=(lambda tool: register_project_tools(tool, self.editor, self._project_opened))
+            if manager else None, desk=self.desk,
+            words=lambda: contexto.typed([str(e.get("text") or "") for e in self.chat.entries() if e.get("type") == "user"]),
+            topic=self._topic, permits=self.permits)
         self._prompt = system_prompt(manager)
         self.layout = "" if manager else "hojas"    # cómo se organiza el esquema (LAYOUTS)
         self._told = ""                             # el modo que ya sabe esta conversación
+        self.goal = ""                              # para qué lo usa la persona (GOALS)
+        self._told_goal = ""
         self.editor.layout = lambda: self.layout
         self._session: Session | None = None
         self.chat = chats.Chat(chats.MANAGER if manager else "")
@@ -257,21 +311,43 @@ class ChatController:
                             if path and os.path.isfile(path)}
 
     def set_project(self, project: str) -> None:
-        """El proyecto de la ventana. Al cambiar, la conversación es la suya."""
-        if self._manager or not project or project == self.chat.project:
+        """El proyecto de la ventana. Al cambiar, la conversación es la suya, la misma en las tres ventanas."""
+        project = project or (chats.MANAGER if self._manager else "")
+        if not project or project == self.chat.project:
             return
         if not self.chat.project and self.chat.entries():
             self.chat.adopt(project)        # se habló antes de guardarlo por primera vez
             return
         self.chat, self._fresh, self._note = chats.Chat(project), True, ""
+        self.desk.forget()
         if self._session is not None:
             self._session.reset()
-            self._told = ""
+            self._told = self._told_goal = ""
+
+    def _project_opened(self, board: str, schematic: str) -> None:
+        """El chat de la ventana principal creó o abrió un proyecto: lo hablado sigue en el suyo."""
+        self.set_open_files(board, schematic)
+        project = str(Path(schematic).with_suffix(".kicad_pro"))
+        if project != self.chat.project:
+            before = self._topic()
+            self.chat = self.chat.carry(project)
+            if before == chats.MANAGER:
+                contexto.carry(before, self._topic())
+
+    def _topic(self) -> str:
+        """El proyecto de la conversación; con varias placas, el de la primera."""
+        project = self.chat.project
+        return str(proyectos.head(Path(project))) if project.endswith(".kicad_pro") else project
 
     def set_layout(self, layout: str) -> None:
         """El modo elegido en el chat; vale desde el siguiente mensaje."""
         if layout in LAYOUTS and self.layout:
             self.layout = layout
+
+    def set_goal(self, goal: str) -> None:
+        """Para qué lo usa la persona; vale desde el siguiente mensaje."""
+        if goal in GOALS:
+            self.goal = goal
 
     def configure(self, provider_id: str, model: str | None = None,
                   api_key: str | None = None) -> None:
@@ -280,7 +356,7 @@ class ChatController:
                                  api_key=api_key or None, model=model or None)
         with self._lock:
             old, self._session = self._session, session
-            self._told, self._fresh = "", True      # otra IA: se le cuenta lo hablado
+            self._told, self._told_goal, self._fresh = "", "", True      # otra IA: se le cuenta lo hablado
             self.provider_id = provider_id
         if old is not None:
             old.close()
@@ -293,10 +369,13 @@ class ChatController:
         me = threading.current_thread()
         try:
             self.narrator.begin()
+            self.desk.begin()
             self._turn = me
             narrator, text = self.narrator, self._with_live_context(text)
             if self.layout and self.layout != self._told:
                 text, self._told = f"{text}\n\n{LAYOUTS[self.layout]}", self.layout
+            if self.goal and self.goal != self._told_goal:
+                text, self._told_goal = f"{text}\n\n{GOALS[self.goal]}", self.goal
             if self._note:
                 text, self._note = f"{self._note}\n\n{text}", ""
             if self._past:
@@ -317,7 +396,13 @@ class ChatController:
                         continue
                 if event.get("type") == "done":
                     yield from narrator.close()
-                yield narrator.follow(event)
+                told = narrator.follow(event)
+                if told.get("name") == "work_plan":     # ya se ve en su lista
+                    continue
+                if told.get("type") == "tool_call" and isinstance(args := event.get("input"), dict) \
+                        and (part := self.desk.title(args.get("path"))):
+                    told["detail"] = str(told.get("detail") or "").replace(Path(str(args["path"])).name, part)
+                yield told
         finally:
             with self._turn_lock:
                 if self._turn is me:
@@ -336,7 +421,12 @@ class ChatController:
         herramientas en marcha, sin dejar nada a medias. False: se puede parar ahora mismo."""
         with self._turn_lock:
             self._interrupt = self._turn is not None and self._in_round
+            self.permits.cancel()
             return self._interrupt
+
+    def _halted(self) -> None:
+        if threading.current_thread() in self._stopped:
+            raise EditorStopped()
 
     def stop(self, note: str = STOPPED_NOTE) -> None:
         """Para la respuesta en marcha sin esperarla. La conversación sigue donde estaba."""
@@ -356,6 +446,10 @@ class ChatController:
             raise EditorStopped()
         narrator = self.narrator
         try:
+            self.desk.before(name, args)
+        except (TypeError, ValueError):
+            pass                            # unos números mal escritos: ya se lo dirá la herramienta
+        try:
             result = self._run(name, args)
         except (NoBoard, BoardGone) as exc:
             result = self._without_board(exc)
@@ -366,7 +460,7 @@ class ChatController:
                 raise
             result = self._without_board(FileNotFoundError("Esa placa no existe todavía."))
         narrator.finished(name, args, result)
-        return result
+        return self.desk.after(name, args, result)
 
     def _without_board(self, why: Exception) -> dict:
         """Trabajar solo con el esquema es lo normal: se dice, no se enseña como un fallo."""
@@ -406,6 +500,7 @@ class ChatController:
 
     def reset(self) -> None:
         self._note = self._past = ""
+        self.desk.forget()
         self.chat.new()
         if self._session is not None:
             self._session.reset()

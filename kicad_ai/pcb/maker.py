@@ -11,6 +11,7 @@ import json
 import math
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from ..draw.link import EditorError, EditorLink, EditorStopped
@@ -20,6 +21,7 @@ from .copper import copper_for
 from .model import BOX, Layout, Part, leaf, turn, turn_box
 from .place import Plan, groups_of, plan_board, slot_in, trodden
 from .silk import _moved, old_names
+from .swap import crossed, loose, onto
 
 EDITOR = "pcbnew"
 PAUSE_BLOCK, PAUSE_NET = 0.35, 0.06     # s, para que se vea cómo se hace
@@ -33,10 +35,16 @@ class Maker:
         self.steps: list[tuple[str, int]] = []      # lo hecho, por etapas, para poder deshacerlo
         self.start = 0                              # dónde empieza lo del último pcb_make
         self.unfilled = False
+        self.blocks: dict[str, list[str]] | None = None     # los que dio la IA en vez de los del esquema
+        self.face = ""                              # la única cara con cobre, en una placa de una capa
         self.kept: set[str] | None = None           # si se respetan las pistas que había, las piezas nuevas
 
     def do(self, op: str, timeout: float = 60.0, **args) -> dict:
         return self.link.do(op, timeout, editor=EDITOR, **args)
+
+    def _wait(self, seconds: float) -> None:
+        if not self.link.fast:
+            time.sleep(seconds * self.pause)
 
     def _apply(self, stage: str, order: dict) -> None:
         got = self.do("apply", SLOW, what=str(order.pop("what", stage)), **order)
@@ -50,30 +58,29 @@ class Maker:
     # ---- leer
     def copy(self, folder: str) -> Path:
         out = self.do("snapshot", dir=folder)
-        source, copy = Path(out["source"]), Path(out["path"])
-        for ext in (".kicad_pro", ".kicad_dru"):
-            if source.with_suffix(ext).is_file():
-                copy.with_suffix(ext).write_bytes(source.with_suffix(ext).read_bytes())
-        if out.get("design"):
-            _keep_design(copy.with_suffix(".kicad_pro"), out["design"])
-        self.source = source
-        return copy
+        self.source = Path(out["source"])
+        return complete(out)
 
     def read(self) -> Layout:
         with tempfile.TemporaryDirectory(prefix="kicad-ai-placa-") as folder:
             return Layout.read(self.copy(folder).read_text(encoding="utf-8"))
 
+    def layers(self, layout: Layout) -> tuple[str, ...]:
+        return (self.face,) if self.face else layout.copper_layers()
+
     def frames(self, layout: Layout) -> dict[str, list[str]]:
-        """Los marcos del esquema, si todo está en una hoja: cada uno es un bloque de la placa."""
-        if len({p.sheet.strip("/") for p in layout.parts.values()} - {""}) > 1:
-            return {}
+        """Los marcos del esquema: cada uno es un bloque de la placa. De las hojas que no están a la vista, los guardados."""
         try:
             from ..draw.tree import titles_of
-            return titles_of(self.link.do("state"))
+            seen = titles_of(self.link.do("state"))
         except EditorStopped:
             raise
         except EditorError:
-            return {}
+            seen = {}
+        now = {r for refs in seen.values() for r in refs}
+        saved = {t: left for t, refs in saved_frames(self.source.with_suffix(".kicad_sch")).items()
+                 if t not in seen and (left := [r for r in refs if r not in now])}
+        return {t: refs for t, refs in {**seen, **saved}.items() if any(r in layout.parts for r in refs)}
 
     def rules(self) -> list[dict]:
         """Lo que el datasheet de cada pieza pide cerca."""
@@ -84,15 +91,17 @@ class Maker:
             return []
 
     # ---- etapas
-    def bring(self) -> dict:
-        """Las piezas y conexiones del esquema. A una pieza corriente sin huella se le pone la habitual y se dice."""
+    def bring(self, only: list[str] | None = None) -> dict:
+        """Las piezas y conexiones del esquema. A una pieza corriente sin huella se le pone la habitual y se dice.
+        only: las únicas que pueden cambiar de huella; las demás se quedan con la de la placa."""
+        which = {} if only is None else {"only": only}
         self.link.progress("Trayendo las piezas del esquema")
-        lost = self.do("sync", dry=True)["missing"]
+        lost = self.do("sync", dry=True, **which)["missing"]
         given = {m["ref"]: f for m in lost if (f := huellas.pick(m["lib"], m["value"], m["pins"]))}
         left = [m for m in lost if m["ref"] not in given]
         if left:
             return {"faltan_huellas": left}
-        out = self.do("sync", SLOW, footprints=given)
+        out = self.do("sync", SLOW, footprints=given, **which)
         self.steps.append(("piezas", out.get("steps", 0)))
         return {"nuevas": out.get("added", []), "huellas_supuestas": given, "avisos": out.get("notes", []),
                 **({"quitadas": gone} if (gone := out.get("removed")) else {})}
@@ -114,6 +123,12 @@ class Maker:
             return Plan({}, outline, {})
         named = blocks or self.frames(layout)
         rules = self.rules()
+        before = len(self.steps)
+        if self.face and (over := [r for r in orders.one_face(layout)[1] if r in new]):
+            self.link.progress("Pasando al lado del cobre las piezas de superficie")
+            self._apply("voltear", {"flip": [{"id": parts[r].id} for r in over], "what": "pasar piezas a la cara del cobre"})
+            layout = self.read()
+            parts = layout.parts
         resize = bool(size) and (again or not stay or not outline)      # si no, el contorno de la persona se queda
         known = None if resize else outline
         if size and not stay:
@@ -135,11 +150,13 @@ class Maker:
             self.link.progress("Buscando sitio a las piezas nuevas")
             plan = slot_in(layout, stay, known, rules, named=named, tracks=tracks)
         else:
-            plan = plan_board(layout, named, rules, say=self.link.progress, keep=stay, size=known)
+            plan = plan_board(orders.roomy(layout) if self.face else layout, named, rules, say=self.link.progress, keep=stay, size=known)
         if not plan.clear:                  # amontonadas no sirven: se queda todo como estaba
+            if len(self.steps) > before:
+                self.undo("voltear")
             return plan
         self.do("view", **_box(plan.outline))
-        for order in orders.place_orders(layout, plan, copper, layers=layout.copper_layers(),
+        for order in orders.place_orders(layout, plan, copper, layers=self.layers(layout),
                                          fresh=resize or not outline, clear_copper=clear_copper and self.kept is None,
                                          drop=trodden(layout, plan.at, tracks) + old_names(layout, plan.at)):
             title = order.get("block")
@@ -148,7 +165,7 @@ class Maker:
                 order["what"] = f"colocar {title}"
             order.pop("block", None)
             self._apply("colocar", order)
-            time.sleep(PAUSE_BLOCK * self.pause)
+            self._wait(PAUSE_BLOCK)
         return plan
 
     def route(self, copper) -> int:
@@ -157,10 +174,10 @@ class Maker:
             board = self.copy(folder)
             layout = Layout.read(board.read_text(encoding="utf-8"))
             if layout.outline and orders.ground_of(layout) and not orders.zone_nets(layout):       # se colocó sin rutear
-                self._apply("rutear", {**orders.ground_order(layout, copper, layout.outline, layout.copper_layers()), "what": "plano de masa"})
+                self._apply("rutear", {**orders.ground_order(layout, copper, layout.outline, self.layers(layout)), "what": "plano de masa"})
                 board = self.copy(folder)
             had = Board.from_pcb_file(str(board)) if self.kept is not None else None
-            routed, left = orders.route(board, copper, keep=had is not None)
+            routed, left = orders.route(board, copper, keep=had is not None, face=self.face)
         # Con las mismas medidas con que se buscó el camino, aunque la placa se colocara otro día.
         self._apply("rutear", {**({} if had else {"clear": ["copper"]}), "rules": orders.RULES, "classes": copper.classes(),
                                "what": "preparar las pistas" if had else "quitar pistas"})
@@ -168,7 +185,7 @@ class Maker:
             name = leaf(order.pop("net")) or "red"
             self.link.progress(f"Trazando {name}")
             self._apply("rutear", {**order, "what": f"trazar {name}"})
-            time.sleep(PAUSE_NET * self.pause)
+            self._wait(PAUSE_NET)
         self.routed, self.layout, self.had = routed, layout, had
         return left
 
@@ -178,18 +195,22 @@ class Maker:
         if outline is None:
             raise EditorError("La placa no tiene contorno (Edge.Cuts).")
         missing: list[str] = []
-        for order in orders.finish_orders(self.layout, self.routed, copper, outline,
-                                          orders.clearance_of(self.source), orders.edge_clearance_of(self.source), only=self.kept, had=self.had):
+        stages = groups_of(Layout({r: replace(p, locked=False) for r, p in self.layout.parts.items() if not p.hole}, self.layout.tree),
+                           self.blocks or self.frames(self.layout))
+        for order in orders.finish_orders(self.layout, self.routed, copper, outline, orders.clearance_of(self.source),
+                                          orders.edge_clearance_of(self.source), only=self.kept, had=self.had, face=self.face, stages=stages):
             if order.get("sin_referencia"):
                 missing.extend(order.pop("sin_referencia"))
             order["what"] = "acabar la placa"
             self._apply("acabar", order)
-            time.sleep(PAUSE_BLOCK * self.pause)
+            self._wait(PAUSE_BLOCK)
         return missing
 
-    def make(self, stages=STAGES, blocks=None, amps=None, size=None, keep=(), again=False, unshopped=False) -> dict:
+    def make(self, stages=STAGES, blocks=None, amps=None, size=None, keep=(), again=False, unshopped=False, layers: int | None = None,
+             smallest=True) -> dict:
+        """smallest: sin medida ni contorno, la más pequeña que quepa. En falso no se empieza: la medida la decide la persona."""
         out: dict = {}
-        self.start, self.kept = len(self.steps), None
+        self.start, self.kept, self.blocks = len(self.steps), None, blocks
         try:
             if "piezas" in stages:
                 if not unshopped and (left := shopping.pending(self.link.do("parts", SLOW)["parts"])):
@@ -202,9 +223,18 @@ class Maker:
             layout = self.read()
             if not layout.parts:
                 raise EditorError("La placa no tiene piezas: dibuja antes el esquema.")
+            if (many := several(layout)) and "colocar" in stages:
+                out |= many
+            if "colocar" in stages and not (size or smallest or layout.outline):
+                return out | {"falta_medida": True, "next": self.ask_size(layout)}
             from ..fab.service import refresh_rules
             refresh_rules(str(self.source))
             copper = copper_for(layout, amps)
+            wide = dict(copper.widths)
+            if layers:
+                self.face = orders.one_face(layout)[0] if layers == 1 else ""
+            if self.face:
+                copper = orders.for_home(layout, copper)
             if "colocar" in stages:
                 plan = self.place(layout, copper, list(keep), size, again, blocks, clear_copper="rutear" in stages)
                 out["bloques"] = plan.blocks
@@ -221,6 +251,10 @@ class Maker:
                     out["pistas"] = "Se quedaron las que había. Para trazarlas todas otra vez: stages rutear y acabar."
             if "rutear" in stages:
                 out["sin_unir"] = self.route(copper)
+                out["capas"] = 1 if self.face else len(layout.copper_layers())
+                if self.face and (n := orders.bridges(self.routed, self.face)):
+                    out["puentes"] = (f"{n}: en una cara no cabían todas. Las pistas de {'F.Cu' if self.face == 'B.Cu' else 'B.Cu'} no se atacan: son "
+                                      "cables soldados entre dos agujeros por la cara de las piezas. Con size algo mayor y again pueden salir menos.")
             if "acabar" in stages:
                 if "rutear" not in stages:          # la persona pudo tocarla: se lee otra vez
                     with tempfile.TemporaryDirectory(prefix="kicad-ai-placa-") as folder:
@@ -233,7 +267,7 @@ class Maker:
                 if self.unfilled:
                     out["sin_rellenar"] = "KiCad no pudo rellenar los vertidos: míralo con pcb_check."
             out["corrientes_supuestas_A"] = {leaf(n): round(copper.amps[n], 2) for n in sorted(copper.guessed)}
-            out["anchos_mm"] = {leaf(n): copper.pours.get(n, w) for n, w in copper.widths.items()}
+            out["anchos_mm"] = {leaf(n): copper.pours.get(n, copper.widths[n]) for n in wide}
         finally:
             self.do("finish")
         out.update(self.check(picture=True))
@@ -256,6 +290,41 @@ class Maker:
         finally:
             self.do("finish")
         return {"movidas": [m["ref"] for m in moves], "next": "Las pistas no siguen a la pieza: rutea otra vez."}
+
+    def renew(self, refs: list[str], amps: dict | None = None) -> dict:
+        """Trae del esquema las huellas nuevas de piezas ya colocadas y repasa solo las pistas que llegaban a ellas."""
+        self.start, self.kept, self.blocks = len(self.steps), None, None
+        out: dict = {}
+        try:
+            before = self.read().parts
+            got = self.bring(refs)
+            if left := got.get("faltan_huellas"):
+                raise EditorError("En el esquema hay piezas sin huella: " + ", ".join(m["ref"] for m in left))
+            layout = self.read()
+            out |= {"en_el_esquema_y_no_en_la_placa": got["nuevas"]} if got.get("nuevas") else {}
+            if stuck := sorted(r for r in refs if r in before and r in layout.parts and before[r].id == layout.parts[r].id
+                               and before[r].lib == layout.parts[r].lib):
+                out["siguen_igual"] = stuck
+            here = {r for r in refs if r in layout.parts}
+            if odd := [told for r in sorted(here & set(before)) if (told := crossed(before[r], layout.parts[r]))]:
+                out["polaridad"] = odd
+            if turned := [{"id": layout.parts[r].id, "x": at[0], "y": at[1], "rot": at[2]} for r in sorted(here & set(before))
+                          if before[r].lib != layout.parts[r].lib and (at := onto(before[r], layout.parts[r]))]:
+                self._apply("colocar", {"move": turned, "what": "poner cada patilla donde estaba"})
+                layout = self.read()
+            tracks = layout.tracks()
+            if here and tracks and layout.outline:
+                at = {r: (p.x, p.y, p.rot) for r in here for p in (layout.parts[r],)}
+                if drop := sorted({*trodden(layout, at, tracks), *loose(before, layout, here)}):
+                    self._apply("rutear", {"drop": drop, "what": "quitar las pistas de la huella anterior"})
+                self.kept = here
+                copper = copper_for(layout, amps)
+                out["sin_unir"] = self.route(copper)
+                if missing := self.finish(copper):
+                    out["sin_referencia"] = missing
+        finally:
+            self.do("finish")
+        return out | self.check(picture=True)
 
     def undo(self, stage: str = "") -> int:
         """Deshace lo último que se hizo, entero, o desde una etapa: «rutear» quita pistas, relleno y letras."""
@@ -306,6 +375,15 @@ class Maker:
                 out["_images"] = [image]
         return out
 
+    def ask_size(self, layout: Layout) -> str:
+        area = sum((p.court[2] - p.court[0]) * (p.court[3] - p.court[1]) for p in layout.parts.values())
+        side = 5 * math.ceil(math.sqrt(area * 2) / 5)
+        return (f"Falta la medida y la decide la persona. Pregúntala con ask_person: primero «Menor tamaño posible» (por lo que ocupan las piezas, unos "
+                f"{side:g} x {side:g} mm, o algo más), después una o dos medidas redondas mayores con lo que cambia (cuesta más; más fácil de soldar y de "
+                "atornillar) y «Tiene que caber en algo que ya tengo», para que diga la caja o sus medidas. En la misma tarjeta pregunta la "
+                "forma: rectangular, o irregular a partir de una imagen, un plano DXF o un 3D cuya ruta pegue aquí. Con lo que conteste: size, smallest, o "
+                "pcb_outline si es irregular.")
+
     def look(self) -> dict:
         state = self.do("state")
         layout = self.read()
@@ -316,6 +394,7 @@ class Maker:
                "bloques": groups_of(layout, self.frames(layout)),
                "sin_colocar": sorted(r for r in layout.parts if r not in placed),
                "en": {r: [round(p.x, 2), round(p.y, 2), p.rot] for r, p in layout.parts.items()}}
+        out |= several(layout)
         copper = copper_for(layout)
         out["corrientes_supuestas_A"] = {leaf(n): round(a, 2) for n, a in copper.amps.items()}
         try:
@@ -325,6 +404,60 @@ class Maker:
         except EditorError as err:
             out["esquema"] = str(err)
         return out
+
+
+def several(layout: Layout) -> dict:
+    """Aviso de que en el archivo hay varias placas, con lo que lleva cada una."""
+    found = layout.boards()
+    if not found:
+        return {}
+    told = [{"mm": [round(b["caja"][2] - b["caja"][0], 1), round(b["caja"][3] - b["caja"][1], 1)],
+             "esquina": [round(b["caja"][0], 1), round(b["caja"][1], 1)], "cuantas": len(b["piezas"]), "piezas": b["piezas"][:40]} for b in found]
+    return {"varias_placas": told,
+            "sobre_varias_placas": "Hay más de un contorno en este archivo. Si la persona aún no dijo qué es cada una, pregúntaselo con ask_person antes de "
+                                   "cambiar nada: di qué crees que es cada una por sus piezas, y da como opciones que son placas distintas, copias de la misma "
+                                   "o que no lo sabe (entonces le pides la carpeta o el repositorio donde se explique)."}
+
+
+def saved_frames(path: Path, seen: set[Path] | None = None) -> dict[str, list[str]]:
+    """Los marcos con título de un esquema guardado y de sus hojas, con las piezas que hay dentro de cada uno."""
+    from ..fab.pcbfile import _child, _children, parse_sexpr
+    seen = set() if seen is None else seen
+    if path in seen:
+        return {}
+    seen.add(path)
+    try:
+        tree = parse_sexpr(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, IndexError):
+        return {}
+    spot = lambda node, key: tuple(float(v) for v in (_child(node, key) or ["", 0, 0])[1:3])
+    out: dict[str, list[str]] = {}
+    parts = [(str(q[2]), spot(s, "at")) for s in _children(tree, "symbol") for q in _children(s, "property")
+             if q[1] == "Reference" and not str(q[2]).startswith("#")]
+    texts = [(str(t[1]), spot(t, "at")) for t in _children(tree, "text")]
+    for frame in _children(tree, "rectangle"):
+        a, b = spot(frame, "start"), spot(frame, "end")
+        x0, y0, x1, y1 = min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])
+        title = next((t for t, (x, y) in texts if abs(x - x0) < 4 and abs(y - y0) < 4), "")
+        if title and (refs := [r for r, (x, y) in parts if x0 <= x <= x1 and y0 <= y <= y1]):
+            out[title] = refs
+    for sheet in _children(tree, "sheet"):
+        for q in _children(sheet, "property"):
+            if q[1] in ("Sheetfile", "Sheet file"):
+                for title, refs in saved_frames(path.parent / str(q[2]), seen).items():
+                    out.setdefault(title, refs)
+    return out
+
+
+def complete(shot: dict) -> Path:
+    """Junto a la copia de la placa, su proyecto y sus reglas, con las medidas que tiene ahora el editor."""
+    source, copy = Path(shot["source"]), Path(shot["path"])
+    for ext in (".kicad_pro", ".kicad_dru"):
+        if source.with_suffix(ext).is_file():
+            copy.with_suffix(ext).write_bytes(source.with_suffix(ext).read_bytes())
+    if shot.get("design"):
+        _keep_design(copy.with_suffix(".kicad_pro"), shot["design"])
+    return copy
 
 
 def _keep_design(path: Path, design: dict) -> None:

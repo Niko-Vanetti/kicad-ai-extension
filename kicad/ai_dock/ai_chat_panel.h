@@ -17,6 +17,7 @@
 #include "ai_canvas_ops.h"
 #include "ai_dock_widgets.h"
 #include "ai_rich_text.h"
+#include "ai_work_view.h"
 #include "ai_model_list.h"
 
 #include <functional>
@@ -36,6 +37,7 @@
 
 class EDA_BASE_FRAME;
 class EDA_DRAW_FRAME;
+class KIWAY_PLAYER;
 
 namespace AI_DOCK
 {
@@ -51,6 +53,9 @@ constexpr int         CHAT_REUSE_ID = 29342;
 
 /// Y para una orden del chat del otro editor: GetString() la lleva en JSON y vuelve con el resultado.
 constexpr int         CHAT_ORDER_ID = 29343;
+
+/// Manda una orden a un editor abierto y devuelve lo que contesta, o un objeto vacío.
+nlohmann::json AskEditor( KIWAY_PLAYER* aPlayer, const nlohmann::json& aOrder );
 
 
 /// Un mensaje de la conversación.
@@ -122,6 +127,9 @@ public:
     /// Mientras la IA trabaja, la marca se dibuja y se borra al final de la conversación.
     void SetBusy( bool aBusy );
 
+    /// Mientras se trae una conversación: unos renglones que laten en lugar de la vista vacía.
+    void SetLoading( bool aLoading );
+
     const std::vector<CHAT_MESSAGE>& Messages() const { return m_messages; }
 
     /// Lo que se ve con la conversación vacía.
@@ -179,6 +187,7 @@ private:
     /// Botón redondo para bajar al final, en la vista; vacío si ya se ve.
     wxRect endButton() const;
     void paintEmpty( wxGraphicsContext* aGc, const wxSize& aSize );
+    void paintLoading( wxGraphicsContext* aGc, const wxSize& aSize );
 
     wxString                  m_subtitle;
     std::vector<wxString>     m_examples;
@@ -194,6 +203,10 @@ private:
     wxRect                    m_busyRect;      ///< sitio de la marca animada, sin desplazar
     bool                      m_follow = true; ///< la vista baja con lo nuevo; no, si se subió a leer
     wxTimer                   m_busyTimer;
+    bool                      m_loading = false;
+    wxTimer                   m_loadTimer;
+    wxTimer                   m_introTimer;         ///< la pantalla vacía entra poco a poco
+    wxLongLong                m_introAt = 0;
     wxLongLong                m_busySince;
     wxLongLong                m_quietSince;    ///< desde cuándo no llega nada: la IA piensa
     SLIM_SCROLL               m_scroll;
@@ -208,6 +221,7 @@ private:
 
 
 class AI_ENGINE;
+class ASK_CARD;
 class CANVAS_LINK;
 class MODEL_PICKER;
 class PROBLEM_LIST;
@@ -216,8 +230,10 @@ class PROBLEM_LIST;
 /// Un proveedor del catálogo del motor (providers/catalog.json).
 struct PROVIDER_INFO
 {
-    std::string id;
+    std::string id;            ///< con otra cuenta del mismo, «gemini#2»
     wxString    name;
+    wxString    account;       ///< el sobrenombre que le puso la persona
+    wxString    brand;         ///< el nombre del catálogo, si name lleva el sobrenombre
     std::string auth;          ///< "api_key", "chatgpt_login", "none"
     std::string status;        ///< "planned" si aún no está disponible
     std::string defaultModel;
@@ -236,11 +252,26 @@ struct PROVIDER_INFO
 class AI_CHAT_PANEL : public wxPanel
 {
 public:
+    /// Cambió el proyecto o los ajustes: la conversación que toca, ya.
+    void Renew();
+
+    /// La de otro proyecto antes de que KiCad acabe de cargarlo. Vacío, una sin proyecto.
+    void GoTo( const wxString& aProject );
+
     /// aManager: es el de la ventana principal, sin lista de problemas y con manos para proyectos.
     explicit AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager = nullptr );
     ~AI_CHAT_PANEL() override;
 
     CHAT_VIEW* GetChatView() const { return m_view; }
+
+    /// En la ventana principal: enseña lo que la IA investiga.
+    bool Researching() const;
+
+    /// Hay algo investigado, se vea o no.
+    bool Researched() const;
+
+    /// El botón que enseña o esconde el panel de la derecha; aUseful, si hay algo en él.
+    void ShowSideButton( bool aUseful, bool aShown );
 
     /// Envía el texto de la caja (lo mismo que pulsar Intro o el botón).
     void Send();
@@ -278,6 +309,7 @@ public:
 
 private:
     void onNewChat( wxCommandEvent& aEvent );
+    void newChat();
     void onModelMenu( wxCommandEvent& aEvent );
 
     /// Abre el selector con el grupo de aFocus primero, o con el que está en uso.
@@ -303,6 +335,7 @@ private:
     void sendNow( int aIndex );
 
     /// Parar mientras haya respuesta; enviar o poner en la cola si hay algo escrito.
+    bool hasText() const;
     void updateSend();
     void onKeyDown( wxKeyEvent& aEvent );
 
@@ -317,7 +350,8 @@ private:
 
     void chooseProvider( const PROVIDER_INFO& aProvider );
     void pickModel( const PROVIDER_INFO& aProvider );
-    bool ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey );
+    /// Con aName pregunta también el sobrenombre.
+    bool ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey, wxString* aName = nullptr );
     void forgetKey();
 
     /// Entra en ChatGPT por el navegador y, si sale bien, llama a aThen.
@@ -331,33 +365,90 @@ private:
     void sendToEngine( const wxString& aText, bool aFromBox = true );
 
     /// Trae la conversación guardada del proyecto abierto, si no es la que ya se ve.
-    void loadChat();
+    void loadChat( wxString aProject = wxEmptyString );
+
+    /// Enseña una conversación que llega del motor; aAll cambia lo que se ve por ella.
+    void showChat( const nlohmann::json& aChat, bool aAll );
+
+    /// Lo que se habló en otra ventana del mismo proyecto aparece también en esta.
+    void syncChat();
+
+    /// Un suceso de la respuesta en marcha: del motor de esta ventana o, en la principal, del editor que contesta.
+    void onTurn( const nlohmann::json& aEvent );
+
+    /// La ventana principal enseña en vivo lo que se habla en un editor.
+    void tellManager( const nlohmann::json& aEvent );
+    void onMirrored( const nlohmann::json& aEvent );
+
+    /// Enseña en el dibujo lo que hace la IA, según llegan los sucesos del motor.
+    void showWork( const nlohmann::json& aEvent );
+
+    /// En cuanto hay algo dibujado, el dibujo deja de estar tapado por lo que investiga.
+    void uncover();
+
+    /// Una hoja o una placa sin nada.
+    bool nothingDrawn();
+
+    /// La vista va detrás de la IA, o no. aKeep: lo pidió la persona y vale para las siguientes.
+    void follow( bool aOn, bool aKeep );
 
     /// La IA pide un cambio en el lienzo: se hace y se le contesta.
     void onCanvasOrder( const nlohmann::json& aEvent );
 
     /// La orden es para el otro editor del proyecto (la placa o el esquema): lo abre y se la pasa.
     nlohmann::json otherEditor( const wxString& aEditor, const nlohmann::json& aOrder );
+
+    /// Le pasa una orden a los otros editores donde trabajó en esta respuesta.
+    void tellOthers( const nlohmann::json& aOrder );
     void setBusy( bool aBusy );
     void updateChip();
 
     const PROVIDER_INFO* findProvider( const std::string& aId ) const;
     wxString             loadKey( const std::string& aProvider ) const;
+    void                 loadAccounts();
+    void                 saveAccounts() const;
+    void                 nameAccounts();
+    void                 addAccount();
+    void                 renameAccount();
     void                 storeKey( const std::string& aProvider, const wxString& aKey );
     void                 loadSettings();
     void                 saveSettings() const;
 
     /// Archivo del proyecto abierto, o vacío.
     wxString projectFile() const;
+    void     updateOptions();        ///< para qué se usa y dónde dibuja, en sus botones
+    void     onGoalMenu();
+    void     onLookMenu();
+    void     onPermits();
+    void     showQuestions( const nlohmann::json& aEvent );
     wxString boardPath() const;
     wxString  schematicPath() const; ///< vacío fuera del editor de esquemas
     long long reviewStamp( const wxString& aBoard ) const;
     void     showProblems();
     void     showReviewNote();
     void     onProblemsMenu( const wxPoint& aPos );
+    void     updateProgress();
     void     onBoardTimer( wxTimerEvent& aEvent );
 
     CHAT_VIEW*   m_view;
+    PLAN_LIST*   m_plan;
+    ASK_CARD*    m_ask;
+    std::string  m_permit;                  ///< el permiso que espera la tarjeta, si es uno
+    FLAT_BUTTON* m_goalButton;
+    FLAT_BUTTON* m_lookButton;
+    FLAT_BUTTON* m_sideButton;       ///< enseña o esconde el panel de la derecha
+    bool         m_sideShown = false;
+    int          m_options = -1;     ///< lo que dicen ya esos botones
+    double       m_part = 0.0;        ///< lo hecho de la tarea en marcha
+    std::unique_ptr<WORK_VIEW> m_work;  ///< los cuadros sobre el dibujo
+    bool         m_followAi = true;     ///< la persona quiere que la vista vaya detrás
+    bool         m_following = true;    ///< y ahora mismo va
+    bool         m_sound = true;
+    wxWeakRef<wxWindow>         m_remote;   ///< el chat del editor que contesta, si esta es la principal
+    bool                        m_mirroring = false;
+    std::vector<nlohmann::json> m_waiting;  ///< lo suyo mientras la principal acaba su propia frase
+    std::set<wxString> m_others;        ///< los otros editores donde trabajó en esta respuesta
+    long long    m_chatStamp = 0;       ///< cómo estaba la carpeta de conversaciones
     TEXT_BOX*    m_input;
     FLAT_BUTTON* m_send;
     FLAT_BUTTON* m_stop;            ///< solo cuando m_send sirve para la cola
@@ -369,6 +460,7 @@ private:
     wxString     m_urgent;          ///< lo que se envía en cuanto la IA suelte lo que hace
 
     wxString m_chatProject;         ///< de qué proyecto es la conversación que se ve
+    bool     m_blank = false;       ///< conversación nueva de la que la IA aún no sabe
     bool     m_chatLoaded = false;
 
     std::unique_ptr<AI_ENGINE> m_engine;
@@ -381,11 +473,13 @@ private:
     bool                       m_inOrder = false;   ///< cambiando de proyecto
     bool                       m_stopped = false;   ///< la persona paró esta respuesta
     bool                       m_failed = false;    ///< esta respuesta acabó en error
+    wxString                   m_asked;             ///< preguntado desde el dibujo mientras se preparaba otra cosa
     int                        m_sendTurn = 0;      ///< cambia al parar antes de enviar
     std::map<std::string, std::vector<std::string>> m_models; ///< modelos ya pedidos, por proveedor
     std::map<std::string, std::string> m_modelErrors;         ///< por qué no llegó una lista
     std::set<std::string>      m_loading;                     ///< listas pedidas y sin contestar
     RECENT_MODELS              m_recents;
+    RECENT_MODELS              m_hiddenModels;      ///< los que la persona apagó en la lista
     wxWeakRef<MODEL_PICKER>    m_picker;
     std::string                m_pickFocus;
     wxLongLong                 m_pickerClosed = 0;
@@ -394,6 +488,7 @@ private:
 
     /// Claves que no se pudieron guardar en el almacén del sistema: solo en memoria.
     std::map<std::string, wxString> m_sessionKeys;
+    std::map<std::string, std::string> m_accounts;  ///< sobrenombre de cada cuenta, y las que hay de más (gemini#2)
 
     PROBLEM_LIST*                m_problemList = nullptr;
     std::unique_ptr<CANVAS_LINK> m_canvas;

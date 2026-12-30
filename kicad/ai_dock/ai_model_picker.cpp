@@ -5,7 +5,9 @@
  */
 
 #include "ai_model_picker.h"
+#include "ai_provider_logos.h"
 
+#include <wx/bmpbndl.h>
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
 #include <wx/display.h>
@@ -13,6 +15,7 @@
 #include <wx/sizer.h>
 #include <wx/textctrl.h>
 
+#include <map>
 #include <memory>
 
 namespace AI_DOCK
@@ -132,6 +135,13 @@ private:
     {
         aEvent.Skip();
 
+        // La fila del pie es una sola: al salir el ratón deja de estar señalada.
+        if( aEvent.Leaving() && m_rows.size() == 1 )
+        {
+            m_selected = -1;
+            Refresh();
+        }
+
         if( m_scroll.OnMouse( aEvent ) || aEvent.Leaving() )
             return;
 
@@ -195,11 +205,24 @@ private:
             if( top + h < 0 || top > size.y )
                 continue;
 
-            const int left = side + pad;
-            const int room = size.x - 2 * left;
+            int left = side + pad;
+            int room = size.x - 2 * left;
+
+            // Los logos se dibujan sobre el fondo de la fila, después de señalarla.
+            const int mark = row.logo ? FromDIP( 15 ) : 0;
+            const int markX = left;
+            left += mark ? mark + FromDIP( 8 ) : 0;
+            room -= mark ? mark + FromDIP( 8 ) : 0;
+
+            auto drawLogo = [&]( const wxColour& aColour, int aTop, int aHeight )
+            {
+                if( const wxBitmap& bitmap = logo( row.provider, aColour, mark ); bitmap.IsOk() )
+                    gc->DrawBitmap( bitmap, markX, aTop + ( aHeight - mark ) / 2, mark, mark );
+            };
 
             if( row.kind == PICK_ROW::KIND::HEADER )
             {
+                drawLogo( theme.Muted(), top + FromDIP( 3 ), h - FromDIP( 3 ) );
                 text( row.label, theme.SmallFont(), theme.Muted(), left, room, top + FromDIP( 3 ),
                       h - FromDIP( 3 ), false );
                 continue;
@@ -217,7 +240,18 @@ private:
                                FromDIP( 5 ), theme.Bg3() );
             }
 
+            drawLogo( theme.Text(), top, h );
             int right = room;
+
+            if( row.toggle )
+            {
+                const double w = FromDIP( 26 ), t = FromDIP( 14 ), knob = t - FromDIP( 4 );
+                const double x = left + room - w, at = top + ( h - t ) / 2.0;
+                FillRoundRect( gc.get(), wxRect2DDouble( x, at, w, t ), t / 2, row.off ? theme.Line() : theme.Accent() );
+                FillRoundRect( gc.get(), wxRect2DDouble( row.off ? x + FromDIP( 2 ) : x + w - knob - FromDIP( 2 ), at + FromDIP( 2 ), knob, knob ),
+                               knob / 2, row.off ? theme.Muted() : theme.OnAccent() );
+                right -= static_cast<int>( w ) + FromDIP( 10 );
+            }
 
             if( row.current )
             {
@@ -235,13 +269,36 @@ private:
                          + FromDIP( 8 );
             }
 
-            text( row.label, row.current ? theme.BoldFont() : theme.Font(), theme.Text(), left, right,
+            text( row.label, row.current ? theme.BoldFont() : theme.Font(), row.off ? theme.Dim() : theme.Text(), left, right,
                   top, h, false );
         }
 
         m_scroll.Paint( gc.get() );
     }
 
+    /// El logo de aProvider de ese color y tamaño; se dibuja una vez.
+    const wxBitmap& logo( const std::string& aProvider, const wxColour& aColour, int aSize )
+    {
+        static const wxBitmap none;
+
+        if( aSize <= 0 )
+            return none;
+
+        const std::string color( aColour.GetAsString( wxC2S_HTML_SYNTAX ).ToUTF8() );
+        const std::string key = aProvider + color + std::to_string( aSize );
+
+        if( auto it = m_logos.find( key ); it != m_logos.end() )
+            return it->second;
+
+        std::string svg = ProviderLogo( aProvider );
+
+        for( size_t at = 0; ( at = svg.find( "currentColor", at ) ) != std::string::npos; )
+            svg.replace( at, 12, color );
+
+        return m_logos[key] = svg.empty() ? wxBitmap() : wxBitmapBundle::FromSVG( svg.c_str(), wxSize( aSize, aSize ) ).GetBitmap( wxSize( aSize, aSize ) );
+    }
+
+    std::map<std::string, wxBitmap> m_logos;
     std::vector<PICK_ROW> m_rows;
     int                   m_selected = -1;
     int                   m_pressed = -1;
@@ -262,9 +319,14 @@ MODEL_PICKER::MODEL_PICKER( wxWindow* aAnchor, std::function<void( const PICK_RO
     m_list = new PICK_LIST( this );
     m_list->OnPick = [this]( const PICK_ROW& aRow ) { pick( aRow ); };
 
+    m_foot = new PICK_LIST( this );
+    m_foot->OnPick = m_list->OnPick;
+    m_foot->Hide();
+
     wxBoxSizer* top = new wxBoxSizer( wxVERTICAL );
     top->Add( m_search, 0, wxEXPAND | wxALL, FromDIP( 8 ) );
     top->Add( m_list, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 1 );
+    top->Add( m_foot, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM | wxTOP, 1 );
     SetSizer( top );
 
     Bind( wxEVT_PAINT, &MODEL_PICKER::onPaint, this );
@@ -291,6 +353,13 @@ MODEL_PICKER::MODEL_PICKER( wxWindow* aAnchor, std::function<void( const PICK_RO
 }
 
 
+void MODEL_PICKER::SetManaging( bool aManaging )
+{
+    m_managing = aManaging;
+    m_search->Clear();
+}
+
+
 void MODEL_PICKER::SetCustomTarget( const std::string& aProvider, const std::string& aName )
 {
     m_customProvider = aProvider;
@@ -301,6 +370,17 @@ void MODEL_PICKER::SetCustomTarget( const std::string& aProvider, const std::str
 void MODEL_PICKER::SetRows( std::vector<PICK_ROW> aRows )
 {
     const bool first = m_rows.empty();
+    const auto foot = std::find_if( aRows.begin(), aRows.end(), []( const PICK_ROW& row )
+                                    { return row.value == "manage" || row.value == "managed"; } );
+    m_foot->Show( foot != aRows.end() );
+
+    if( foot != aRows.end() )
+    {
+        m_foot->SetRows( { *foot }, -1 );
+        m_foot->SetMinSize( wxSize( -1, m_foot->ContentHeight() ) );
+        aRows.erase( foot );
+    }
+
     m_rows = std::move( aRows );
     filter( !first );
     place();
@@ -373,7 +453,8 @@ void MODEL_PICKER::place()
     const int    below = area.GetBottom() - anchor.GetBottom() - 2 * gap;
     const bool   up = above >= FromDIP( 260 ) || above >= below;
     const int    width = std::min( FromDIP( 330 ), area.width );
-    const int    want = m_search->GetBestSize().y + FromDIP( 16 ) + m_list->ContentHeight() + 2;
+    const int    want = m_search->GetBestSize().y + FromDIP( 16 ) + m_list->ContentHeight() + 2
+                         + ( m_foot->IsShown() ? m_foot->ContentHeight() + 2 : 0 );
     const int    height = std::max( FromDIP( 120 ), std::min( { want, FromDIP( 430 ), up ? above : below } ) );
     const int    x = std::clamp( anchor.x, area.x, area.x + area.width - width );
 
@@ -390,6 +471,13 @@ void MODEL_PICKER::pick( const PICK_ROW& aRow )
 
     const PICK_ROW picked = aRow;
     auto           onPick = m_onPick;
+
+    if( picked.toggle || picked.value == "manage" || picked.value == "managed" )
+    {
+        onPick( picked );
+        return;
+    }
+
     dismiss();
     onPick( picked );
 }
@@ -451,6 +539,9 @@ void MODEL_PICKER::onPaint( wxPaintEvent& )
     dc.SetPen( wxPen( THEME::Get().Line() ) );
     dc.SetBrush( wxBrush( THEME::Get().Bg1() ) );
     dc.DrawRectangle( GetClientRect() );
+
+    if( m_foot->IsShown() )
+        dc.DrawLine( 0, m_foot->GetPosition().y - 1, GetClientSize().x, m_foot->GetPosition().y - 1 );
 }
 
 } // namespace AI_DOCK

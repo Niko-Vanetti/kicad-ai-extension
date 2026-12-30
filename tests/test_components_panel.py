@@ -168,3 +168,15 @@ def test_bridge_answers_component_commands(tmp_path, monkeypatch):
     assert first["type"] == "components"
     assert [h["lib_id"] for h in first["hits"]] == ["Device:D_TVS"]
     assert second["type"] == "error"
+
+
+def test_offer_is_the_cheapest_with_stock():
+    from types import SimpleNamespace as NS
+    from kicad_ai.components import panel
+
+    def part(mfr, lcsc, stock, price):
+        return NS(mfr=mfr, lcsc=lcsc, package="SOT-223", stock=stock, unit_price=lambda n: price)
+    shop = NS(search=lambda q: [part("AMS1117-3.3", "C1", 0, 0.01), part("AMS1117-3.3", "C2", 900, 0.034), part("AMS1117-3.3", "C3", 50, 0.2),
+                                part("LM1117", "C4", 900, 0.001)])
+    assert panel.offer("Regulator_Linear:AMS1117-3.3", shop) == {"lcsc": "C2", "mfr": "AMS1117-3.3", "package": "SOT-223", "stock": 900, "price": "0,034 USD"}
+    assert panel.offer("Device:R", shop) == {}          # una resistencia cualquiera no es una pieza de la tienda

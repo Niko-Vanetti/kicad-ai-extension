@@ -8,13 +8,13 @@
  * @file ai_firmware_page.h
  * La pestaña Firmware del panel de abajo, en dos tarjetas:
  *
- * - Programa: el chip del proyecto, los botones para compilar, subir y encender
- *   la placa simulada, y una lista corta de lo que está listo o falta (código,
- *   cableado para subirlo y programas de la computadora). Cada fila lleva a su sitio.
- * - A la derecha, una vista a la vez: la consola serie, los pines con sus redes, el
- *   cableado de subida revisado en el cobre o el esquema, y los ajustes (chip, cómo
- *   se simula, tiempo, y los programas con los pasos para instalar los que faltan;
- *   el panel no instala nada).
+ * - Programa: el chip del proyecto, el botón que compila, sube y deja encendida la
+ *   placa simulada, y una lista corta de lo que está listo o falta (código y cableado
+ *   para subirlo). Cada fila lleva a su sitio.
+ * - A la derecha, una vista a la vez: la consola serie, que va en los dos sentidos, los
+ *   pines con sus redes y el cableado de subida revisado en el cobre o el esquema.
+ *
+ * No hay ajustes: el chip sale del esquema y el simulador viene incluido.
  *
  * Todo el trabajo lo hace el motor (kicad_ai/firmware_panel.py).
  */
@@ -89,14 +89,13 @@ private:
     {
         CONSOLE,
         PINS,
-        WIRING,
-        SETTINGS
+        WIRING
     };
 
     wxWindow* buildProgramColumn();
     wxWindow* buildDetailColumn();
     wxWindow* buildWiringView( wxWindow* aParent );
-    wxWindow* buildSettingsView( wxWindow* aParent );
+    wxWindow* buildConsoleView( wxWindow* aParent );
     void      showView( VIEW aView );
 
     /// Pide una acción al motor; la respuesta llega a onReply en el hilo de la interfaz.
@@ -104,24 +103,29 @@ private:
     void onReply( const std::string& aAction, const nlohmann::json& aEvent );
     void showOverview();
     void showChip();
-    void showTools();
     void showUpload();
     void showStatus();
     void showCable();
-    void showRun( const nlohmann::json& aRun );
     void showLive( const nlohmann::json& aSession );
     void showButtons();
 
-    void onSettingClicked( int aRow );
+    /// Añade lo nuevo de la consola sin mover la vista de quien está leyendo arriba.
+    void showSerial( const nlohmann::json& aSession );
+    void sendSerial();
     void onStatusClicked( int aRow );
 
     /// Abre sobre aList el menú de una opción ("folder", "target", "level"…).
     void editSetting( const std::string& aKey, wxWindow* aList );
-    void onToolClicked( int aRow );
     void chooseFolder();
     void openFolder();
-    void runFirmware();
-    void toggleLive();
+    void togglePower();
+
+    /// Graba la placa enchufada por USB, o cierra su consola.
+    void toggleDevice();
+    void flashOn( const std::string& aPort );
+
+    /// Si se enchufó o quitó algo, vuelve a preguntar qué placas hay.
+    void lookAtPorts();
     void openPage();
     void askAssistant();
     void setNote( wxStaticText* aLabel, const wxString& aText, const wxColour& aColour );
@@ -129,7 +133,6 @@ private:
 
     wxString boardPath() const;
     wxString schematicPath() const;
-    bool     liveAvailable() const;
 
     COLUMN_FLOW m_flow;
 
@@ -138,7 +141,7 @@ private:
     wxStaticText* m_chipTitle;
     wxStaticText* m_chipSub;
     FLAT_BUTTON*  m_run;
-    FLAT_BUTTON*  m_live;
+    FLAT_BUTTON*  m_flash;
     FLAT_BUTTON*  m_openPage;
     FLAT_BUTTON*  m_askAi;
     wxStaticText* m_runNote;
@@ -150,15 +153,14 @@ private:
     TAB_STRIP*    m_views;
     wxSimplebook* m_book;
     wxTextCtrl*   m_serial;
+    TEXT_BOX*     m_input;
+    FLAT_BUTTON*  m_ending;
+    FLAT_BUTTON*  m_send;
     ROW_LIST*     m_pins;
     wxStaticText* m_uploadTitle;
     wxStaticText* m_uploadSource;
     ROW_LIST*     m_paths;
     wxStaticText* m_uploadNote;
-    ROW_LIST*     m_settings;
-    ROW_LIST*     m_tools;
-    wxStaticText* m_toolsNote;
-    FLAT_BUTTON*  m_recheck;
 
     AI_ENGINE*            m_engine = nullptr;
     EDA_BASE_FRAME*       m_frame = nullptr;
@@ -167,11 +169,17 @@ private:
 
     nlohmann::json           m_overview;     ///< lo último que dio el motor
     std::vector<std::string> m_statusKeys;   ///< a dónde lleva cada fila de m_status
-    std::vector<std::string> m_settingKeys;  ///< qué opción es cada fila de m_settings
     std::string              m_session;      ///< placa encendida en tiempo real
     std::string              m_pageUrl;      ///< página que sirve el firmware
+    std::string              m_device;       ///< puerto de la placa física de esa sesión
+    bool                     m_flashed = false;
+    wxString                 m_portsSeen;    ///< los puertos serie que había la última vez
     wxTimer                  m_poll;
-    bool                     m_running = false;
+    wxTimer                  m_watch;        ///< mira si se enchufa una placa
+    long long                m_serialSeen = 0;    ///< líneas de la consola ya puestas
+    wxString                 m_serialOpen;        ///< la última, si el programa aún no la acaba
+    int                      m_endingPick = 1;    ///< qué se añade al enviar
+    bool                     m_running = false;   ///< compilando
     bool                     m_polling = false;
     bool                     m_runHint = false;  ///< m_runNote muestra cómo empezar
     long long                m_overviewSeq = 0;

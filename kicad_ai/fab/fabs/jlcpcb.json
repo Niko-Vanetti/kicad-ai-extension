@@ -558,24 +558,7 @@
           "degrees": 270
         }
       ]
-    },
-    "position_corrections": [
-      {
-        "pattern": "^PinHeader_2x03_P1\\.27mm_Vertical",
-        "dx": -1.27,
-        "dy": -0.64
-      },
-      {
-        "pattern": "^PinHeader_2x05_P1\\.27mm_Vertical",
-        "dx": -2.54,
-        "dy": -0.64
-      },
-      {
-        "pattern": "^USB_C_Receptacle_XKB_U262-16XN-4BVC11",
-        "dx": 0.0,
-        "dy": -1.44
-      }
-    ]
+    }
   },
   "gerbers": {
     "layers_common": [

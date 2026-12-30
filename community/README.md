@@ -29,6 +29,9 @@ No guarda:
 
 ## Estructura
 
+Esto es la plantilla con la que empezó la base. Hoy cada pieza tiene allí su carpeta,
+`Components/<PIEZA>/`, con `3D/` y `Sim/`: lo explica su `ORGANIZACION.md`.
+
 ```
 parts/<familia>/<fabricante>/<mpn>.json   un archivo por pieza
 schema/component.schema.json              formato de un registro

@@ -118,12 +118,12 @@ def refresh(link, project: Callable[[], str] | None = None) -> str:
 def kicad_footprints(libs, words: str, limit: int = 12) -> list[str]:
     terms = [t for t in re.split(r"[\s,]+", words.lower()) if t]
     found = []
-    for lib, folder in libs.fp.items():
-        if lib == shelf.NICK or not folder.is_dir():
+    for lib in libs.fp:
+        if lib == shelf.NICK:
             continue
-        for path in folder.glob("*.kicad_mod"):
-            if all(t in path.stem.lower() for t in terms):
-                found.append(f"{lib}:{path.stem}")
+        for name in libs.footprint_names(lib):
+            if all(t in name.lower() for t in terms):
+                found.append(f"{lib}:{name}")
     return sorted(found, key=len)[:limit]
 
 

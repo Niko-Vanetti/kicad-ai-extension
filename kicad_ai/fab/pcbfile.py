@@ -55,6 +55,18 @@ def _child(node, name):
 
 
 @dataclass
+class Pad:
+    """Una patilla en el dibujo de la biblioteca: sin girar, vista desde arriba y con Y hacia arriba (mm)."""
+    num: str
+    name: str                  # nombre de la patilla en el símbolo («K», «GND»); "" si no lo tiene
+    x: float
+    y: float
+    w: float
+    h: float
+    drill: bool = False
+
+
+@dataclass
 class Footprint:
     ref: str
     value: str
@@ -70,6 +82,7 @@ class Footprint:
     dnp: bool = False
     board_only: bool = False
     fields: dict[str, str] = field(default_factory=dict)
+    pads: list[Pad] = field(default_factory=list)
 
     @property
     def package(self) -> str:
@@ -143,7 +156,25 @@ def _footprint(node) -> Footprint | None:
                      through_hole="through_hole" in flags,
                      exclude_from_bom="exclude_from_bom" in flags,
                      exclude_from_pos="exclude_from_pos_files" in flags,
-                     dnp="dnp" in flags, board_only="board_only" in flags, fields=fields)
+                     dnp="dnp" in flags, board_only="board_only" in flags, fields=fields,
+                     pads=_pads(node, rot, str(layer).startswith("B.")))
+
+
+def _pads(node, rot: float, bottom: bool) -> list[Pad]:
+    """Las patillas con número. KiCad guarda la cara de abajo reflejada (Y) y el giro ya sumado: se deshace."""
+    out = []
+    for pad in _children(node, "pad"):
+        at, size = _child(pad, "at"), _child(pad, "size")
+        if not at or not size or not pad[1]:
+            continue
+        w, h = float(size[1]), float(size[2])
+        turn = (float(at[3]) if len(at) > 3 and _is_num(at[3]) else 0.0) - rot
+        if abs(turn % 180 - 90) < 45:
+            w, h = h, w
+        x, y = float(at[1]), float(at[2])
+        name = (_child(pad, "pinfunction") or ["", ""])[1]
+        out.append(Pad(str(pad[1]), str(name), x, y if bottom else -y, w, h, _child(pad, "drill") is not None))
+    return out
 
 
 def _is_num(s) -> bool:

@@ -45,6 +45,7 @@ def _console_login() -> bool:
 
 
 def get_entry(provider_id: str) -> dict:
+    provider_id = provider_id.partition("#")[0]     # «gemini#2» es otra cuenta de Gemini
     for entry in _load():
         if entry["id"] == provider_id:
             return entry

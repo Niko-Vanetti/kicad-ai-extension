@@ -436,6 +436,211 @@ void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
         path.AddLineToPoint( P( 0.28, 0.72 ) );
         break;
 
+    case ICON::PLUS:
+        path.MoveToPoint( P( 0.50, 0.16 ) );
+        path.AddLineToPoint( P( 0.50, 0.84 ) );
+        path.MoveToPoint( P( 0.16, 0.50 ) );
+        path.AddLineToPoint( P( 0.84, 0.50 ) );
+        break;
+
+    case ICON::SEARCH:
+        path.AddCircle( x + 0.43 * s, y + 0.43 * s, 0.29 * s );
+        path.MoveToPoint( P( 0.64, 0.64 ) );
+        path.AddLineToPoint( P( 0.88, 0.88 ) );
+        break;
+
+    case ICON::FOLDER_PLUS:
+        path.MoveToPoint( P( 0.92, 0.46 ) );
+        path.AddLineToPoint( P( 0.92, 0.30 ) );
+        path.AddLineToPoint( P( 0.50, 0.30 ) );
+        path.AddLineToPoint( P( 0.40, 0.18 ) );
+        path.AddLineToPoint( P( 0.08, 0.18 ) );
+        path.AddLineToPoint( P( 0.08, 0.80 ) );
+        path.AddLineToPoint( P( 0.50, 0.80 ) );
+        path.MoveToPoint( P( 0.77, 0.58 ) );
+        path.AddLineToPoint( P( 0.77, 0.94 ) );
+        path.MoveToPoint( P( 0.59, 0.76 ) );
+        path.AddLineToPoint( P( 0.95, 0.76 ) );
+        break;
+
+    case ICON::MORE:
+        aGc->SetBrush( wxBrush( aColor ) );
+        aGc->SetPen( *wxTRANSPARENT_PEN );
+
+        for( double at : { 0.20, 0.50, 0.80 } )
+            aGc->DrawEllipse( x + ( at - 0.08 ) * s, y + 0.42 * s, 0.16 * s, 0.16 * s );
+
+        return;
+
+    case ICON::BOOK:
+        path.MoveToPoint( P( 0.50, 0.26 ) );
+        path.AddCurveToPoint( P( 0.40, 0.16 ), P( 0.22, 0.15 ), P( 0.08, 0.18 ) );
+        path.AddLineToPoint( P( 0.08, 0.78 ) );
+        path.AddCurveToPoint( P( 0.22, 0.75 ), P( 0.40, 0.76 ), P( 0.50, 0.86 ) );
+        path.AddCurveToPoint( P( 0.60, 0.76 ), P( 0.78, 0.75 ), P( 0.92, 0.78 ) );
+        path.AddLineToPoint( P( 0.92, 0.18 ) );
+        path.AddCurveToPoint( P( 0.78, 0.15 ), P( 0.60, 0.16 ), P( 0.50, 0.26 ) );
+        path.AddLineToPoint( P( 0.50, 0.86 ) );
+        break;
+
+    case ICON::BOX:
+        path.MoveToPoint( P( 0.50, 0.06 ) );
+        path.AddLineToPoint( P( 0.89, 0.28 ) );
+        path.AddLineToPoint( P( 0.89, 0.72 ) );
+        path.AddLineToPoint( P( 0.50, 0.94 ) );
+        path.AddLineToPoint( P( 0.11, 0.72 ) );
+        path.AddLineToPoint( P( 0.11, 0.28 ) );
+        path.CloseSubpath();
+        path.MoveToPoint( P( 0.11, 0.28 ) );
+        path.AddLineToPoint( P( 0.50, 0.50 ) );
+        path.AddLineToPoint( P( 0.89, 0.28 ) );
+        path.MoveToPoint( P( 0.50, 0.50 ) );
+        path.AddLineToPoint( P( 0.50, 0.94 ) );
+        break;
+
+    case ICON::BULB:
+        path.MoveToPoint( P( 0.38, 0.72 ) );
+        path.AddCurveToPoint( P( 0.38, 0.58 ), P( 0.20, 0.54 ), P( 0.20, 0.36 ) );
+        path.AddCurveToPoint( P( 0.20, 0.18 ), P( 0.34, 0.06 ), P( 0.50, 0.06 ) );
+        path.AddCurveToPoint( P( 0.66, 0.06 ), P( 0.80, 0.18 ), P( 0.80, 0.36 ) );
+        path.AddCurveToPoint( P( 0.80, 0.54 ), P( 0.62, 0.58 ), P( 0.62, 0.72 ) );
+        path.CloseSubpath();
+        path.MoveToPoint( P( 0.40, 0.92 ) );
+        path.AddLineToPoint( P( 0.60, 0.92 ) );
+        break;
+
+    case ICON::CHIP:
+        path.AddRoundedRectangle( x + 0.24 * s, y + 0.24 * s, 0.52 * s, 0.52 * s, 0.08 * s );
+
+        for( double at : { 0.38, 0.62 } )
+        {
+            path.MoveToPoint( P( at, 0.06 ) );
+            path.AddLineToPoint( P( at, 0.24 ) );
+            path.MoveToPoint( P( at, 0.76 ) );
+            path.AddLineToPoint( P( at, 0.94 ) );
+            path.MoveToPoint( P( 0.06, at ) );
+            path.AddLineToPoint( P( 0.24, at ) );
+            path.MoveToPoint( P( 0.76, at ) );
+            path.AddLineToPoint( P( 0.94, at ) );
+        }
+
+        break;
+
+    case ICON::PANEL:
+        path.AddRoundedRectangle( x + 0.08 * s, y + 0.16 * s, 0.84 * s, 0.68 * s, 0.12 * s );
+        path.MoveToPoint( P( 0.62, 0.16 ) );
+        path.AddLineToPoint( P( 0.62, 0.84 ) );
+        break;
+
+    case ICON::WINDOW:
+        path.MoveToPoint( P( 0.44, 0.18 ) );
+        path.AddLineToPoint( P( 0.14, 0.18 ) );
+        path.AddLineToPoint( P( 0.14, 0.86 ) );
+        path.AddLineToPoint( P( 0.82, 0.86 ) );
+        path.AddLineToPoint( P( 0.82, 0.56 ) );
+        path.MoveToPoint( P( 0.62, 0.12 ) );
+        path.AddLineToPoint( P( 0.88, 0.12 ) );
+        path.AddLineToPoint( P( 0.88, 0.38 ) );
+        path.MoveToPoint( P( 0.88, 0.12 ) );
+        path.AddLineToPoint( P( 0.48, 0.52 ) );
+        break;
+
+    case ICON::SHEETS:
+        path.AddRoundedRectangle( x + 0.34 * s, y + 0.06 * s, 0.32 * s, 0.28 * s, 0.05 * s );
+        path.AddRoundedRectangle( x + 0.06 * s, y + 0.66 * s, 0.32 * s, 0.28 * s, 0.05 * s );
+        path.AddRoundedRectangle( x + 0.62 * s, y + 0.66 * s, 0.32 * s, 0.28 * s, 0.05 * s );
+        path.MoveToPoint( P( 0.50, 0.34 ) );
+        path.AddLineToPoint( P( 0.50, 0.50 ) );
+        path.MoveToPoint( P( 0.22, 0.66 ) );
+        path.AddLineToPoint( P( 0.22, 0.50 ) );
+        path.AddLineToPoint( P( 0.78, 0.50 ) );
+        path.AddLineToPoint( P( 0.78, 0.66 ) );
+        break;
+
+    case ICON::BLANK:
+        // El borde de una hoja a trazos: está, pero sin nada dentro.
+        for( int i = 0; i < 4; ++i )
+        {
+            const double from = 0.10 + i * 0.22, to = from + 0.12;
+            path.MoveToPoint( P( 0.16, from ) );
+            path.AddLineToPoint( P( 0.16, to ) );
+            path.MoveToPoint( P( 0.84, from ) );
+            path.AddLineToPoint( P( 0.84, to ) );
+        }
+
+        for( double x0 : { 0.26, 0.58 } )
+        {
+            path.MoveToPoint( P( x0, 0.06 ) );
+            path.AddLineToPoint( P( x0 + 0.16, 0.06 ) );
+            path.MoveToPoint( P( x0, 0.94 ) );
+            path.AddLineToPoint( P( x0 + 0.16, 0.94 ) );
+        }
+
+        break;
+
+    case ICON::BLOCKS:
+        for( double at : { 0.10, 0.56 } )
+        {
+            for( double high : { 0.10, 0.56 } )
+                path.AddRoundedRectangle( x + at * s, y + high * s, 0.34 * s, 0.34 * s, 0.06 * s );
+        }
+
+        break;
+
+    case ICON::FOLDER:
+        path.MoveToPoint( P( 0.08, 0.18 ) );
+        path.AddLineToPoint( P( 0.40, 0.18 ) );
+        path.AddLineToPoint( P( 0.50, 0.30 ) );
+        path.AddLineToPoint( P( 0.92, 0.30 ) );
+        path.AddLineToPoint( P( 0.92, 0.82 ) );
+        path.AddLineToPoint( P( 0.08, 0.82 ) );
+        path.CloseSubpath();
+        break;
+
+    case ICON::PENCIL:
+        path.MoveToPoint( P( 0.12, 0.88 ) );
+        path.AddLineToPoint( P( 0.17, 0.66 ) );
+        path.AddLineToPoint( P( 0.68, 0.15 ) );
+        path.AddLineToPoint( P( 0.85, 0.32 ) );
+        path.AddLineToPoint( P( 0.34, 0.83 ) );
+        path.CloseSubpath();
+        path.MoveToPoint( P( 0.56, 0.27 ) );
+        path.AddLineToPoint( P( 0.73, 0.44 ) );
+        break;
+
+    case ICON::TRASH:
+        path.MoveToPoint( P( 0.14, 0.26 ) );
+        path.AddLineToPoint( P( 0.86, 0.26 ) );
+        path.MoveToPoint( P( 0.38, 0.26 ) );
+        path.AddLineToPoint( P( 0.38, 0.12 ) );
+        path.AddLineToPoint( P( 0.62, 0.12 ) );
+        path.AddLineToPoint( P( 0.62, 0.26 ) );
+        path.MoveToPoint( P( 0.23, 0.26 ) );
+        path.AddLineToPoint( P( 0.28, 0.90 ) );
+        path.AddLineToPoint( P( 0.72, 0.90 ) );
+        path.AddLineToPoint( P( 0.77, 0.26 ) );
+        break;
+
+    case ICON::EYE:
+    case ICON::EYE_OFF:
+        path.MoveToPoint( P( 0.04, 0.50 ) );
+        path.AddCurveToPoint( P( 0.26, 0.12 ), P( 0.74, 0.12 ), P( 0.96, 0.50 ) );
+        path.AddCurveToPoint( P( 0.74, 0.88 ), P( 0.26, 0.88 ), P( 0.04, 0.50 ) );
+        path.CloseSubpath();
+
+        if( aIcon == ICON::EYE )
+        {
+            const wxPoint2DDouble pupil = P( 0.50, 0.50 );
+            path.AddCircle( pupil.m_x, pupil.m_y, 0.15 * aBox.m_width );
+        }
+        else
+        {
+            path.MoveToPoint( P( 0.14, 0.90 ) );
+            path.AddLineToPoint( P( 0.86, 0.10 ) );
+        }
+
+        break;
+
     case ICON::NONE:
         return;
     }

@@ -38,6 +38,10 @@ namespace AI_DOCK
 inline const wxString ENGINE_PLUGIN_ID = wxS( "org.niko.kicad-ai" );
 
 
+/// kicad-cli viene junto a los programas de KiCad AI; vacío si no está.
+wxString KicadCliPath();
+
+
 class AI_ENGINE : public wxEvtHandler
 {
 public:
@@ -93,6 +97,7 @@ private:
     std::string            m_outbox;     ///< lo que aún no cupo en la tubería
     std::map<int, PENDING> m_pending;
     int                    m_nextId = 1;
+    int                    m_quiet = 0;  ///< tics seguidos sin que el motor diga nada
     std::function<void()>  m_onClosed;
 };
 

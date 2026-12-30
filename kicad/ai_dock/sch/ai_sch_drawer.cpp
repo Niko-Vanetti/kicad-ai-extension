@@ -60,6 +60,7 @@
 #include <wx/filename.h>
 #include <wx/toplevel.h>
 
+#include "../ai_glide.h"
 #include "../ai_work_guard.h"
 
 namespace AI_DOCK
@@ -156,7 +157,8 @@ public:
     explicit SCH_HANDS( SCH_EDIT_FRAME* aFrame ) :
             m_frame( aFrame ),
             m_person( std::make_shared<PERSON>() ),
-            m_work( std::make_shared<WORK>() )
+            m_work( std::make_shared<WORK>() ),
+            m_glide( std::make_unique<GLIDE>( aFrame->GetCanvas() ) )
     {
         // Dónde trabaja la persona: su último clic o tecla en el dibujo. El manejador guarda su
         // propia copia, porque puede vivir más que esta clase.
@@ -175,16 +177,6 @@ public:
         };
 
         wxWindow* canvas = m_frame->GetCanvas();
-
-        // Quien se mueve por el dibujo lo está mirando: la vista no se le quita.
-        auto look = [person = m_person]( wxMouseEvent& aEvent )
-        {
-            aEvent.Skip();
-            person->looked = wxGetUTCTimeMillis();
-        };
-
-        canvas->Bind( wxEVT_MOUSEWHEEL, look );
-        canvas->Bind( wxEVT_MIDDLE_DOWN, look );
 
         for( const wxEventTypeTag<wxMouseEvent>& type :
              { wxEVT_LEFT_DOWN, wxEVT_LEFT_UP, wxEVT_LEFT_DCLICK, wxEVT_RIGHT_DOWN } )
@@ -241,7 +233,13 @@ public:
         }
 
         if( SCH_ITEM* item = Has( aDone, "id" ) ? find( KIID( S( aDone, "id" ) ) ) : nullptr )
+        {
             m_work->area.Add( around( item->GetBoundingBox() ) );
+
+            if( m_follow && visible() && !drawingWire() )
+                m_glide->Reveal( BOX2D( VECTOR2D( item->GetBoundingBox().GetOrigin() ),
+                                        VECTOR2D( item->GetBoundingBox().GetSize() ) ) );
+        }
 
         if( op != "wire" )
             return;
@@ -270,6 +268,31 @@ public:
 
             if( m_person->when < wxGetUTCTimeMillis() - static_cast<long>( N( aOrder, "fresh" ) * 1000 ) )
                 m_person->when = 0;
+        }
+
+        if( op == "empty" )
+        {
+            const SCH_SHEET_LIST sheets = m_frame->Schematic().Hierarchy();
+            bool                 empty = sheets.size() <= 1;
+
+            for( const SCH_SHEET_PATH& path : sheets )
+            {
+                if( path.LastScreen() && !path.LastScreen()->Items().OfType( SCH_SYMBOL_T ).empty() )
+                    empty = false;
+            }
+
+            return { { "empty", empty } };
+        }
+
+        if( op == "follow" )
+        {
+            m_follow = aOrder.value( "on", true );
+            m_shown = m_frame->GetCurrentSheet().Path();
+
+            if( !m_follow )
+                m_glide->Stop();
+
+            return json::object();
         }
 
         reach();
@@ -365,7 +388,6 @@ private:
         KIID_PATH  sheet;
         VECTOR2I   at;
         wxLongLong when = 0;
-        wxLongLong looked = 0; ///< la última vez que movió la vista
     };
 
     /// Dónde trabaja la IA, en qué hoja.
@@ -962,9 +984,24 @@ private:
 
     json view( const json& aOrder )
     {
-        // Mientras trabaja la persona, la vista es suya.
-        if( !visible() || active() || wxGetUTCTimeMillis() - m_person->looked < ACTIVE_MS )
+        // La vista va detrás de la IA hasta que la persona la mueve o pulsa «Seguir trabajando». Si está
+        // trabajando ella, ni la vista ni la hoja se le quitan.
+        if( !m_follow || active() )
             return { { "moved", false } };
+
+        if( !visible() )
+        {
+            // Si la hoja que se ve no es la última que puso la IA, la persona se fue a otra: allí se queda.
+            if( m_frame->GetCurrentSheet().Path() != m_shown )
+            {
+                m_follow = false;
+                return { { "moved", false }, { "paused", true } };
+            }
+
+            m_frame->GetToolManager()->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, &m_path );
+        }
+
+        m_shown = m_frame->GetCurrentSheet().Path();
 
         BOX2D want( VECTOR2D( Iu( N( aOrder, "x0" ), N( aOrder, "y0" ) ) ), VECTOR2D( 0, 0 ) );
         want.Merge( VECTOR2D( Iu( N( aOrder, "x1" ), N( aOrder, "y1" ) ) ) );
@@ -979,8 +1016,7 @@ private:
         const double margin = std::max( { want.GetWidth(), want.GetHeight(),
                                           static_cast<double>( schIUScale.mmToIU( 40 ) ) } ) * 0.08;
         want.Inflate( margin );
-        canvasView()->SetViewport( want );
-        m_frame->GetCanvas()->Refresh();
+        m_glide->To( want );
         return { { "moved", true } };
     }
 
@@ -2150,6 +2186,9 @@ private:
     SCH_EDIT_FRAME*         m_frame;
     std::shared_ptr<PERSON> m_person;
     std::shared_ptr<WORK>   m_work;
+    std::unique_ptr<GLIDE>  m_glide;
+    bool                    m_follow = true;  ///< la vista va detrás de la IA
+    KIID_PATH               m_shown;          ///< la hoja donde la vista siguió a la IA por última vez
     KIID_PATH               m_sheet;          ///< la hoja de la IA; vacía, la que se ve
     wxString                m_reused;         ///< el bloque que la persona está colocando
     SCH_SHEET_PATH          m_path;           ///< esa hoja, buscada en cada orden

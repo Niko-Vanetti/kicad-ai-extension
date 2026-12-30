@@ -9,19 +9,23 @@ import json
 import math
 import re
 import shutil
+import subprocess
 import tempfile
+import uuid
 from dataclasses import replace
 from pathlib import Path
+from typing import Callable
 
 from ..fab.pcbfile import _child, _children
 from ..route import engine
 from ..route.steps import seg_key, via_key
 from ..sim.board import Board
 from ..sim.stimulus import is_ground
+from . import pour
 from .copper import Copper, bevel, heavy_grounds, power_vias, stitch
 from .model import BOX, Layout
 from .place import Plan
-from .silk import labels
+from .silk import labels, our_marks, stage_frames, text_box
 
 CORNER = 2.0
 BASE_CLASS = {"bus_width": 12, "clearance": 0.2, "diff_pair_gap": 0.2, "diff_pair_width": 0.2, "diff_pair_via_gap": 0.25,
@@ -94,11 +98,93 @@ def place_orders(layout: Layout, plan: Plan, copper: Copper, layers: tuple[str, 
     return out
 
 
+HOME_TRACK, HOME_GAP, HOME_NECK = 0.4, 0.35, 0.25       # mm: lo que sale bien revelando y atacando la placa en casa
+MIN_TRACK = 0.2             # mm: lo más fino que se deja en una de fábrica
+
+
+def one_face(layout: Layout) -> tuple[str, list[str]]:
+    """Con una sola cara de cobre: cuál es y qué piezas de superficie hay que pasar a ella. Las que atraviesan la placa se sueldan
+    por debajo, así que con una basta para que el cobre vaya abajo."""
+    flat = {r for r, p in layout.parts.items() if any(not q.drill and q.net and "*.Cu" not in q.layers for q in p.pads)}
+    if any(q.drill and q.net for r, p in layout.parts.items() if r not in flat for q in p.pads):
+        return "B.Cu", sorted(r for r in flat if not layout.parts[r].bottom)
+    return "F.Cu", sorted(r for r in flat if layout.parts[r].bottom)
+
+
+def roomy(layout: Layout, by: float = 0.6) -> Layout:
+    """Con más aire entre piezas: en una cara las pistas solo pasan entre ellas."""
+    grown = {r: p if p.mouth or p.hole else replace(p, court=(p.court[0] - by, p.court[1] - by, p.court[2] + by, p.court[3] + by))
+             for r, p in layout.parts.items()}
+    return Layout(grown, layout.tree)
+
+
+def for_home(layout: Layout, copper: Copper) -> Copper:
+    """Ninguna pista más fina de lo que aguanta el ácido."""
+    nets = {n for p in layout.parts.values() for n in p.nets() if not n.startswith("unconnected-")}
+    return replace(copper, home=True, widths={n: max(HOME_TRACK, copper.widths.get(n, 0)) for n in sorted(nets)})
+
+
+_SHUT = "kicad-ai-una-cara"
+
+
+def _zones(text: str) -> list[tuple[int, int]]:
+    """Dónde empieza y acaba cada zona de la placa (no las de dentro de una huella)."""
+    out = []
+    for m in re.finditer(r"^(?:\t| {1,2})\(zone\b", text, re.M):
+        depth, i, quoted = 0, m.start(), False
+        while i < len(text):
+            c = text[i]
+            if quoted:
+                if c == "\\":
+                    i += 1
+                elif c == '"':
+                    quoted = False
+            elif c == '"':
+                quoted = True
+            elif c in "()":
+                depth += 1 if c == "(" else -1
+                if not depth:
+                    break
+            i += 1
+        out.append((m.start(), i + 1))
+    return out
+
+
+def _without(text: str, gone: Callable[[str], bool]) -> str:
+    for a, b in reversed(_zones(text)):
+        if gone(text[a:b]):
+            text = text[:a] + text[b:]
+    return text
+
+
+def _closed(text: str, layers: list[str], box: BOX) -> str:
+    """La misma placa con esas capas sin cobre y prohibidas para pistas y vías: así el enrutador se queda en la otra."""
+    shut = {f'(layer "{name}")' for name in layers} | {f'(layers "{name}")' for name in layers}
+    text = _without(text, lambda z: "(keepout" not in z and any(s in z for s in shut))
+    pts = " ".join(f"(xy {x:g} {y:g})" for x, y in ((box[0] - 5, box[1] - 5), (box[2] + 5, box[1] - 5), (box[2] + 5, box[3] + 5), (box[0] - 5, box[3] + 5)))
+    zones = "".join(f'\t(zone (net 0) (net_name "") (layer "{name}") (uuid "{uuid.uuid4()}") (name "{_SHUT}") (hatch edge 0.5) (connect_pads (clearance 0)) '
+                    '(min_thickness 0.25) (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour allowed) '
+                    f"(footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts {pts})))\n" for name in layers)
+    end = text.rstrip().rindex(")")
+    return text[:end] + zones + ")\n"
+
+
+def bridges(routed: Board, face: str) -> int:
+    """Puentes de cable de una placa de una cara: lo que va por la otra, cada trozo seguido cuenta una vez."""
+    groups: list[tuple[str, set]] = []
+    for s in (s for s in routed.segs if s.layer != face):
+        ends = {(round(x, 2), round(y, 2)) for x, y in (s.a, s.b)}
+        near = [g for g in groups if g[0] == s.net and g[1] & ends]
+        groups = [g for g in groups if g not in near] + [(s.net, ends.union(*(g[1] for g in near)))]
+    return len(groups)
+
+
 def ground_order(layout: Layout, copper: Copper, o: BOX, layers: tuple[str, ...]) -> dict:
     """El plano de masa. En 4 capas o más va en In1.Cu y se refuerza en las externas."""
     inner = [[o[0] + 0.4, o[1] + 0.4], [o[2] - 0.4, o[1] + 0.4], [o[2] - 0.4, o[3] - 0.4], [o[0] + 0.4, o[3] - 0.4]]
     gnd_layers = ["In1.Cu", "F.Cu", "B.Cu"] if len(layers) >= 4 and "In1.Cu" in layers else list(layers)
-    return {"zones": [{"net": ground_of(layout), "layers": gnd_layers, "poly": inner}], "solid": heavy_grounds(layout, copper)}
+    home = {"clearance": HOME_GAP} if len(gnd_layers) == 1 else {}
+    return {"zones": [{"net": ground_of(layout), "layers": gnd_layers, "poly": inner, **home}], "solid": heavy_grounds(layout, copper)}
 
 
 def project_with(project: dict, copper: Copper) -> dict:
@@ -139,9 +225,11 @@ def pairs_of(nets) -> list[tuple[str, str]]:
     return out
 
 
-def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep: bool = False, tries: int = 3) -> tuple[Board, int]:
+def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep: bool = False, tries: int = 3,
+          face: str = "") -> tuple[Board, int]:
     """Rutea una copia de la placa. Devuelve cómo queda y cuántas conexiones no salieron (con varios hilos cada vez sale
-    algo distinto, así que si falta alguna se vuelve a intentar y se queda la mejor)."""
+    algo distinto, así que si falta alguna se vuelve a intentar y se queda la mejor). face: la única cara con cobre;
+    lo que no quepa en ella va por la otra, que será un puente de cable."""
     script, python = engine.ensure_router(), engine.find_pcb_python()
     with tempfile.TemporaryDirectory(prefix="kicad-ai-placa-") as folder:
         copy = Path(folder) / board.name
@@ -165,23 +253,73 @@ def route(board: Path, copper: Copper, seconds: int = 40, threads: int = 4, keep
         listing = Path(folder) / "pares.txt"
         listing.write_text("".join(f"pair {a} {b} gap={pair_gap:g}\n" for a, b in pairs), encoding="utf-8")
         copy.with_suffix(".kicad_pro").write_text(json.dumps(project_with(project, copper)), encoding="utf-8")
+        try:
+            thin = float(project["board"]["design_settings"]["rules"]["min_track_width"])
+        except (KeyError, TypeError, ValueError):
+            thin = 0
+        thin = HOME_NECK if face else max(thin, MIN_TRACK)     # sin esto deja trocitos de centésimas de milímetro junto a los pads
         cmd = [python, str(script), str(copy), "--keep-existing" if keep else "--clear",
                *(["--zones-as-planes"] if planes else []), "--no-refill", "--threads", str(threads),
-               "--max-time", str(seconds), "--", f"--router.autorouter.max_threads={threads}", *([f"--pairs={listing}"] if pairs else [])]
+               "--max-time", str(seconds), "--", f"--router.autorouter.max_threads={threads}",
+               f"--router.min_trace_width_um={thin * 1000:g}", *([f"--pairs={listing}"] if pairs else []),
+               # Con casi todo fijo no hay nada que optimizar, y fastroute 0.2.0 se queda ahí sin atender a --max-time.
+               *(["--multi-start=1", "--router.optimizer.enabled=false"] if keep else [])]
         best = None
         for _ in range(1 if keep else tries):       # con lo demás fijo, repetir da lo mismo
             shutil.copyfile(board, copy)
-            done = engine.run(cmd, seconds + 120)
+            if face and layout.outline:
+                copy.write_text(_closed(board.read_text(encoding="utf-8"), [n for n in layout.copper_layers() if n != face], layout.outline), encoding="utf-8")
+            try:
+                done = engine.run(cmd, seconds + 120)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("El enrutador no acabó a tiempo. Las piezas están en su sitio y faltan pistas.") from None
             if done.returncode not in (0, 1):
                 raise RuntimeError("El enrutador falló: " + (done.stderr or done.stdout).strip()[-400:])
             found = re.findall(r"\((\d+) unrouted", done.stdout + done.stderr)
             left = int(found[-1]) if found else (1 if done.returncode else 0)
             if best is None or left < best[1]:
-                best = Board.from_pcb_file(str(copy)), left
+                best = Board.from_pcb_file(str(copy)), left, copy.read_text(encoding="utf-8")
+                if face:                    # sin cobre en la otra cara, una vía no une nada
+                    best[0].vias.clear()
             if not left:
                 break
-        bevel(best[0], clearance, Board.from_pcb_file(str(board)) if keep else None)
+        if face and best[1] and layout.outline:
+            # Lo que no salió se une por la otra cara, con los saltos muy caros: en casa, cada uno es un puente de cable.
+            copy.write_text(_without(best[2], lambda z: _SHUT in z), encoding="utf-8")
+            done = engine.run([a for a in cmd if a != "--clear"] + ["--router.scoring.via_costs=200"], seconds + 120)
+            found = re.findall(r"\((\d+) unrouted", done.stdout + done.stderr)
+            left = int(found[-1]) if found else (1 if done.returncode else 0)
+            if done.returncode in (0, 1) and left < best[1]:
+                best = Board.from_pcb_file(str(copy)), left, copy.read_text(encoding="utf-8")
+        text, best = best[2], (best[0], best[1])
+        before = Board.from_pcb_file(str(board)) if keep else None
+        if ground := ground_of(layout):
+            old = {_line(s) for s in before.segs} if before else set()
+            gone = {_line(t) for t in pour.spare(text, copy, ground, lambda t: _line(t) not in old)}
+            best[0].segs[:] = [s for s in best[0].segs if s.mid or _line(s) not in gone]
+        stout(best[0], thin, before)
+        bevel(best[0], clearance, before, layout)
         return best
+
+
+def _line(s) -> tuple:
+    return s.net, s.layer, frozenset((round(x, 3), round(y, 3)) for x, y in (s.a, s.b))
+
+
+def stout(routed: Board, thin: float, had: Board | None = None) -> None:
+    """Los remates que el enrutador deja junto a los pads miden centésimas de milímetro: repetidos sobran, y los que quedan
+    llevan el ancho mínimo que se fabrica. had: lo que ya estaba en la placa, que no se toca."""
+    old = {seg_key(s) for s in had.segs} if had else set()
+    seen, out = set(), []
+    for s in routed.segs:
+        if s.width_mm < thin - 1e-4 and seg_key(s) not in old:
+            ends = frozenset(((round(s.a[0], 3), round(s.a[1], 3)), (round(s.b[0], 3), round(s.b[1], 3))))
+            if (s.net, s.layer, ends) in seen:
+                continue
+            seen.add((s.net, s.layer, ends))
+            s.width_mm = thin
+        out.append(s)
+    routed.segs[:] = out
 
 
 def copper_orders(routed: Board, had: Board | None = None) -> list[dict]:
@@ -204,8 +342,10 @@ def copper_orders(routed: Board, had: Board | None = None) -> list[dict]:
 
 
 def finish_orders(layout: Layout, routed: Board, copper: Copper, outline: BOX | None, clearance: float = 0.2,
-                  edge_clearance: float = 1.0, only: set[str] | None = None, had: Board | None = None) -> list[dict]:
-    """Vertidos de potencia, vías de masa y serigrafía. `layout` ya tiene las piezas en su sitio.
+                  edge_clearance: float = 1.0, only: set[str] | None = None, had: Board | None = None,
+                  stages: dict[str, list[str]] | None = None, face: str = "") -> list[dict]:
+    """Vertidos de potencia, vías de masa y serigrafía. `layout` ya tiene las piezas en su sitio. stages: las piezas de cada etapa,
+    para dibujarle su cuadro. face: la única cara con cobre, si solo hay una.
     only: las piezas nuevas de una placa que ya estaba hecha; lo de las demás no se toca, ni las vías de had."""
     if outline is None:
         raise ValueError("La placa no tiene contorno (Edge.Cuts).")
@@ -215,21 +355,37 @@ def finish_orders(layout: Layout, routed: Board, copper: Copper, outline: BOX | 
     if only is not None:
         mine = {n for r in only for n in layout.parts[r].nets()}
         copper = replace(copper, pours={n: w for n, w in copper.pours.items() if n in mine})
-    pours = [{"net": n, "layers": ["F.Cu", "B.Cu"], "width": w, "clearance": gap, "priority": 2 + k, "solid": True}
+    pours = [{"net": n, "layers": [face] if face else ["F.Cu", "B.Cu"], "width": w, "clearance": max(gap, HOME_GAP) if face else gap, "priority": 2 + k, "solid": True}
              for k, (n, w) in enumerate(sorted(copper.pours.items(), key=lambda p: p[1]))]
     extra = power_vias(layout, routed, copper, outline, gap, edge_clearance=edge_clearance, poly=poly, had=had)
     if pours:
         out.append({"vias": extra, "zones": pours})
+    at = {r: (p.x, p.y, p.rot) for r, p in layout.parts.items()}
+    old, boxed = our_marks(layout)
+    if only is not None and not boxed:
+        stages = None                       # a una placa sin cuadros no se le ponen por añadir una pieza
+    if old and only is None:
+        out.append({"drop": old})           # en su propia orden: lo que sigue ya no lo encuentra
+    holes = [(v.x, v.y, v.size_mm) for v in routed.vias] + [(v["x"], v["y"], v["size"]) for v in extra]
+    lines, titles, taken = stage_frames(layout, stages, outline, holes) if stages and only is None else ([], [], [])
+    # Las letras eligen sitio antes que las vías de masa, que pueden ir en cualquier otro.
+    lost: list[str] = []
+    refs, names = labels(layout, at, outline, holes, only=only, taken=taken, missing=lost)
+    if lost and lines:                      # antes un cuadro cortado que una pieza sin nombre
+        by = {r for refs_of in stages.values() if set(lost) & set(refs_of) for r in refs_of}
+        lines, titles, taken = stage_frames(layout, stages, outline, holes, by)
+        refs, names = labels(layout, at, outline, holes, only=only, taken=taken)
+    ink = taken + [text_box(n.get("text") or n["ref"], n["size"], n["x"], n["y"], n["rot"]) for n in refs + names]
     ground = ground_of(layout)
-    vias = stitch(layout, routed, outline, ground, gap, taken=extra, edge_clearance=edge_clearance, poly=poly, only=only) if ground else []
+    vias = stitch(layout, routed, outline, ground, gap, taken=extra, edge_clearance=edge_clearance, poly=poly, only=only, ink=ink,
+                  pours=copper.pours) if ground and not face else []
     if vias:
         out.append({"vias": vias})
-    at = {r: (p.x, p.y, p.rot) for r, p in layout.parts.items()}
-    holes = [(v.x, v.y, v.size_mm) for v in routed.vias] + [(v["x"], v["y"], v["size"]) for v in extra + vias]
     missing: list[str] = []
-    refs, names = labels(layout, at, outline, holes, missing=missing, only=only)
+    dots: list[dict] = []
+    refs, names = labels(layout, at, outline, holes + [(v["x"], v["y"], v["size"]) for v in vias], missing=missing, only=only, taken=taken, dots=dots)
     silk_order: dict = {"refs": [{**{k: v for k, v in r.items() if k != "ref"}, "id": layout.parts[r["ref"]].id} for r in refs],
-                        "texts": names}
+                        "texts": names + titles, "silk": lines + dots}
     if missing:
         silk_order["sin_referencia"] = missing
     out.append(silk_order)

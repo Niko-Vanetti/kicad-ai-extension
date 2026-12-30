@@ -11,7 +11,7 @@ gerbers, stock y sustitutos.
 - gerbers: gerbers y taladros con kicad-cli de KiCad 10.
 - stock: stock y precio en fuentes gratuitas.
 - substitutes: sustitutos equivalentes; el usuario aprueba antes de aplicar.
-- project: archivo <placa>.fab.json con la fábrica elegida y los cambios aprobados.
+- project: archivo <placa>.kicad_fab con la fábrica elegida y los cambios aprobados.
 
 Para añadir otra fábrica basta con otro archivo en fabs/ con la misma forma.
 """

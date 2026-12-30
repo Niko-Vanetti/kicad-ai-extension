@@ -30,7 +30,7 @@ a la PCB, y el pedido lo haces tú.
    dieléctrico. En semiconductores y circuitos integrados el agente tiene que
    comparar los datasheets y escribir la comparación antes de proponer.
    **El agente solo propone.** Tú apruebas o rechazas cada cambio en la ventana;
-   lo aprobado se guarda en `<placa>.fab.json` y entra en la BOM.
+   lo aprobado se guarda en `<placa>.kicad_fab` y entra en la BOM.
 6. **Gerbers y taladros** con `kicad-cli` (KiCad 10), con las opciones que pide
    JLCPCB, y un zip listo para subir.
 

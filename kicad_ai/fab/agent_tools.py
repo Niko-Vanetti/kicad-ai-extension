@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import tempfile
+
 from . import service
 from .profile import FabOptions, available_fabs, load_fab
 
@@ -26,7 +28,8 @@ _OPTS = {
 }
 
 
-def register_fab_tools(tool, bridge) -> None:
+def register_fab_tools(tool, bridge, editor=None) -> None:
+    """editor: el canal con el editor de placas, para exportar lo que se ve y no lo último guardado."""
     @tool("fab_list", "Fábricas con perfil de reglas y tolerancias cargado.")
     def _(args):
         return available_fabs()
@@ -39,7 +42,7 @@ def register_fab_tools(tool, bridge) -> None:
 
     @tool("fab_setup",
           "Elige la fábrica y las opciones del pedido para esta placa, guarda la elección en "
-          "<placa>.fab.json y escribe sus reglas en el .kicad_dru del proyecto para el DRC.",
+          "<placa>.kicad_fab y escribe sus reglas en el .kicad_dru del proyecto para el DRC.",
           {**_PCB, **_OPTS})
     def _(args):
         path = service.board_path_from(bridge, args.get("pcb_path"))
@@ -122,16 +125,37 @@ def register_fab_tools(tool, bridge) -> None:
 
     @tool("fab_export",
           "Prepara todo para fabricar: DRC con las reglas de la fábrica, gerbers y taladros "
-          "(zip), BOM, CPL y revisión de stock, en la carpeta fabricacion/<fábrica>. "
+          "(zip), BOM, CPL y revisión de stock. Compara la huella, el giro y la polaridad de cada "
+          "pieza con la biblioteca de la fábrica: placement.problems y file_problems hay que "
+          "arreglarlos (la huella, las patillas o el número, con pcb_swap) y volver a exportar; unsure y unchecked se le dicen a la persona. "
           "No sube archivos ni hace pedidos.",
           {**_PCB, "boards": {"type": "integer", "description": "Placas a montar"},
            "use_aux_origin": {"type": "boolean", "description": "Usar el origen de taladros"},
            "run_drc": {"type": "boolean", "description": "Correr el DRC antes (sí por defecto)"}})
     def _(args):
-        path = service.board_path_from(bridge, args.get("pcb_path"))
-        return service.export_all(path, int(args.get("boards") or 5),
-                                  bool(args.get("use_aux_origin")),
-                                  args.get("run_drc", True) is not False)
+        with tempfile.TemporaryDirectory(prefix="kicad-ai-fab-") as tmp:
+            shot = _shot(editor, tmp)
+            path = args.get("pcb_path") or (shot or {}).get("source") or ""
+            path = path if shot and path == shot["source"] else service.board_path_from(bridge, args.get("pcb_path"))
+            with service.as_seen(shot, path) as board:
+                out = service.export_all(board, int(args.get("boards") or 5), bool(args.get("use_aux_origin")),
+                                         args.get("run_drc", True) is not False)
+            if board != path:
+                out["placa"] = "La que se ve en el editor, con lo no guardado: dile a la persona que la guarde para que coincida."
+            return out
+
+
+def _shot(editor, folder: str) -> dict | None:
+    """Copia de la placa abierta. Sin editor de placas abierto, nada."""
+    from ..draw.link import EditorError, EditorStopped
+    if editor is None or not editor.ready:
+        return None
+    try:
+        return editor.do("snapshot", 60.0, editor="pcbnew", dir=folder)
+    except EditorStopped:
+        raise
+    except EditorError:
+        return None
 
 
 def _maybe_path(bridge, args) -> str | None:

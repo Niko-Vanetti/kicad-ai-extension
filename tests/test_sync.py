@@ -12,7 +12,7 @@ os.environ["KICAD_AI_COMMUNITY_INDEX"] = ""
 from kicad_ai.components import community, sync  # noqa: E402
 from kicad_ai.components.agent_tools import register_component_tools, shared_already  # noqa: E402
 from kicad_ai.components.community import (CommunityIndex, GhCli, LinkBackend, RelayBackend, SharePolicy,  # noqa: E402
-                                           ShareQueue, TryLater, backend_from_env)
+                                           ShareQueue, TryLater, backend_from_env, folder_name, repo_path)
 from kicad_ai.components.library import LocalLibrary, index_entry  # noqa: E402
 from kicad_ai.components.record import ComponentRecord  # noqa: E402
 
@@ -138,7 +138,55 @@ def test_the_ai_does_not_repeat_a_shared_part(home):
     assert shared_already(index, "NO-ESTA") is None and shared_already(CommunityIndex(""), "EJ-N1") is None
 
 
-def test_relay_speaks_like_the_service():
+def folders(folder: Path, *pieces) -> CommunityIndex:
+    """La base con una carpeta por pieza: (carpeta, registro). Sin copia en parts/, para ver de dónde se lee."""
+    for name, rec in pieces:
+        path = folder / "Components" / name / "Sim/simulacion.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(rec.to_json(), encoding="utf-8")
+    folder.mkdir(exist_ok=True)
+    (folder / "index.json").write_text(json.dumps({
+        "parts": [index_entry(r) for _n, r in pieces],
+        "components": [{"id": n, "simulation": r.id} for n, r in pieces] + [{"id": "MG90S"}, {"id": "../fuera"}, "x"]}),
+        encoding="utf-8")
+    return CommunityIndex(str(folder))
+
+
+def test_each_part_is_read_from_its_folder(home):
+    tmp, rec = home[0], record()
+    index = folders(tmp / "base", ("EJ-N1", rec))
+    assert index.fetch(rec.id).mpn == "EJ-N1" and index.find_mpn("ej-n1")[0]["id"] == rec.id
+    assert [c["id"] for c in index.components()] == ["EJ-N1", "MG90S"]      # lo que no es una carpeta no cuenta
+    base(tmp / "base", record(version="2.0.0"))                             # la base cambió después de leer el índice
+    (tmp / "base/Components/EJ-N1/Sim/simulacion.json").unlink()
+    assert index.fetch(rec.id).version == "2.0.0"
+
+
+def test_uploads_go_to_the_folder_of_the_part(home):
+    tmp, rec = home[0], record()
+    assert repo_path(rec) == f"parts/{rec.id}.json"                         # sin índice, la ruta que siempre vale
+    base(tmp / "vieja", rec)
+    CommunityIndex(str(tmp / "vieja")).entries()
+    assert repo_path(rec) == f"parts/{rec.id}.json"                         # un índice guardado de antes del cambio
+    folders(tmp / "base", ("EJ-N1-Otra", rec)).entries()
+    assert repo_path(rec) == "Components/EJ-N1-Otra/Sim/simulacion.json"    # la que ya tiene
+    assert repo_path(record("LM317T/NOPB")) == "Components/LM317T-NOPB/Sim/simulacion.json"
+    assert repo_path(record("mg90s")) == "parts/nmos/fabricante-ejemplo/mg90s.json"     # ese nombre ya es de otra
+    seen = []
+    RelayBackend("https://s.example", lambda req: (seen.append(json.loads(req.data)), io.BytesIO(b"{}"))[1]).submit(rec)
+    assert list(seen[0]["files"]) == ["Components/EJ-N1-Otra/Sim/simulacion.json"]
+    assert "/new/main/Components/EJ-N1-Otra/Sim?filename=simulacion.json" in LinkBackend("a/b").submit(rec)["publish"]
+
+
+def test_folder_names_are_the_ones_the_base_accepts():
+    for mpn, name in {"LM317": "LM317", "AMS1117-3.3": "AMS1117-3.3", "MAX3232ECAE+": "MAX3232ECAE", "Módulo L298N": "Modulo-L298N",
+                      "a. - b.": "a-b"}.items():
+        assert folder_name(mpn) == name
+
+
+def test_relay_speaks_like_the_service(tmp_path, monkeypatch):
+    monkeypatch.setenv("KICAD_AI_HOME", str(tmp_path))
+    (tmp_path / "community-index.json").write_text(json.dumps({"components": [{"id": "OTRA"}]}), encoding="utf-8")
     seen = []
 
     def opener(req):
@@ -146,7 +194,7 @@ def test_relay_speaks_like_the_service():
         return io.BytesIO(b'{"status": "received", "pull_request": "https://github.com/x/pull/1"}')
     out = RelayBackend("https://s.example/", opener).submit(record())
     assert out["status"] == "received" and seen[0][0] == "https://s.example/v1/piezas"
-    assert list(seen[0][1]["files"]) == [f"parts/{record().id}.json"]
+    assert list(seen[0][1]["files"]) == ["Components/EJ-N1/Sim/simulacion.json"]
 
     def failing(code, body=b'{"error": "motivo"}'):
         def opener(req):

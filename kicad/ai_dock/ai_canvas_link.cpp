@@ -218,6 +218,7 @@ public:
     std::vector<MARK_POINT> points;       ///< círculos de los avisos; se juntan al dibujar
     int                     selected = -1;
     int                     hover = -1;
+    double                  iuPerMm = 1.0;
 
     wxString GetClass() const override { return wxS( "KICAD_AI_MARKS" ); }
 
@@ -242,7 +243,8 @@ public:
         // Con OpenGL dos dibujos a la misma profundidad no se tapan: el primero gana.
         // Cada trazo va un poco más arriba que el anterior, así el último queda encima
         // (en KiCad, menos profundidad es más arriba).
-        const std::vector<MARK_CLUSTER> clusters = ClusterMarks( points, CLUSTER_PX * px );
+        const double                    size = MarkScale( px / iuPerMm );
+        const std::vector<MARK_CLUSTER> clusters = ClusterMarks( points, CLUSTER_PX * size * px );
 
         m_depth = gal.GetMinDepth() + 0.01 * ( 8.0 * marks.size() + 10.0 * clusters.size()
                                                  + 16.0 * switches.size()
@@ -288,9 +290,14 @@ public:
                 m.spot.center = VECTOR2D( cluster.x, cluster.y );
                 m.selected = pass == 1;
                 m.hover = cluster.Has( hover );
-                drawBang( gal, m, ToColor4D( IssueColour( cluster.kind ) ), outline, px );
-                drawBadge( gal, m, ClusterBadge( cluster.problems.size() ),
-                           ToColor4D( IssueColour( cluster.kind ) ), outline, px );
+                drawBang( gal, m, ToColor4D( IssueColour( cluster.kind ) ), outline, size * px );
+
+                // De lejos el número no se lee y solo tapa.
+                if( size > 0.7 )
+                {
+                    drawBadge( gal, m, ClusterBadge( cluster.problems.size() ),
+                               ToColor4D( IssueColour( cluster.kind ) ), outline, size * px );
+                }
             }
         }
 
@@ -1199,6 +1206,7 @@ void CANVAS_LINK::redraw()
     if( !m_frame || !m_frame->GetCanvas() )
         return;
 
+    m_item->iuPerMm = m_frame->GetIuScale().IU_PER_MM;
     m_item->marks.clear();
     m_item->points.clear();
     m_item->switches.clear();
@@ -1360,14 +1368,15 @@ std::vector<int> CANVAS_LINK::hitAt( const wxPoint& aScreenPos ) const
 
     // Los círculos se juntan igual que al dibujarlos.
     std::vector<MARK_SHAPE>         shapes;
-    const std::vector<MARK_CLUSTER> clusters = ClusterMarks( m_item->points, CLUSTER_PX * px );
+    const double                    size = MarkScale( px / m_item->iuPerMm );
+    const std::vector<MARK_CLUSTER> clusters = ClusterMarks( m_item->points, CLUSTER_PX * size * px );
 
     for( const MARK_CLUSTER& cluster : clusters )
     {
         MARK_SHAPE shape;
         shape.cx = cluster.x;
         shape.cy = cluster.y;
-        shape.radius = 11 * px;
+        shape.radius = 11 * size * px;
         shapes.push_back( shape );
     }
 

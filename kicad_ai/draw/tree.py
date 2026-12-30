@@ -110,14 +110,12 @@ def arrange(boxes: list[dict], main: str = MAIN) -> dict[str, Any]:
 
 
 def _page_for(size: tuple[float, float]) -> tuple[str, float, float, float, float]:
-    """La hoja más pequeña donde cabe centrado sin tocar el cajetín, y su esquina."""
+    """La hoja más pequeña donde cabe sin tocar el cajetín, y su esquina: arriba a la izquierda."""
     for name, w, h in PAGES:
-        x = round((w - size[0]) / 2 / P) * P
-        y = round((h - size[1]) / 2 / P) * P
-        for top in (y, math.ceil((EDGE + 5) / P) * P):      # centrado o, si pisa el cajetín, arriba
-            box = x - 1, top - 4, x + size[0] + 1, top + size[1] + 1
-            if spots.on_page(box, (w, h)) and not any(touch(box, t) for t in spots.title_block((w, h))):
-                return name, w, h, x, top
+        x, top = math.ceil((EDGE + 2) / P) * P, math.ceil((EDGE + 5) / P) * P
+        box = x - 1, top - 4, x + size[0] + 1, top + size[1] + 1
+        if spots.on_page(box, (w, h)) and not any(touch(box, t) for t in spots.title_block((w, h))):
+            return name, w, h, x, top
     raise SheetError("No caben tantos cuadros en la hoja principal: junta los que van juntos.")
 
 
@@ -663,7 +661,7 @@ def inside(sheet: LiveSheet, boxes: list[dict]) -> dict[str, Any]:
 
 
 def _shelves(rooms: list[Box]) -> tuple[str, list[tuple[float, float]] | None]:
-    """Reparte los cuadros en filas, en la hoja más pequeña donde quepan, centrados y sin tocar el cajetín."""
+    """Reparte los cuadros en filas, en la hoja más pequeña donde quepan, desde la esquina superior izquierda y sin tocar el cajetín."""
     air = 2 * P
     for name, w, h in PAGES:
         best = None
@@ -685,14 +683,12 @@ def _shelves(rooms: list[Box]) -> tuple[str, list[tuple[float, float]] | None]:
                 right = max(right, x - air)
                 y += max(rooms[i][3] for i in row) - top + air
             tall = y - air
-            for up in ((h - tall) / 2, EDGE + 1):
-                box = (w - right) / 2, up, (w + right) / 2, up + tall
-                if spots.on_page(box, (w, h)) and not any(touch(box, t) for t in spots.title_block((w, h))):
-                    # Filas parejas: ni una tira larga ni una torre.
-                    cost = abs(right / w - tall / h)
-                    if best is None or cost < best[0]:
-                        best = cost, [(_up(box[0] + spots_at[i][0]), _up(box[1] + spots_at[i][1])) for i in range(len(rooms))]
-                    break
+            box = EDGE + 1, EDGE + 1, EDGE + 1 + right, EDGE + 1 + tall
+            if spots.on_page(box, (w, h)) and not any(touch(box, t) for t in spots.title_block((w, h))):
+                # Filas parejas: ni una tira larga ni una torre.
+                cost = abs(right / w - tall / h)
+                if best is None or cost < best[0]:
+                    best = cost, [(_up(box[0] + spots_at[i][0]), _up(box[1] + spots_at[i][1])) for i in range(len(rooms))]
         if best:
             return name, best[1]
     return "", None

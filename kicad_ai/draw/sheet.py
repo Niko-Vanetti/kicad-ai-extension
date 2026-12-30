@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from typing import Callable
@@ -68,10 +69,12 @@ class LiveSheet:
         self.state["hand"] = self.link.keep_hand(self.state["file"], self.state.get("hand") or [])
         from .cells import take_out
         take_out(self.state)
+        from .mirror import keep
+        self.state["fixed"] = keep(self.state, self.link.figures)
         return self.state
 
     def _pause(self, times: float = 1.0) -> None:
-        if self.pause_s:
+        if self.pause_s and not self.link.fast:
             time.sleep(self.pause_s * times)
 
     # ---- buscar ----
@@ -381,7 +384,7 @@ class LiveSheet:
     def keeping_nets(self, change: Callable, good: Callable[[], bool] = lambda: True):
         """Hace un retoque de estética y, si cambia alguna conexión o no queda bien, lo deshace entero."""
         self.refresh()
-        was, nets, depth = self.state, self.joined_pins(), self.state["undo"]
+        was = self.state
         ours, named = dict(self.link.ours), dict(self.link.named)
         error: Exception | None = None
         try:
@@ -395,8 +398,14 @@ class LiveSheet:
             raise error
         if same and good():
             return out
+        self.roll_back(was, ours, named)
+        raise SheetError("Ese retoque no mejoraba el dibujo: lo deshice." if same else "Ese retoque cambiaba una conexión: lo deshice.")
+
+    def roll_back(self, was: dict, ours: dict, named: dict) -> None:
+        """Deja la hoja como estaba en `was`."""
+        self.refresh()
         # Solo lo de este retoque: ni un paso más, que antes puede haber hojas enteras recién montadas.
-        while (extra := self.state["undo"] - depth) > 0 and self.link.do("undo", steps=min(extra, 40)).get("undone"):
+        while (extra := self.state["undo"] - was["undo"]) > 0 and self.link.do("undo", steps=min(extra, 40)).get("undone"):
             self.refresh()
         self.link.ours.clear()
         self.link.ours.update(ours)
@@ -406,9 +415,8 @@ class LiveSheet:
             # La persona cambió algo mientras tanto: reponer la hoja como estaba se lo desharía.
             raise SheetError("La persona cambió esta hoja mientras la ordenaba: la dejé como la dejó.")
         self._put_back(was)
-        if self.joined_pins() != nets:
+        if self.joined_pins() != self.pins_joined(was):
             raise Broken("Un retoque cambió una conexión y no se pudo deshacer entero: revisa esta hoja con sch_check.")
-        raise SheetError("Ese retoque no mejoraba el dibujo: lo deshice." if same else "Ese retoque cambiaba una conexión: lo deshice.")
 
     def _put_back(self, was: dict) -> None:
         """Repone lo que el deshacer de KiCad no devolvió: entre paso y paso une tramos de cable por su
@@ -491,7 +499,7 @@ class LiveSheet:
     # ---- cables ----
 
     def draw(self, points: list[Point]) -> None:
-        if self.pause_s:
+        if self.pause_s and not self.link.fast:
             for part in wiring.grow(points, FRAMES):
                 self.link.do("ghost", points=part)
         self.link.do("wire", points=points)
@@ -566,7 +574,7 @@ class LiveSheet:
             return ""
         for s, other, way in ((sb, sa, off), (sa, sb, -off)):
             nets = [wiring.cluster_at(self.state, cell(p["at"])) for p in s["pins"]]
-            if len(nets) != 2 or not self._is_ours(s) \
+            if len(nets) != 2 or not self._is_ours(s) or s["id"] in self.state["fixed"] \
                     or any(o["id"] != s["id"] and not o["power"] for net in nets for o, _p in net.pins):
                 continue
             mine = {i["id"] for net in nets for i in (*net.wires, *net.labels, *(o for o, _p in net.pins))}
@@ -958,7 +966,7 @@ class LiveSheet:
         inner = self._extent(group)
         old = self._framed(title)
         ids = {*old, *(i for kind in group.values() for i in kind)}
-        frames = [_grow(o["box"], GRID) for o in self.state["others"]
+        frames = [_grow(o["box"], GRID / 2) for o in self.state["others"]
                   if o["kind"] == "frame" and o["id"] not in old]
         seen = spots.Occupied(self.state, ids)
         others = [(s["ref"], s["body"]) for s in self.state["symbols"] if s["id"] not in ids]
@@ -966,7 +974,9 @@ class LiveSheet:
         def around(by: float) -> Box:
             # Nunca más estrecho que su título.
             more = max(0.0, len(title) * TITLE + 3 - (inner[2] - inner[0] + 2 * by))
-            return inner[0] - by, inner[1] - by - 4, inner[2] + by + more, inner[3] + by
+            # En la rejilla: así los marcos vecinos quedan alineados justo.
+            return (math.floor((inner[0] - by) / GRID) * GRID, math.floor((inner[1] - by - 4) / GRID) * GRID,
+                    math.ceil((inner[2] + by + more) / GRID) * GRID, math.ceil((inner[3] + by) / GRID) * GRID)
 
         def fits(b: Box) -> bool:
             return spots.on_page(b, self.state["page"]) \

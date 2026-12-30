@@ -8,6 +8,7 @@
 #include "ai_dock_logic.h"
 
 #include <algorithm>
+#include <utility>
 #include <memory>
 
 #include <wx/dcbuffer.h>
@@ -73,6 +74,13 @@ void FLAT_BUTTON::SetIconColour( const wxColour& aColour )
 {
     m_iconColour = aColour;
     Refresh();
+}
+
+
+void FLAT_BUTTON::SetActive( bool aActive )
+{
+    if( std::exchange( m_active, aActive ) != aActive )
+        Refresh();
 }
 
 
@@ -187,6 +195,13 @@ void FLAT_BUTTON::onPaint( wxPaintEvent& )
     case KIND::CHIP:
         fill = m_hover ? theme.Bg3().ChangeLightness( 110 ) : theme.Bg3();
         border = theme.Line();
+
+        if( m_active )
+        {
+            fill = border = theme.Accent();
+            fg = theme.OnAccent();
+        }
+
         break;
     }
 
@@ -239,6 +254,10 @@ void FLAT_BUTTON::onPaint( wxPaintEvent& )
 
     double x = ( size.x - contentW ) / 2.0;
     wxColour iconColour = ( m_iconColour.IsOk() && enabled ) ? m_iconColour : fg;
+
+    // Solo con el ícono, el gris de lo apagado se confunde con el de siempre.
+    if( !enabled && m_label.IsEmpty() )
+        iconColour = wxColour( iconColour.Red(), iconColour.Green(), iconColour.Blue(), 90 );
 
     if( m_icon != ICON::NONE )
     {
@@ -398,7 +417,7 @@ wxSize TAB_STRIP::DoGetBestClientSize() const
     wxClientDC dc( const_cast<TAB_STRIP*>( this ) );
     dc.SetFont( GetFont() );
 
-    const int padX = FromDIP( 12 );
+    const int padX = FromDIP( m_style == STYLE::TABS ? 12 : 10 );
     int       w = m_style == STYLE::SEGMENTS ? FromDIP( 4 ) : 0;
 
     for( const wxString& label : m_labels )
@@ -448,6 +467,10 @@ void TAB_STRIP::onPaint( wxPaintEvent& )
     for( size_t i = 0; i < rects.size(); ++i )
     {
         const wxRect& rc = rects[i];
+
+        if( rc.width == 0 )     // pestaña quitada
+            continue;
+
         const bool    selected = static_cast<int>( i ) == m_selected;
         const bool    hover = static_cast<int>( i ) == m_hover;
 
@@ -460,8 +483,7 @@ void TAB_STRIP::onPaint( wxPaintEvent& )
         {
             if( selected )
             {
-                wxColour sel = theme.Palette().dark ? theme.Accent().ChangeLightness( 60 )
-                                                    : theme.Accent().ChangeLightness( 170 );
+                wxColour sel = theme.Palette().dark ? theme.Bg3().ChangeLightness( 125 ) : theme.Bg0();
                 FillRoundRect( gc.get(),
                                wxRect2DDouble( rc.x, FromDIP( 2 ), rc.width,
                                                size.y - FromDIP( 4 ) ),
@@ -536,14 +558,15 @@ void TAB_STRIP::onMouse( wxMouseEvent& aEvent )
 
 void TAB_STRIP::onKey( wxKeyEvent& aEvent )
 {
-    int next = m_selected;
+    const int last = static_cast<int>( m_labels.size() ) - 1;
+    int       next = m_selected;
 
     switch( aEvent.GetKeyCode() )
     {
     case WXK_LEFT:  next = std::max( 0, m_selected - 1 ); break;
-    case WXK_RIGHT: next = std::min( static_cast<int>( m_labels.size() ) - 1, m_selected + 1 ); break;
+    case WXK_RIGHT: next = std::min( last, m_selected + 1 ); break;
     case WXK_HOME:  next = 0; break;
-    case WXK_END:   next = static_cast<int>( m_labels.size() ) - 1; break;
+    case WXK_END:   next = last; break;
     case WXK_TAB:
         Navigate( aEvent.ShiftDown() ? wxNavigationKeyEvent::IsBackward
                                      : wxNavigationKeyEvent::IsForward );
@@ -1252,6 +1275,15 @@ void COLUMN_FLOW::Fit()
         m_rows[below ? 0 : 1]->Detach( m_columns.back().window );
         m_rows[below ? 1 : 0]->Add( m_columns.back().window, m_columns.back().weight,
                                     wxEXPAND | wxLEFT, below ? 0 : gap );
+    }
+
+    if( const bool tall = m_columns.size() > 2 && width < required - m_columns.back().window->GetMinSize().x - gap; tall != m_tall )
+    {
+        m_tall = tall;
+        m_rows[0]->SetOrientation( tall ? wxVERTICAL : wxHORIZONTAL );
+
+        for( size_t i = 1; i + 1 < m_columns.size(); ++i )
+            m_rows[0]->GetItem( m_columns[i].window )->SetFlag( wxEXPAND | ( tall ? wxTOP : wxLEFT ) );
     }
 
     if( wide != m_wide )

@@ -19,7 +19,7 @@ from .footprint import clean_pads
 API = "https://easyeda.com/api/products/{}/components?version=6.4.19.5"
 STEP = "https://modules.easyeda.com/qAxj6KHrDKw4blvCG8QJPs7Y/{}"
 MM = 0.254                        # EasyEDA mide en décimas de pulgada partidas por cien
-SPACING, PATIENCE = 0.8, 15.0     # s entre dos consultas, y lo que se espera cuando dice que son muchas
+SPACING, PATIENCE = 2.2, 15.0     # s entre dos consultas, y lo que se espera cuando dice que son muchas
 _turn, _last, _rest = threading.Lock(), 0.0, 0.0
 _SHAPES = {"RECT": "rect", "ELLIPSE": "circle", "OVAL": "oval", "POLYGON": "polygon"}
 

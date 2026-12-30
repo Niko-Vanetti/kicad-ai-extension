@@ -177,8 +177,10 @@ class HostBackend(SimBackend):
 
     def compilers(self, tools: ToolStatus, on_line: LineSink | None = None
                   ) -> tuple[list[str], list[str]]:
-        """Órdenes de C y C++: las de la PC o, si no hay, Zig (descargado una vez)."""
-        if tools.cc and tools.cxx and not self.cross_target:
+        """Órdenes de C y C++: Zig, que viene con KiCad AI. Sin él, las de la PC; y si tampoco
+        hay, Zig se descarga solo una vez."""
+        ready = self.allow_zig and zigcc.installed_zig()
+        if tools.cc and tools.cxx and not self.cross_target and not ready:
             return zigcc.compiler_commands(tools.cc, tools.cxx)
         if not self.allow_zig:
             raise SimulationError("Falta un compilador de C y C++ de la PC (gcc o clang).")

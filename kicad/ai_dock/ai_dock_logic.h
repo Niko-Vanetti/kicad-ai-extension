@@ -2007,7 +2007,121 @@ inline std::string SimStatusText( const std::string& aSim )
     if( aSim == "ia" )
         return "Se simula con un modelo creado desde su datasheet";
 
-    return "Todavía sin modelo: la IA puede crearlo desde el datasheet";
+    return "Su modelo se prepara solo al simular";
+}
+
+
+/// Lo que se escribe en el buscador de símbolos, en inglés: así están las bibliotecas de KiCad. Vale con el principio
+/// de la palabra, porque se busca mientras se escribe.
+inline std::string EnglishQuery( const std::string& aQuery )
+{
+    static const std::vector<std::pair<std::string, std::string>> words = {
+        { "diodo", "diode" }, { "resistencia", "resistor" }, { "condensador", "capacitor" }, { "bobina", "inductor" },
+        { "conector", "connector" }, { "regulador", "regulator" }, { "cristal", "crystal" }, { "oscilador", "oscillator" },
+        { "interruptor", "switch" }, { "pulsador", "push button" }, { "boton", "button" }, { "fusible", "fuse" }, { "rele", "relay" },
+        { "transformador", "transformer" }, { "amplificador", "amplifier" }, { "operacional", "operational" },
+        { "microcontrolador", "microcontroller" }, { "memoria", "memory" }, { "proteccion", "protection" }, { "puente", "bridge" },
+        { "rectificador", "rectifier" }, { "zumbador", "buzzer" }, { "altavoz", "speaker" }, { "bateria", "battery" },
+        { "pantalla", "display" }, { "antena", "antenna" }, { "ferrita", "ferrite" }, { "convertidor", "converter" },
+        { "temperatura", "temperature" }, { "corriente", "current" }, { "voltaje", "voltage" }, { "tension", "voltage" },
+        { "canal", "channel" }, { "potenciometro", "potentiometer" }, { "comparador", "comparator" }, { "polarizado", "polarized" },
+        { "negativo", "negative" }, { "positivo", "positive" }, { "ajustable", "adjustable" }, { "doble", "dual" } };
+    static const std::vector<std::pair<std::string, std::string>> accents = {
+        { "á", "a" }, { "é", "e" }, { "í", "i" }, { "ó", "o" }, { "ú", "u" }, { "Á", "a" }, { "É", "e" }, { "Í", "i" }, { "Ó", "o" }, { "Ú", "u" } };
+
+    std::string text = aQuery, out, word;
+
+    for( const auto& [from, to] : accents )
+    {
+        for( size_t at = text.find( from ); at != std::string::npos; at = text.find( from ) )
+            text.replace( at, from.size(), to );
+    }
+
+    for( char c : text + " " )
+    {
+        if( c != ' ' )
+        {
+            word += c;
+            continue;
+        }
+
+        std::string low;
+
+        for( char w : word )
+            low += w >= 'A' && w <= 'Z' ? static_cast<char>( w + 32 ) : w;
+
+        // El plural también, y lo que solo une dos palabras sobra.
+        const std::string one = low.size() > 4 && low.ends_with( "es" ) ? low.substr( 0, low.size() - 2 )
+                                : low.size() > 4 && low.back() == 's' ? low.substr( 0, low.size() - 1 ) : low;
+
+        if( low != "de" && low != "del" && low != "para" && low != "con" )
+        {
+            for( const auto& [spanish, english] : words )
+            {
+                if( one.size() >= 4 && spanish.starts_with( one ) && !english.starts_with( one ) )
+                {
+                    word = english;
+                    break;
+                }
+            }
+
+            if( !word.empty() )
+                out += ( out.empty() ? "" : " " ) + word;
+        }
+
+        word.clear();
+    }
+
+    return out;
+}
+
+
+/// Una categoría de la ventana de colocar símbolos: las bibliotecas donde está («X*», las que empiezan así) y las piezas
+/// sueltas de Device («Device:R» vale para R y R_US).
+struct PART_KIND
+{
+    std::string              label;
+    std::vector<std::string> where;
+};
+
+
+inline const std::vector<PART_KIND>& PartKinds()
+{
+    static const std::vector<PART_KIND> kinds = {
+        { "Resistencias", { "Device:R", "Device:RV", "Device:Thermistor", "Device:Varistor", "Potentiometer*" } },
+        { "Condensadores", { "Device:C" } },
+        { "Bobinas", { "Device:L", "Device:FerriteBead", "Inductor*", "Transformer*" } },
+        { "Diodos", { "Device:D", "Diode*" } },
+        { "LED", { "Device:LED", "LED*" } },
+        { "Transistores", { "Device:Q", "Transistor*" } },
+        { "Reguladores", { "Regulator*", "Converter*", "Reference*", "Battery*" } },
+        { "Amplificadores", { "Amplifier*", "Comparator*" } },
+        { "Microcontroladores", { "MCU*", "RF_Module*", "CPU*" } },
+        { "Conectores", { "Connector*" } },
+        { "Sensores", { "Sensor*" } },
+        { "Motores y relés", { "Motor*", "Driver*", "Relay*" } },
+        { "Botones", { "Switch*" } },
+        { "Comunicación", { "Interface*", "RF*" } } };
+    return kinds;
+}
+
+
+inline bool InPartKind( const PART_KIND& aKind, const std::string& aLib, const std::string& aName )
+{
+    for( const std::string& where : aKind.where )
+    {
+        if( where.back() == '*' )
+        {
+            if( aLib.starts_with( where.substr( 0, where.size() - 1 ) ) )
+                return true;
+        }
+        else if( const std::string full = aLib + ":" + aName; full == where || full.starts_with( where + "_" ) )
+        {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 
@@ -2191,16 +2305,6 @@ inline std::string PinStateText( int aLevel, double aPwmHz = 0.0, double aDuty =
 
     return "Sin usar";
 }
-
-
-inline std::string PinChangesText( long long aChanges )
-{
-    if( aChanges <= 0 )
-        return "Sin cambios";
-
-    return GroupThousands( aChanges ) + ( aChanges == 1 ? " cambio" : " cambios" );
-}
-
 
 /// Milisegundos como los muestra el panel: «500 ms», «5 s», «1,5 s».
 inline std::string FormatDuration( long long aMs )
@@ -2481,90 +2585,6 @@ inline std::string SafeProjectName( const std::string& aName )
 
 // ------------------------------------------------ columnas de la ventana principal
 
-enum class COLUMN { CHAT, PROJECTS, LAUNCHER };
-
-
-/// El orden de las tres columnas y el ancho que eligió la persona, en DIP (0 = sin elegir).
-struct COLUMN_LAYOUT
-{
-    /// Los lanzadores son el centro; los demás van a un lado, más afuera cuanto mayor es la capa.
-    struct SIDE
-    {
-        bool left;
-        int  layer;
-    };
-
-    std::array<COLUMN, 3> order{ COLUMN::CHAT, COLUMN::PROJECTS, COLUMN::LAUNCHER };
-    int                   chat = 0;
-    int                   projects = 0;
-
-    int IndexOf( COLUMN aColumn ) const
-    {
-        return static_cast<int>( std::find( order.begin(), order.end(), aColumn ) - order.begin() );
-    }
-
-    SIDE SideOf( COLUMN aColumn ) const
-    {
-        const int away = IndexOf( aColumn ) - IndexOf( COLUMN::LAUNCHER );
-        return { away < 0, std::abs( away ) };
-    }
-
-    void Move( COLUMN aColumn, int aTo )
-    {
-        const int from = IndexOf( aColumn ), to = std::clamp( aTo, 0, 2 );
-
-        if( from < to )
-            std::rotate( order.begin() + from, order.begin() + from + 1, order.begin() + to + 1 );
-        else
-            std::rotate( order.begin() + to, order.begin() + from, order.begin() + from + 1 );
-    }
-
-    /// Por ejemplo «orden=CPL chat=420 proyectos=250».
-    std::string Text() const
-    {
-        std::string out = "orden=";
-
-        for( COLUMN column : order )
-            out += "CPL"[static_cast<int>( column )];
-
-        return out + " chat=" + std::to_string( chat ) + " proyectos=" + std::to_string( projects ) + "\n";
-    }
-
-    /// Lo que no se entienda se queda como de fábrica.
-    static COLUMN_LAYOUT Parse( const std::string& aText )
-    {
-        COLUMN_LAYOUT      out;
-        std::istringstream in( aText );
-        std::string        word;
-
-        while( in >> word )
-        {
-            const size_t      eq = word.find( '=' );
-            const std::string key = word.substr( 0, eq ), value = eq == std::string::npos ? "" : word.substr( eq + 1 );
-
-            if( key == "orden" )
-            {
-                std::string sorted = value;
-                std::sort( sorted.begin(), sorted.end() );
-
-                if( sorted == "CLP" )
-                {
-                    for( int k = 0; k < 3; ++k )
-                        out.order[k] = static_cast<COLUMN>( std::string( "CPL" ).find( value[k] ) );
-                }
-            }
-            else if( ( key == "chat" || key == "proyectos" ) && !value.empty() && value.size() < 6
-                     && value.find_first_not_of( "0123456789" ) == std::string::npos )
-            {
-                ( key == "chat" ? out.chat : out.projects ) = std::stoi( value );
-            }
-        }
-
-        return out;
-    }
-};
-
-
 struct COLUMN_WIDTHS
 {
     int chat;
@@ -2572,16 +2592,14 @@ struct COLUMN_WIDTHS
 };
 
 
-/// Reparte aRoom. Los lanzadores se quedan con lo que sobra y ninguna columna baja de su mínimo mientras quepan.
-inline COLUMN_WIDTHS FitColumns( int aRoom, bool aChatShown, int aChat, int aProjects )
+/// Reparte aRoom, en DIP: una lista estrecha y, del resto, algo más de la mitad para el chat. La derecha es lo que sobra;
+/// sin ella (aSide), el chat lo ocupa todo.
+inline COLUMN_WIDTHS FitColumns( int aRoom, bool aChatShown, bool aSide = true )
 {
-    constexpr int LAUNCHER = 530, LEAST_LAUNCHER = 240, LEAST_CHAT = 300, LEAST_PROJECTS = 250, MOST_CHAT = 1000;
-    const int     chatLeast = aChatShown ? LEAST_CHAT : 0;
     COLUMN_WIDTHS out;
-    out.projects = std::clamp( aProjects, LEAST_PROJECTS, std::max( LEAST_PROJECTS, aRoom - LEAST_LAUNCHER - chatLeast ) );
+    out.projects = aRoom < 1000 ? 210 : 270;
     const int left = aRoom - out.projects;
-    out.chat = std::clamp( aChat ? aChat : std::min( left - LAUNCHER, MOST_CHAT ), LEAST_CHAT,
-                           std::max( LEAST_CHAT, left - LEAST_LAUNCHER ) );
+    out.chat = !aSide ? std::max( left, 300 ) : aChatShown ? std::max( std::min( left * 52 / 100, 900 ), 300 ) : 300;
     return out;
 }
 
@@ -2623,6 +2641,95 @@ inline std::pair<int, int> PushOut( int aX, int aY, int aLeft, int aTop, int aRi
     return out.first >= 0 ? out : nearest( edges, false );
 }
 
+
+
+/// Una tarea de la lista de la IA: 't' falta, 'n' es la de ahora, 'd' hecha.
+struct PLAN_STEP
+{
+    std::string text;
+    char        state = 't';
+};
+
+
+/// Cuánto lleva la IA, de 0 a 1, con aPart hecho de la tarea en marcha. Sin lista no se sabe: -1.
+inline double PlanShare( const std::vector<PLAN_STEP>& aSteps, double aPart )
+{
+    if( aSteps.empty() )
+        return -1.0;
+
+    double done = 0.0;
+    bool   now = false;
+
+    for( const PLAN_STEP& step : aSteps )
+    {
+        if( step.state == 'd' )
+            done += 1.0;
+
+        now = now || step.state == 'n';
+    }
+
+    return ( done + ( now ? std::clamp( aPart, 0.0, 1.0 ) : 0.0 ) ) / aSteps.size();
+}
+
+
+/// Tamaño de los círculos de los avisos: 1 de cerca; de lejos menguan, para no tapar las piezas.
+inline double MarkScale( double aMmPerPixel )
+{
+    return std::clamp( 0.11 / std::max( aMmPerPixel, 1e-9 ), 0.5, 1.0 );
+}
+
+
+/// Notas seguidas, como campanas, en un archivo WAV (mono, 16 bits, 22050 Hz).
+inline std::vector<unsigned char> ChimeWave( const std::vector<double>& aNotes )
+{
+    constexpr int    RATE = 22050;
+    constexpr double GAP = 0.13, RING = 0.55;
+    const size_t     count = static_cast<size_t>( RATE * ( GAP * ( aNotes.size() - 1 ) + RING ) );
+
+    std::vector<unsigned char> out;
+    auto put = [&]( uint32_t aValue, int aBytes )
+    {
+        for( int i = 0; i < aBytes; ++i )
+            out.push_back( static_cast<unsigned char>( aValue >> ( 8 * i ) ) );
+    };
+    auto tag = [&]( const char* aTag ) { out.insert( out.end(), aTag, aTag + 4 ); };
+
+    tag( "RIFF" );
+    put( static_cast<uint32_t>( 36 + 2 * count ), 4 );
+    tag( "WAVE" );
+    tag( "fmt " );
+    put( 16, 4 );
+    put( 1, 2 );
+    put( 1, 2 );
+    put( RATE, 4 );
+    put( 2 * RATE, 4 );
+    put( 2, 2 );
+    put( 16, 2 );
+    tag( "data" );
+    put( static_cast<uint32_t>( 2 * count ), 4 );
+
+    for( size_t i = 0; i < count; ++i )
+    {
+        double v = 0.0;
+
+        for( size_t n = 0; n < aNotes.size(); ++n )
+        {
+            const double t = static_cast<double>( i ) / RATE - GAP * n;
+
+            if( t < 0.0 || t > RING )
+                continue;
+
+            // Sube sin chasquido, se apaga sola y llega a cero justo al final.
+            const double level = std::min( t / 0.006, 1.0 ) * std::exp( -7.0 * t ) * ( 1.0 - t / RING );
+            const double turn = 2.0 * 3.14159265358979 * aNotes[n] * t;
+            v += level * ( std::sin( turn ) + 0.25 * std::sin( 2.0 * turn ) );
+        }
+
+        put( static_cast<uint16_t>( static_cast<int16_t>( std::clamp( 0.26 * v, -1.0, 1.0 ) * 32767 ) ), 2 );
+    }
+
+    return out;
+}
 
 } // namespace AI_DOCK
 

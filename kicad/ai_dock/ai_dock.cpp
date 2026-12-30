@@ -5,18 +5,22 @@
  */
 
 #include "ai_columns.h"
+#include "ai_tabs.h"
 #include "ai_dock.h"
+#include "ai_welcome.h"
 
 #include "ai_chat_panel.h"
 #include "ai_canvas_link.h"
 #include "ai_dock_widgets.h"
 #include "ai_tools_panel.h"
-#include "ai_components_page.h"
 #include "ai_fab_page.h"
 #include "ai_firmware_page.h"
 #include "ai_modules_page.h"
+#include "ai_libraries_window.h"
 
 #include <algorithm>
+#include <bitmaps.h>
+#include <wx/msgdlg.h>
 #include <map>
 #include <memory>
 #include <tuple>
@@ -54,6 +58,14 @@ TOOL_ACTION AI_ACTIONS::showTools( TOOL_ACTION_ARGS()
         .FriendlyName( "Herramientas de KiCad AI" )
         .Tooltip( "Mostrar u ocultar el simulador y las otras herramientas" )
         .ToolbarState( TOOLBAR_STATE::TOGGLE ) );
+
+
+TOOL_ACTION AI_ACTIONS::openFab( TOOL_ACTION_ARGS()
+        .Name( "kicadai.Fab.open" )
+        .Scope( AS_GLOBAL )
+        .FriendlyName( "Archivo de fabricación" )
+        .Tooltip( "Abrir el .kicad_fab de esta placa: opciones del pedido, lista de materiales y archivos para la fábrica" )
+        .Icon( BITMAPS::icon_gerbview_24 ) );
 
 
 TOOL_ACTION AI_ACTIONS::realSimulation( TOOL_ACTION_ARGS()
@@ -95,6 +107,7 @@ struct FRAME_INFO
 
     /// Ventana principal: el orden y el ancho de sus columnas.
     std::shared_ptr<COLUMNS> columns;
+    std::shared_ptr<TABS>    tabs;
 
     /// La pestaña activa de la columna es Propiedades (y no la IA).
     bool propertiesTab = false;
@@ -619,6 +632,17 @@ EDA_PANE MakePaneInfo( const wxString& aName, const wxString& aCaption )
 
 // ----------------------------------------------------------------------- PANELS_TOOL
 
+/// Una versión anterior escondía las barras de dibujar, y así quedó guardado.
+static void ShowToolbars( wxAuiManager& aMgr )
+{
+    for( const wxString& name : { wxString( wxS( "LeftToolbar" ) ), wxString( wxS( "RightToolbar" ) ) } )
+    {
+        if( wxAuiPaneInfo& bar = aMgr.GetPane( name ); bar.IsOk() )
+            bar.Show( true );
+    }
+}
+
+
 PANELS_TOOL::PANELS_TOOL() :
         TOOL_INTERACTIVE( "kicadai.Panels" )
 {
@@ -629,6 +653,7 @@ void PANELS_TOOL::setTransitions()
 {
     Go( &PANELS_TOOL::ToggleAssistant, AI_ACTIONS::showAssistant.MakeEvent() );
     Go( &PANELS_TOOL::ToggleTools, AI_ACTIONS::showTools.MakeEvent() );
+    Go( &PANELS_TOOL::OpenFabFile, AI_ACTIONS::openFab.MakeEvent() );
 }
 
 
@@ -641,6 +666,13 @@ int PANELS_TOOL::ToggleAssistant( const TOOL_EVENT& )
 int PANELS_TOOL::ToggleTools( const TOOL_EVENT& )
 {
     return toggle( TOOLS_PANE_NAME );
+}
+
+
+int PANELS_TOOL::OpenFabFile( const TOOL_EVENT& )
+{
+    AI_DOCK::OpenFabFile( getEditFrame<EDA_BASE_FRAME>() );
+    return 0;
 }
 
 
@@ -816,18 +848,6 @@ void Install( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr, const wxString& aEd
 
     tools->AttachEngine( chat->Engine(), aFrame, aEditor );
 
-    // «Preguntar a la IA» en la pestaña Componentes deja la pregunta empezada en el chat.
-    tools->GetComponents()->OnAskAssistant = [chat]( const wxString& aText )
-    {
-        chat->Prefill( aText );
-    };
-
-    // «Pedir a la IA» en Fabricación deja escrito el pedido de un sustituto revisado.
-    tools->GetFabrication()->OnAskAssistant = [chat]( const wxString& aText )
-    {
-        chat->Prefill( aText );
-    };
-
     // «Pedir a la IA» en Firmware deja escrita la pregunta sobre el código o el cableado.
     tools->GetFirmware()->OnAskAssistant = [chat]( const wxString& aText )
     {
@@ -925,6 +945,12 @@ void InstallManager( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
                                    .Show( shown ) );
     Frames()[aFrame].columns = std::make_shared<COLUMNS>( aFrame, aAuiMgr );
 
+    WELCOME_PAGE::Install( aFrame );
+    CleanLibraries();
+
+    if( DRAWER hands = MakeDrawer( MANAGER_NAME, aFrame ) )
+        Frames()[aFrame].tabs = std::make_shared<TABS>( aFrame, hands );
+
     aFrame->Bind( wxEVT_SIZE,
                   [aFrame]( wxSizeEvent& aEvent )
                   {
@@ -1004,6 +1030,7 @@ void AfterLayoutRestore( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr )
         it->second.propertiesTab = props.IsShown();
     }
 
+    ShowToolbars( aAuiMgr );
     aFrame->CallAfter( [aFrame]() { FitSidePanes( aFrame ); } );
 }
 
@@ -1020,6 +1047,38 @@ void Uninstall( EDA_BASE_FRAME* aFrame )
     {
         chat->DetachCanvas();
     }
+}
+
+
+/// El chat de un editor; nada si no lo tiene.
+static AI_CHAT_PANEL* ChatOf( EDA_BASE_FRAME* aFrame )
+{
+    auto it = Frames().find( aFrame );
+    return it == Frames().end() || !it->second.auiMgr ? nullptr
+                   : dynamic_cast<AI_CHAT_PANEL*>( it->second.auiMgr->GetPane( ASSISTANT_PANE_NAME ).window );
+}
+
+
+AI_ENGINE* EngineOf( EDA_BASE_FRAME* aFrame )
+{
+    AI_CHAT_PANEL* chat = ChatOf( aFrame );
+    return chat ? chat->Engine() : nullptr;
+}
+
+
+void WriteToAssistant( EDA_BASE_FRAME* aFrame, const wxString& aText )
+{
+    if( AI_CHAT_PANEL* chat = ChatOf( aFrame ) )
+        chat->Prefill( aText );
+}
+
+
+void OpenFabFile( EDA_BASE_FRAME* aFrame )
+{
+    if( const wxString board = aFrame->GetCurrentFileName(); wxFileName::FileExists( board ) )
+        OpenFab( aFrame, board, [aFrame]( const wxString& aText ) { WriteToAssistant( aFrame, aText ); } );
+    else
+        wxMessageBox( T( "Guarda la placa y vuelve a abrir su archivo de fabricación." ), T( "Fabricación" ), wxOK | wxICON_INFORMATION, aFrame );
 }
 
 
@@ -1046,6 +1105,37 @@ void RememberOpen( const std::string& aKey, bool aOpen )
     LoadState( state );
     state[aKey] = aOpen;
     SaveState( state );
+}
+
+
+LOOK CurrentLook()
+{
+    return RememberedOpen( "ia.en_el_editor", false ) ? LOOK::SIDE : LOOK::CHAT;
+}
+
+
+void SetCurrentLook( LOOK aLook )
+{
+    RememberOpen( "ia.en_el_editor", aLook == LOOK::SIDE );
+}
+
+
+/// Si la IA dibuja en el editor, el visor solo sale si se pide.
+static std::string SidePanelKey()
+{
+    return CurrentLook() == LOOK::SIDE ? "gestor.visor.editor" : "gestor.visor";
+}
+
+
+bool SidePanelWanted()
+{
+    return RememberedOpen( SidePanelKey(), CurrentLook() == LOOK::CHAT );
+}
+
+
+void WantSidePanel( bool aShow )
+{
+    RememberOpen( SidePanelKey(), aShow );
 }
 
 } // namespace AI_DOCK

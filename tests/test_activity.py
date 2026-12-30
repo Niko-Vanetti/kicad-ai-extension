@@ -41,7 +41,8 @@ class DescribeTests(unittest.TestCase):
 class SummaryTests(unittest.TestCase):
     def test_only_what_the_tool_returned_is_told(self):
         self.assertEqual(summarize("sch_find_symbol", {}, {"matches": [1, 2, 3]}), "3 resultados")
-        self.assertEqual(summarize("sch_check", {}, {"violations": []}), "sin avisos")
+        self.assertEqual(summarize("sch_check", {}, {"errors": [], "warnings": []}), "sin errores")
+        self.assertEqual(summarize("sch_check", {}, {"errors": [{}] * 18, "warnings": [{}]}), "18 errores · 1 aviso")
         self.assertEqual(summarize("calc_i2c_pullup", {"vdd": 3.3}, {"r_ohm": 4700.0}), "4,7 kΩ")
         self.assertEqual(summarize("rules_list", {}, {"otra": 1}), "")
         self.assertEqual(summarize("sch_draw", {}, {"done": 2}), "2 pasos hechos")

@@ -1,9 +1,9 @@
-"""Archivo <placa>.fab.json junto a la placa: fábrica elegida, opciones del
-pedido, sustitutos propuestos y los que la persona aprobó.
+"""El archivo de fabricación, <placa>.kicad_fab, junto al .kicad_pcb: fábrica elegida,
+opciones del pedido, sustitutos propuestos y los que la persona aprobó.
 
 La BOM usa los sustitutos aprobados en lugar del número de pieza original.
 El archivo es texto simple para guardarlo en git junto al proyecto.
-Solo la ventana de Fabricación (un clic de la persona) aprueba un cambio;
+Solo el archivo de Fabricación abierto (un clic de la persona) aprueba un cambio;
 el agente puede proponer, nunca aprobar.
 """
 
@@ -21,14 +21,14 @@ from .profile import FabOptions
 class FabProject:
     def __init__(self, board_path: str | Path) -> None:
         self.board_path = Path(board_path)
-        self.path = self.board_path.with_name(self.board_path.stem + ".fab.json")
+        self.path = self.board_path.with_name(self.board_path.stem + ".kicad_fab")
+        self._before = self.board_path.with_name(self.board_path.stem + ".fab.json")    # hasta la 1.0.0
         self.data = self._load()
 
     def _load(self) -> dict:
-        if self.path.is_file():
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        else:
-            data = {}
+        file = self.path if self.path.is_file() else self._before
+        data = json.loads(file.read_text(encoding="utf-8")) if file.is_file() else {}
+        data.setdefault("configured", file.is_file())
         data.setdefault("version", 1)
         data.setdefault("fab", "jlcpcb")
         data.setdefault("options", FabOptions().to_dict())
@@ -37,11 +37,17 @@ class FabProject:
         return data
 
     def save(self) -> None:
-        tmp = self.path.with_suffix(".json.tmp")
+        tmp = self.path.with_suffix(".kicad_fab.tmp")
         tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, self.path)
+        self._before.unlink(missing_ok=True)
 
     # ---------------------------------------------------------------- opciones
+    @property
+    def configured(self) -> bool:
+        """La persona o la IA ya eligió algo; si no, las opciones siguen a la placa."""
+        return self.data["configured"]
+
     @property
     def fab_id(self) -> str:
         return self.data["fab"]
@@ -53,6 +59,22 @@ class FabProject:
     def set_fab(self, fab_id: str, options: FabOptions) -> None:
         self.data["fab"] = fab_id
         self.data["options"] = options.to_dict()
+        self.data["configured"] = True
+        self.save()
+
+    @property
+    def out_dir(self) -> Path:
+        """Donde se dejan los tres archivos: la carpeta que eligió la persona o la del proyecto."""
+        chosen = self.data.get("folder")
+        return Path(chosen) if chosen else self.board_path.parent / "fabricacion" / self.fab_id
+
+    def set_out_dir(self, folder: str) -> None:
+        """Vacío, la del proyecto."""
+        if folder and not Path(folder).is_dir():
+            raise ValueError("Esa carpeta no existe.")
+        self.data.pop("folder", None)
+        if folder:
+            self.data["folder"] = str(Path(folder))
         self.save()
 
     # ---------------------------------------------------------------- sustitutos

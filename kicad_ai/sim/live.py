@@ -32,6 +32,8 @@ SEND_S = 0.04           # cada cuánto se mandan puntos al panel
 SCREEN_POINTS = 400     # puntos de cálculo por pantalla, como mínimo
 MAX_SCREEN_POINTS = 5000
 PROGRAM_STEP = 20e-6    # con un programa, la señal puede ser rápida aunque el circuito sea lento
+EDGE_S = 1e-6           # lo que se afina alrededor de cada flanco del programa
+FIT_S = 2.0             # con un programa, cada cuánto se mira de nuevo cuánta señal cabe en la pantalla
 FIT_CYCLES = 6          # ondas a la vista cuando el ritmo lo pone un programa
 CYCLE_POINTS = 40       # puntos por periodo de la fuente más rápida
 SPEEDS = (0.125, 32.0)
@@ -93,6 +95,8 @@ class LiveSim:
         self.mcu = mcu                      # (unión con el circuito, LiveMcu) o None
         self.program = program              # qué programa corre, para la pantalla
         self._mcu_error = ""
+        if mcu and hasattr(mcu[1], "next_edge"):
+            self._limit_step = self._to_edges
         circuit = ready.session.circuit
         self.names = node_names(circuit)
         self.nets = {n.lower() for n in circuit.nets() if not _is_ground(n)
@@ -107,6 +111,7 @@ class LiveSim:
         if mcu:
             points = max(points, self.window / PROGRAM_STEP)
         self.step = self.window / min(points, MAX_SCREEN_POINTS)
+        self._fit_clock = math.inf          # empieza a contar con el primer ajuste
         self._fit_at = self.window / 5 if mcu and not window else math.inf
         self.controls = take_controls(circuit, ready.switches, 2 * self.step)
         if mcu:
@@ -150,6 +155,13 @@ class LiveSim:
         self._anchor = (self.now, time.monotonic())
 
     _limit_step: Callable[[float], float] | None = None
+
+    def _to_edges(self, t: float) -> float:
+        """El paso llega justo a cada flanco del programa: con la pantalla de un circuito lento, un PWM
+        de 1 kHz caería entre dos puntos y se vería como un ruido."""
+        edge = self.mcu[1].next_edge(t - EDGE_S / 2) - t
+        near = edge - EDGE_S if edge > 1.5 * EDGE_S else edge + EDGE_S if edge > EDGE_S / 2 else 2 * EDGE_S
+        return min(self.step, near)
 
     def _external(self, name: str, t: float) -> float:
         route = self._sources.get(name)
@@ -199,7 +211,8 @@ class LiveSim:
             if burned:
                 self._tell_damage()
             self._pending.append((t, values))
-            if t >= self._fit_at:
+            # Con un PWM el cálculo va mucho más lento que la pantalla de un circuito lento: no se espera a llenarla.
+            if t >= self._fit_at or math.isfinite(self._fit_at) and time.monotonic() - self._fit_clock > FIT_S:
                 self._fit()
             while not self._halt.is_set():
                 self._flush()
@@ -236,7 +249,7 @@ class LiveSim:
                 self._pending = []
                 self._announce()
                 self._send([p for p in self._seen if p[0] >= self.now - self.window])
-        self._fit_at = self.now + self.window / 2
+        self._fit_at, self._fit_clock = self.now + self.window / 2, time.monotonic()
 
     # ---- lo que ve el panel -----------------------------------------------
     @property
@@ -314,6 +327,10 @@ class LiveSim:
                 if control is None:
                     raise ValueError("Ese mando no está en el circuito.")
                 control.set(self.now, dict(request.get("change") or {}))
+            elif action == "serial":            # lo que la persona teclea en la consola
+                if not self.mcu or not hasattr(self.mcu[1], "write_serial"):
+                    raise ValueError("No hay ningún programa que lea la consola.")
+                self.mcu[1].write_serial(str(request.get("text") or ""))
             elif action == "probes":
                 self.probes = [str(p) for p in request.get("probes") or []]
                 if self._seen:
@@ -339,7 +356,7 @@ class LiveSim:
         return session.deck(), session.compat, session.folder
 
     def _explain(self, err: SimulationError) -> Exception:
-        return explain(err, self.ready.netlist)
+        return explain(err)
 
     def _stop_programs(self) -> None:
         if self.mcu:

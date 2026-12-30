@@ -55,11 +55,18 @@ equipo. Detalles en `docs/componentes.md`.
 
 1. Descarga el paquete de la [última versión](https://github.com/Niko-Vanetti/kicad-ai-extension/releases/latest)
    y extráelo en una carpeta nueva.
-2. En Windows abre `bin\kicad.exe`. Trae Python, símbolos, huellas y modelos 3D. En Linux
+2. En Windows abre `bin\kicad.exe`. Trae Python y todo lo que usa la IA. En Linux
    (Ubuntu 24.04) hacen falta los paquetes de `kicad/dependencias-ubuntu.txt` y las bibliotecas de KiCad.
 3. En Preferencias > Plugins activa el servidor de API y elige tu IA en el asistente.
 
 Convive con el KiCad oficial y usa la misma configuración.
+
+En Windows las bibliotecas de símbolos, huellas y modelos 3D (4 GB) no se
+instalan: el programa sabe qué hay en cada una y baja la que uses, de los
+repositorios oficiales de KiCad y en su misma versión. En **Preferencias ›
+Bibliotecas** ves qué trae cada una antes de bajarla, guardas las que quieras
+para trabajar sin internet (también paquetes de fabricantes como Espressif) y
+eliges si lo que solo usaste se borra a los 15 días, al mes o nunca.
 
 ## Instalar solo el plugin (KiCad 10.0.9 o posterior)
 
@@ -157,6 +164,40 @@ lógica de los pines en el circuito con cualquier variante.
 red Wi-Fi simulada, antes de compilar se aplica
 `firmware/qemu-patches/0001-esp32-wifi-router-wpa2.patch`
 (`git apply` sobre la rama `picsimlab-esp32`; GPL-2.0-or-later, como QEMU).
+
+### Varias cuentas de la misma IA
+
+En la lista de modelos, «Añadir otra clave…» guarda una segunda clave del
+mismo proveedor con su sobrenombre: «Gemini 4 Helium · Trabajo» y
+«Gemini 4 Helium · Casa» salen por separado. Cada clave va en el almacén seguro
+del sistema.
+
+### Placas con cualquier forma y archivos de contexto
+
+La IA pregunta el tamaño antes de hacer una placa. Si no es un rectángulo, saca
+el contorno de una imagen (enseña el plano con medidas y espera tu visto
+bueno), de un DXF o del hueco de una caja en STL o STEP. Los conectores y la
+antena quedan en el borde, también si es curvo. Dale una carpeta o un
+repositorio público de GitHub en el chat y lo leerá como contexto. Si le
+pides que escriba en esa carpeta, antes sale una tarjeta con lo que va a
+cambiar: **Permitir**, **Permitir siempre en este proyecto** o **No**. De lo
+que reemplaza guarda copia en `~/.kicad-ai/respaldo`. En Preferencias ›
+Permisos de la IA eliges entre pedir aprobación y acceso completo.
+
+### Grabar una placa física por USB
+
+Con la placa enchufada, el panel de Firmware muestra «Placa conectada» y el
+botón **Grabar en la placa**. Verla no abre el puerto ni la reinicia. Al
+grabar, KiCad AI compila el código, pregunta al chip qué es (si no es el del
+proyecto no graba), escribe el programa sin borrar los datos guardados (NVS) y
+deja abierta su consola, en los dos sentidos. La IA hace lo mismo con
+`firmware_devices` y `firmware_flash`, solo cuando se lo piden.
+
+No hay que instalar nada: la primera vez descarga arduino-cli, el núcleo de
+Espressif y el compilador de ese chip (unos 400 MB, en `~/.kicad-ai/esp`), con
+sus huellas SHA-256 fijas en el repositorio. Cubre ESP32, S2, S3, C3, C5, C6,
+H2 y P4, con sketches de Arduino y proyectos de ESP-IDF; los que usan
+`EMBED_FILES` o `idf_component.yml` necesitan ESP-IDF instalado.
 
 ### Red Wi-Fi simulada: la página del ESP32 en el navegador de la PC
 

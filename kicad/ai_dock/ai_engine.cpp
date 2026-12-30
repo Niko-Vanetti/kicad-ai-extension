@@ -19,6 +19,7 @@
 #include <python_manager.h>
 #endif
 
+#include <wx/stdpaths.h>
 #include <wx/filename.h>
 #include <wx/log.h>
 #include <wx/process.h>
@@ -61,6 +62,18 @@ wxString FromUtf8( const std::string& aText )
 }
 
 } // namespace
+
+
+wxString KicadCliPath()
+{
+    wxFileName exe( wxStandardPaths::Get().GetExecutablePath() );
+#ifdef __WINDOWS__
+    wxFileName cli( exe.GetPath(), wxS( "kicad-cli.exe" ) );
+#else
+    wxFileName cli( exe.GetPath(), wxS( "kicad-cli" ) );
+#endif
+    return cli.FileExists() ? cli.GetFullPath() : wxString();
+}
 
 
 AI_ENGINE::AI_ENGINE() :
@@ -120,6 +133,11 @@ wxString AI_ENGINE::PythonPath( bool* aIsPluginEnvironment ) const
 #endif
 #endif
 }
+
+
+constexpr int SLOW_TICK = 40;       // ms
+constexpr int FAST_TICK = 10;
+constexpr int QUIET_TICKS = 50;     // sin oír nada en este rato, se vuelve al paso lento
 
 
 bool AI_ENGINE::start( wxString& aError )
@@ -207,7 +225,7 @@ bool AI_ENGINE::start( wxString& aError )
         return false;
     }
 
-    m_timer.Start( 40 );
+    m_timer.Start( SLOW_TICK );
     return true;
 }
 
@@ -276,7 +294,10 @@ void AI_ENGINE::flush()
         out->Write( m_outbox.data() + done, std::min<size_t>( m_outbox.size() - done, 4096 ) );
 
         if( const size_t written = out->LastWrite() )
+        {
             done += written;
+            waits = 0;          // el motor va leyendo: esperar al próximo tic costaría 40 ms cada 8 KB
+        }
         else if( ++waits > 5 )
             break;          // el motor va con retraso: se sigue en el próximo tic
         else
@@ -292,30 +313,43 @@ void AI_ENGINE::readOutput()
     if( !m_process )
         return;
 
-    std::string chunk;
+    std::string       chunk;
+    std::vector<char> block( 65536 );
 
+    // Por bloques: Read devuelve lo que haya sin esperar a llenarlo. Letra a letra, una imagen dejaba parada la ventana.
     while( m_process->IsInputAvailable() )
     {
-        int c = m_process->GetInputStream()->GetC();
+        m_process->GetInputStream()->Read( block.data(), block.size() );
+        const size_t got = m_process->GetInputStream()->LastRead();
 
-        if( m_process->GetInputStream()->LastRead() == 0 )
+        if( got == 0 )
             break;
 
-        chunk.push_back( static_cast<char>( c ) );
+        chunk.append( block.data(), got );
     }
 
     while( m_process->IsErrorAvailable() )
     {
-        int c = m_process->GetErrorStream()->GetC();
+        m_process->GetErrorStream()->Read( block.data(), block.size() );
+        const size_t got = m_process->GetErrorStream()->LastRead();
 
-        if( m_process->GetErrorStream()->LastRead() == 0 )
+        if( got == 0 )
             break;
 
-        m_stderrTail.push_back( static_cast<char>( c ) );
+        m_stderrTail.append( block.data(), got );
     }
 
     if( m_stderrTail.size() > STDERR_TAIL )
         m_stderrTail.erase( 0, m_stderrTail.size() - STDERR_TAIL );
+
+    // Mientras hablan, casi sin espera: un dibujo son cientos de preguntas y respuestas cortas.
+    if( !chunk.empty() )
+        m_quiet = 0;
+    else if( m_quiet < QUIET_TICKS )
+        ++m_quiet;
+
+    if( const int tick = m_quiet < QUIET_TICKS ? FAST_TICK : SLOW_TICK; m_timer.IsRunning() && m_timer.GetInterval() != tick )
+        m_timer.Start( tick );
 
     if( chunk.empty() )
         return;

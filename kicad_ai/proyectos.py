@@ -135,7 +135,8 @@ def listing(root: str = "", recent: Iterable[str] = ()) -> dict:
         name, others = crews.get(k, (p.stem, []))
         every = [p, *others]
         projects.append({"path": str(p), "name": name, "folder": str(p.parent), "changed": max(map(_changed, every)),
-                         "board": any(map(_has_board, every)), "boards": [str(b) for b in every]})
+                         "board": any(map(_has_board, every)), "boards": [str(b) for b in every],
+                         "names": [label(b) for b in every] if len(every) > 1 else [p.stem]})
     projects.sort(key=lambda p: -p["changed"])
     return {"places": [str(p) for p in _where(data)], "root": data["root"], "last": data["last"], "projects": projects}
 
@@ -416,7 +417,7 @@ def removal(paths: Iterable[str], whole: bool = True) -> list[dict]:
             what += [mate.parent] if entire[-1] else _own(mate)
         homes = [p for p in what if p.is_dir()]
         files = [f for p in what for f in (p.rglob("*") if p.is_dir() else [p]) if f.is_file()]
-        ours = {".kicad_pro", ".kicad_sch", ".kicad_pcb", ".kicad_prl", ".kicad_sym", ".kicad_mod", ".kicad_dru", ".kicad_wks", ".lck"}
+        ours = {".kicad_pro", ".kicad_sch", ".kicad_pcb", ".kicad_prl", ".kicad_sym", ".kicad_mod", ".kicad_dru", ".kicad_wks", ".kicad_fab", ".lck"}
         other = [f for home in homes for f in home.rglob("*") if f.is_file() and f.suffix not in ours and not f.name.endswith(MARK)
                  and f.name not in ("sym-lib-table", "fp-lib-table", "fp-info-cache")
                  and not any(_hidden(p) for p in f.relative_to(home).parts)]

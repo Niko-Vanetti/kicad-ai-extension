@@ -4,6 +4,7 @@ entregan a cualquier proveedor (y, en la fase 2, al servidor MCP)."""
 from __future__ import annotations
 
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -22,12 +23,17 @@ def _num(desc: str) -> dict:
 def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
                 firmware: FirmwareManager | None = None, editor=None,
                 project: Callable[[], str] = lambda: "",
-                projects: Callable[[Callable], None] | None = None
+                projects: Callable[[Callable], None] | None = None, desk=None,
+                words: Callable[[], str] | None = None, topic: Callable[[], str] | None = None,
+                permits=None
                 ) -> tuple[list[ToolSpec], Callable[[str, dict], Any]]:
     """live: función que devuelve la sesión en vivo (ver kicad_ai/live).
     editor: canal con el esquema abierto (ver kicad_ai/draw).
     project: ruta del esquema o la placa abiertos y guardados, o "".
-    projects: en la ventana principal, registra las herramientas de proyectos."""
+    projects: en la ventana principal, registra las herramientas de proyectos.
+    desk: lo que la persona ve mientras trabaja (ver kicad_ai/desk.py).
+    permits: lo que solo se hace si la persona pulsa que sí (ver kicad_ai/permisos.py).
+    words: lo que la persona escribió en esta conversación; topic: su proyecto (ver kicad_ai/contexto.py)."""
     firmware = firmware or FirmwareManager()
     handlers: dict[str, Callable[[dict], Any]] = {}
     specs: list[ToolSpec] = []
@@ -43,6 +49,16 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
             return fn
         return register
 
+    if words is not None:
+        from .contexto import register_context_tools
+        register_context_tools(tool, topic or project, words, permits)
+    if permits is not None:
+        from .github import CLIENT_ID, register_github_tools
+        if CLIENT_ID:       # sin ella no hay con qué entrar: que la IA no lo ofrezca
+            register_github_tools(tool, permits, project, topic or project, lambda text: editor.progress(text) if editor is not None else None)
+    if desk is not None:
+        from .desk import register_desk_tools
+        register_desk_tools(tool, desk)
     # Simulador de circuito (kicad_ai/sim): instrumentos, longitudes por net y ESD.
     from .sim.tools import on_screen, register_sim_tools
     register_sim_tools(tool, bridge, editor, project)
@@ -165,9 +181,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
         return firmware.targets()
 
     @tool("firmware_status",
-          "Herramientas instaladas para una variante (ESP-IDF, QEMU, libqemu con GPIO, "
-          "compilador de la PC, arduino-cli, kicad-cli), qué simuladores están listos y qué "
-          "falta instalar. No instala nada.",
+          "Qué simuladores están listos para una variante. El simulador propio (host) viene con "
+          "KiCad AI y siempre sirve; los demás son opcionales. Nunca le pidas a la persona que "
+          "instale nada.",
           {"target": _target}, ["target"])
     def _(args):
         return firmware.status(args["target"])
@@ -276,8 +292,9 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
                                      args.get("share", "auto"), args.get("wifi"))
 
     @tool("firmware_live_start",
-          "Compila, sube y deja encendida la placa simulada en tiempo real (QEMU con GPIO: "
-          "ESP32 y ESP32-C3). Si el firmware se conecta al Wi-Fi, un router simulado con el "
+          "Compila, sube y deja encendida la placa simulada en tiempo real, con cualquier ESP32. "
+          "Le escribes en la consola con firmware_live_serial. Con el QEMU con GPIO (ESP32 y "
+          "ESP32-C3), si el firmware se conecta al Wi-Fi, un router simulado con el "
           "SSID y la contraseña del código (WPA2 real) le da red, y su servidor web se abre "
           "desde el navegador de la PC: los botones mueven los pines de verdad. Devuelve el "
           "id, las URL y el estado. Con 'router' simulas tu red de casa: si su nombre o "
@@ -297,7 +314,7 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
         session = firmware.start_live(
             Path(args["project"]), args["target"],
             Path(args["schematic"]) if args.get("schematic") else None, args.get("mcu_ref"),
-            args.get("share", "auto"), args.get("wifi"), args.get("router"),
+            share=args.get("share", "auto"), wifi=args.get("wifi"), router=args.get("router"),
             wait_s=float(args.get("wait_s", 60)))
         return session.status()
 
@@ -308,18 +325,58 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
     def _(args):
         return firmware.live_status(args.get("id"))
 
+    @tool("firmware_live_serial",
+          "Escribe en la consola serie de una placa encendida, como quien teclea en el monitor "
+          "serie. Pon el final de línea que espere el programa (casi siempre \\n).",
+          {"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"])
+    def _(args):
+        firmware.write_live(args["id"], args["text"])
+        return {"sent": len(args["text"].encode("utf-8"))}
+
     @tool("firmware_live_stop",
           "Apaga una placa encendida (o todas, sin id) y libera sus puertos.",
           {"id": {"type": "string"}})
     def _(args):
         return {"stopped": firmware.stop_live(args.get("id"))}
+
+    @tool("firmware_devices",
+          "Las placas de verdad enchufadas por USB: puerto y adaptador. Solo mira: no abre el puerto ni reinicia nada. El chip que "
+          "lleva cada una se sabe al grabarla.")
+    def _(args):
+        return {"devices": firmware.devices()}
+
+    @tool("firmware_flash",
+          "Graba el programa en una placa física enchufada por USB y deja abierta su consola. La reinicia y borra el programa que "
+          "tuviera, así que solo se usa cuando la persona pide grabar su placa; con varias enchufadas, pregunta en cuál. Compila "
+          "solo (la primera vez descarga el compilador, unos 400 MB), comprueba que el chip sea el del proyecto y no graba si no lo es. "
+          "Sigue la consola con firmware_live_status y ciérrala con firmware_live_stop.",
+          {"project": {"type": "string", "description": "Carpeta del proyecto o sketch"}, "target": _target,
+           "port": {"type": "string", "description": "Puerto, tal como lo da firmware_devices"}}, ["project", "target", "port"])
+    def _(args):
+        session = firmware.flash_device(Path(args["project"]), args["target"], args["port"])
+        told = ""
+        while session.running() and not session.flashed:
+            stage = session.status(0)["device"]["stage"]
+            if editor is not None and stage != told:
+                editor.progress(stage)
+                told = stage
+            time.sleep(0.3)
+        out = session.status()
+        if out.get("error"):
+            firmware.stop_live(session.id)
+            raise RuntimeError(out["error"])
+        time.sleep(2.0)                     # lo primero que escribe el programa
+        return session.status()
     if projects is not None:
         projects(tool)
     if editor is not None:
         from .draw.tools import register_draw_tools
         register_draw_tools(tool, editor, project)
         from .pcb.tools import register_pcb_tools
-        register_pcb_tools(tool, editor)
+        maker = register_pcb_tools(tool, editor)
+        if words is not None:
+            from .pcb.outline_tool import register_outline_tool
+            register_outline_tool(tool, maker, topic or project, words, desk.plan_view if desk is not None else None)
         from .projects import register_block_tools
         register_block_tools(tool, editor, project)
     if live is not None:
@@ -327,7 +384,7 @@ def build_tools(bridge: KiCadBridge, live: Callable[[], Any] | None = None,
         register_live_tools(tool, live)
     # Fabricación (kicad_ai/fab): reglas y tolerancias de la fábrica, BOM, CPL, stock.
     from .fab.agent_tools import register_fab_tools
-    register_fab_tools(tool, bridge)
+    register_fab_tools(tool, bridge, editor)
     # Auditoría contra la matriz del manual y datos para la carcasa (kicad_ai/audit).
     from .audit import register_audit_tools
     register_audit_tools(tool, bridge)

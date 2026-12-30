@@ -8,6 +8,8 @@
 add_library( ai_dock STATIC
     ai_dock.cpp
     ai_columns.cpp
+    ai_opening.cpp
+    ai_tabs.cpp
     ai_dock_theme.cpp
     ai_dock_widgets.cpp
     ai_activity.cpp
@@ -15,7 +17,8 @@ add_library( ai_dock STATIC
     ai_model_picker.cpp
     ai_rich_text.cpp
     ai_tools_panel.cpp
-    ai_components_page.cpp
+    ai_part_card.cpp
+    ai_share_card.cpp
     ai_fab_page.cpp
     ai_firmware_page.cpp
     ai_modules_page.cpp
@@ -23,6 +26,16 @@ add_library( ai_dock STATIC
     ai_problem_list.cpp
     ai_update_note.cpp
     ai_work_guard.cpp
+    ai_float_card.cpp
+    ai_research_board.cpp
+    ai_work_view.cpp
+    ai_result_view.cpp
+    ai_glide.cpp
+    ai_sound.cpp
+    ai_ask_card.cpp
+    ai_choice_menu.cpp
+    ai_welcome.cpp
+    ai_libraries_window.cpp
     ai_canvas_link.cpp
     )
 
@@ -35,8 +48,14 @@ target_link_libraries( ai_dock
         common
         kiplatform
         nlohmann_json
+        nanosvg
+        ${CAIRO_LIBRARIES}
         ${wxWidgets_LIBRARIES}
     )
+
+if( WIN32 )
+    target_link_libraries( ai_dock PRIVATE gdiplus dwmapi )
+endif()
 
 # Las cabeceras de Windows borran las palabras «near» y «far». Aquí también, para que una variable
 # con ese nombre falle en la compilación rápida de Linux y no una hora después en la de Windows.

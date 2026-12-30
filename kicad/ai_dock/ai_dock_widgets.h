@@ -20,7 +20,6 @@
 #include <vector>
 
 #include <wx/control.h>
-#include <wx/windowid.h>
 #include <wx/panel.h>
 #include <wx/scrolwin.h>
 
@@ -56,6 +55,9 @@ public:
     /// Color del ícono; por defecto el del texto.
     void SetIconColour( const wxColour& aColour );
 
+    /// Un CHIP elegido, con el color de acento.
+    void SetActive( bool aActive );
+
     /// Lado del botón cuadrado cuando solo lleva ícono.
     void SetSquare( int aSide );
 
@@ -78,6 +80,7 @@ private:
     ICON     m_trailingIcon;
     wxColour m_iconColour;
     int      m_square = 0;
+    bool     m_active = false;
     bool     m_hover = false;
     bool     m_pressed = false;
 };
@@ -170,30 +173,6 @@ void FitPageHeight( wxScrolledWindow* aPage );
 
 wxStaticText* MakeLabel( wxWindow* aParent, const wxString& aText, const wxColour& aColour,
                          const wxFont& aFont );
-
-/**
- * Ids para un menú emergente del panel. KiCad reparte los ids a partir de wxID_HIGHEST entre
- * sus acciones y actualiza esos ids al abrir cualquier menú (marcas, activado), así que un menú
- * propio con ids de ese rango sale con las marcas cambiadas. Estos ids se reservan aparte y se
- * devuelven al cerrar el menú.
- */
-class MENU_IDS
-{
-public:
-    explicit MENU_IDS( int aCount ) : m_count( aCount ), m_first( wxIdManager::ReserveId( aCount ) ) {}
-    ~MENU_IDS() { wxIdManager::UnreserveId( m_first, m_count ); }
-
-    MENU_IDS( const MENU_IDS& ) = delete;
-    MENU_IDS& operator=( const MENU_IDS& ) = delete;
-
-    int  operator[]( int aIndex ) const { return m_first + aIndex; }
-    int  Index( int aId ) const { return aId - m_first; }
-    bool Contains( int aId ) const { return aId >= m_first && aId < m_first + m_count; }
-
-private:
-    int m_count;
-    int m_first;
-};
 
 /**
  * Barra de desplazamiento fina, pintada encima del contenido, para las vistas dibujadas a
@@ -304,6 +283,7 @@ private:
     std::vector<COLUMN> m_columns;
     wxBoxSizer*         m_rows[2] = { nullptr, nullptr };
     bool                m_below = false;
+    bool                m_tall = false;         ///< ni dos caben a lo ancho: una debajo de otra
     bool                m_wide = false;
 };
 

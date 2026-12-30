@@ -914,7 +914,7 @@ try {
         Mover $Lista $Registro
         foreach ($cosa in [IO.Directory]::GetFileSystemEntries($Anterior)) {
             $nombre = [IO.Path]::GetFileName($cosa)
-            if ($nombre -in 'bin', 'etc', 'lib', 'share') { continue }
+            if ($nombre -in 'bin', 'etc', 'lib', 'share', 'herramientas') { continue }
             $sitio = Libre "$App\$nombre"
             Mover $cosa $sitio
             [void]$Pasados.Add(@($cosa, $sitio))
@@ -1008,7 +1008,7 @@ mv -f -- "$LISTA" "$REGISTRO" || volver
 for cosa in "$ANTERIOR"/* "$ANTERIOR"/.[!.]* "$ANTERIOR"/..?*; do
     existe "$cosa" || continue
     nombre=${cosa##*/}
-    case $nombre in bin|etc|lib|share) continue;; esac
+    case $nombre in bin|etc|lib|share|herramientas) continue;; esac
     sitio=$(libre "$APP/$nombre")
     mv -T -- "$cosa" "$sitio" || volver "$@"
     set -- "$@" "$cosa" "$sitio"

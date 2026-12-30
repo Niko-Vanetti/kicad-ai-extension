@@ -40,21 +40,25 @@ LONG_SIDE_PX = 1500
 _lock = threading.Lock()          # PDFium no admite llamadas a la vez desde varios hilos
 
 
-def _pdfium():
-    try:
-        import pypdfium2
-        return pypdfium2
-    except ImportError:
-        pass
+def ensure_pdfium() -> Path:
+    """La carpeta con pypdfium2 para este sistema."""
     machine = platform.machine().lower()
     wheel = next((w for (system, cpus), w in WHEELS.items()
                   if sys.platform.startswith(system) and machine in cpus), None)
     if wheel is None:
         raise RuntimeError(f"No hay visor de PDF para este sistema ({sys.platform} {machine}). "
                            "Instala pypdfium2 en el Python del plugin.")
-    dest = tools_home() / "pypdfium2" / VERSION
-    ensure_zip("el visor de PDF pypdfium2", dest, "pypdfium2/__init__.py",
-               _HOST + wheel[0], wheel[1])
+    return ensure_zip("el visor de PDF pypdfium2", tools_home() / "pypdfium2" / VERSION,
+                      "pypdfium2/__init__.py", _HOST + wheel[0], wheel[1]).parent.parent
+
+
+def _pdfium():
+    try:
+        import pypdfium2
+        return pypdfium2
+    except ImportError:
+        pass
+    dest = ensure_pdfium()
     if str(dest) not in sys.path:
         sys.path.append(str(dest))
     import pypdfium2

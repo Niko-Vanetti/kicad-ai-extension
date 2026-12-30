@@ -1,4 +1,4 @@
-"""Pruebas de la pestaña Fabricación (kicad_ai/fab/panel.py), sin red ni kicad-cli."""
+"""Pruebas de Fabricación (kicad_ai/fab/panel.py), sin red ni kicad-cli."""
 
 import json
 
@@ -7,11 +7,17 @@ import pytest
 from kicad_ai.fab import panel, service
 from kicad_ai.fab.project import FabProject
 from kicad_ai.fab.stock import LocalCatalogSource
+from kicad_ai.parts import easyeda
 from test_fab import CATALOG, PCB, FakeRunner, _Searchable
 
 
+def _no_drawing(part):
+    raise ValueError("EasyEDA no tiene dibujo de esa pieza")
+
+
 @pytest.fixture
-def pcb(tmp_path):
+def pcb(tmp_path, monkeypatch):
+    monkeypatch.setattr(easyeda, "fetch", _no_drawing)
     path = tmp_path / "placa.kicad_pcb"
     path.write_text(PCB, encoding="utf-8")
     service.set_stock_source(_Searchable(LocalCatalogSource(items=CATALOG)))
@@ -36,7 +42,7 @@ def test_overview_reads_board_and_bom_without_writing(pcb):
     lines = {line["key"]: line for line in out["bom"]}
     assert lines["R1,R2"]["part"] == "C25804" and lines["R1,R2"]["quantity"] == 2
     assert out["report"]["missing_part_number"] == ["J1"]
-    assert not (pcb.parent / "placa.fab.json").exists()
+    assert not (pcb.parent / "placa.kicad_fab").exists()
     json.dumps(out)  # llega al panel como JSON
 
 
@@ -113,6 +119,25 @@ def test_prepare_writes_everything_and_orders_nothing(pcb):
     assert out["configured"] and "placa-jlcpcb-gerbers.zip" in out["files"]
 
 
+def test_only_the_three_files_go_to_the_chosen_folder(pcb, tmp_path):
+    mine = tmp_path / "Mis pedidos"
+    with pytest.raises(ValueError, match="no existe"):
+        panel.set_folder(str(pcb), str(mine))
+    mine.mkdir()
+    assert panel.set_folder(str(pcb), str(mine))["out_dir"] == str(mine)
+    panel.prepare(str(pcb), 5, kicad_cli="kicad-cli", runner=FakeRunner())
+    assert sorted(p.name for p in mine.iterdir()) == ["placa-BOM-jlcpcb.csv", "placa-CPL-jlcpcb.csv",
+                                                      "placa-jlcpcb-gerbers.zip"]
+    assert panel.set_folder(str(pcb), "")["out_dir"].endswith("jlcpcb")
+
+
+def test_what_could_not_be_checked_is_said(pcb):
+    prep = panel.prepare(str(pcb), 5, kicad_cli="kicad-cli", runner=FakeRunner())["prepared"]
+    assert any("Sin comprobar el giro" in text and "Q1" in text for text in prep["look"])
+    assert any("J1" in text for text in prep["look"])
+    assert prep["fix"] and prep["ask"].startswith("Arregla esto")      # el gerber de prueba no trae contorno
+
+
 def test_bridge_answers_fab_commands(pcb, tmp_path):
     from test_panel_bridge import run
     events = run([{"id": 1, "cmd": "fab", "action": "overview", "board_path": str(pcb)},
@@ -124,3 +149,17 @@ def test_bridge_answers_fab_commands(pcb, tmp_path):
     assert by_id[1]["type"] == "fab" and by_id[1]["action"] == "overview"
     assert next(o for o in by_id[2]["options"] if o["key"] == "mask_color")["text"] == "negra"
     assert by_id[3]["type"] == "error" and by_id[3]["text"].startswith("Guarda la placa")
+
+
+def test_opening_the_order_creates_its_file(pcb):
+    panel.open_file(str(pcb))
+    file = pcb.parent / "placa.kicad_fab"
+    assert file.is_file() and not panel.overview(str(pcb))["configured"]     # nadie eligió nada todavía
+
+
+def test_an_order_from_before_becomes_the_new_file(pcb):
+    old = pcb.parent / "placa.fab.json"
+    old.write_text(json.dumps({"options": {"surface": "ENIG"}}), encoding="utf-8")
+    assert FabProject(pcb).configured
+    panel.open_file(str(pcb))
+    assert not old.exists() and FabProject(pcb).options.surface == "ENIG"

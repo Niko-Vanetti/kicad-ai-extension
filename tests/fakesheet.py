@@ -8,14 +8,15 @@ import math
 import os
 import shutil
 import tempfile
+from pathlib import Path
 
 from kicad_ai.draw.link import EditorLink
 from kicad_ai.draw import names as lettering
 from kicad_ai.draw.spots import label_box
 
-if "KICAD_AI_HOME" not in os.environ:       # lo que la IA apunta de estas hojas no va a los datos de nadie
-    os.environ["KICAD_AI_HOME"] = tempfile.mkdtemp(prefix="kicad_ai_draw_")
-    atexit.register(shutil.rmtree, os.environ["KICAD_AI_HOME"], ignore_errors=True)
+HOME = tempfile.mkdtemp(prefix="kicad_ai_draw_")     # lo que la IA apunta de estas hojas no va a los datos de nadie
+os.environ["KICAD_AI_HOME"] = HOME
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)
 
 # cuerpo (x0, y0, x1, y1) y pines {número: (nombre, x, y)} en rotación 0
 LIBS = {
@@ -52,8 +53,21 @@ def _turn(x, y, rot):
     return (round(x * math.cos(a) - y * math.sin(a), 4), round(x * math.sin(a) + y * math.cos(a), 4))
 
 
+def _flip(p, way):
+    return (p[0], -p[1]) if way == "x" else (-p[0], p[1]) if way == "y" else p
+
+
+def _flipped(rot, had, more):
+    """Lo que KiCad dice de una pieza al espejarla otra vez: la primera orientación de su lista que da lo mismo."""
+    want = [_flip(_flip(_turn(x, y, rot), had), more) for x, y in ((1, 0), (0, 1))]
+    return next((r, f) for r, f in [(r, "") for r in (0, 90, 180, 270)] + [(r, "x") for r in (0, 90, 270)] + [(r, "y") for r in (0, 90, 180, 270)]
+                if [_flip(_turn(x, y, r), f) for x, y in ((1, 0), (0, 1))] == want)
+
+
 class FakeEditor:
     def __init__(self) -> None:
+        for name in ("de-la-ia.json", "a-mano.json"):       # hoja nueva: sin lo apuntado en la de otra prueba
+            (Path(HOME) / name).unlink(missing_ok=True)
         self.items: dict[str, dict] = {}
         self.wires: dict[str, dict] = {}
         self.labels: dict[str, dict] = {}
@@ -147,22 +161,25 @@ class FakeEditor:
                 f"{prefix}{k}" for k in range(1, 999) if f"{prefix}{k}" not in used)
             key = self._id()
             self.items[key] = {"id": key, "ref": ref, "lib": o["lib"], "x": o["x"], "y": o["y"],
-                               "rot": o.get("rot") or 0, "value": o.get("value") or "",
+                               "rot": o.get("rot") or 0, "flip": o.get("mirror") or "", "value": o.get("value") or "",
                                "fields": dict(o.get("fields") or {})}
             return {"ok": True, **self._symbol(self.items[key])}
         if op == "edit":
             item = self.items[o["id"]]
-            if any(k in o for k in ("x", "rot")):
+            if "rot" in o or o.get("mirror"):
                 item.pop("names", None)
+            elif "x" in o and item.get("names"):        # al trasladarla, sus letras van con ella
+                item["names"] = {**item["names"], "at": {k: [round(v[0] + o["x"] - item["x"], 4), round(v[1] + o["y"] - item["y"], 4), v[2]]
+                                                         for k, v in item["names"]["at"].items()}}
             if "names" in o:
                 item["names"] = o["names"]
             if "rot" in o:
-                item["flip"] = False        # como SetOrientation: el giro quita el espejo
-            if o.get("mirror"):
-                item["flip"] = not item.get("flip")
+                item["flip"] = ""           # como SetOrientation: el giro quita el espejo
             for k in ("x", "y", "rot", "value"):
                 if k in o:
                     item[k] = o[k]
+            if o.get("mirror"):
+                item["rot"], item["flip"] = _flipped(item["rot"], item.get("flip") or "", o["mirror"])
             item["fields"].update(o.get("fields") or {})
             item["ref"] = o.get("new_ref") or item["ref"]
             return {"ok": True, **self._symbol(item)}
@@ -200,11 +217,10 @@ class FakeEditor:
     def _symbol(self, i: dict) -> dict:
         body, pins, _prefix = LIBS[i["lib"]]
         cs = [_turn(x, y, i["rot"]) for x in (body[0], body[2]) for y in (body[1], body[3])]
-        cs = [(x, -y) for x, y in cs] if i.get("flip") else cs
+        cs = [_flip(c, i.get("flip")) for c in cs]
         placed = []
         for num, (name, x, y) in pins.items():
-            px, py = _turn(x, y, i["rot"])
-            py = -py if i.get("flip") else py
+            px, py = _flip(_turn(x, y, i["rot"]), i.get("flip"))
             placed.append({"num": num, "name": name or num, "net": "", "nc": num in i.get("nc", ()),
                            "at": [round(i["x"] + px, 4), round(i["y"] + py, 4)]})
         out = self._bare(i, cs, placed)
@@ -216,7 +232,7 @@ class FakeEditor:
     def _bare(self, i: dict, cs: list, placed: list) -> dict:
         return {"id": i["id"], "ref": i["ref"], "value": i["value"], "lib": i["lib"], "unit": 1,
                 "units": 1, "names_out": i["lib"] == "Test:Esd", "power": i["lib"].startswith("power:"), "at": [i["x"], i["y"]],
-                "rot": i["rot"], "mirror": "x" if i.get("flip") else "", "texts": [[i["x"] + t[0], i["y"] + t[1], i["x"] + t[2], i["y"] + t[3]]
+                "rot": i["rot"], "mirror": i.get("flip") or "", "texts": [[i["x"] + t[0], i["y"] + t[1], i["x"] + t[2], i["y"] + t[3]]
                                                     for t in [self.texts] if t], "pins": placed,
                 "fields": dict(i["fields"]),
                 "body": [round(v, 4) for v in (i["x"] + min(c[0] for c in cs), i["y"] + min(c[1] for c in cs),

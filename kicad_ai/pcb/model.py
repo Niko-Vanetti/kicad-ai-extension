@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from ..fab.pcbfile import _child, _children, parse_sexpr
 from ..modules.sexpr import without_fill
@@ -16,6 +17,9 @@ from ..sim.stimulus import is_ground
 BOX = tuple[float, float, float, float]
 _SHAPES = ("fp_line", "fp_rect", "fp_poly", "fp_arc", "fp_circle")
 _PLUG = re.compile(r"(?i)USB|JST|Molex|TerminalBlock|Barrel|Horizontal|RJ45|HDMI|Jack|SMA_|BNC|SD_|FFC|FPC")
+
+
+_RADIO = re.compile(r"(?i)ESP(32|8266|-)[-\w]*?(WROOM|WROVER|MINI|SOLO|12[EFS])")
 
 
 def turn(x: float, y: float, rot: float) -> tuple[float, float]:
@@ -134,12 +138,26 @@ def _edge_line(node) -> tuple | None:
     return best and best[1:]
 
 
+def _antenna_end(part: Part, pads: BOX) -> BOX | None:
+    """La zona de la antena de un módulo cuya huella no la trae: la punta sin patillas, con los 15 mm libres que pide
+    Espressif a los lados. Las variantes con conector (WROOM-1U) no tienen esa punta."""
+    b = part.body
+    bare, k = max((pads[0] - b[0], 0), (pads[1] - b[1], 1), (b[2] - pads[2], 2), (b[3] - pads[3], 3))
+    if bare < 3.5:
+        return None
+    zone = [b[0] - 15, b[1] - 15, b[2] + 15, b[3] + 15]
+    zone[(k + 2) % 4] = pads[k] + (-0.4 if k < 2 else 0.4)
+    return tuple(zone)
+
+
 def _aim(part: Part, node) -> None:
     """Hacia dónde mira un conector o una antena, y qué línea suya va en el borde."""
     middle = box_of([(p.x, p.y) for p in part.pads]) if part.pads else part.body
     cx, cy = (middle[0] + middle[2]) / 2, (middle[1] + middle[3]) / 2
     target, line = None, _edge_line(node)
     body = ((part.body[0] + part.body[2]) / 2, (part.body[1] + part.body[3]) / 2)
+    if not part.antenna and _RADIO.search(f"{part.lib} {part.value}"):
+        part.antenna = _antenna_end(part, middle)
     if part.antenna:
         a = part.antenna
         target = ((a[0] + a[2]) / 2, (a[1] + a[3]) / 2)
@@ -303,7 +321,7 @@ class Layout:
         parts = [p for p in map(_part, _children(tree, "footprint")) if p]
         return cls({p.ref: p for p in parts}, tree)
 
-    @property
+    @cached_property        # recorre la placa entera, y se pregunta por cada pieza
     def outline(self) -> BOX | None:
         points = [q for kind in ("gr_line", "gr_rect", "gr_arc", "gr_circle", "gr_poly") for g in _children(self.tree, kind)
                   if _layer(g) == "Edge.Cuts" for q in _points(["fp" + g[0][2:], *g[1:]])]
@@ -311,6 +329,19 @@ class Layout:
 
     def edge_loops(self) -> list[list[tuple[float, float]]]:
         """Los trazos cerrados de Edge.Cuts: el contorno, el mayor, va primero; los demás son recortes."""
+        return [list(loop) for loop in self._loops]
+
+    def boards(self) -> list[dict]:
+        """Las placas que hay en el archivo: cada contorno que no está dentro de otro, si es que hay más de uno. [{caja, piezas}]"""
+        loops = [(l, box_of(l)) for l in self._loops]
+        inside = lambda a, b: b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3]
+        outer = [b for l, b in loops if (b[2] - b[0]) * (b[3] - b[1]) >= 25 and not any(m is not l and b != c and inside(b, c) for m, c in loops)]
+        if len(outer) < 2:
+            return []
+        return [{"caja": b, "piezas": sorted(r for r, p in self.parts.items() if b[0] <= p.x <= b[2] and b[1] <= p.y <= b[3])} for b in outer]
+
+    @cached_property
+    def _loops(self) -> list[list[tuple[float, float]]]:
         loops, segs = [], []
         for g in _children(self.tree, "gr_rect"):
             if _layer(g) == "Edge.Cuts":

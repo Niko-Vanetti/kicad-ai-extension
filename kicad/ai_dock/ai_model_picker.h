@@ -35,6 +35,10 @@ public:
     /// A quién se le pide un modelo que no está en la lista, al escribir su nombre.
     void SetCustomTarget( const std::string& aProvider, const std::string& aName );
 
+    /// Eligiendo cuáles se ven: pulsar una fila la enciende o la apaga y la lista sigue abierta.
+    void SetManaging( bool aManaging );
+    bool Managing() const { return m_managing; }
+
     /// Se llama al cerrarse, elija o no.
     std::function<void()> OnClosed;
 
@@ -50,10 +54,12 @@ private:
     std::function<void( const PICK_ROW& )> m_onPick;
     TEXT_BOX*                              m_search;
     PICK_LIST*                             m_list;
+    PICK_LIST*                             m_foot;   ///< elegir cuáles salen: siempre a la vista
     std::vector<PICK_ROW>                  m_rows;
     std::string                            m_customProvider;
     std::string                            m_customName;
     bool                                   m_wasActive = false;
+    bool                                   m_managing = false;
     bool                                   m_closing = false;
 };
 

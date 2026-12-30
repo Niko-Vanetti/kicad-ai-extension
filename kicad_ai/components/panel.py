@@ -1,13 +1,14 @@
-"""Lo que muestra la pestaña Componentes del panel de abajo de KiCad AI.
+"""Lo que muestra la ventana de colocar símbolos de KiCad AI.
 
-Busca en las bibliotecas que el usuario ya tiene (ver catalog.py), dice si
-cada pieza ya se puede simular y lleva la cola de subidas a la base
+Busca en las bibliotecas que el usuario ya tiene (ver catalog.py), dice cómo
+se simula cada pieza, lo que cuesta en la tienda y lleva la cola de subidas a la base
 comunitaria. La pieza que se coloca en el esquema es siempre la de su
 biblioteca de origen.
 """
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 import urllib.error
@@ -112,6 +113,29 @@ def detail(lib_id: str, project_dir: str | None = None,
     except Exception as exc:  # sin conexión: la ficha se muestra igual
         out["community_error"] = _community_message(exc)
     return out
+
+
+# Símbolos que no son una pieza concreta: no tienen un precio.
+_GENERIC = re.compile(r"(Connector|Device|Switch|Jumper|Mechanical|Graphic|power|Simulation|Motor$)")
+
+
+def offer(lib_id: str, source=None) -> dict:
+    """La más barata con stock de las que se llaman como el símbolo. Vacío si no es una pieza concreta o no está."""
+    lib, _, name = lib_id.partition(":")
+    base = _norm_mpn(name.split("_")[0].rstrip("x"))
+    if _GENERIC.match(lib) or len(base) < 4 or not re.search(r"\d", base):
+        return {}
+    if source is None:
+        from ..fab.service import stock_source
+        source = stock_source()
+    find = getattr(source, "find", source.search)
+    same = [p for p in find(name.split("_")[0].rstrip("x")) if _norm_mpn(p.mfr).startswith(base)]
+    if not same:
+        return {}
+    best = min(same, key=lambda p: (not p.stock, p.unit_price(1) is None, p.unit_price(1) or 0))
+    price = best.unit_price(1)
+    return {"lcsc": best.lcsc, "mfr": best.mfr, "package": best.package, "stock": best.stock or 0,
+            "price": "" if price is None else f"{price:.{2 if price >= 1 else 3}f} USD".replace(".", ",")}
 
 
 def _community_parts(community, names) -> list[dict]:

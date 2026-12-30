@@ -3,7 +3,7 @@
 - CommunityIndex: lee el índice público (index.json) y los registros, busca
   por número de parte y propone equivalentes. Solo lectura.
 - ShareQueue: prepara la subida de un componente. Nada sale del equipo
-  hasta que la persona decide en la ventana Componentes: aprueba cada subida
+  hasta que la persona decide en «Colocar símbolos», botón «Compartir modelos»: aprueba cada subida
   o, tras leer el aviso, deja activado compartir siempre las piezas de
   fabricante. Las herramientas del chat pueden pedir una subida, nunca
   aprobarla ni cambiar esa preferencia.
@@ -15,6 +15,10 @@
   token), RelayBackend (el servicio de subidas de la base: no hace falta
   cuenta de GitHub), LinkBackend (sin sesión: un enlace a GitHub con el archivo ya
   escrito) y ExportBackend (guarda el archivo si no hay base configurada).
+
+En la base cada pieza tiene su carpeta, Components/<PIEZA>, con su 3D/ y su Sim/. parts/<id>.json es
+la ruta de antes: la base la mantiene igual y la sigue aceptando, y aquí se usa cuando no se sabe cuál
+es la carpeta (sin red, o con un índice guardado de antes del cambio).
 
 La base vive en el repositorio público DEFAULT_REPO; KICAD_AI_COMMUNITY_INDEX
 y KICAD_AI_COMMUNITY_REPO la cambian (vacías la desactivan).
@@ -31,6 +35,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -42,6 +47,8 @@ from .library import default_root, rank_equivalents, _norm_mpn
 from .record import ComponentRecord, validate_record_dict
 
 USER_AGENT = "kicad-ai-extension"
+INDEX_FILE = "community-index.json"
+SIMULATION = "Sim/simulacion.json"      # dentro de Components/<PIEZA>/
 INDEX_S = 900           # cada cuánto se vuelve a leer lo que hay en la base
 DEFAULT_REPO = "Niko-Vanetti/kicad-ai-components"
 DEFAULT_INDEX = f"https://raw.githubusercontent.com/{DEFAULT_REPO}/main"
@@ -57,19 +64,30 @@ def _get_json(url: str, timeout: float = 15.0) -> Any:
     return json.loads(Path(url).read_text(encoding="utf-8"))
 
 
-class CommunityIndex:
-    """index.json = {"schema": 1, "generated": "...", "parts": [entradas]}.
+_FOLDER = re.compile(r"[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*")
 
-    base: carpeta o dirección https de la base (la que contiene index.json y
-    parts/). Un registro vive en <base>/parts/<familia>/<fabricante>/<mpn>.json.
+
+def _folders(data: dict) -> list[dict]:
+    """Las carpetas de Components/ que dice el índice; ninguna si es de antes del cambio."""
+    found = data.get("components") if isinstance(data, dict) else None
+    return [c for c in found if isinstance(c, dict) and _FOLDER.fullmatch(str(c.get("id") or ""))] \
+        if isinstance(found, list) else []
+
+
+class CommunityIndex:
+    """index.json = {"schema": 1, "parts": [simulaciones], "components": [carpetas]}.
+
+    base: carpeta o dirección https de la base (la que contiene index.json). Un registro vive en
+    <base>/Components/<PIEZA>/Sim/simulacion.json, con copia en <base>/parts/<id>.json.
     """
 
     def __init__(self, base: str | None = None, cache_dir: Path | None = None):
         if base is None:
             base = os.environ.get("KICAD_AI_COMMUNITY_INDEX", DEFAULT_INDEX)
         self.base = base.rstrip("/")
-        self.cache = (cache_dir or default_root().parent) / "community-index.json"
+        self.cache = (cache_dir or default_root().parent) / INDEX_FILE
         self._entries: list[dict] | None = None
+        self._components: list[dict] = []
         self._read_at = 0.0
 
     @property
@@ -91,7 +109,14 @@ class CommunityIndex:
                 raise
             data = json.loads(self.cache.read_text(encoding="utf-8"))  # sin red: la copia local
         self._entries, self._read_at = list(data.get("parts", [])), time.monotonic()
+        self._components = _folders(data)
         return self._entries
+
+    def components(self) -> list[dict]:
+        """Una entrada por carpeta: `id` es su nombre en Components/, `files` lo que lleva dentro
+        («3D/modelo.glb», «Sim/datos.json») y `simulation`, el id de su registro si tiene."""
+        self.entries()
+        return self._components
 
     def find_mpn(self, mpn: str) -> list[dict]:
         want = _norm_mpn(mpn)
@@ -106,8 +131,18 @@ class CommunityIndex:
     def fetch(self, rec_id: str) -> ComponentRecord:
         if not re.fullmatch(r"[a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+", rec_id):
             raise ValueError(f"id no válido: {rec_id}")
-        data = _get_json(f"{self.base}/parts/{rec_id}.json")
-        return ComponentRecord.from_dict(data)
+        try:
+            home = next((c["id"] for c in self.components() if c.get("simulation") == rec_id), None)
+        except (OSError, ValueError):       # sin índice: queda la ruta de antes
+            home = None
+        if home:
+            try:
+                rec = ComponentRecord.from_dict(_get_json(f"{self.base}/Components/{home}/{SIMULATION}"))
+                if rec.id == rec_id:
+                    return rec
+            except (OSError, ValueError):   # la carpeta cambió de nombre después de leer el índice
+                pass
+        return ComponentRecord.from_dict(_get_json(f"{self.base}/parts/{rec_id}.json"))
 
 
 # ------------------------------------------------------------- subidas ----
@@ -126,8 +161,25 @@ def privacy_problems(rec: ComponentRecord) -> list[str]:
     return [f"el registro contiene {what}" for rx, what in _PRIVATE if rx.search(text)]
 
 
+def folder_name(mpn: str) -> str:
+    """La carpeta de una pieza en la base: su número de parte, como lo escribe el fabricante. Es la misma
+    regla que `clean` en tools/carpetas.py de la base, que rechaza cualquier otro nombre."""
+    text = unicodedata.normalize("NFKD", mpn).encode("ascii", "ignore").decode()
+    return re.sub(r"[.-]*-[.-]*", "-", re.sub(r"[^A-Za-z0-9.]+", "-", text)).strip("-.")[:80].rstrip("-.")
+
+
 def repo_path(rec: ComponentRecord) -> str:
-    return f"parts/{rec.id}.json"
+    """Dónde va en la base. Lo dice el último índice que se leyó. Si no lo aclara (no hay, es de antes
+    de las carpetas, u otra pieza ya usa ese nombre), parts/<id>.json: la base lo pone en su sitio."""
+    try:
+        data = json.loads((default_root().parent / INDEX_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    there, name = _folders(data), folder_name(rec.mpn)
+    home = next((c["id"] for c in there if c.get("simulation") == rec.id), None)
+    if home is None and there and _FOLDER.fullmatch(name) and name.lower() not in {c["id"].lower() for c in there}:
+        home = name
+    return f"Components/{home}/{SIMULATION}" if home else f"parts/{rec.id}.json"
 
 
 @dataclass
@@ -526,7 +578,7 @@ class ShareQueue:
 class SharePolicy:
     """Qué hacer con las piezas de fabricante: "auto" (compartir siempre) o
     "ask" (preguntar cada vez). None: la persona aún no ha visto el aviso, y
-    hasta entonces todo espera en la ventana Componentes. Solo la ventana la
+    hasta entonces todo espera en «Colocar símbolos», botón «Compartir modelos». Solo la ventana la
     cambia (ruta /api/components/settings)."""
 
     VALUES = ("auto", "ask")
@@ -569,7 +621,7 @@ def offer_share(rec: ComponentRecord, queue: ShareQueue, policy: SharePolicy,
         result = queue.decide(req.id, True, backend)
         return {"shared": False, "status": result["status"], "request_id": req.id,
                 "tell_user": "El modelo ya funciona en este equipo. Si quieres que lo tengan los "
-                             "demás, en la ventana Componentes, columna «Por compartir», pulsa "
+                             "demás, en «Colocar símbolos», botón «Compartir modelos», pulsa "
                              "«Abrir en GitHub»: sale ya escrito y solo hay que proponerlo. "
                              "Hasta entonces no se envía nada."}
     mode = policy.get()

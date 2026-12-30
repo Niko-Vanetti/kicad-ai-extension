@@ -87,7 +87,17 @@ def zig_path(root: Path | None = None) -> Path:
 
 def installed_zig(root: Path | None = None) -> Path | None:
     path = zig_path(root)
-    return path if path.is_file() else None
+    if path.is_file():
+        return path
+    if root is None:                      # el que viene dentro de KiCad AI
+        try:
+            from kicad_ai.downloads import included
+        except ImportError:
+            return None
+        inside = included()
+        if inside is not None and zig_path(inside).is_file():
+            return zig_path(inside)
+    return None
 
 
 def _sha256(path: Path) -> str:
@@ -102,8 +112,8 @@ def install_zig(root: Path | None = None, key: tuple[str, str] | None = None,
                 fetch: Callable[[str, Path], None] | None = None,
                 on_line: Callable[[str], None] | None = None) -> Path:
     """Descarga y desempaqueta Zig si falta. Devuelve la ruta del ejecutable."""
-    root = root or tools_dir()
     found = installed_zig(root)
+    root = root or tools_dir()
     if found:
         return found
     key = key or _platform_key()

@@ -99,6 +99,13 @@ private:
 void ApplyTheme( wxWindow* aWindow );
 
 
+/// Donde wxWidgets usa GTK, wxRect2DDouble no se hace solo desde un wxRect.
+inline wxRect2DDouble Rect2D( const wxRect& aRect )
+{
+    return wxRect2DDouble( aRect.x, aRect.y, aRect.width, aRect.height );
+}
+
+
 /// Rectángulo redondeado relleno, con borde opcional.
 void FillRoundRect( wxGraphicsContext* aGc, const wxRect2DDouble& aRect, double aRadius,
                     const wxColour& aFill, const wxColour& aBorder = wxNullColour );
@@ -130,7 +137,25 @@ enum class ICON
     SWITCH_OPEN,
     SWITCH_CLOSED,
     COPY,
-    CHECK
+    CHECK,
+    PLUS,
+    SEARCH,
+    FOLDER_PLUS,
+    MORE,          ///< tres puntos
+    BOOK,          ///< aprender
+    BOX,           ///< un producto
+    BULB,          ///< un proyecto propio
+    CHIP,          ///< trabajo profesional
+    PANEL,         ///< el panel de la derecha
+    WINDOW,        ///< otra ventana: el editor
+    SHEETS,        ///< varias hojas
+    BLOCKS,        ///< bloques en una hoja
+    FOLDER,
+    PENCIL,        ///< cambiar el nombre
+    TRASH,
+    EYE,           ///< se ve
+    EYE_OFF,       ///< escondida
+    BLANK          ///< una hoja sin nada
 };
 
 

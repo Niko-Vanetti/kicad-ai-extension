@@ -21,6 +21,10 @@
  * instante el programa no hace nada, así que el circuito puede avanzar sin
  * preguntar mientras sus entradas no cambien.
  */
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -560,6 +564,9 @@ static void main_task(void *arg) {
 }
 
 int main(void) {
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);      /* un "\r\n" del programa no gana otro "\r" */
+#endif
     setvbuf(stdout, NULL, _IOLBF, 0);
     const char *lv = getenv("KSIM_LIVE");
     live = lv && *lv && *lv != '0';

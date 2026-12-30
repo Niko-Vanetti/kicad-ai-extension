@@ -11,8 +11,12 @@
  */
 
 #include "ai_canvas_ops.h"
+#include "ai_opening.h"
 #include "ai_chat_panel.h"
+#include "ai_dock.h"
 #include "ai_dock_logic.h"
+#include "ai_fab_page.h"
+#include "ai_result_view.h"
 
 #include <file_history.h>
 #include <kicad_manager_frame.h>
@@ -98,6 +102,22 @@ public:
                 load( wxFileName( own ) );
 
             return file( Arg( aOrder, "file" ), aOrder.value( "loose", false ) );
+        }
+
+        // Para editarlo sin salir del visor del proyecto: abierto, sin ventana delante.
+        if( op == "project_edit" )
+        {
+            load( wxFileName( Arg( aOrder, "project" ) ) );
+            const bool    board = aOrder.value( "board", false );
+            KIWAY_PLAYER* ready = m_frame->Kiway().Player( board ? FRAME_PCB_EDITOR : FRAME_SCH, false );
+
+            if( !ready || !ready->IsShown() )
+            {
+                const OPENING show( m_frame, board, wxFileName( m_frame->GetProjectFileName() ).GetName() );
+                openQuiet( board );
+            }
+
+            return json::object();
         }
 
         if( op == "project_reuse" )
@@ -272,6 +292,12 @@ private:
         TOOL_MANAGER* tools = m_frame->GetToolManager();
         const wxFileName fn( aFile );
 
+        if( fn.GetExt() == FAB_EXT )
+        {
+            OpenFab( m_frame, aFile, &RESULT_VIEW::Ask );
+            return json::object();
+        }
+
         if( !fn.FileExists() )
             throw PROJECT_ERROR{ wxString::Format( T( "Ya no está %s." ), aFile ) };
 
@@ -317,14 +343,42 @@ private:
         return project();
     }
 
+    void openQuiet( bool aBoard )
+    {
+        KIWAY_PLAYER* player = m_frame->Kiway().Player( aBoard ? FRAME_PCB_EDITOR : FRAME_SCH, true );
+
+        if( !player || player->IsShown() )
+            return;
+
+        const wxString file = aBoard ? m_frame->PcbFileName() : m_frame->SchFileName();
+
+        if( !player->OpenProjectFiles( std::vector<wxString>( 1, file ),
+                                       wxFileName::FileExists( file ) ? 0 : KICTL_CREATE ) )
+        {
+            player->Destroy();
+            return;
+        }
+
+        AI_DOCK::ShowVeiled( player );
+    }
+
     /// Abre el editor y devuelve su chat.
-    wxWindow* editorChat( bool aBoard )
+    wxWindow* editorChat( bool aBoard, bool aForTheAi = false )
     {
         if( !m_frame->IsProjectActive() )
             throw PROJECT_ERROR{ T( "No hay ningún proyecto abierto: crea uno o ábrelo antes." ) };
 
-        m_frame->GetToolManager()->RunAction( aBoard ? KICAD_MANAGER_ACTIONS::editPCB
-                                                     : KICAD_MANAGER_ACTIONS::editSchematic );
+        // Quien solo mira el chat, o está en la pestaña de otro proyecto, no quiere una ventana delante: el editor
+        // trabaja minimizado.
+        if( aForTheAi && ( CurrentLook() == LOOK::CHAT || !m_frame->IsShown() ) )
+        {
+            openQuiet( aBoard );
+        }
+        else
+        {
+            m_frame->GetToolManager()->RunAction( aBoard ? KICAD_MANAGER_ACTIONS::editPCB
+                                                         : KICAD_MANAGER_ACTIONS::editSchematic );
+        }
 
         KIWAY_PLAYER* player = m_frame->Kiway().Player( aBoard ? FRAME_PCB_EDITOR : FRAME_SCH, false );
 
@@ -343,7 +397,7 @@ private:
 
     json editor( bool aBoard, const wxString& aTask )
     {
-        wxWindow* chat = editorChat( aBoard );
+        wxWindow* chat = editorChat( aBoard, !aTask.IsEmpty() );
         json      out = project();
 
         if( aTask.IsEmpty() )

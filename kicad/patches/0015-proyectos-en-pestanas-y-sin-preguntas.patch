@@ -1,0 +1,461 @@
+diff --git a/common/eda_base_frame.cpp b/common/eda_base_frame.cpp
+index a14fda49..82993fc1 100644
+--- a/common/eda_base_frame.cpp
++++ b/common/eda_base_frame.cpp
+@@ -33,7 +33,6 @@
+ #include <bitmaps.h>
+ #include <bitmap_store.h>
+ #include <dialog_shim.h>
+-#include <dialogs/dialog_autosave_recovery.h>
+ #include <dialogs/git/panel_git_repos.h>
+ #include <dialogs/panel_common_settings.h>
+ #include <dialogs/panel_mouse_settings.h>
+@@ -456,18 +455,18 @@ void EDA_BASE_FRAME::onAutoSaveTimer( wxTimerEvent& aEvent )
+ }
+ 
+ 
+-static wxString buildRecoveredFileName( const wxFileName& aSrcFn, const wxDateTime& aStamp )
++static wxString buildReplacedFileName( const wxFileName& aSrcFn, const wxDateTime& aStamp )
+ {
+     wxString stamp = aStamp.IsValid() ? aStamp.Format( wxS( "%Y-%m-%d_%H%M%S" ) ) : wxString( wxS( "unknown-time" ) );
+ 
+     wxFileName recovered( aSrcFn );
+-    recovered.SetName( aSrcFn.GetName() + wxS( ".recovered." ) + stamp );
++    recovered.SetName( aSrcFn.GetName() + wxS( ".replaced." ) + stamp );
+ 
+     int seq = 1;
+ 
+     while( recovered.FileExists() )
+     {
+-        recovered.SetName( aSrcFn.GetName() + wxS( ".recovered." ) + stamp + wxString::Format( wxS( ".%d" ), seq++ ) );
++        recovered.SetName( aSrcFn.GetName() + wxS( ".replaced." ) + stamp + wxString::Format( wxS( ".%d" ), seq++ ) );
+     }
+ 
+     return recovered.GetFullPath();
+@@ -481,56 +480,26 @@ void EDA_BASE_FRAME::CheckForAutosaveFiles( const wxString& aProjectPath, const
+     if( stale.empty() )
+         return;
+ 
+-    DIALOG_AUTOSAVE_RECOVERY dlg( this, stale );
+-    dlg.ShowModal();
+-
+-    auto selected = dlg.GetSelectedStale();
+-
+-    switch( dlg.GetChoice() )
++    // KiCad AI: nobody is asked.  These are newer than the saved files, so they are used, and the file each
++    // one replaces is kept next to it.
++    for( const auto& [autosavePath, srcPath] : stale )
+     {
+-    case AUTOSAVE_RECOVERY_CHOICE::RESTORE:
+-        for( const auto& [autosavePath, srcPath] : selected )
+-        {
+-            if( !wxCopyFile( autosavePath, srcPath, true ) )
+-            {
+-                wxLogError( _( "Failed to recover auto-saved file '%s'." ), srcPath );
+-                continue;
+-            }
+-
+-            wxRemoveFile( autosavePath );
+-        }
+-        break;
++        wxFileName srcFn( srcPath );
+ 
+-    case AUTOSAVE_RECOVERY_CHOICE::KEEP_CURRENT:
+-        for( const auto& [autosavePath, srcPath] : selected )
++        if( srcFn.FileExists()
++            && !wxCopyFile( srcPath, buildReplacedFileName( srcFn, srcFn.GetModificationTime() ), true ) )
+         {
+-            if( wxFileExists( autosavePath ) )
+-                wxRemoveFile( autosavePath );
++            wxLogError( _( "Failed to recover auto-saved file '%s'." ), srcPath );
++            continue;
+         }
+-        break;
+ 
+-    case AUTOSAVE_RECOVERY_CHOICE::KEEP_BOTH:
+-        for( const auto& [autosavePath, srcPath] : selected )
++        if( !wxCopyFile( autosavePath, srcPath, true ) )
+         {
+-            wxFileName autosaveFn( autosavePath );
+-            wxFileName srcFn( srcPath );
+-            wxDateTime stamp = autosaveFn.FileExists() ? autosaveFn.GetModificationTime() : wxDateTime::Now();
+-
+-            wxString target = buildRecoveredFileName( srcFn, stamp );
+-
+-            if( !wxCopyFile( autosavePath, target, true ) )
+-            {
+-                wxLogError( _( "Failed to write recovered file '%s'." ), target );
+-                continue;
+-            }
+-
+-            wxRemoveFile( autosavePath );
++            wxLogError( _( "Failed to recover auto-saved file '%s'." ), srcPath );
++            continue;
+         }
+-        break;
+ 
+-    case AUTOSAVE_RECOVERY_CHOICE::CANCEL:
+-        // Leave all autosaves on disk so the dialog can offer them again next open.
+-        break;
++        wxRemoveFile( autosavePath );
+     }
+ }
+ 
+diff --git a/common/eda_draw_frame.cpp b/common/eda_draw_frame.cpp
+index b2e5f4b7..0f28373a 100644
+--- a/common/eda_draw_frame.cpp
++++ b/common/eda_draw_frame.cpp
+@@ -292,7 +292,7 @@ bool EDA_DRAW_FRAME::LockFile( const wxString& aFileName )
+         // If we cannot acquire the lock but we appear to be the one who locked it, check to see if
+         // there is another KiCad instance running.  If there is not, then we can override the lock.
+         // This could happen if KiCad crashed or was interrupted.
+-        if( !Pgm().SingleInstance()->IsAnotherRunning() )
++        if( !Pgm().SingleInstance()->IsAnotherRunning() || m_file_checker->OwnerIsGone() )
+             m_file_checker->OverrideLock();
+     }
+ 
+diff --git a/common/pgm_base.cpp b/common/pgm_base.cpp
+index c7ce3cfd..3f8214bc 100644
+--- a/common/pgm_base.cpp
++++ b/common/pgm_base.cpp
+@@ -537,7 +537,7 @@ bool PGM_BASE::InitPgm( bool aHeadless, bool aSkipPyInit, bool aIsUnitTest )
+         wxUpdateUIEvent::SetUpdateInterval( ADVANCED_CFG::GetCfg().m_UpdateUIEventInterval );
+ 
+     // Now the application can safely start, show the splash screen
+-    if( !aHeadless )
++    if( !aHeadless && !wxGetEnv( wxS( "KICAD_AI_PESTANA" ), nullptr ) )     // KiCad AI: not for one more project tab
+         ShowSplash();
+ 
+     return true;
+diff --git a/include/local_history.h b/include/local_history.h
+index 6b984266..1bd72d93 100644
+--- a/include/local_history.h
++++ b/include/local_history.h
+@@ -221,9 +221,10 @@ public:
+      *  autosave can't leave the close path with a stale view of HEAD. */
+     void WaitForPendingSave();
+ 
+-private:
++    /// Every snapshot of the project, newest first.
+     std::vector<LOCAL_HISTORY_SNAPSHOT_INFO> LoadSnapshots( const wxString& aProjectPath );
+ 
++private:
+     /** Execute file writes and git commit on a background thread. */
+     bool commitInBackground( const wxString& aProjectPath, const wxString& aTitle,
+                              const std::vector<HISTORY_FILE_DATA>& aFileData, bool aIsManualSave );
+diff --git a/include/lockfile.h b/include/lockfile.h
+index 7022652b..c6bd29bf 100644
+--- a/include/lockfile.h
++++ b/include/lockfile.h
+@@ -34,6 +34,8 @@
+ #include <wx/filefn.h>
+ #include <wx/log.h>
+ #include <wx/filename.h>
++#include <wx/process.h>
++#include <wx/utils.h>
+ #include <json_common.h>
+ #include <wildcards_and_files_ext.h>
+ 
+@@ -88,6 +90,7 @@ public:
+                 nlohmann::json j;
+                 j["username"] = std::string( m_username.mb_str() );
+                 j["hostname"] = std::string( m_hostname.mb_str() );
++                j["pid"] = wxGetProcessId();    // KiCad AI
+                 std::string lock_info = j.dump();
+                 file.Write( lock_info );
+                 file.Close();
+@@ -106,6 +109,7 @@ public:
+                     nlohmann::json j = nlohmann::json::parse( std::string( lock_info.mb_str() ) );
+                     m_username = wxString( j.at( "username" ).get<std::string>() );
+                     m_hostname = wxString( j.at( "hostname" ).get<std::string>() );
++                    m_pid = j.value( "pid", 0L );
+                 }
+                 catch( const std::exception& parseError )
+                 {
+@@ -143,6 +147,7 @@ public:
+             m_lockFilename( std::move( other.m_lockFilename ) ),
+             m_username( std::move( other.m_username ) ),
+             m_hostname( std::move( other.m_hostname ) ),
++            m_pid( other.m_pid ),
+             m_fileCreated( other.m_fileCreated ),
+             m_status( other.m_status ),
+             m_removeOnRelease( other.m_removeOnRelease ),
+@@ -203,6 +208,7 @@ public:
+                     nlohmann::json j;
+                     j["username"] = std::string( m_username.mb_str() );
+                     j["hostname"] = std::string( m_hostname.mb_str() );
++                    j["pid"] = wxGetProcessId();    // KiCad AI
+                     std::string lock_info = j.dump();
+                     file.Write( lock_info );
+                     file.Close();
+@@ -243,6 +249,17 @@ public:
+         return m_username == wxGetUserId() && m_hostname == wxGetHostName();
+     }
+ 
++    /**
++     * KiCad AI keeps one process per project, so "no other KiCad is running" is not enough to tell a stale lock.
++     *
++     * @return true if this computer's process that took the lock is gone.  Locks without a process never count.
++     */
++    bool OwnerIsGone() const
++    {
++        return m_pid > 0 && m_username == wxGetUserId() && m_hostname == wxGetHostName()
++               && !wxProcess::Exists( static_cast<int>( m_pid ) );
++    }
++
+     /**
+      * @return Current username.  If we own the lock, this is us.  Otherwise, this is the user
+      *         that does own it.
+@@ -280,6 +297,7 @@ private:
+     wxString m_lockFilename;
+     wxString m_username;
+     wxString m_hostname;
++    long m_pid = 0;
+     bool m_fileCreated;
+     bool m_status;
+     bool m_removeOnRelease;
+diff --git a/kicad/dialogs/panel_kicad_launcher.cpp b/kicad/dialogs/panel_kicad_launcher.cpp
+index fae7465c..c054e9d8 100644
+--- a/kicad/dialogs/panel_kicad_launcher.cpp
++++ b/kicad/dialogs/panel_kicad_launcher.cpp
+@@ -89,6 +89,12 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+     {
+         m_toolsSizer->Clear( true );
+         m_toolsSizer->SetRows( 0 );
++
++        for( size_t row : { 0, 1, 2 } )
++        {
++            if( m_toolsSizer->IsRowGrowable( row ) )
++                m_toolsSizer->RemoveGrowableRow( row );
++        }
+     }
+ 
+     // KiCad AI: las herramientas van en tarjetas, según para qué sirven.
+@@ -233,6 +239,7 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+                                                                  : KICAD_MANAGER_ACTIONS::editSchematic );
+                 };
+         m_toolsSizer->Add( result, 0, wxEXPAND );
++        m_toolsSizer->AddGrowableRow( m_toolsSizer->GetItemCount() - 1 );      // todo el alto que sobre
+     }
+ 
+     addGroup( "Diseño", "diseno" );
+diff --git a/kicad/kicad.cpp b/kicad/kicad.cpp
+index 7a1a5baa..89b8c000 100644
+--- a/kicad/kicad.cpp
++++ b/kicad/kicad.cpp
+@@ -36,6 +36,7 @@
+ #include <wx/cmdline.h>
+ 
+ #include <common.h>
++#include <ai_tabs.h>                   // KiCad AI
+ #include <env_vars.h>
+ #include <file_history.h>
+ #include <hotkeys_basic.h>
+@@ -408,8 +409,12 @@ bool PGM_KICAD::OnPgmInit()
+             managerFrame->PreloadAllLibraries();
+     }
+ 
+-    frame->Show( true );
+-    frame->Raise();
++    // KiCad AI: one more project tab shows itself once it is painted
++    if( !managerFrame || !AI_DOCK::TABS::Get() || !AI_DOCK::TABS::Get()->StartsHidden() )
++    {
++        frame->Show( true );
++        frame->Raise();
++    }
+ 
+ #ifdef KICAD_IPC_API
+     m_api_server->SetReadyToReply();
+diff --git a/kicad/kicad_manager_frame.cpp b/kicad/kicad_manager_frame.cpp
+index 9b559123..fbe0f47c 100644
+--- a/kicad/kicad_manager_frame.cpp
++++ b/kicad/kicad_manager_frame.cpp
+@@ -33,6 +33,8 @@
+ #include <advanced_config.h>
+ #include <ai_dock.h>                // KiCad AI
+ #include <ai_dock_theme.h>
++#include <functional>
++#include <wx/dir.h>
+ #include <gestor/ai_projects_panel.h>
+ #include <background_jobs_monitor.h>
+ #include <bitmaps.h>
+@@ -928,6 +930,53 @@ void KICAD_MANAGER_FRAME::OpenJobsFile( const wxFileName& aFileName, bool aCreat
+ }
+ 
+ 
++/**
++ * KiCad AI: is the last automatic snapshot newer than every drawing on disk?
++ */
++static bool snapshotIsNewest( LOCAL_HISTORY& aHistory, const wxString& aProjectPath )
++{
++    std::vector<LOCAL_HISTORY_SNAPSHOT_INFO> snapshots = aHistory.LoadSnapshots( aProjectPath );
++
++    if( snapshots.empty() || !snapshots.front().date.IsValid() )
++        return false;
++
++    // The history counts whole seconds
++    const time_t last = snapshots.front().date.GetTicks();
++
++    std::function<bool( const wxString& )> older = [&]( const wxString& aPath )
++    {
++        wxDir    dir( aPath );
++        wxString name;
++
++        if( !dir.IsOpened() )
++            return false;
++
++        for( bool more = dir.GetFirst( &name ); more; more = dir.GetNext( &name ) )
++        {
++            wxFileName file( aPath, name );
++
++            if( wxDirExists( file.GetFullPath() ) )
++            {
++                // Copies kept by the history and by the backups are not the project
++                if( !name.StartsWith( wxS( "." ) ) && !name.StartsWith( wxS( "_restore" ) )
++                    && !name.EndsWith( wxS( "-backups" ) ) && !older( file.GetFullPath() ) )
++                    return false;
++            }
++            else if( ( file.GetExt() == FILEEXT::KiCadSchematicFileExtension
++                       || file.GetExt() == FILEEXT::KiCadPcbFileExtension )
++                     && file.GetModificationTime().GetTicks() > last )
++            {
++                return false;
++            }
++        }
++
++        return true;
++    };
++
++    return older( aProjectPath );
++}
++
++
+ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
+ {
+     // The project file should be valid by the time we get here or something has gone wrong.
+@@ -958,7 +1007,8 @@ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
+         {
+             // If we appear to be the one who locked it and no other KiCad instance is running,
+             // KiCad crashed or was interrupted and the lock is stale.
+-            if( lockFile.IsLockedByMe() && !Pgm().SingleInstance()->IsAnotherRunning() )
++            if( lockFile.IsLockedByMe()
++                && ( !Pgm().SingleInstance()->IsAnotherRunning() || lockFile.OwnerIsGone() ) )
+             {
+                 overrideLock = true;
+             }
+@@ -1002,32 +1052,26 @@ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
+     if( aProjectFileName.IsDirWritable() )
+         SetMruPath( Prj().GetProjectPath() );
+ 
++    bool recovered = false;
++
+     if( Pgm().GetCommonSettings()->AutosaveUsesLocalHistory()
+             && Kiway().LocalHistory().HeadNewerThanLastSave( Prj().GetProjectPath() ) )
+     {
+-        wxString head = Kiway().LocalHistory().GetHeadHash( Prj().GetProjectPath() );
+-
+-        KICAD_MESSAGE_DIALOG dlg( this, _( "KiCad found unsaved changes from your last session that are newer than "
+-                                           "the saved project files." ),
+-                                  _( "Recover Unsaved Changes" ), wxYES_NO | wxICON_QUESTION );
++        // KiCad AI: nobody is asked.  The newest work wins, and what it replaces stays in the history.
++        const wxString path = Prj().GetProjectPath();
++        LOCAL_HISTORY& history = Kiway().LocalHistory();
+ 
+-        dlg.SetExtendedMessage( _( "This can happen if your previous session ended unexpectedly.\n\n"
+-                                   "Choose 'Restore' to recover those changes, or 'Discard' to keep the "
+-                                   "currently saved files." ) );
+-
+-        dlg.SetYesNoLabels( _( "Restore" ), _( "Discard" ) );
+-
+-        if( dlg.ShowModal() == wxID_YES )
++        if( snapshotIsNewest( history, path ) )
+         {
+-            // The dialog above is the confirmation, skip RestoreCommit's own prompt.
+-            Kiway().LocalHistory().RestoreCommit( Prj().GetProjectPath(), head, this, false );
++            // Without a parent window it neither asks nor warns.  If it cannot restore, nothing changes on disk.
++            if( history.RestoreCommit( path, history.GetHeadHash( path ), nullptr, false ) )
++                recovered = true;
+         }
+         else
+         {
+-            // User declined; commit on-disk state and tag unconditionally so Last_Save anchors
+-            // at HEAD even if no new commit was needed.
+-            Kiway().LocalHistory().CommitFullProjectSnapshot( Prj().GetProjectPath(), wxS( "Declined restore" ) );
+-            Kiway().LocalHistory().TagSave( Prj().GetProjectPath(), wxS( "project" ) );
++            // The files on disk were written later, by Trace PCB or another program: keep them.
++            history.CommitFullProjectSnapshot( path, wxS( "Newer files on disk" ) );
++            history.TagSave( path, wxS( "project" ) );
+         }
+     }
+ 
+@@ -1060,6 +1104,9 @@ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
+ 
+     PrintPrjInfo();
+ 
++    if( recovered )
++        SetStatusText( AI_DOCK::T( "Recuperé los cambios que no se habían guardado" ), 0 );
++
+     KIPLATFORM::APP::RegisterApplicationRestart( aProjectFileName.GetFullPath() );
+     m_openSavedWindows = true;
+ 
+@@ -1275,7 +1322,7 @@ void KICAD_MANAGER_FRAME::ProjectChanged()
+             // locked it, check to see if there is another KiCad instance running.
+             // If there is not, then we can override the lock.  This could happen if
+             // KiCad crashed or was interrupted
+-            if( !Pgm().SingleInstance()->IsAnotherRunning() )
++            if( !Pgm().SingleInstance()->IsAnotherRunning() || lockFile.OwnerIsGone() )
+             {
+                 lockFile.OverrideLock();
+             }
+diff --git a/kicad/tools/kicad_manager_control.cpp b/kicad/tools/kicad_manager_control.cpp
+index 3326652b..9a76ce86 100644
+--- a/kicad/tools/kicad_manager_control.cpp
++++ b/kicad/tools/kicad_manager_control.cpp
+@@ -18,6 +18,7 @@
+  * with this program.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#include <ai_opening.h>                // KiCad AI
+ #include <wildcards_and_files_ext.h>
+ #include <common.h>
+ #include <env_vars.h>
+@@ -759,6 +760,18 @@ int KICAD_MANAGER_CONTROL::ShowPlayer( const TOOL_EVENT& aEvent )
+ 
+     REENTRANCY_GUARD guard( &m_inShowPlayer );
+ 
++    // KiCad AI: something to look at while the editor loads
++    std::unique_ptr<AI_DOCK::OPENING> opening;
++
++    if( playerType == FRAME_SCH || playerType == FRAME_PCB_EDITOR )
++    {
++        if( KIWAY_PLAYER* ready = m_frame->Kiway().Player( playerType, false ); !ready || !ready->IsVisible() )
++        {
++            opening = std::make_unique<AI_DOCK::OPENING>( m_frame, playerType == FRAME_PCB_EDITOR,
++                                                          wxFileName( m_frame->GetProjectFileName() ).GetName() );
++        }
++    }
++
+     try
+     {
+         player = m_frame->Kiway().Player( playerType, true );
+@@ -820,6 +833,7 @@ int KICAD_MANAGER_CONTROL::ShowPlayer( const TOOL_EVENT& aEvent )
+         player->Iconize( false );
+ 
+     player->Raise();
++    opening.reset();
+ 
+     // Raising the window does not set the focus on Linux.  This should work on
+     // any platform.
+diff --git a/pcbnew/files.cpp b/pcbnew/files.cpp
+index ec57c7ca..0f4347dc 100644
+--- a/pcbnew/files.cpp
++++ b/pcbnew/files.cpp
+@@ -500,7 +500,7 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+         // see if there is another KiCad instance running.  If not, then we can override the
+         // lock.  This could happen if KiCad crashed or was interrupted.
+ 
+-        if( !Pgm().SingleInstance()->IsAnotherRunning() )
++        if( !Pgm().SingleInstance()->IsAnotherRunning() || lock->OwnerIsGone() )
+             lock->OverrideLock();
+     }
+ 

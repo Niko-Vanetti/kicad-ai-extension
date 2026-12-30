@@ -21,6 +21,7 @@
 #include "ai_fp_pack.h"
 #include "ai_dock_logic.h"
 #include "ai_model_list.h"
+#include "ai_sheet_logic.h"
 #include "mesa/ai_bench_mesh.h"
 
 #include <cstdio>
@@ -501,9 +502,6 @@ static void TestFirmware()
     CHECK( PinStateText( 0 ) == "0 (bajo)" );
     CHECK( PinStateText( -1 ) == "Sin usar" );
     CHECK( PinStateText( 0, 1000.0, 0.5 ) == "PWM 1 kHz · 50 %" );
-    CHECK( PinChangesText( 0 ) == "Sin cambios" );
-    CHECK( PinChangesText( 1 ) == "1 cambio" );
-    CHECK( PinChangesText( 1300 ) == "1.300 cambios" );
     CHECK( FormatDuration( 500 ) == "500 ms" );
     CHECK( FormatDuration( 5000 ) == "5 s" );
     CHECK( FormatDuration( 1500 ) == "1,5 s" );
@@ -556,7 +554,16 @@ static void TestComponents()
 
     CHECK( SimStatusText( "simbolo" ).find( "símbolo" ) != std::string::npos );
     CHECK( SimStatusText( "ia" ).find( "datasheet" ) != std::string::npos );
-    CHECK( SimStatusText( "" ).find( "Todavía" ) == 0 );
+    CHECK( SimStatusText( "" ).find( "solo" ) != std::string::npos );
+    CHECK( EnglishQuery( "Regulador de 3.3V" ) == "regulator 3.3V" );
+    CHECK( EnglishQuery( "resist" ) == "resist" );
+    CHECK( EnglishQuery( "resistenc" ) == "resistor" );
+    CHECK( EnglishQuery( "condensadores" ) == "capacitor" );
+    CHECK( EnglishQuery( "botón" ) == "button" );
+    CHECK( EnglishQuery( "LM317" ) == "LM317" );
+    CHECK( InPartKind( PartKinds()[0], "Device", "R_US" ) );
+    CHECK( !InPartKind( PartKinds()[0], "Device", "Rotary" ) );
+    CHECK( InPartKind( PartKinds()[5], "Transistor_FET", "2N7002" ) );
 
     COMPONENT_HIT hit;
     hit.libId = "Device:D_TVS";
@@ -1065,22 +1072,10 @@ void TestProjects()
     CHECK( SafeProjectName( ".." ).empty() );
     CHECK( SafeProjectName( " / " ).empty() );
 
-    // Las columnas: el chat toma lo que sobra, o lo que eligió la persona mientras quepa.
-    CHECK( FitColumns( 1700, true, 0, 250 ).chat == 920 && FitColumns( 1700, true, 420, 300 ).chat == 420 );
-    CHECK( FitColumns( 900, true, 700, 300 ).chat == 360 && FitColumns( 500, true, 700, 900 ).projects == 250 );
-    CHECK( FitColumns( 900, false, 0, 600 ).projects == 600 );
-
-    COLUMN_LAYOUT layout;
-    CHECK( layout.SideOf( COLUMN::CHAT ).left && layout.SideOf( COLUMN::CHAT ).layer == 2 );
-    CHECK( layout.SideOf( COLUMN::PROJECTS ).layer == 1 );
-    layout.Move( COLUMN::CHAT, 2 );
-    CHECK( layout.Text() == "orden=PLC chat=0 proyectos=0\n" );
-    CHECK( !layout.SideOf( COLUMN::CHAT ).left && layout.SideOf( COLUMN::PROJECTS ).left );
-    layout.Move( COLUMN::LAUNCHER, 0 );
-    layout.chat = 380;
-    CHECK( layout.Text() == "orden=LPC chat=380 proyectos=0\n" );
-    CHECK( COLUMN_LAYOUT::Parse( layout.Text() ).Text() == layout.Text() );
-    CHECK( COLUMN_LAYOUT::Parse( "orden=CCL chat=-4 proyectos=x basura" ).Text() == COLUMN_LAYOUT().Text() );
+    // Las columnas: la lista estrecha, y el chat un poco más de la mitad de lo que queda.
+    CHECK( FitColumns( 1451, true ).projects == 270 && FitColumns( 1451, true ).chat == 614 );
+    CHECK( FitColumns( 1451, true, false ).chat == 1181 );
+    CHECK( FitColumns( 700, true ).chat == 300 && FitColumns( 2600, true ).chat == 900 );
 }
 
 
@@ -1193,6 +1188,61 @@ static void TestBench()
 }
 
 
+static void TestWorkView()
+{
+    CHECK( PlanShare( {}, 0.5 ) < 0 );
+    CHECK( PlanShare( { { "a", 'd' }, { "b", 'n' }, { "c", 't' }, { "d", 't' } }, 0.5 ) == 0.375 );
+    CHECK( PlanShare( { { "a", 'd' }, { "b", 't' } }, 0.9 ) == 0.5 );
+    CHECK( PlanShare( { { "a", 'd' } }, 0.0 ) == 1.0 );
+
+    CHECK( MarkScale( 0.02 ) == 1.0 );
+    CHECK( MarkScale( 0.15 ) < 0.8 );
+    CHECK( MarkScale( 5.0 ) == 0.5 );
+
+    const std::vector<unsigned char> wave = ChimeWave( { 660.0, 990.0 } );
+    CHECK( wave.size() > 44 && std::string( wave.begin(), wave.begin() + 4 ) == "RIFF" );
+    CHECK( wave.size() == 8u + wave[4] + ( wave[5] << 8 ) + ( wave[6] << 16 ) );
+    CHECK( wave[44] == 0 && wave[45] == 0 );
+}
+
+
+static void TestReadSheet()
+{
+    const std::string text = R"((kicad_sch (version 20250114)
+  (lib_symbols (symbol "Device:R"
+    (symbol "R_0_1" (rectangle (start -1 -2.5) (end 1 2.5)))
+    (symbol "R_1_1" (pin passive line (at 0 3.8 270) (length 1.3)) (pin passive line (at 0 -3.8 90) (length 1.3)))
+    (symbol "R_2_1" (rectangle (start -50 -50) (end 50 50)))))
+  (symbol (lib_id "Device:R") (at 100 50 0) (unit 1)
+    (property "Reference" "R1") (property "Value" "10k") (property "Description" "Resistencia \"fina\""))
+  (symbol (lib_id "Device:R") (at 20 30 90) (unit 1) (property "Reference" "R2") (property "Value" "1k"))
+  (symbol (lib_id "Device:R") (at 1 1 0) (unit 1) (property "Reference" "#PWR01"))
+  (sheet (at 120 40) (size 30 20) (property "Sheetname" "Radio") (property "Sheetfile" "Radio.kicad_sch"))
+  (sheet (at 60 40) (size 30 20) (property "Sheetname" "Motores") (property "Sheetfile" "hojas/Motores.kicad_sch"))))";
+    const SHEET_INFO info = ReadSheet( text );
+
+    CHECK( info.links.size() == 2 );
+    CHECK( info.links.size() == 2 && info.links[0].name == "Motores" && info.links[0].file == "hojas/Motores.kicad_sch" );
+    CHECK( info.links.size() == 2 && info.links[1].box.Has( 135, 50 ) && !info.links[1].box.Has( 100, 50 ) );
+
+    // Sin los símbolos de alimentación ni los dibujos de otra unidad.
+    CHECK( info.parts.size() == 2 );
+
+    if( info.parts.size() == 2 )
+    {
+        CHECK( info.parts[0].ref == "R1" && info.parts[0].value == "10k" && info.parts[0].about == "Resistencia \"fina\"" );
+        CHECK( info.parts[0].box.Has( 100, 53 ) && !info.parts[0].box.Has( 103, 50 ) );
+        CHECK( info.parts[1].box.Has( 23, 30 ) && !info.parts[1].box.Has( 20, 33 ) );   // girada 90°
+    }
+
+    // Un archivo a medio escribir o que no es una hoja no rompe nada.
+    CHECK( ReadSheet( "" ).links.empty() );
+    CHECK( ReadSheet( "(kicad_pcb (sheet (at 1 1) (size 2 2)))" ).links.empty() );
+    CHECK( ReadSheet( text.substr( 0, text.size() / 2 ) ).links.empty() );
+    CHECK( ReadSheet( ")))(kicad_sch (symbol) (sheet (at)) \"" ).parts.empty() );
+}
+
+
 int main()
 {
     TestBench();
@@ -1243,6 +1293,8 @@ int main()
     TestWrapGaps();
     TestProjects();
     TestPushOut();
+    TestWorkView();
+    TestReadSheet();
 
     if( g_failures )
     {

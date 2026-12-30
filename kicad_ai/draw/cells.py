@@ -60,6 +60,8 @@ def _main(sheet: LiveSheet, refs: list[str]) -> dict:
 
 def repeated(sheet: LiveSheet, refs: list[str]) -> list[list[str]]:
     """Los circuitos del bloque, de izquierda a derecha, si son varios y del mismo tipo. Si no, nada."""
+    if any(s["id"] in sheet.state["fixed"] for r in refs for s in sheet.symbols(r)):
+        return []                   # las dos mitades de un puente H no son dos canales
     some = islands(sheet, refs)
     if len(some) < 2 or any(len(i) < 2 for i in some):
         return []

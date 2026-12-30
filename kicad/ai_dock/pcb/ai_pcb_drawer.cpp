@@ -62,6 +62,7 @@
 #include <wx/filename.h>
 #include <wx/toplevel.h>
 
+#include "../ai_glide.h"
 #include "../ai_work_guard.h"
 
 namespace AI_DOCK
@@ -151,19 +152,9 @@ public:
 class PCB_HANDS
 {
 public:
-    explicit PCB_HANDS( PCB_EDIT_FRAME* aFrame ) : m_frame( aFrame ), m_looked( std::make_shared<wxLongLong>( 0 ) ),
-            m_work( std::make_shared<WORK_AREA>() )
+    explicit PCB_HANDS( PCB_EDIT_FRAME* aFrame ) : m_frame( aFrame ), m_work( std::make_shared<WORK_AREA>() ),
+            m_glide( std::make_unique<GLIDE>( aFrame->GetCanvas() ) )
     {
-        // Quien se mueve por la placa la está mirando: la vista no se le quita.
-        auto look = [looked = m_looked]( wxMouseEvent& aEvent )
-        {
-            aEvent.Skip();
-            *looked = wxGetUTCTimeMillis();
-        };
-
-        for( const wxEventTypeTag<wxMouseEvent>& type : { wxEVT_MOUSEWHEEL, wxEVT_MIDDLE_DOWN, wxEVT_LEFT_DOWN } )
-            m_frame->GetCanvas()->Bind( type, look );
-
         // Lo que está haciendo la IA no se toca. Va el último: así decide antes que los demás.
         GuardWork( m_frame->GetCanvas(),
                    [frame = m_frame, work = m_work]( const wxPoint& aAt ) -> std::optional<wxRect>
@@ -228,6 +219,26 @@ public:
         if( op == "rest" )
             return json::object();
 
+        if( op == "empty" )
+            return { { "empty", !m_frame->GetBoard() || m_frame->GetBoard()->Footprints().empty() } };
+
+        if( op == "follow" )
+        {
+            m_follow = aOrder.value( "on", true );
+
+            if( !m_follow )
+                m_glide->Stop();
+
+            return json::object();
+        }
+
+        if( op == "view3d" )
+        {
+            // Fuera de la orden: abrir el visor tarda y la IA ya terminó.
+            m_frame->CallAfter( [frame = m_frame]() { frame->GetToolManager()->RunAction( ACTIONS::show3DViewer ); } );
+            return json::object();
+        }
+
         if( op == "finish" )
         {
             unlight();
@@ -253,8 +264,6 @@ public:
     }
 
 private:
-    static constexpr int LOOKING_MS = 15000; ///< sin mover la vista este rato, la IA la puede llevar
-
     BOARD* board() const { return m_frame->GetBoard(); }
 
     KIGFX::VIEW* canvasView() const { return m_frame->GetCanvas()->GetView(); }
@@ -359,14 +368,13 @@ private:
 
     json view( const json& aOrder )
     {
-        if( wxGetUTCTimeMillis() - *m_looked < LOOKING_MS )
+        if( !m_follow )
             return { { "moved", false } };
 
         BOX2D want( VECTOR2D( Iu( N( aOrder, "x0" ) ), Iu( N( aOrder, "y0" ) ) ), VECTOR2D( 0, 0 ) );
         want.Merge( VECTOR2D( Iu( N( aOrder, "x1" ) ), Iu( N( aOrder, "y1" ) ) ) );
         want.Inflate( std::max( want.GetWidth(), want.GetHeight() ) * 0.12 );
-        canvasView()->SetViewport( want );
-        m_frame->GetCanvas()->Refresh();
+        m_glide->To( want );
         return { { "moved", true } };
     }
 
@@ -405,6 +413,27 @@ private:
         const json& given = aOrder.contains( "footprints" ) ? aOrder["footprints"] : List( aOrder, "footprints" );
         json        missing = json::array();
 
+        // «only»: las piezas cuya huella cambia. Las demás conservan la que tienen en la placa.
+        const json         only = aOrder.value( "only", json() );
+        std::set<wxString> chosen;
+
+        for( const json& ref : List( aOrder, "only" ) )
+            chosen.insert( wxString::FromUTF8( ref.get<std::string>() ) );
+
+        const std::map<wxString, FOOTPRINT*> placed = byReference();
+
+        for( unsigned i = 0; i < netlist.GetCount(); ++i )
+        {
+            COMPONENT* part = netlist.GetComponent( i );
+            auto       here = placed.find( part->GetReference() );
+
+            if( here != placed.end()
+                && ( part->GetFPID().empty() || ( only.is_array() && !chosen.count( part->GetReference() ) ) ) )
+            {
+                part->SetFPID( here->second->GetFPID() );
+            }
+        }
+
         for( unsigned i = 0; i < netlist.GetCount(); ++i )
         {
             COMPONENT*        part = netlist.GetComponent( i );
@@ -439,6 +468,8 @@ private:
         m_frame->GetToolManager()->DeactivateTool();
         m_frame->GetToolManager()->RunAction( ACTIONS::selectionClear );
 
+        link( netlist, placed );
+
         const int             before = m_frame->GetUndoCommandCount();
         PROBLEM_LINES         messages;
         BOARD_NETLIST_UPDATER updater( m_frame, board() );
@@ -451,10 +482,17 @@ private:
         updater.SetRemoveExtraFields( false );
         netlist.SetFindByTimeStamp( true );
         netlist.SetReplaceFootprints( true );
+
+        std::map<PCB_TRACK*, wxString> nets;
+
+        for( PCB_TRACK* track : board()->Tracks() )
+            nets[track] = track->GetNetname();
+
         updater.UpdateNetlist( netlist );
 
         bool drag = false;
         m_frame->OnNetlistChanged( updater, &drag );
+        keepNets( nets );
         m_frame->GetToolManager()->RunAction( ACTIONS::selectionClear ); // KiCad las deja cogidas
 
         // Recién traídas no cuentan en las conexiones hasta que alguien las suelta con el ratón. Aquí no hay ratón.
@@ -468,11 +506,108 @@ private:
         for( const FOOTPRINT* part : updater.GetAddedFootprints() )
             added.push_back( U( part->GetReference() ) );
 
+        // Al cambiar unas piezas no se traen las que falten: se dicen, y las coloca quien las quiera.
+        if( only.is_array() && !added.empty() )
+        {
+            BOARD_COMMIT commit( m_frame->GetToolManager() );
+
+            for( FOOTPRINT* part : updater.GetAddedFootprints() )
+                commit.Remove( part );
+
+            commit.Push( UNDO_OWNER::PREFIX + wxS( "dejar fuera las piezas que no se pidieron" ) );
+        }
+
         out["removed"] = dropGone( netlist );
         out["added"] = added;
         out["notes"] = messages.lines;
         out["steps"] = sign( before, wxS( "traer piezas del esquema" ) );
         return out;
+    }
+
+    /// KiCad da a cada pista la red del pad que toca. Si la huella nueva trae sus patillas en otro sitio, le cambia la red
+    /// a pistas que estaban bien. Solo es de verdad si la red de antes ya no la lleva ninguna patilla: le cambiaron el nombre.
+    void keepNets( const std::map<PCB_TRACK*, wxString>& aBefore )
+    {
+        std::set<wxString> alive;
+
+        for( const FOOTPRINT* footprint : board()->Footprints() )
+        {
+            for( const PAD* pad : footprint->Pads() )
+                alive.insert( pad->GetNetname() );
+        }
+
+        for( PCB_TRACK* track : board()->Tracks() )
+        {
+            auto had = aBefore.find( track );
+
+            if( had == aBefore.end() || had->second.IsEmpty() || had->second == track->GetNetname() || !alive.count( had->second ) )
+                continue;
+
+            if( NETINFO_ITEM* own = board()->FindNet( had->second ) )
+                track->SetNet( own );
+        }
+    }
+
+    /// Las piezas de la placa por su referencia; las repetidas no cuentan, porque no se sabe cuál es.
+    std::map<wxString, FOOTPRINT*> byReference() const
+    {
+        std::map<wxString, FOOTPRINT*> out;
+        std::set<wxString>             twice;
+
+        for( FOOTPRINT* footprint : board()->Footprints() )
+        {
+            if( !out.emplace( footprint->GetReference(), footprint ).second )
+                twice.insert( footprint->GetReference() );
+        }
+
+        for( const wxString& ref : twice )
+            out.erase( ref );
+
+        return out;
+    }
+
+    /// Una placa que no se hizo desde este esquema (importada, o hecha con un guion) no sabe qué símbolo es cada pieza:
+    /// KiCad las traería todas otra vez. Se enlazan por su referencia, sin tocar las que ya tienen su símbolo.
+    void link( NETLIST& aNetlist, const std::map<wxString, FOOTPRINT*>& aPlaced )
+    {
+        std::map<wxString, KIID_PATH> loose;
+        std::set<wxString>            alive;
+        std::set<wxString>            linked;
+
+        for( const FOOTPRINT* footprint : board()->Footprints() )
+            linked.insert( footprint->GetPath().AsString() );
+
+        for( unsigned i = 0; i < aNetlist.GetCount(); ++i )
+        {
+            const COMPONENT* part = aNetlist.GetComponent( i );
+            bool             known = false;
+            KIID_PATH        first;
+
+            for( const KIID& id : part->GetKIIDs() )
+            {
+                KIID_PATH path = part->GetPath();
+                path.push_back( id );
+                alive.insert( path.AsString() );
+                known = known || linked.count( path.AsString() );
+
+                if( first.empty() )
+                    first = path;
+            }
+
+            if( !known && !first.empty() )
+                loose[part->GetReference()] = first;
+        }
+
+        for( const auto& [ref, path] : loose )
+        {
+            auto here = aPlaced.find( ref );
+
+            if( here != aPlaced.end() && !( here->second->GetAttributes() & FP_BOARD_ONLY )
+                && !alive.count( here->second->GetPath().AsString() ) )
+            {
+                here->second->SetPath( path );
+            }
+        }
     }
 
     /// Quita las piezas que vinieron del esquema y ya no están en él. Las que la persona puso solo en
@@ -784,31 +919,49 @@ private:
         m_frame->OnModify();
     }
 
+    /// El contorno («edge») y los trazos sueltos de serigrafía («silk»): los cuadros de etapa y los puntos del pin 1.
     void edges( BOARD_COMMIT& aCommit, const json& aOrder )
     {
-        for( const json& one : List( aOrder, "edge" ) )
+        for( const char* kind : { "edge", "silk" } )
         {
-            const bool arc = one.contains( "mid" );
-            PCB_SHAPE* shape = new PCB_SHAPE( board(), arc ? SHAPE_T::ARC : SHAPE_T::SEGMENT );
-            shape->SetLayer( Edge_Cuts );
-            shape->SetWidth( Iu( 0.1 ) );
+            const bool silk = std::string( kind ) == "silk";
 
-            if( arc )
+            for( const json& one : List( aOrder, kind ) )
             {
-                shape->SetArcGeometry( Spot( one["a"] ), Spot( one["mid"] ), Spot( one["b"] ) );
-            }
-            else
-            {
-                shape->SetStart( Spot( one["a"] ) );
-                shape->SetEnd( Spot( one["b"] ) );
-            }
+                const bool arc = one.contains( "mid" );
+                PCB_SHAPE* shape = new PCB_SHAPE( board(), arc ? SHAPE_T::ARC : SHAPE_T::SEGMENT );
+                shape->SetLayer( silk ? layer( S( one, "layer", wxS( "F.SilkS" ) ) ) : Edge_Cuts );
+                shape->SetWidth( Iu( silk ? N( one, "width", 0.15 ) : 0.1 ) );
 
-            aCommit.Add( shape );
+                if( arc )
+                {
+                    shape->SetArcGeometry( Spot( one["a"] ), Spot( one["mid"] ), Spot( one["b"] ) );
+                }
+                else
+                {
+                    shape->SetStart( Spot( one["a"] ) );
+                    shape->SetEnd( Spot( one["b"] ) );
+                }
+
+                aCommit.Add( shape );
+            }
         }
     }
 
     void move( BOARD_COMMIT& aCommit, const json& aOrder )
     {
+        // En una placa de una cara, las piezas de superficie van en el lado del cobre.
+        for( const json& one : List( aOrder, "flip" ) )
+        {
+            FOOTPRINT* footprint = part( one );
+
+            if( footprint->IsLocked() )
+                continue;
+
+            aCommit.Modify( footprint );
+            footprint->Flip( footprint->GetPosition(), FLIP_DIRECTION::LEFT_RIGHT );
+        }
+
         for( const json& one : List( aOrder, "move" ) )
         {
             FOOTPRINT* footprint = part( one );
@@ -1110,8 +1263,9 @@ private:
     }
 
     PCB_EDIT_FRAME*             m_frame;
-    std::shared_ptr<wxLongLong> m_looked; ///< la última vez que la persona movió la vista
     std::shared_ptr<WORK_AREA>  m_work;   ///< lo que está tocando la IA
+    std::unique_ptr<GLIDE>      m_glide;
+    bool                        m_follow = true; ///< la vista va detrás de la IA
     std::vector<KIID>           m_lit;
 };
 

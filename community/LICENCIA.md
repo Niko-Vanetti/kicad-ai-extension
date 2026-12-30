@@ -1,6 +1,6 @@
 # Licencia de la base de componentes
 
-Los registros de `parts/`, las carpetas de `componentes/` con sus fichas y
+Los registros de `parts/`, las carpetas de `Components/` con sus fichas y
 modelos 3D, el índice `index.json`, el esquema de `schema/` y
 la documentación se publican con la licencia **Creative Commons
 Atribución-NoComercial-CompartirIgual 4.0 Internacional (CC-BY-NC-SA-4.0)**, cuyo texto

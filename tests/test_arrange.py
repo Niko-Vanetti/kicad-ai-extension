@@ -33,6 +33,11 @@ class PlanTests(unittest.TestCase):
         self.assertLess(arrange._room(new), 0.6 * arrange._room(boxes))
         self.assertIsNone(self.moved(new))              # y ahí se quedan
 
+    def test_they_go_to_the_top_left_corner(self):
+        new = self.moved([(150, 100, 190, 130), (192, 100, 240, 130)])
+        self.assertLess(min(b[0] for b in new), 16)
+        self.assertLess(min(b[1] for b in new), 16)
+
     def test_nothing_lands_on_what_stays(self):
         stays = (100, 60, 190, 140)
         new = self.moved([(15, 15, 40, 35), (250, 15, 280, 35), (15, 170, 40, 190)], [stays])

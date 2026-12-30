@@ -313,7 +313,7 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual((by["R1"].mid_x, by["R1"].mid_y), (110.0, -95.0))
         self.assertEqual(by["R1"].rotation, 90)
         self.assertEqual(by["Q1"].layer, "Bottom")
-        # SOT-23 lleva +180 de la tabla; abajo se refleja: 180 - (30 + 180) = -30 -> 330
+        # SOT-23 lleva +180 de la tabla; abajo se mide de frente: 180 - 30 + 180 = 330
         self.assertEqual(by["Q1"].rotation, 330)
         self.assertTrue(any("inferior" in w for w in warnings))
         aux, _ = assembly.build_cpl(self.board, self.fab, use_aux_origin=True)
@@ -328,7 +328,7 @@ class AssemblyTests(unittest.TestCase):
                                         '    (property "LCSC" "C20917"'))
         rows, _ = assembly.build_cpl(board, self.fab)
         q1 = {r.designator: r for r in rows}["Q1"]
-        self.assertEqual(q1.rotation, 60)   # 180 - (30 + 90)
+        self.assertEqual(q1.rotation, 240)   # 180 - 30 + 90
 
     def test_invalid_number(self):
         board = parse_board(PCB.replace('"C1525"', '"1525x"'))
@@ -448,7 +448,7 @@ class ServiceTests(unittest.TestCase):
         res = service.setup(str(self.pcb), "jlcpcb", FabOptions(layers=2))
         self.assertTrue(res["ok"])
         self.assertTrue((Path(self.dir) / "placa.kicad_dru").is_file())
-        self.assertTrue((Path(self.dir) / "placa.fab.json").is_file())
+        self.assertTrue((Path(self.dir) / "placa.kicad_fab").is_file())
         bad = service.setup(str(self.pcb), "jlcpcb", FabOptions(layers=4, stackup="JLC6L2313"))
         self.assertFalse(bad["ok"])
         out = service.bom_and_cpl(str(self.pcb))

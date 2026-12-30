@@ -5,6 +5,7 @@
  */
 
 #include "ai_modules_page.h"
+#include "ai_choice_menu.h"
 #include "ai_dock_logic.h"
 #include "ai_dock_theme.h"
 #include "ai_dock_widgets.h"
@@ -215,7 +216,7 @@ wxWindow* MODULES_PAGE::buildListColumn()
     m_recheck->SetToolTip( T( "Vuelve a leer los módulos y la placa guardada" ) );
     m_listNote = MakeLabel( col, wxEmptyString, theme.Muted(), theme.SmallFont() );
 
-    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL );
+    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL, wxREMOVE_LEADING_SPACES );
     buttons->Add( m_add, 0, wxRIGHT | wxTOP, FromDIP( 6 ) );
     buttons->Add( m_recheck, 0, wxTOP, FromDIP( 6 ) );
 
@@ -293,7 +294,7 @@ wxWindow* MODULES_PAGE::buildPlaceColumn()
     m_signals->SetMinSize( FromDIP( wxSize( 120, 40 ) ) );
     m_missingNote = MakeLabel( signalsCard, wxEmptyString, theme.Warn(), theme.SmallFont() );
 
-    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL );
+    wxWrapSizer* buttons = new wxWrapSizer( wxHORIZONTAL, wxREMOVE_LEADING_SPACES );
     buttons->Add( m_placeBtn, 0, wxRIGHT | wxTOP, FromDIP( 6 ) );
     buttons->Add( m_askAi, 0, wxTOP, FromDIP( 6 ) );
 
@@ -749,24 +750,16 @@ void MODULES_PAGE::onPlaceRowClicked( int aRow )
         double&              value = aRow == 0 ? m_x : m_y;
         const nlohmann::json center = Object( m_overview, "board_center" );
 
-        wxMenu         menu;
-        const MENU_IDS ids( 2 );
-        menu.Append( ids[0], T( "Escribir la posición…" ) );
-
-        if( !center.empty() )
-            menu.Append( ids[1], T( "Centro de la placa" ) );
-
-        int picked = wxID_NONE;
-        menu.Bind( wxEVT_MENU, [&picked]( wxCommandEvent& aEvent ) { picked = aEvent.GetId(); } );
-        m_place->PopupMenu( &menu, m_place->ScreenToClient( wxGetMousePosition() ) );
+        const int picked = PickChoice( m_place, { { T( "Escribir la posición…" ) },
+                                                  { T( "Centro de la placa" ), {}, ICON::NONE, !center.empty() } } );
         m_place->SetSelected( -1 );
 
-        if( picked == ids[1] )
+        if( picked == 1 )
         {
             m_x = Num( center, "x" );
             m_y = Num( center, "y" );
         }
-        else if( picked == ids[0] )
+        else if( picked == 0 )
         {
             wxTextEntryDialog dlg( wxGetTopLevelParent( this ),
                                    aRow == 0 ? T( "Centro X del módulo en la placa, en mm" )
@@ -795,38 +788,18 @@ void MODULES_PAGE::onPlaceRowClicked( int aRow )
         return;
     }
 
-    wxMenu         menu;
-    const MENU_IDS ids( 4 );
-
-    if( aRow == 2 )
-    {
-        const int angles[] = { 0, 90, 180, 270 };
-
-        for( int i = 0; i < 4; ++i )
-        {
-            menu.AppendRadioItem( ids[i], wxString::Format( wxS( "%d°" ), angles[i] ) );
-            menu.Check( ids[i], angles[i] == m_rotation );
-        }
-    }
-    else
-    {
-        menu.AppendRadioItem( ids[0], T( "Encima de la placa" ) );
-        menu.AppendRadioItem( ids[1], T( "Debajo de la placa" ) );
-        menu.Check( m_side == "bottom" ? ids[1] : ids[0], true );
-    }
-
-    int picked = wxID_NONE;
-    menu.Bind( wxEVT_MENU, [&picked]( wxCommandEvent& aEvent ) { picked = aEvent.GetId(); } );
-    m_place->PopupMenu( &menu, m_place->ScreenToClient( wxGetMousePosition() ) );
+    const int picked = aRow == 2 ? PickChoice( m_place, { { T( "0°" ) }, { T( "90°" ) }, { T( "180°" ) }, { T( "270°" ) } }, m_rotation / 90 )
+                                 : PickChoice( m_place, { { T( "Encima de la placa" ) }, { T( "Debajo de la placa" ) } },
+                                               m_side == "bottom" ? 1 : 0 );
     m_place->SetSelected( -1 );
 
-    if( !ids.Contains( picked ) )
+    if( picked < 0 )
         return;
 
     if( aRow == 2 )
-        m_rotation = ids.Index( picked ) * 90;
+        m_rotation = picked * 90;
     else
-        m_side = ids.Index( picked ) == 1 ? "bottom" : "top";
+        m_side = picked == 1 ? "bottom" : "top";
 
     showPlace();
 }

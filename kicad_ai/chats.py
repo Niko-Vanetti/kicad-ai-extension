@@ -18,7 +18,7 @@ import threading
 import uuid
 from pathlib import Path
 
-MANAGER = "gestor"          # el chat de la ventana principal, que no es de ningún proyecto
+MANAGER = "gestor"          # el de la ventana principal cuando no hay ningún proyecto abierto
 SHOWN = 400                 # mensajes y pasos que vuelven al panel
 MAX_BYTES = 4_000_000       # a partir de aquí se queda lo más nuevo
 TOLD = 36_000               # letras que se le cuentan a la IA
@@ -148,6 +148,8 @@ class Chat:
         self._held: list[dict] = []         # sin proyecto guardado no hay dónde: espera a que lo haya
         self._answer = ""
         self._seen = 0                      # hasta dónde sabe la IA de esta ventana
+        self._count = 0                     # cuántos sucesos se enseñaron
+        self._shown: tuple[int, int] | None = None      # cómo estaba el archivo la última vez que se enseñó
 
     def adopt(self, project: str) -> None:
         """El dibujo sin guardar ya es un proyecto."""
@@ -155,6 +157,23 @@ class Chat:
         held, self._held = self._held, []
         for entry in held:
             self._write(entry)
+
+    def carry(self, project: str) -> "Chat":
+        """Desde la ventana principal se creó o abrió `project`: lo hablado para eso pasa a su conversación.
+        Sin proyecto era toda la charla, y se muda; desde otro proyecto, solo el encargo de ahora."""
+        entries = self.entries()
+        if self.project != MANAGER:
+            asked = [i for i, e in enumerate(entries) if e.get("type") == "user"]
+            entries = entries[asked[-1]:] if asked else []
+        other = Chat(project)
+        other.me, other._answer = self.me, self._answer
+        for entry in entries:
+            other._write({k: v for k, v in entry.items() if k != "pid"})
+        if self.project == MANAGER:
+            self._answer = ""
+            self._write({"type": "new"})
+        other.caught_up()
+        return other
 
     def entries(self) -> list[dict]:
         with _lock:
@@ -176,8 +195,14 @@ class Chat:
         if kind in ("tool_call", "tool_result", "notice", "error"):
             self._write({k: event[k] for k in ("type", "step", "label", "detail", "activity", "ok", "outcome",
                                                "summary", "text", "fixes") if event.get(k) not in (None, "")})
+        elif kind == "plan":
+            self._write({"type": "plan", "steps": event.get("steps") or []})
+        elif kind == "ask" and not event.get("permit") and event["questions"]:         # las opciones no vuelven a salir: quedan escritas
+            self._write({"type": "text", "text": "\n\n".join(
+                f"**{q['question']}**\n" + "\n".join(f"- {o['label']}" for o in q["options"]) for q in event["questions"])})
         elif kind == "done":
             self._write({"type": "done"}, safe=True)
+            self.keep_view()
 
     def new(self) -> None:
         """Conversación nueva: lo anterior deja de contar."""
@@ -217,9 +242,46 @@ class Chat:
 
     # ---- leer ----
 
+    def _stamp(self) -> tuple[int, int] | None:
+        try:
+            now = self._path.stat() if self._path else None
+        except OSError:
+            now = None
+        return now and (now.st_mtime_ns, now.st_size)
+
+    def news(self) -> dict | None:
+        """La conversación, si otra ventana de este proyecto escribió algo desde la última vez."""
+        stamp = self._stamp()
+        if stamp is None or stamp == self._shown:
+            return None
+        before, entries = self._count, self.entries()
+        if len(entries) >= before and all(e.get("by") == self.me for e in entries[before:]):
+            self._shown, self._count = stamp, len(entries)
+            return None
+        return self.view()
+
+    def keep_view(self) -> None:
+        """Lo que se enseña, listo al lado del chat: el panel lo pinta al instante, sin encender este motor."""
+        if self._path is None or not self._path.exists():
+            return
+        shown, count = self._shown, self._count
+        view = self.view()
+        self._shown, self._count = shown, count
+        if view["cut"] or view["elsewhere"]:
+            return                          # depende de quién siga vivo: eso se mira cada vez
+        fresh = self._path.with_suffix(f".{self.me}")
+        try:
+            fresh.write_text(json.dumps({"type": "chat", "project": self.project, "size": self._path.stat().st_size, **view},
+                                        ensure_ascii=False, default=str), encoding="utf-8", errors="replace")
+            fresh.replace(self._path.with_suffix(".vista"))
+        except OSError:
+            fresh.unlink(missing_ok=True)
+
     def view(self) -> dict:
         """Lo que el panel vuelve a enseñar, y si la última respuesta se quedó a medias."""
+        self._shown = self._stamp()
         entries = self.entries()
+        self._count = len(entries)
         rows: list[dict] = []
         steps: dict[tuple, dict] = {}
         for e in entries:
@@ -242,7 +304,13 @@ class Chat:
                 for step in e.get("fixes") or []:
                     if row := steps.get((e.get("by"), step)):
                         row["fixed"] = True
-        return {"rows": [r for r in rows if r["text"]][-SHOWN:], "cut": self.cut(entries)}
+        at, plan = next(((i, e.get("steps") or []) for i, e in reversed(list(enumerate(entries))) if e.get("type") == "plan"), (0, []))
+        if all(s.get("state") == "done" for s in plan) and any(e.get("type") == "user" for e in entries[at:]):
+            plan = []       # acabada, y ya se habla de otra cosa
+        last = entries[-1] if entries else {}
+        return {"rows": [r for r in rows if r["text"]][-SHOWN:], "cut": self.cut(entries), "plan": plan,
+                "elsewhere": bool(last) and last.get("by") not in (None, self.me) and last.get("type") != "done"
+                and _alive(int(last.get("pid") or 0))}
 
     @staticmethod
     def cut(entries: list[dict]) -> bool:
@@ -291,6 +359,10 @@ def _tell(entries: list[dict]) -> str:
             if what:
                 lines.append(f"- {what}" + (f": {result}" if result else "") + ("" if e.get("ok", True) else " (falló)"))
     lines += [f"- {what} (sin terminar)" for what in labels.values()]
+    plan = next((e.get("steps") for e in reversed(entries) if e.get("type") == "plan"), None) or []
+    if any(s.get("state") != "done" for s in plan):
+        lines.append("(Tu lista de tareas quedó así: " + "; ".join(
+            f"{s.get('text')} [{'hecha' if s.get('state') == 'done' else 'falta'}]" for s in plan) + ")")
     size, keep = 0, []
     for line in reversed(lines):
         size += len(line) + 1

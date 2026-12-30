@@ -115,9 +115,8 @@ def start_program(schematic: str, source: str | None, circuit: Circuit, kicad_cl
         state = firmware_panel._load_state(original)
         ref = state.mcu if state.mcu in found else found[0]
         comp = board.comps[ref]
-        target = get_target(state.target
-                            or target_from_part(comp.get("part", ""), comp.get("value", ""))
-                            or "esp32")
+        target = get_target(target_from_part(comp.get("part", ""), comp.get("value", ""))
+                            or state.target or "esp32")
         folder = firmware_panel._folder(original, state)
         info = firmware_panel._folder_info(folder, original)
         if not info["kind"]:
