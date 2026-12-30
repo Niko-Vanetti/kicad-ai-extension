@@ -3707,11 +3707,25 @@ void AI_CHAT_PANEL::onPermits()
                     unlink.line = true;
                     choices.push_back( unlink );
                 }
+                else if( aEvent.value( "ready", false ) )
+                {
+                    CHOICE link{ T( "Conectar GitHub…" ),
+                                 T( "Se abre tu navegador y autorizas con tu cuenta. Sirve para leer tus repositorios y subir tus placas" ),
+                                 ICON::PLUS };
+                    link.line = true;
+                    choices.push_back( link );
+                }
 
                 ShowChoices( m_goalButton, std::move( choices ), full ? 1 : 0,
-                             [this]( int aPicked )
+                             [this, account]( int aPicked )
                              {
                                  nlohmann::json order = { { "cmd", "account" } };
+
+                                 if( aPicked == 2 && account.IsEmpty() )
+                                 {
+                                     linkGitHub();
+                                     return;
+                                 }
 
                                  if( aPicked == 2 )
                                      order["unlink"] = true;
@@ -3721,6 +3735,23 @@ void AI_CHAT_PANEL::onPermits()
                                  m_engine->Request( order, []( const nlohmann::json& ) {} );
                              },
                              T( "Permisos de la IA" ) );
+            } );
+}
+
+
+void AI_CHAT_PANEL::linkGitHub()
+{
+    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
+                   T( "Abrí tu navegador para conectar GitHub: pulsa «Authorize» y elige tus repositorios. Luego vuelve aquí." ) } );
+
+    m_engine->Request( { { "cmd", "account" }, { "link", true } },
+            [this]( const nlohmann::json& aEvent )
+            {
+                const bool done = Str( aEvent, "type" ) == "account";
+
+                m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE,
+                               done ? wxString::Format( T( "GitHub conectado como %s." ), WStr( aEvent, "github" ) )
+                                    : WStr( aEvent, "text" ) } );
             } );
 }
 

@@ -35,7 +35,7 @@ Peticiones (entrada):
     {"id": 25, "cmd": "libraries", "action": "contents", "library": "SOIC", "query": ""}
     {"id": 24, "cmd": "page", "path": "hoja.pdf", "page": 4}   (la imagen de esa página y cuántas hay)
     {"id": 22, "cmd": "permit", "permit": "p1-1", "answer": "Permitir"}   (contesta a un "ask" que traía "permit")
-    {"id": 23, "cmd": "account", "mode": "ask", "unlink": false}          (cuenta de GitHub y permiso para escribir)
+    {"id": 23, "cmd": "account", "mode": "ask", "link": false, "unlink": false}          (cuenta de GitHub y permiso para escribir)
     {"cmd": "canvas_result", "call": 3, "result": {"ok": true}}
     {"cmd": "quit"}
 
@@ -188,11 +188,14 @@ class PanelBridge:
                 self._reply(rid, {"type": "ok"})
             elif cmd == "account":              # la cuenta de GitHub y el permiso, para Preferencias
                 from . import github, permisos
+                if request.get("link"):
+                    self._link(rid)
+                    return True
                 if request.get("unlink"):
                     github.unlink()
                 if request.get("mode"):
                     permisos.set_mode(str(request["mode"]))
-                self._reply(rid, {"type": "account", "github": github.who(), "mode": permisos.mode()})
+                self._reply(rid, {"type": "account", "github": github.who(), "ready": github.ready(), "mode": permisos.mode()})
             elif cmd == "canvas_result":
                 editor = getattr(self.controller(), "editor", None)
                 if editor is not None:
@@ -300,6 +303,16 @@ class PanelBridge:
             except Exception as exc:
                 self._reply(rid, _error(exc))
         threading.Thread(target=run, name=f"kicad-ai-{cmd}", daemon=True).start()
+
+    def _link(self, rid) -> None:
+        """Conecta GitHub por el navegador, desde Preferencias. Va en su hilo: espera a la persona."""
+        def run() -> None:
+            from . import github
+            try:
+                self._reply(rid, {"type": "account", "github": github.GitHub().link(None)["linked"]})
+            except Exception as exc:  # noqa: BLE001
+                self._reply(rid, _error(exc))
+        threading.Thread(target=run, name="kicad-ai-github", daemon=True).start()
 
     def _send(self, rid, text: str, request: dict) -> None:
         if not text:

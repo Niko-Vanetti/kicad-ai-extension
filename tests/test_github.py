@@ -8,6 +8,8 @@ import json
 import sys
 import threading
 import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -17,11 +19,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kicad_ai import contexto, github, permisos  # noqa: E402
 
 
+APP = {"client_id": "Iv1.x", "client_secret": "s", "slug": "kicad-ai"}
+
+
 class Net:
     """Un GitHub de mentira con un repositorio."""
 
     def __init__(self):
-        self.calls, self.repo, self.files, self.polls, self.installed = [], None, {}, 0, []
+        self.calls, self.repo, self.files, self.installed = [], None, {}, []
         self.tokens = {"access_token": "ghu_uno", "expires_in": 28800, "refresh_token": "ghr_uno", "refresh_token_expires_in": 15897600}
 
     def __call__(self, ask, timeout=0):
@@ -33,11 +38,10 @@ class Net:
         return io.BytesIO(out if isinstance(out, bytes) else json.dumps(out).encode())
 
     def answer(self, how, path, body):
-        if path.endswith("/login/device/code"):
-            return {"device_code": "d", "user_code": "ABCD-1234", "verification_uri": "https://github.com/login/device", "interval": 0, "expires_in": 900}
         if path.endswith("/access_token"):
-            self.polls += 1
-            return self.tokens if self.polls > 1 or b"refresh" in body else {"error": "authorization_pending"}
+            self.form = dict(urllib.parse.parse_qsl(body.decode()))
+            assert self.form["client_secret"] == "s"
+            return self.tokens
         path = path.removeprefix("https://api.github.com")
         data = json.loads(body) if body else {}
         if path == "/user":
@@ -98,37 +102,91 @@ def home(monkeypatch, tmp_path):
     return tmp_path
 
 
-def test_linking_explains_itself_and_waits_for_both_steps():
-    net, opened = Net(), []
-    permits = permits_that("Vincular", "Abrir GitHub", "(mira la página)", "Abrir GitHub")
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None
+
+
+def browser(net, opened, answer=None, install=True):
+    """El navegador de la persona: autoriza y sigue a donde le manden."""
+    def visit(url):
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({}), Stay).open(url, timeout=10) as r:
+                opened.append(r.read().decode())
+        except urllib.error.HTTPError as err:
+            opened.append(err.headers.get("Location") or err.code)
+            if err.headers.get("Location") and install:
+                net.installed = [{"id": 1}]
 
     def go(page):
         opened.append(page)
-        if "installations" in page:
-            net.installed = [{"id": 1}]
-    net.polls = -8         # la persona tarda en escribir el código
-    hub = github.GitHub(net, "Iv1.x")
-    out = hub.link(permits, "Para subir tu telégrafo.", go, pause=0.02, every=0)
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(page).query))
+        net.asked = q
+
+        def person():
+            visit(q["redirect_uri"] + "?code=robado&state=otro")
+            visit(q["redirect_uri"] + "?" + urllib.parse.urlencode({"state": q["state"], **(answer or {"code": "c"})}))
+        threading.Thread(target=person, daemon=True).start()
+    return go
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_linking_opens_the_browser_and_comes_back_by_itself(asked):
+    net, opened = Net(), []
+    permits = permits_that("Conectar") if asked else None
+    out = github.GitHub(net, APP).link(permits, "Para subir tu telégrafo.", browser(net, opened), pause=0.02, every=0)
     assert out == {"linked": "ana"} == {"linked": github.who()}
-    first = permits.seen[0]["questions"][0]
-    assert "Para subir tu telégrafo." in first["question"] and "contraseña" in first["options"][0]["about"]
-    assert any("ABCD-1234" in e["questions"][0]["question"] for e in permits.seen)
-    assert opened == ["https://github.com/login/device", f"https://github.com/apps/{github.APP}/installations/new"]
+    assert opened[0].startswith("https://github.com/login/oauth/authorize?")
+    assert opened[1:] == [404, "https://github.com/apps/kicad-ai/installations/new"]        # con otro state no entra nadie
+    assert net.form["code"] == "c" and net.form["redirect_uri"] == net.asked["redirect_uri"]
+    digest = github.hashlib.sha256(net.form["code_verifier"].encode()).digest()
+    assert base64.urlsafe_b64encode(digest).decode().rstrip("=") == net.asked["code_challenge"]
+    if asked:
+        first = permits.seen[0]["questions"][0]
+        assert "Para subir tu telégrafo." in first["question"] and "contraseña" in first["options"][0]["about"]
     assert b"ghu_uno" not in github._path().read_bytes() or github.os.name != "nt"
     github.unlink()
     assert github.who() == ""
 
 
+def test_cancelling_in_the_browser_or_in_the_chat_saves_nothing():
+    net, opened = Net(), []
+    with pytest.raises(permisos.Denied):
+        github.GitHub(net, APP).link(None, "", browser(net, opened, {"error": "access_denied"}), pause=0.02)
+    with pytest.raises(permisos.Denied):
+        github.GitHub(net, APP).link(permits_that("Conectar", "Cancelar"), "", lambda page: True, pause=0.02)
+    assert net.calls == [] and github.who() == ""
+
+
+def test_the_app_is_registered_with_one_click(monkeypatch, tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "kicad"))
+    import registrar_github as reg
+    monkeypatch.setattr(reg, "APP_FILE", tmp_path / "app.json")
+    seen = {}
+
+    def go(home):
+        def person():
+            page = urllib.request.urlopen(home, timeout=10).read().decode()
+            seen["form"] = json.loads(__import__("html").unescape(page.split('value="')[1].split('"')[0]))
+            state = page.split("state=")[1].split("'")[0]
+            urllib.request.urlopen(f"{seen['form']['redirect_url']}?code=x&state={state}", timeout=10).read()
+        threading.Thread(target=person, daemon=True).start()
+    made = {"client_id": "i", "client_secret": "s", "slug": "kicad-ai", "pem": "PRIVADA"}
+    reg.main(go, lambda ask, timeout: io.BytesIO(json.dumps(made).encode()), wait=20)
+    assert seen["form"]["callback_urls"] == [f"http://127.0.0.1:{p}/github" for p in github.PORTS]
+    assert "PRIVADA" not in (tmp_path / "app.json").read_text() and "client_secret" in (tmp_path / "app.json").read_text()
+
+
 def test_saying_no_leaves_everything_as_it_was():
     net = Net()
     with pytest.raises(permisos.Denied):
-        github.GitHub(net, "Iv1.x").link(permits_that("Ahora no"))
+        github.GitHub(net, APP).link(permits_that("Ahora no"))
     assert net.calls == [] and github.who() == ""
 
 
 def link(net, **more):
     github._save({**github._token(net.tokens), "login": "ana", **more})
-    return github.GitHub(net, "Iv1.x")
+    return github.GitHub(net, APP)
 
 
 def test_an_old_entry_renews_itself():
@@ -172,14 +230,14 @@ def test_a_project_goes_up_in_order_and_private(tmp_path):
     before = len(net.calls)
     (folder / "firmware/firmware.ino").write_text("void loop() {}", encoding="utf-8")
     permits = permits_that("Permitir siempre en este proyecto")
-    run = tools(github.GitHub(net, "Iv1.x"), permits, folder)["github_publish"]
+    run = tools(github.GitHub(net, APP), permits, folder)["github_publish"]
     net.answer = lambda how, path, body, real=net.answer: {"name": ".gitignore"} if "/contents/" in path else real(how, path, body)
     assert run({"repo": "telegrafo", "message": "Arregla el código"})["files"] == 1
     assert "Reemplaza 1: firmware/firmware.ino" in permits.seen[0]["questions"][0]["options"][0]["about"]
     assert len([c for c in net.calls[before:] if c[1].endswith("/git/blobs")]) == 1
     (folder / "firmware/firmware.ino").write_text("void otra() {}", encoding="utf-8")
     quiet = permits_that()
-    assert tools(github.GitHub(net, "Iv1.x"), quiet, folder)["github_publish"]({"repo": "telegrafo", "message": "Otra"})["files"] == 1
+    assert tools(github.GitHub(net, APP), quiet, folder)["github_publish"]({"repo": "telegrafo", "message": "Otra"})["files"] == 1
     assert quiet.seen == []
 
 

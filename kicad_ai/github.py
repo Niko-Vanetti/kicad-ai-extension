@@ -3,18 +3,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """La cuenta de GitHub de la persona: vincularla, leer los repositorios que elija y subir ahí sus proyectos.
 
-Se entra por el flujo de dispositivo de una GitHub App: la persona escribe un código en github.com y elige a qué
-repositorios da paso; aquí no se escribe ninguna contraseña. La entrada queda cifrada en el equipo.
-https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app"""
+Se entra por el navegador, con la cuenta que la persona ya tenga abierta: autoriza la GitHub App de KiCad AI, elige a qué
+repositorios da paso y la página vuelve sola al programa. Aquí no se escribe ninguna contraseña. La entrada queda cifrada en el equipo.
+https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app
+El secreto de la aplicación va con el programa, como dice GitHub para los de escritorio, y PKCE es lo que protege la entrada:
+https://docs.github.com/en/apps/creating-github-apps/about-creating-github-apps/best-practices-for-creating-a-github-app"""
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import queue
 import re
+import secrets
 import subprocess
 import tempfile
 import threading
@@ -23,6 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
@@ -30,12 +35,13 @@ from .contexto import SECRET, SKIP
 from .downloads import tools_home
 from .permisos import NO, Denied, Permits
 
-# De la GitHub App de KiCad AI. No son secretos: van en cada petición de entrada.
-CLIENT_ID = os.environ.get("KICAD_AI_GITHUB_CLIENT", "")
-APP = os.environ.get("KICAD_AI_GITHUB_APP", "kicad-ai")
+# {"client_id", "client_secret", "slug"} de la GitHub App de KiCad AI. La hace registrar_github.py y no va en el repositorio.
+APP_FILE = Path(__file__).with_name("github_app.json")
+PORTS = (47821, 47822, 47823)       # fijos: GitHub exige que la vuelta sea exactamente una de las registradas
+CALLBACK = "/github"
+LOGIN_S = 600
 
 SITE, API = "https://github.com", "https://api.github.com"
-GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 MOST_FILE = 50 * 1024 * 1024        # GitHub avisa a partir de aquí
 MOST_FILES = 600
 LICENSES = ("cern-ohl-p-2.0", "cern-ohl-w-2.0", "cern-ohl-s-2.0", "mit", "apache-2.0", "gpl-3.0", "cc-by-4.0", "cc-by-sa-4.0")
@@ -43,7 +49,10 @@ JUNK = re.compile(r"(\.(kicad_prl|lck|tmp|bak|kicad_pcb-bak|kicad_sch-bak)$)|(^f
 KEYS = re.compile(r"gh[pousr]_\w{30,}|github_pat_\w{30,}|\bsk-[\w-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[\w-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 PASSWORD = re.compile(r"(?:pass(?:word|wd)?|psk|contrase\w*|api_?key|token)\w*\s*(?:\[\s*\]\s*)?(?:=|\s)\s*\"([^\"\s]{8,})\"", re.I)
 IGNORE = "*.kicad_prl\n*-backups/\n_autosave-*\n*.lck\nfp-info-cache\n*.bak\n*secret*\n.env*\nbuild/\n"
+PAGE = ("<!doctype html><html lang=es><meta charset=utf-8><meta name=color-scheme content='light dark'><title>KiCad AI</title>"
+        "<body style='font:18px system-ui;max-width:32em;margin:20vh auto;padding:0 1em'><h1 style='font-size:1.4em'>{}</h1><p>{}</p>")
 _lock = threading.Lock()
+_attempt: object | None = None      # la conexión en marcha: una nueva cancela la anterior
 
 
 class NotLinked(RuntimeError):
@@ -107,9 +116,75 @@ def _token(data: dict) -> dict:
             "refresh": data.get("refresh_token") or "", "refresh_until": now + float(data.get("refresh_token_expires_in") or 10 ** 9)}
 
 
+def app() -> dict:
+    try:
+        data = json.loads(APP_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def ready() -> bool:
+    """Si esta copia de KiCad AI trae la conexión con GitHub."""
+    return bool(app().get("client_id") and app().get("client_secret"))
+
+
+def _listen(state: str, got: queue.SimpleQueue, reply: queue.SimpleQueue) -> ThreadingHTTPServer:
+    """Espera la vuelta del navegador; solo este equipo llega aquí y solo vale una vez."""
+    once = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 5
+
+        def do_GET(self):
+            url = urllib.parse.urlparse(self.path)
+            query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+            mine = url.path == CALLBACK and hmac.compare_digest(query.get("state", "").encode(), state.encode())
+            if not mine or not once.acquire(blocking=False):
+                return self._page(404, "Aquí no hay nada", "Vuelve a KiCad AI.")
+            got.put(query)
+            try:
+                go = reply.get(timeout=60)
+            except queue.Empty:
+                go = None
+            if go:
+                self.send_response(302)
+                self.send_header("Location", go)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            elif go is None:
+                self._page(400, "No se conectó la cuenta", "Vuelve a KiCad AI para intentarlo otra vez.")
+            else:
+                self._page(200, "Tu GitHub ya está conectado", "Puedes cerrar esta pestaña y volver a KiCad AI.")
+
+        def _page(self, code: int, title: str, text: str) -> None:
+            data = PAGE.format(title, text).encode()
+            self.send_response(code)
+            for key, value in (("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
+                               ("Content-Length", str(len(data)))):
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):       # la dirección lleva el código: no se registra
+            pass
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = os.name != "nt"       # en Windows dejaría a otro programa ponerse en el mismo puerto
+
+    for port in PORTS:
+        try:
+            return Server(("127.0.0.1", port), Handler)
+        except OSError:
+            continue
+    raise RuntimeError("Hay otra conexión con GitHub en marcha. Termínala o espera un momento.")
+
+
 class GitHub:
-    def __init__(self, opener=urllib.request.urlopen, client: str = "") -> None:
-        self.opener, self.client = opener, client or CLIENT_ID
+    def __init__(self, opener=urllib.request.urlopen, app_data: dict | None = None) -> None:
+        self.opener, data = opener, app() if app_data is None else app_data
+        self.client, self.secret, self.app = (str(data.get(k) or "") for k in ("client_id", "client_secret", "slug"))
 
     def token(self) -> str:
         with _lock:
@@ -120,7 +195,7 @@ class GitHub:
                 if not data.get("refresh") or data["refresh_until"] < time.time():
                     unlink()
                     raise NotLinked("La entrada de GitHub caducó: hay que vincularla otra vez con github_link.")
-                new = _form(f"{SITE}/login/oauth/access_token", {"client_id": self.client, "grant_type": "refresh_token", "refresh_token": data["refresh"]}, self.opener)
+                new = _form(f"{SITE}/login/oauth/access_token", {"client_id": self.client, "client_secret": self.secret, "grant_type": "refresh_token", "refresh_token": data["refresh"]}, self.opener)
                 if not new.get("access_token"):
                     if new.get("error") == "bad_refresh_token":
                         unlink()
@@ -149,74 +224,99 @@ class GitHub:
             if err.code == 401:
                 raise NotLinked("GitHub ya no acepta esa entrada: hay que vincularla otra vez con github_link.") from err
             if err.code in (403, 404):
-                told = f"{told}. Puede que la persona no diera acceso a ese repositorio: se cambia en {SITE}/apps/{APP}/installations/new"
+                told = f"{told}. Puede que la persona no diera acceso a ese repositorio: se cambia en {SITE}/apps/{self.app}/installations/new"
             raise RuntimeError(f"GitHub respondió {err.code}: {told}") from err
         except OSError as err:
             raise RuntimeError("No hay conexión con GitHub.") from err
         return data if raw else json.loads(data) if data else {}
 
     # ---- vincular
-    def link(self, permits: Permits, why: str = "", open_url=webbrowser.open, pause: float = 0.2, every: float = 4.0) -> dict:
+    def link(self, permits: Permits | None, why: str = "", open_url=webbrowser.open, pause: float = 0.2, every: float = 4.0) -> dict:
+        """Abre el navegador, donde la persona ya tiene su cuenta, y espera a que autorice. Sin permits lo pidió ella con un botón: no se le pregunta."""
+        global _attempt
         if name := who():
             return {"linked": name}
-        if not self.client:
-            raise RuntimeError("Esta versión de KiCad AI todavía no trae la vinculación con GitHub.")
-        said = permits.ask("¿Vinculas tu cuenta de GitHub?" + (f" {why.strip()}" if why.strip() else ""), [
-            ("Vincular", "Sirve para que la IA lea los repositorios que tú elijas y suba ahí tus placas, código y documentación. "
-                         "Se abre GitHub y escribes un código: tu contraseña no pasa por KiCad AI. Se quita cuando quieras."),
-            ("Ahora no", "Todo lo demás funciona igual sin GitHub")])
-        if said != "Vincular":     # también si escribió otra cosa
-            raise Denied("La persona no quiere vincular GitHub ahora. Sigue sin eso.")
-        start = _form(f"{SITE}/login/device/code", {"client_id": self.client}, self.opener)
-        if not start.get("device_code"):
-            raise RuntimeError("GitHub no dio un código para entrar. Prueba otra vez en un momento.")
-        gap, until = float(start.get("interval", 5)), time.monotonic() + float(start.get("expires_in") or 900)
+        if not (self.client and self.secret):
+            raise RuntimeError("Esta versión de KiCad AI todavía no trae la conexión con GitHub.")
+        if permits:
+            said = permits.ask("¿Conectas tu cuenta de GitHub?" + (f" {why.strip()}" if why.strip() else ""), [
+                ("Conectar", "Sirve para que la IA lea los repositorios que tú elijas y suba ahí tus placas, código y documentación. "
+                             "Se abre tu navegador y solo pulsas «Authorize»: tu contraseña no pasa por KiCad AI. Se quita cuando quieras."),
+                ("Ahora no", "Todo lo demás funciona igual sin GitHub")])
+            if said != "Conectar":     # también si escribió otra cosa
+                raise Denied("La persona no quiere conectar GitHub ahora. Sigue sin eso.")
+        attempt = _attempt = object()
+        state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        got: queue.SimpleQueue = queue.SimpleQueue()       # lo que trae el navegador
+        reply: queue.SimpleQueue = queue.SimpleQueue()     # a dónde se le manda después; "" = ya está
+        server = _listen(state, got, reply)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+        try:
+            back = f"http://127.0.0.1:{server.server_port}{CALLBACK}"
+            page = f"{SITE}/login/oauth/authorize?" + urllib.parse.urlencode({
+                "client_id": self.client, "redirect_uri": back, "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
 
-        def poll():
-            nonlocal gap
-            got = _form(f"{SITE}/login/oauth/access_token", {"client_id": self.client, "device_code": start["device_code"], "grant_type": GRANT}, self.opener)
-            if got.get("error") == "slow_down":
-                gap = float(got.get("interval") or gap + 5)
-            elif got.get("error") == "access_denied":
-                raise Denied("La persona canceló en GitHub.")
-            elif got.get("error") not in (None, "authorization_pending"):
-                raise RuntimeError("El código caducó o GitHub no lo aceptó. Pide otro con github_link.")
-            return got if got.get("access_token") else None
-        got = self._meanwhile(permits, f"Escribe este código en GitHub: {start['user_code']}", "Abre la página donde se escribe",
-                              start.get("verification_uri") or f"{SITE}/login/device", poll, lambda: gap, until, open_url, pause)
-        entry = _token(got)
-        entry["login"] = str(self.api("GET", "/user", token=entry["token"])["login"])
-        _save(entry)
-        if not self.places():
-            self._meanwhile(permits, "Falta elegir a qué repositorios puede entrar KiCad AI", "Todos o solo algunos: lo eliges en GitHub",
-                            f"{SITE}/apps/{APP}/installations/new", self.places, lambda: every, time.monotonic() + 900, open_url, pause)
-        return {"linked": entry["login"]}
+            def came():
+                if _attempt is not attempt:
+                    raise RuntimeError("Se empezó otra conexión con GitHub.")
+                return None if got.empty() else got.get()
+            answer = self._meanwhile(permits, "Termina en el navegador: pulsa «Authorize» en la página de GitHub", page, came, 0, open_url, pause)
+            try:
+                if answer.get("error") == "access_denied":
+                    raise Denied("La persona canceló en GitHub.")
+                if not answer.get("code"):
+                    raise RuntimeError("GitHub no dejó entrar. Prueba otra vez.")
+                token = _form(f"{SITE}/login/oauth/access_token", {"client_id": self.client, "client_secret": self.secret, "code": answer["code"],
+                                                                  "redirect_uri": back, "code_verifier": verifier}, self.opener)
+                if not token.get("access_token"):
+                    raise RuntimeError("GitHub no dio la entrada. Prueba otra vez.")
+                entry = _token(token)
+                entry["login"] = str(self.api("GET", "/user", token=entry["token"])["login"])
+                _save(entry)
+                choose = "" if self.places() else f"{SITE}/apps/{self.app}/installations/new"
+            except Exception:
+                reply.put(None)
+                raise
+            reply.put(choose)          # la misma pestaña sigue sola a elegir repositorios
+            if choose:
+                self._meanwhile(permits, "Ahora elige en el navegador a qué repositorios puede entrar KiCad AI: todos o solo algunos",
+                                choose, self.places, every, None, pause, open_url)
+            return {"linked": entry["login"]}
+        finally:
+            threading.Thread(target=lambda: (server.shutdown(), server.server_close()), daemon=True).start()
 
     @staticmethod
-    def _meanwhile(permits: Permits, text: str, about: str, page: str, poll, gap, until: float, open_url, pause: float):
-        """Una tarjeta que sigue ahí mientras la persona va a GitHub y vuelve."""
-        name, answers = permits.card(text, [("Abrir GitHub", about), ("Cancelar", "")])
-        last = time.monotonic()
+    def _meanwhile(permits: Permits | None, text: str, page: str, poll, every: float, open_url, pause: float, again=None):
+        """Mientras la persona está en el navegador. open_url abre la página ya; again, solo si la pide otra vez."""
+        if open_url and open_url(page) is False and not permits:
+            raise RuntimeError("No pude abrir el navegador.")
+        again = again or open_url
+        options = [("Abrir otra vez", "Si cerraste la página"), ("Cancelar", "")]
+        name, answers = permits.card(text, options) if permits else ("", queue.SimpleQueue())
+        last, until = time.monotonic(), time.monotonic() + LOGIN_S
         try:
             while time.monotonic() < until:
-                permits.stopped()
+                if permits:
+                    permits.stopped()
                 try:
                     said = answers.get(timeout=pause)
                 except queue.Empty:
                     said = ""
                 if said in ("Cancelar", NO):
-                    raise Denied("La persona canceló la vinculación con GitHub.")
+                    raise Denied("La persona canceló la conexión con GitHub.")
                 if said:
-                    open_url(page)
+                    again(page)
                     permits.close(name)
-                    name, answers = permits.card(text, [("Abrir GitHub otra vez", about), ("Cancelar", "")])
-                if time.monotonic() - last >= gap():
-                    if got := poll():
-                        return got
+                    name, answers = permits.card(text, options)
+                if time.monotonic() - last >= every:
+                    if found := poll():
+                        return found
                     last = time.monotonic()
         finally:
-            permits.close(name)
-        raise RuntimeError("Se acabó el tiempo para entrar en GitHub. Pide otro código con github_link.")
+            if permits:
+                permits.close(name)
+        raise RuntimeError("Se acabó el tiempo para entrar en GitHub. Prueba otra vez.")
 
     # ---- leer
     def places(self) -> list[dict]:
@@ -341,7 +441,7 @@ def register_github_tools(tool, permits: Permits, project: Callable[[], str], to
     hub = hub or GitHub()
 
     @tool("github_link",
-          "Le pide a la persona vincular su GitHub y le explica para qué sirve. Úsala solo si lo que pidió lo necesita (leer sus repositorios privados, "
+          "Le pide a la persona conectar su GitHub, le explica para qué sirve y abre su navegador para que lo autorice. Úsala solo si lo que pidió lo necesita (leer sus repositorios privados, "
           "subir su proyecto) y github_repos dice que no está vinculado. Si dice que no, sigue sin eso.",
           {"why": {"type": "string", "description": "Para qué lo necesitas ahora, en una frase corta para la persona"}}, ["why"])
     def _(args) -> Any:
@@ -429,4 +529,4 @@ def register_github_tools(tool, permits: Permits, project: Callable[[], str], to
         return {"commit": link, "repo": f"{SITE}/{repo['full_name']}", "private": private, "files": len(news), **({"fuera": left} if left else {})}
 
 
-__all__ = ["GitHub", "NotLinked", "gather", "leaks", "register_github_tools", "unlink", "who"]
+__all__ = ["GitHub", "NotLinked", "gather", "leaks", "ready", "register_github_tools", "unlink", "who"]

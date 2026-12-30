@@ -184,6 +184,15 @@ cambiar: **Permitir**, **Permitir siempre en este proyecto** o **No**. De lo
 que reemplaza guarda copia en `~/.kicad-ai/respaldo`. En Preferencias ›
 Permisos de la IA eliges entre pedir aprobación y acceso completo.
 
+### Tu GitHub
+
+En Preferencias › Permisos de la IA está **Conectar GitHub…**, y la IA también
+lo ofrece cuando le pides algo que lo necesita. Se abre tu navegador con la
+cuenta que ya tengas abierta, pulsas **Authorize**, eliges a qué repositorios
+puede entrar y vuelves a KiCad AI: no hay códigos ni claves que copiar. Con eso
+lee tus repositorios y sube tus placas, su código y su documentación, siempre
+con tu permiso. Desde ese mismo menú se desvincula.
+
 ### Grabar una placa física por USB
 
 Con la placa enchufada, el panel de Firmware muestra «Placa conectada» y el

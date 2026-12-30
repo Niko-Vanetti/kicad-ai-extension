@@ -420,6 +420,7 @@ private:
     void     onGoalMenu();
     void     onLookMenu();
     void     onPermits();
+    void     linkGitHub();
     void     showQuestions( const nlohmann::json& aEvent );
     wxString boardPath() const;
     wxString  schematicPath() const; ///< vacío fuera del editor de esquemas
