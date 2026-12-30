@@ -426,11 +426,18 @@ private:
     void     updateOptions();        ///< para qué se usa y dónde dibuja, en sus botones
     void     onGoalMenu();
     void     onLookMenu();
-    void     onPermits();
     void     linkGitHub( std::function<void()> aLinked = nullptr );
     void     askIdeas( const std::string& aMode = "" );  ///< las sugerencias del chat vacío; con aMode, de quién son
     void     showIdeas();
     void     onIdeasMenu();
+    void     chooseIdeas( int aPicked );    ///< las incluidas, ninguna, las de Copilot
+
+    /// Preferencias › Configuración de la IA (ai_settings_menu.h): qué está elegido y elegirlo.
+    bool     settingOn( int aId ) const;
+    void     onSettingShown( wxUpdateUIEvent& aEvent );
+    void     onSetting( wxCommandEvent& aEvent );
+    void     askAccount( nlohmann::json aChange );
+    void     takeAccount( const nlohmann::json& aEvent );
     void     showQuestions( const nlohmann::json& aEvent );
     wxString boardPath() const;
     wxString  schematicPath() const; ///< vacío fuera del editor de esquemas
@@ -455,6 +462,8 @@ private:
     std::string  m_ideasAccount;
     wxString     m_ideasWhy;         ///< por qué no hay de Copilot
     bool         m_ideasReady = false;
+    bool         m_fullAccess = false;  ///< escribe sin preguntar
+    int          m_keepDays = 30;       ///< lo que duran las bibliotecas sin usar
     int          m_ideasTurn = 0;    ///< solo vale la última respuesta
     double       m_part = 0.0;        ///< lo hecho de la tarea en marcha
     std::unique_ptr<WORK_VIEW> m_work;  ///< los cuadros sobre el dibujo

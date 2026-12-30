@@ -68,6 +68,9 @@ public:
     void Open( std::string aPath );
     void Close( std::string aPath );
 
+    /// Si otra ventana de KiCad AI ya lo tiene abierto, va a ella en vez de abrirlo dos veces.
+    bool GoTo( const wxString& aPath );
+
     /// El orden en que las dejó la persona.
     void Arrange( const std::vector<std::string>& aOrder );
 

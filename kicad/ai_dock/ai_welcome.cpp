@@ -121,8 +121,6 @@ std::function<void()> WELCOME_PAGE::OnFolder;
 
 void WELCOME_PAGE::Install( wxWindow* aFrame )
 {
-    aFrame->Bind( wxEVT_MENU, [aFrame]( wxCommandEvent& ) { Open( aFrame ); }, CHOOSE_GOAL_ID );
-
     if( CurrentGoal() < 0 )
         aFrame->CallAfter( [aFrame]() { Open( aFrame ); } );
 }
@@ -470,6 +468,15 @@ void WELCOME_PAGE::choose( int aCard )
     m_leaving = wxGetUTCTimeMillis();
     m_timer.Start( 15 );
     Refresh( false );
+}
+
+
+void WELCOME_PAGE::ChooseFolder( wxWindow* aParent )
+{
+    const wxString folder = AskProjectsFolder( aParent, PATHS::GetDefaultUserProjectsPath() );
+
+    if( !folder.IsEmpty() && KeepProjectsFolder( aParent, folder ) && OnFolder )
+        OnFolder();
 }
 
 

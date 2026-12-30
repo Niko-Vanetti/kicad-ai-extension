@@ -373,6 +373,19 @@ static void TestClusterMarks()
 }
 
 
+static void TestHistory()
+{
+    CHECK( HistoryIsAutomatic( "Autosave" ) );
+    CHECK( !HistoryIsAutomatic( "PCB Save" ) );
+    CHECK( HistoryTitle( "PCB Save" ) == "Guardaste la placa" );
+    CHECK( HistoryTitle( "Restored from 8da581b: 3 files changed\na.kicad_sch 0/0/2" ) == "Volviste a una versión anterior" );
+    CHECK( HistoryTitle( "" ) == "Versión guardada" );
+    CHECK( HistoryTitle( "Mi nota" ) == "Mi nota" );
+    CHECK( HistoryFiles( "Pre-restore backup: 2 files changed\nmi placa.kicad_pcb 0/11/343\nb.kicad_sch 0/0/1\n" ) == "mi placa.kicad_pcb, b.kicad_sch" );
+    CHECK( HistoryFiles( "Autosave" ).empty() );
+}
+
+
 static void TestClickKey()
 {
     CHECK( ParseClickKey( "" ) == CLICK_KEY::ALT );
@@ -1272,6 +1285,7 @@ int main()
     TestHitMark();
     TestClusterMarks();
     TestClickKey();
+    TestHistory();
     TestFormatEng();
     TestTicks();
     TestStats();

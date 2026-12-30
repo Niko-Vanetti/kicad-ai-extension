@@ -188,7 +188,7 @@ class PanelBridge:
                 self.controller().permits.answer(str(request.get("permit") or ""), str(request.get("answer") or ""))
                 self._reply(rid, {"type": "ok"})
             elif cmd == "account":              # la cuenta de GitHub y el permiso, para Preferencias
-                from . import github, permisos
+                from . import bibliotecas, github, permisos
                 if request.get("link"):
                     self._link(rid)
                     return True
@@ -196,7 +196,7 @@ class PanelBridge:
                     github.unlink()
                 if request.get("mode"):
                     permisos.set_mode(str(request["mode"]))
-                self._reply(rid, {"type": "account", "github": github.who(), "ready": github.ready(), "mode": permisos.mode()})
+                self._reply(rid, {"type": "account", "github": github.who(), "ready": github.ready(), "mode": permisos.mode(), "keep": bibliotecas.keep_days()})
             elif cmd == "ideas":                # las sugerencias de la conversación vacía
                 self._ideas(rid, request)
             elif cmd == "canvas_result":

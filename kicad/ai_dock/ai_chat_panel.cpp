@@ -16,6 +16,7 @@
 #include "ai_ask_card.h"
 #include "ai_choice_menu.h"
 #include "ai_opening.h"
+#include "ai_settings_menu.h"
 #include "ai_welcome.h"
 #include "ai_libraries_window.h"
 #include "ai_result_view.h"
@@ -1390,12 +1391,19 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aManager ) :
     {
         const wxWeakRef<AI_CHAT_PANEL> alive( this );
         wxGetTopLevelParent( this )->Bind( wxEVT_MENU,
-                                           [alive]( wxCommandEvent& )
+                                           [alive]( wxCommandEvent& aEvent )
                                            {
                                                if( alive )
-                                                   alive->onPermits();
+                                                   alive->onSetting( aEvent );
                                            },
-                                           PERMITS_ID );
+                                           SET_FIRST, SET_LAST );
+        wxGetTopLevelParent( this )->Bind( wxEVT_UPDATE_UI,
+                                           [alive]( wxUpdateUIEvent& aEvent )
+                                           {
+                                               if( alive )
+                                                   alive->onSettingShown( aEvent );
+                                           },
+                                           SET_FIRST, SET_LAST );
     }
 
     // Cómo se organiza el esquema lo decide la persona, no la IA.
@@ -3673,7 +3681,7 @@ void AI_CHAT_PANEL::updateOptions()
 
     m_ideas.clear();
     showIdeas();
-    CallAfter( [this]() { askIdeas(); } );      // al crear la ventana, KiCad aún no puede arrancar el motor
+    CallAfter( [this]() { askIdeas(); askAccount( nlohmann::json::object() ); } );      // al crear la ventana, KiCad aún no puede arrancar el motor
 }
 
 
@@ -3746,14 +3754,16 @@ void AI_CHAT_PANEL::onIdeasMenu()
                              ICON::BULB } );
 
     ShowChoices( m_goalButton, std::move( choices ), m_ideasFrom == "copilot" ? 2 : m_ideasFrom == "none" ? 1 : 0,
-                 [this]( int aPicked )
-                 {
-                     if( aPicked == 2 && m_ideasAccount.empty() )
-                         linkGitHub( [this]() { askIdeas( "copilot" ); } );
-                     else
-                         askIdeas( aPicked == 2 ? "copilot" : aPicked == 1 ? "none" : "own" );
-                 },
-                 T( "Sugerencias para empezar" ) );
+                 [this]( int aPicked ) { chooseIdeas( aPicked ); }, T( "Sugerencias para empezar" ) );
+}
+
+
+void AI_CHAT_PANEL::chooseIdeas( int aPicked )
+{
+    if( aPicked == 2 && m_ideasAccount.empty() )
+        linkGitHub( [this]() { askIdeas( "copilot" ); } );
+    else
+        askIdeas( aPicked == 2 ? "copilot" : aPicked == 1 ? "none" : "own" );
 }
 
 
@@ -3789,61 +3799,130 @@ void AI_CHAT_PANEL::onLookMenu()
 }
 
 
-void AI_CHAT_PANEL::onPermits()
+bool AI_CHAT_PANEL::settingOn( int aId ) const
 {
-    m_engine->Request( { { "cmd", "account" } },
-            [this]( const nlohmann::json& aEvent )
-            {
-                if( Str( aEvent, "type" ) != "account" )
-                {
-                    m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
-                    return;
-                }
+    if( aId < SET_LOOK )
+        return CurrentGoal() == aId - SET_GOAL;
 
-                const bool     full = Str( aEvent, "mode" ) == "full";
-                const wxString account = WStr( aEvent, "github" );
+    if( aId < SET_SHEETS )
+        return ( CurrentLook() == LOOK::SIDE ) == ( aId - SET_LOOK == 1 );
 
-                std::vector<CHOICE> choices = {
-                    { T( "Pedir aprobación" ), T( "Pregunta antes de escribir en tus carpetas o subir algo a tu GitHub" ), ICON::EYE },
-                    { T( "Acceso completo" ), T( "Escribe sin preguntar. Crear un repositorio o publicar algo lo pregunta siempre" ),
-                      ICON::PENCIL } };
+    if( aId < SET_IDEAS )
+        return m_sheets == ( aId == SET_SHEETS );
 
-                if( !account.IsEmpty() )
-                {
-                    CHOICE unlink{ wxString::Format( T( "Desvincular GitHub (%s)" ), account ),
-                                   T( "La IA deja de ver tus repositorios" ), ICON::CLOSE };
-                    unlink.line = true;
-                    choices.push_back( unlink );
-                }
-                else if( aEvent.value( "ready", false ) )
-                {
-                    CHOICE link{ T( "Conectar GitHub…" ),
-                                 T( "Se abre tu navegador y autorizas con tu cuenta. Sirve para leer tus repositorios y subir tus placas" ),
-                                 ICON::PLUS };
-                    link.line = true;
-                    choices.push_back( link );
-                }
+    if( aId < SET_PERMITS )
+        return ( m_ideasFrom == "copilot" ? 2 : m_ideasFrom == "none" ? 1 : 0 ) == aId - SET_IDEAS;
 
-                ShowChoices( m_goalButton, std::move( choices ), full ? 1 : 0,
-                             [this, account]( int aPicked )
-                             {
-                                 nlohmann::json order = { { "cmd", "account" } };
+    if( aId < SET_GITHUB )
+        return m_fullAccess == ( aId - SET_PERMITS == 1 );
 
-                                 if( aPicked == 2 && account.IsEmpty() )
-                                 {
-                                     linkGitHub();
-                                     return;
-                                 }
+    if( aId == SET_FOLLOW )
+        return m_followAi;
 
-                                 if( aPicked == 2 )
-                                     order["unlink"] = true;
-                                 else
-                                     order["mode"] = aPicked == 1 ? "full" : "ask";
+    if( aId == SET_SOUND )
+        return m_sound;
 
-                                 m_engine->Request( order, []( const nlohmann::json& ) {} );
-                             },
-                             T( "Permisos de la IA" ) );
-            } );
+    if( aId >= SET_CLICK && aId < SET_MODELS )
+        return static_cast<int>( m_clickKey ) == aId - SET_CLICK;
+
+    return aId >= SET_KEEP && aId < SET_FOLDER && KEEP_CHOICES[aId - SET_KEEP] == m_keepDays;
+}
+
+
+void AI_CHAT_PANEL::onSettingShown( wxUpdateUIEvent& aEvent )
+{
+    const int id = aEvent.GetId();
+
+    if( id == SET_GITHUB )
+    {
+        aEvent.Enable( m_ideasReady || !m_ideasAccount.empty() );
+        aEvent.SetText( m_ideasAccount.empty() ? T( "Conectar GitHub…" )
+                                               : wxString::Format( T( "Desvincular GitHub (%s)" ), wxString::FromUTF8( m_ideasAccount ) ) );
+    }
+    else if( id != SET_MODELS && id != SET_FOLDER )
+    {
+        aEvent.Check( settingOn( id ) );
+
+        if( id == SET_IDEAS + 2 )
+            aEvent.Enable( m_ideasReady );
+    }
+}
+
+
+void AI_CHAT_PANEL::onSetting( wxCommandEvent& aEvent )
+{
+    const int id = aEvent.GetId();
+
+    if( id < SET_LOOK )
+    {
+        SetCurrentGoal( id - SET_GOAL );
+        updateOptions();
+    }
+    else if( id < SET_SHEETS )
+    {
+        SetCurrentLook( id - SET_LOOK == 1 ? LOOK::SIDE : LOOK::CHAT );
+        updateOptions();
+    }
+    else if( id < SET_IDEAS )
+    {
+        m_sheets = id == SET_SHEETS;
+        updateLayoutButton();
+        saveSettings();
+    }
+    else if( id < SET_PERMITS )
+        chooseIdeas( id - SET_IDEAS );
+    else if( id < SET_GITHUB )
+        askAccount( { { "mode", id - SET_PERMITS == 1 ? "full" : "ask" } } );
+    else if( id == SET_GITHUB && m_ideasAccount.empty() )
+        linkGitHub();
+    else if( id == SET_GITHUB )
+        askAccount( { { "unlink", true } } );
+    else if( id == SET_FOLLOW )
+        follow( !m_followAi, true );
+    else if( id == SET_SOUND )
+    {
+        m_sound = !m_sound;
+        saveSettings();
+
+        if( m_sound )
+            Chime( false );
+    }
+    else if( id < SET_MODELS )
+    {
+        m_clickKey = static_cast<CLICK_KEY>( id - SET_CLICK );
+        saveSettings();
+    }
+    else if( id == SET_MODELS )
+        onModelMenu( aEvent );
+    else if( id < SET_FOLDER )
+    {
+        m_keepDays = KEEP_CHOICES[id - SET_KEEP];
+        m_engine->Request( { { "cmd", "libraries" }, { "action", "keep" }, { "days", m_keepDays } }, nullptr );
+    }
+    else if( id == SET_FOLDER )
+        WELCOME_PAGE::ChooseFolder( this );
+}
+
+
+void AI_CHAT_PANEL::askAccount( nlohmann::json aChange )
+{
+    aChange["cmd"] = "account";
+    m_engine->Request( std::move( aChange ), [this]( const nlohmann::json& aEvent ) { takeAccount( aEvent ); } );
+}
+
+
+void AI_CHAT_PANEL::takeAccount( const nlohmann::json& aEvent )
+{
+    if( Str( aEvent, "type" ) != "account" )
+    {
+        m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, WStr( aEvent, "text" ) } );
+        return;
+    }
+
+    m_ideasAccount = Str( aEvent, "github" );
+    m_ideasReady = aEvent.value( "ready", m_ideasReady );
+    m_fullAccess = Str( aEvent, "mode" ) == "full";
+    m_keepDays = aEvent.value( "keep", m_keepDays );
 }
 
 
@@ -3856,6 +3935,9 @@ void AI_CHAT_PANEL::linkGitHub( std::function<void()> aLinked )
             [this, aLinked]( const nlohmann::json& aEvent )
             {
                 const bool done = Str( aEvent, "type" ) == "account";
+
+                if( done )
+                    m_ideasAccount = Str( aEvent, "github" );
 
                 if( done && aLinked )
                     aLinked();

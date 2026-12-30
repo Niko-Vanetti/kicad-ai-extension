@@ -31,10 +31,7 @@ namespace AI_DOCK
 
 class ROW_LIST;
 
-/// La orden «Permisos de la IA…» de la ventana principal; la atiende su chat.
-constexpr int PERMITS_ID = 29349;
-
-/// La entrada «Bibliotecas…» de Preferencias, en cualquier ventana de KiCad, y en la principal los permisos.
+/// La entrada de Preferencias, en cualquier ventana de KiCad.
 void AddLibrariesToMenu( ACTION_MENU* aMenu, EDA_BASE_FRAME* aFrame );
 
 /// Borra en segundo plano lo que no se ha usado en el plazo elegido.

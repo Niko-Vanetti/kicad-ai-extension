@@ -693,6 +693,80 @@ inline CLICK_KEY ParseClickKey( const std::string& aText )
 }
 
 
+/// Un mensaje del historial local de KiCad: «PCB Save», o «Pre-restore backup: 2 files changed» y un archivo por línea.
+inline std::string HistoryKind( const std::string& aMessage )
+{
+    return aMessage.substr( 0, aMessage.find_first_of( ":\n" ) );
+}
+
+
+inline bool HistoryIsAutomatic( const std::string& aMessage )
+{
+    return HistoryKind( aMessage ) == "Autosave";
+}
+
+
+/// Lo mismo, en palabras de la persona.
+inline std::string HistoryTitle( const std::string& aMessage )
+{
+    const std::string kind = HistoryKind( aMessage );
+    auto              ends = [&]( const std::string& aTail )
+    { return kind.size() >= aTail.size() && kind.compare( kind.size() - aTail.size(), aTail.size(), aTail ) == 0; };
+
+    if( kind == "Autosave" )
+        return "Guardado automático";
+
+    if( kind == "PCB Save" )
+        return "Guardaste la placa";
+
+    if( kind == "SCH Save" )
+        return "Guardaste el esquema";
+
+    if( kind == "Close" )
+        return "Al cerrar el proyecto";
+
+    if( kind == "Newer files on disk" )
+        return "Archivos cambiados fuera de KiCad";
+
+    if( kind == "Pre-restore backup" )
+        return "Antes de volver a otra versión";
+
+    if( kind.rfind( "Restored from", 0 ) == 0 )
+        return "Volviste a una versión anterior";
+
+    if( kind == "Declined restore" )
+        return "Cambios que no se recuperaron";
+
+    if( ends( " Save" ) )
+        return "Guardaste el proyecto";
+
+    return kind.empty() ? "Versión guardada" : kind;
+}
+
+
+/// Los archivos que cambiaron, sin sus cuentas de líneas: «Dron.kicad_pcb, sensores.kicad_sch».
+inline std::string HistoryFiles( const std::string& aMessage )
+{
+    std::string out;
+
+    for( size_t at = aMessage.find( '\n' ); at != std::string::npos; )
+    {
+        const size_t next = aMessage.find( '\n', at + 1 );
+        std::string  line = aMessage.substr( at + 1, next == std::string::npos ? next : next - at - 1 );
+        at = next;
+
+        if( const size_t dot = line.find( ".kicad_" ); dot != std::string::npos )
+        {
+            line = line.substr( 0, line.find_first_of( " \t\r", dot ) );
+            line.erase( 0, line.find_first_not_of( " \t" ) );
+            out += ( out.empty() ? "" : ", " ) + line;
+        }
+    }
+
+    return out;
+}
+
+
 inline std::string ClickKeyId( CLICK_KEY aKey )
 {
     switch( aKey )

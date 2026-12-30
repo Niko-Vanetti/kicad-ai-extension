@@ -45,6 +45,10 @@ COLUMNS::COLUMNS( EDA_BASE_FRAME* aFrame, wxAuiManager& aAuiMgr ) :
             pane.Left().Layer( 2 ).Row( 0 );
     }
 
+    // El historial lleva su propio título.
+    if( wxAuiPaneInfo& history = m_auiMgr.GetPane( wxS( "LocalHistory" ) ); history.IsOk() )
+        history.CaptionVisible( false ).MinSize( -1, m_frame->FromDIP( 180 ) );
+
     m_timer.Bind( wxEVT_TIMER, [this]( wxTimerEvent& ) { look(); } );
     m_timer.Start( 150 );
 }
