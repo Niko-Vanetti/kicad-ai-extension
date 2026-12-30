@@ -322,7 +322,8 @@ private:
     /// Abre el selector con el grupo de aFocus primero, o con el que está en uso.
     void onLayoutMenu( wxCommandEvent& aEvent );
     void updateLayoutButton();
-    void openPicker( const std::string& aFocus = std::string() );
+    void openPicker( const std::string& aFocus = std::string(), bool aManage = false );
+    void providerMenu( const std::string& aProvider );     ///< el «…» de su grupo
     void fillPicker();
     void onPicked( const PICK_ROW& aRow );
 
@@ -359,7 +360,7 @@ private:
     void pickModel( const PROVIDER_INFO& aProvider );
     /// Con aName pregunta también el sobrenombre.
     bool ensureKey( const PROVIDER_INFO& aProvider, wxString& aKey, wxString* aName = nullptr );
-    void forgetKey();
+    void forgetKey( const std::string& aProvider );
 
     /// Entra en ChatGPT por el navegador y, si sale bien, llama a aThen.
     void login( const std::string& aProvider, bool aNewAccount, std::function<void()> aThen );
@@ -415,8 +416,8 @@ private:
     void                 loadAccounts();
     void                 saveAccounts() const;
     void                 nameAccounts();
-    void                 addAccount();
-    void                 renameAccount();
+    void                 addAccount( const std::string& aProvider );
+    void                 renameAccount( const std::string& aProvider );
     void                 storeKey( const std::string& aProvider, const wxString& aKey );
     void                 loadSettings();
     void                 saveSettings() const;
@@ -506,6 +507,8 @@ private:
     std::set<std::string>      m_loading;                     ///< listas pedidas y sin contestar
     RECENT_MODELS              m_recents;
     RECENT_MODELS              m_hiddenModels;      ///< los que la persona apagó en la lista
+    RECENT_MODELS              m_stars;             ///< sus favoritos
+    std::set<std::string>      m_folded;            ///< grupos plegados al elegir cuáles salen
     wxWeakRef<MODEL_PICKER>    m_picker;
     std::string                m_pickFocus;
     wxLongLong                 m_pickerClosed = 0;

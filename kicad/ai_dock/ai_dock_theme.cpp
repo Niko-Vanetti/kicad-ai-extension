@@ -412,6 +412,55 @@ void DrawIcon( wxGraphicsContext* aGc, ICON aIcon, const wxRect2DDouble& aBox,
         path.AddLineToPoint( P( 0.75, 0.38 ) );
         break;
 
+    case ICON::CHEVRON_RIGHT:
+        path.MoveToPoint( P( 0.38, 0.25 ) );
+        path.AddLineToPoint( P( 0.63, 0.50 ) );
+        path.AddLineToPoint( P( 0.38, 0.75 ) );
+        break;
+
+    case ICON::CHEVRON_LEFT:
+        path.MoveToPoint( P( 0.62, 0.25 ) );
+        path.AddLineToPoint( P( 0.37, 0.50 ) );
+        path.AddLineToPoint( P( 0.62, 0.75 ) );
+        break;
+
+    case ICON::STAR:
+    case ICON::STAR_ON:
+        for( int i = 0; i < 10; ++i )
+        {
+            const double          r = i % 2 ? 0.19 : 0.44, turn = PI * ( i / 5.0 - 0.5 );
+            const wxPoint2DDouble at = P( 0.50 + r * std::cos( turn ), 0.53 + r * std::sin( turn ) );
+
+            if( i )
+                path.AddLineToPoint( at );
+            else
+                path.MoveToPoint( at );
+        }
+
+        path.CloseSubpath();
+
+        if( aIcon == ICON::STAR_ON )
+        {
+            aGc->SetBrush( wxBrush( aColor ) );
+            aGc->DrawPath( path );
+            return;
+        }
+
+        break;
+
+    case ICON::SLIDERS:
+        path.AddCircle( x + 0.66 * s, y + 0.30 * s, 0.12 * s );
+        path.AddCircle( x + 0.34 * s, y + 0.70 * s, 0.12 * s );
+        path.MoveToPoint( P( 0.08, 0.30 ) );
+        path.AddLineToPoint( P( 0.54, 0.30 ) );
+        path.MoveToPoint( P( 0.78, 0.30 ) );
+        path.AddLineToPoint( P( 0.92, 0.30 ) );
+        path.MoveToPoint( P( 0.08, 0.70 ) );
+        path.AddLineToPoint( P( 0.22, 0.70 ) );
+        path.MoveToPoint( P( 0.46, 0.70 ) );
+        path.AddLineToPoint( P( 0.92, 0.70 ) );
+        break;
+
     case ICON::PROBE_PLUS:
     case ICON::PROBE_MINUS:
     {

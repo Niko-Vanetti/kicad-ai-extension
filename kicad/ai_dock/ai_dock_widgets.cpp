@@ -626,7 +626,7 @@ public:
                 wxClientDC   dc( this );
                 dc.SetFont( GetFont() );
                 dc.SetTextForeground( theme.Dim() );
-                dc.SetTextBackground( theme.Bg3() );
+                dc.SetTextBackground( GetBackgroundColour() );
                 dc.SetBackgroundMode( wxBRUSHSTYLE_SOLID );
                 dc.DrawText( wxControl::Ellipsize( m_hint, dc, wxELLIPSIZE_END,
                                                    GetClientSize().x - FromDIP( 4 ) ),
@@ -743,6 +743,17 @@ TEXT_BOX::TEXT_BOX( wxWindow* aParent, const wxString& aHint, bool aMultiline ) 
 }
 
 
+void TEXT_BOX::SetFlat( const wxColour& aBackground )
+{
+    m_flat = true;
+    SetBackgroundColour( aBackground );
+    m_text->SetBackgroundColour( aBackground );
+
+    if( m_hint )
+        m_hint->SetBackgroundColour( aBackground );
+}
+
+
 wxString TEXT_BOX::GetValue() const
 {
     return m_text->GetValue();
@@ -829,10 +840,10 @@ void TEXT_BOX::onPaint( wxPaintEvent& )
     wxAutoBufferedPaintDC dc( this );
     const THEME&          theme = THEME::Get();
 
-    dc.SetBackground( wxBrush( GetParent()->GetBackgroundColour() ) );
+    dc.SetBackground( wxBrush( m_flat ? GetBackgroundColour() : GetParent()->GetBackgroundColour() ) );
     dc.Clear();
 
-    std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+    std::unique_ptr<wxGraphicsContext> gc( m_flat ? nullptr : wxGraphicsContext::Create( dc ) );
 
     if( !gc )
         return;

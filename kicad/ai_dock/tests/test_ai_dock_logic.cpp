@@ -1130,6 +1130,18 @@ static void testModelList()
     CHECK( NextPickable( {}, -1, 1 ) == -1 );
     CHECK( NextPickable( { { KIND::NOTE, "x" } }, 0, 1 ) == -1 );
 
+    // Un grupo plegado no enseña los suyos hasta que se buscan.
+    std::vector<PICK_ROW> folded = flash;
+    folded[0].closed = folded[1].closed = folded[2].closed = true;
+    CHECK( FilterRows( folded, "" ).size() == 1 );
+    CHECK( FilterRows( folded, "lite" ).size() == 2 );
+    CHECK( !FilterRows( folded, "lite" )[0].closed );
+    CHECK( IsFreeModel( "qwen/qwen3-coder:free" ) && !IsFreeModel( "gemini-4-neon" ) && !IsFreeModel( "-free" ) );
+
+    RECENT_MODELS stars;
+    CHECK( ToggleModel( stars, "gemini", "a" ) && stars.size() == 1 );
+    CHECK( !ToggleModel( stars, "gemini", "a" ) && stars.empty() );
+
     RECENT_MODELS recents = ParseRecents( "gemini|a;;|b;openai|;ollama|qwen3:8b" );
     CHECK( recents.size() == 2 );
     PushRecent( recents, "ollama", "qwen3:8b" );

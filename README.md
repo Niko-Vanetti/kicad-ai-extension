@@ -21,7 +21,8 @@ Esta es la base (fase 1 del plan):
 
 - Botón en el editor de PCB que abre la ventana del chat.
 - Chat con galería de proveedores de IA: Claude, ChatGPT, Gemini, OpenCode y otras
-  APIs compatibles con OpenAI, y modelos locales.
+  APIs compatibles con OpenAI, y modelos locales. El selector tiene favoritos, recientes
+  y búsqueda, y deja elegir qué modelos salen de cada proveedor.
 - Herramientas que ya funcionan: leer la PCB abierta (resumen, huellas, redes,
   longitud de una red) y calculadoras (resistencia de LED, divisor, ancho de
   pista IPC-2221, impedancia de microcinta).

@@ -2176,6 +2176,7 @@ void AI_CHAT_PANEL::loadSettings()
     m_model = values["modelo"];
     m_recents = ParseRecents( values["recientes"] );
     m_hiddenModels = ParseRecents( values["apagados"] );
+    m_stars = ParseRecents( values["favoritos"] );
     m_sheets = values["organizacion"] != "bloques";
     m_clickKey = ParseClickKey( values["tecla_recomendacion"] );
     m_followAi = values["seguir_a_la_ia"] != "no";
@@ -2198,6 +2199,7 @@ void AI_CHAT_PANEL::saveSettings() const
                                                  { "modelo", m_model },
                                                  { "recientes", SerializeRecents( m_recents ) },
                                                  { "apagados", SerializeRecents( m_hiddenModels ) },
+                                                 { "favoritos", SerializeRecents( m_stars ) },
                                                  { "organizacion", m_sheets ? "hojas" : "bloques" },
                                                  { "tecla_recomendacion", ClickKeyId( m_clickKey ) },
                                                  { "seguir_a_la_ia", m_followAi ? "si" : "no" },
@@ -2293,9 +2295,9 @@ void AI_CHAT_PANEL::nameAccounts()
 }
 
 
-void AI_CHAT_PANEL::addAccount()
+void AI_CHAT_PANEL::addAccount( const std::string& aProvider )
 {
-    const PROVIDER_INFO* current = findProvider( m_provider );
+    const PROVIDER_INFO* current = findProvider( aProvider );
 
     if( !current )
         return;
@@ -2329,9 +2331,9 @@ void AI_CHAT_PANEL::addAccount()
 }
 
 
-void AI_CHAT_PANEL::renameAccount()
+void AI_CHAT_PANEL::renameAccount( const std::string& aProvider )
 {
-    const PROVIDER_INFO* current = findProvider( m_provider );
+    const PROVIDER_INFO* current = findProvider( aProvider );
 
     if( !current )
         return;
@@ -2347,9 +2349,9 @@ void AI_CHAT_PANEL::renameAccount()
 
     // Las de más se distinguen por él; la primera puede volver a llamarse como su proveedor.
     if( !name.IsEmpty() )
-        m_accounts[m_provider] = std::string( name.ToUTF8() );
-    else if( m_provider.find( '#' ) == std::string::npos )
-        m_accounts.erase( m_provider );
+        m_accounts[aProvider] = std::string( name.ToUTF8() );
+    else if( aProvider.find( '#' ) == std::string::npos )
+        m_accounts.erase( aProvider );
 
     saveAccounts();
     nameAccounts();
@@ -2388,23 +2390,30 @@ void AI_CHAT_PANEL::storeKey( const std::string& aProvider, const wxString& aKey
 }
 
 
-void AI_CHAT_PANEL::forgetKey()
+void AI_CHAT_PANEL::forgetKey( const std::string& aProvider )
 {
-    KIPLATFORM::SECRETS::DeleteSecret( SECRET_SERVICE, wxString::FromUTF8( m_provider ) );
-    m_sessionKeys.erase( m_provider );
-    m_models.erase( m_provider );
-    m_configured = false;
+    const std::string gone = aProvider;
+    const bool        inUse = gone == m_provider;
+    KIPLATFORM::SECRETS::DeleteSecret( SECRET_SERVICE, wxString::FromUTF8( gone ) );
+    m_sessionKeys.erase( gone );
+    m_models.erase( gone );
+    m_configured = m_configured && !inUse;
     m_view->Add( { CHAT_MESSAGE::ROLE::NOTICE, T( "Olvidé la clave de API de este proveedor." ) } );
 
     // Una cuenta de más no es nada sin su clave.
-    if( m_provider.find( '#' ) != std::string::npos )
+    if( gone.find( '#' ) != std::string::npos )
     {
-        const std::string gone = m_provider;
-        std::erase_if( m_recents, [&]( const auto& one ) { return one.first == gone; } );
-        std::erase_if( m_hiddenModels, [&]( const auto& one ) { return one.first == gone; } );
+        for( RECENT_MODELS* list : { &m_recents, &m_hiddenModels, &m_stars } )
+            std::erase_if( *list, [&]( const auto& one ) { return one.first == gone; } );
+
         m_accounts.erase( gone );
-        m_provider.clear();
-        m_model.clear();
+
+        if( inUse )
+        {
+            m_provider.clear();
+            m_model.clear();
+        }
+
         saveAccounts();
         saveSettings();
         nameAccounts();
@@ -3893,7 +3902,7 @@ void AI_CHAT_PANEL::onSetting( wxCommandEvent& aEvent )
         saveSettings();
     }
     else if( id == SET_MODELS )
-        onModelMenu( aEvent );
+        withProviders( [this]() { openPicker( std::string(), true ); } );
     else if( id < SET_FOLDER )
     {
         m_keepDays = KEEP_CHOICES[id - SET_KEEP];
@@ -3999,7 +4008,7 @@ bool AI_CHAT_PANEL::connected( const PROVIDER_INFO& aProvider ) const
 }
 
 
-void AI_CHAT_PANEL::openPicker( const std::string& aFocus )
+void AI_CHAT_PANEL::openPicker( const std::string& aFocus, bool aManage )
 {
     if( m_busy )
         return;
@@ -4013,8 +4022,25 @@ void AI_CHAT_PANEL::openPicker( const std::string& aFocus )
 
     if( !m_picker )
     {
-        MODEL_PICKER* picker = new MODEL_PICKER( m_modelButton,
+        using MODE = MODEL_PICKER::MODE;
+        const bool    any = std::any_of( m_providers.begin(), m_providers.end(), [this]( const PROVIDER_INFO& p ) { return connected( p ); } );
+        MODEL_PICKER* picker = new MODEL_PICKER( m_modelButton, !any ? MODE::CONNECT : aManage ? MODE::MANAGE : MODE::PICK,
                                                  [this]( const PICK_ROW& aRow ) { onPicked( aRow ); } );
+        picker->OnMode = [this]() { fillPicker(); };
+        picker->OnMore = [this]( const PICK_ROW& aRow ) { providerMenu( aRow.provider ); };
+        picker->OnStar = [this]( const PICK_ROW& aRow )
+        {
+            ToggleModel( m_stars, aRow.provider, aRow.value );
+            saveSettings();
+            fillPicker();
+        };
+        picker->OnFold = [this]( const PICK_ROW& aRow )
+        {
+            if( !m_folded.erase( aRow.provider ) )
+                m_folded.insert( aRow.provider );
+
+            fillPicker();
+        };
         picker->OnClosed = [this]()
         {
             m_pickerClosed = wxGetUTCTimeMillis();
@@ -4088,10 +4114,13 @@ void AI_CHAT_PANEL::fillPicker()
     auto title = [&]( const PROVIDER_INFO& aProvider )
     { return shortName( aProvider ) + ( aProvider.account.IsEmpty() ? "" : " · " + utf( aProvider.brand.BeforeFirst( '(' ).Trim() ) ); };
 
+    if( !m_picker )
+        return;
+
     std::vector<PICK_ROW> rows;
     auto add = [&]( KIND aKind, const std::string& aLabel, const std::string& aDetail = "",
-                    const std::string& aProvider = "", const std::string& aValue = "" )
-    { rows.push_back( { aKind, aLabel, aDetail, aProvider, aValue, false } ); };
+                    const std::string& aProvider = "", const std::string& aValue = "" ) -> PICK_ROW&
+    { return rows.emplace_back( PICK_ROW{ aKind, aLabel, aDetail, aProvider, aValue } ); };
 
     // Primero el proveedor en uso, o el que se acaba de conectar.
     std::vector<const PROVIDER_INFO*> on;
@@ -4105,176 +4134,235 @@ void AI_CHAT_PANEL::fillPicker()
             off.push_back( &provider );
     }
 
-    auto hidden = [this]( const std::string& aProvider, const std::string& aModel )
-    { return std::find( m_hiddenModels.begin(), m_hiddenModels.end(), std::make_pair( aProvider, aModel ) ) != m_hiddenModels.end(); };
+    auto in = []( const RECENT_MODELS& aList, const std::string& aProvider, const std::string& aModel )
+    { return std::find( aList.begin(), aList.end(), std::make_pair( aProvider, aModel ) ) != aList.end(); };
 
-    // Cuáles salen en la lista: cada uno con su interruptor, y uno por proveedor para todos a la vez.
-    if( m_picker->Managing() )
+    m_picker->SetCustomTarget( "", "" );
+
+    if( m_picker->Mode() == MODEL_PICKER::MODE::CONNECT )
     {
-        add( KIND::ACTION, utf( T( "‹  Listo" ) ), "", m_provider, "managed" );
+        for( const PROVIDER_INFO* provider : off )
+        {
+            add( KIND::ACTION, title( *provider ),
+                 utf( provider->NeedsKey() ? T( "Clave de API" )
+                                           : provider->UsesLogin() ? T( "Entrar con tu cuenta" ) : T( "En tu equipo" ) ),
+                 provider->id, "connect" ).logo = true;
+        }
+
+        // Otra cuenta del mismo; las que ya son otra cuenta no se repiten.
+        bool titled = false;
 
         for( const PROVIDER_INFO* provider : on )
         {
-            auto it = m_models.find( provider->id );
-
-            if( it == m_models.end() || it->second.empty() )
+            if( !provider->NeedsKey() || provider->id.find( '#' ) != std::string::npos )
                 continue;
 
-            const auto seen = std::count_if( it->second.begin(), it->second.end(), [&]( const std::string& m ) { return !hidden( provider->id, m ); } );
-            add( KIND::HEADER, title( *provider ), "", provider->id );
-            rows.back().logo = true;
-            add( KIND::ACTION, utf( T( "Todos" ) ), std::to_string( seen ) + " de " + std::to_string( it->second.size() ), provider->id, "all" );
-            rows.back().toggle = true;
-            rows.back().off = !seen;
+            if( !std::exchange( titled, true ) )
+                add( KIND::HEADER, utf( T( "Ya conectados" ) ) );
 
-            for( const std::string& model : it->second )
-            {
-                add( KIND::MODEL, ModelName( model ), "", provider->id, model );
-                rows.back().toggle = true;
-                rows.back().off = hidden( provider->id, model );
-            }
+            add( KIND::ACTION, utf( provider->brand.BeforeFirst( '(' ).Trim() ), utf( T( "Añadir otra clave" ) ), provider->id, "add" ).logo = true;
         }
 
-        m_picker->SetCustomTarget( "", "" );
         m_picker->SetRows( std::move( rows ) );
         return;
     }
 
-    // Con un solo proveedor y una lista corta los recientes estorban.
-    if( m_pickFocus == m_provider && m_recents.size() > 1 )
+    // Lo que falta de un proveedor: la lista está de camino o no llegó.
+    auto state = [&]( const PROVIDER_INFO& aProvider, bool aNone ) -> std::string
+    {
+        if( m_loading.count( aProvider.id ) )
+            return utf( T( "Pidiendo la lista de modelos…" ) );
+
+        if( auto it = m_modelErrors.find( aProvider.id ); it != m_modelErrors.end() )
+            return it->second.empty() ? utf( T( "No pude pedir la lista de modelos." ) ) : it->second;
+
+        return aNone ? utf( T( "Este proveedor no dio ningún modelo." ) ) : std::string();
+    };
+
+    if( m_picker->Mode() == MODEL_PICKER::MODE::MANAGE )
+    {
+        for( const PROVIDER_INFO* provider : on )
+        {
+            const std::vector<std::string>& models = m_models.count( provider->id ) ? m_models.at( provider->id ) : std::vector<std::string>();
+            const bool                      closed = m_folded.count( provider->id ) > 0;
+            const auto seen = std::count_if( models.begin(), models.end(), [&]( const std::string& m ) { return !in( m_hiddenModels, provider->id, m ); } );
+
+            PICK_ROW& head = add( KIND::HEADER, title( *provider ), models.empty() ? "" : std::to_string( seen ) + " de " + std::to_string( models.size() ), provider->id );
+            head.logo = head.card = true;
+            head.closed = closed;
+
+            for( const std::string& model : models )
+            {
+                PICK_ROW& row = add( KIND::MODEL, ModelName( model ), "", provider->id, model );
+                row.toggle = true;
+                row.off = in( m_hiddenModels, provider->id, model );
+                row.closed = closed;
+                row.tag = IsFreeModel( model ) ? utf( T( "Gratis" ) ) : "";
+            }
+
+            if( const std::string text = state( *provider, models.empty() ); !text.empty() )
+            {
+                PICK_ROW& note = add( KIND::NOTE, text );
+                note.toggle = true;
+                note.closed = closed;
+            }
+        }
+
+        m_picker->SetRows( std::move( rows ) );
+        return;
+    }
+
+    auto addModel = [&]( const PROVIDER_INFO& aProvider, const std::string& aModel, bool aNamed )
+    {
+        PICK_ROW& row = add( KIND::MODEL, ModelName( aModel ), "", aProvider.id, aModel );
+        row.current = aProvider.id == m_provider && aModel == m_model;
+        row.starred = in( m_stars, aProvider.id, aModel );
+        row.by = aNamed ? shortName( aProvider ) : "";
+        row.tag = IsFreeModel( aModel ) ? utf( T( "Gratis" ) ) : aProvider.auth == "none" ? utf( T( "En tu equipo" ) ) : "";
+    };
+
+    // Arriba los suyos; un modelo sale una sola vez.
+    RECENT_MODELS shown;
+
+    for( const auto& [name, list] : { std::pair( T( "Favoritos" ), &m_stars ), std::pair( T( "Recientes" ), &m_recents ) } )
     {
         bool titled = false;
 
-        for( const auto& [id, model] : m_recents )
+        for( const auto& [id, model] : *list )
         {
             const PROVIDER_INFO* provider = findProvider( id );
 
-            if( !provider || !connected( *provider ) || hidden( id, model ) )
+            if( !provider || !connected( *provider ) || in( m_hiddenModels, id, model ) || in( shown, id, model ) )
                 continue;
 
-            if( !titled )
-                add( KIND::HEADER, utf( T( "Recientes" ) ) );
+            if( !std::exchange( titled, true ) )
+                add( KIND::HEADER, utf( name ) );
 
-            titled = true;
-            add( KIND::MODEL, ModelName( model ), shortName( *provider ), id, model );
-            rows.back().current = id == m_provider && model == m_model;
-            rows.back().logo = true;
+            shown.emplace_back( id, model );
+            addModel( *provider, model, true );
         }
     }
 
     for( const PROVIDER_INFO* provider : on )
     {
-        add( KIND::HEADER, title( *provider ), "", provider->id );
-        rows.back().logo = true;
         std::vector<std::string> models;
 
         if( auto it = m_models.find( provider->id ); it != m_models.end() )
             models = it->second;
 
-        const size_t every = models.size();
-        std::erase_if( models, [&]( const std::string& m ) { return hidden( provider->id, m ); } );
+        const std::string text = state( *provider, models.empty() );
 
         // El que está en uso se ve aunque la lista no haya llegado o ya no lo traiga.
-        // y va primero, para que al abrir no haya que buscarlo.
-        if( provider->id == m_provider && !m_model.empty() )
-        {
-            std::erase( models, m_model );
+        if( provider->id == m_provider && !m_model.empty() && std::find( models.begin(), models.end(), m_model ) == models.end() )
             models.insert( models.begin(), m_model );
-        }
+
+        std::erase_if( models, [&]( const std::string& m )
+                       {
+                           const bool inUse = provider->id == m_provider && m == m_model;
+                           return in( shown, provider->id, m ) || ( !inUse && in( m_hiddenModels, provider->id, m ) );
+                       } );
+
+        if( models.empty() && text.empty() )
+            continue;
+
+        add( KIND::HEADER, title( *provider ), "", provider->id ).logo = true;
 
         for( const std::string& model : models )
-        {
-            const std::string name = ModelName( model );
-            add( KIND::MODEL, name, "", provider->id, model );
-            rows.back().current = provider->id == m_provider && model == m_model;
-        }
+            addModel( *provider, model, false );
 
-        if( m_loading.count( provider->id ) )
-            add( KIND::NOTE, utf( T( "Pidiendo la lista de modelos…" ) ) );
-        else if( auto it = m_modelErrors.find( provider->id ); it != m_modelErrors.end() )
-            add( KIND::NOTE, it->second.empty() ? utf( T( "No pude pedir la lista de modelos." ) ) : it->second );
-        else if( models.empty() && every )
-            add( KIND::NOTE, utf( T( "Los apagaste todos." ) ) );
-        else if( models.empty() )
-            add( KIND::NOTE, utf( T( "Este proveedor no dio ningún modelo." ) ) );
+        if( !text.empty() )
+            add( KIND::NOTE, text );
     }
 
-    if( std::any_of( m_models.begin(), m_models.end(), []( const auto& m ) { return !m.second.empty(); } ) )
-    {
-        add( KIND::ACTION, utf( T( "Elegir qué modelos salen…" ) ),
-             m_hiddenModels.empty() ? "" : std::to_string( m_hiddenModels.size() ) + utf( m_hiddenModels.size() == 1 ? T( " apagado" ) : T( " apagados" ) ),
-             m_provider, "manage" );
-    }
-
-    if( !off.empty() )
-        add( KIND::HEADER, utf( on.empty() ? T( "Elige con qué IA hablar" ) : T( "Conectar otro proveedor" ) ) );
-
-    for( const PROVIDER_INFO* provider : off )
-    {
-        add( KIND::ACTION, title( *provider ),
-             utf( provider->NeedsKey() ? T( "Clave de API" )
-                                       : provider->UsesLogin() ? T( "Entrar con tu cuenta" ) : T( "En tu equipo" ) ),
-             provider->id, "connect" );
-        rows.back().logo = true;
-    }
-
-    if( const PROVIDER_INFO* current = findProvider( m_provider ); current && connected( *current ) )
-    {
-        const bool saved = current->NeedsKey() && !loadKey( m_provider ).IsEmpty();
-
-        if( saved || current->UsesLogin() )
-            add( KIND::HEADER, utf( T( "Tu cuenta" ) ) );
-
-        if( saved )
-        {
-            add( KIND::ACTION, utf( current->account.IsEmpty() ? T( "Ponerle un sobrenombre…" ) : T( "Cambiar el sobrenombre…" ) ), shortName( *current ), m_provider, "rename" );
-            add( KIND::ACTION, utf( T( "Añadir otra clave…" ) ), utf( current->brand.BeforeFirst( '(' ).Trim() ), m_provider, "add" );
-        }
-
-        if( saved )
-            add( KIND::ACTION, utf( T( "Olvidar la clave de API" ) ), shortName( *current ), m_provider, "forget" );
-
-        if( current->UsesLogin() )
-        {
-            add( KIND::ACTION, utf( T( "Ver el uso de mi plan de ChatGPT" ) ), "", m_provider, "usage" );
-            add( KIND::ACTION, utf( T( "Usar otra cuenta de ChatGPT…" ) ), "", m_provider, "account" );
-            add( KIND::ACTION, utf( T( "Cerrar sesión de ChatGPT" ) ), "", m_provider, "logout" );
-        }
-    }
+    if( rows.empty() )
+        add( KIND::NOTE, utf( T( "Los apagaste todos. Enciende alguno en los ajustes de arriba." ) ) );
 
     const PROVIDER_INFO* focus = findProvider( m_pickFocus );
-    m_picker->SetCustomTarget( focus && connected( *focus ) ? focus->id : std::string(),
-                               focus ? shortName( *focus ) : std::string() );
+
+    if( focus && connected( *focus ) )
+        m_picker->SetCustomTarget( focus->id, shortName( *focus ) );
+
     m_picker->SetRows( std::move( rows ) );
+}
+
+
+void AI_CHAT_PANEL::providerMenu( const std::string& aProvider )
+{
+    const PROVIDER_INFO* provider = findProvider( aProvider );
+
+    if( !provider || !m_picker )
+        return;
+
+    std::vector<CHOICE>      choices;
+    std::vector<std::string> values;
+    auto add = [&]( const wxString& aTitle, const char* aValue, bool aLine = false )
+    {
+        CHOICE choice;
+        choice.title = aTitle;
+        choice.line = aLine;
+        choices.push_back( choice );
+        values.push_back( aValue );
+    };
+
+    if( m_models.count( aProvider ) )
+    {
+        add( T( "Activar todos los modelos" ), "on" );
+        add( T( "Desactivar todos los modelos" ), "off" );
+    }
+
+    if( provider->NeedsKey() && !loadKey( aProvider ).IsEmpty() )
+    {
+        add( provider->account.IsEmpty() ? T( "Ponerle un sobrenombre…" ) : T( "Cambiar el sobrenombre…" ), "rename", !choices.empty() );
+        add( T( "Añadir otra clave…" ), "add" );
+        add( T( "Olvidar la clave de API" ), "forget" );
+    }
+    else if( provider->UsesLogin() )
+    {
+        add( T( "Ver el uso de mi plan de ChatGPT" ), "usage", !choices.empty() );
+        add( T( "Usar otra cuenta de ChatGPT…" ), "account" );
+        add( T( "Cerrar sesión de ChatGPT" ), "logout" );
+    }
+
+    const int picked = choices.empty() ? -1 : m_picker->Ask( choices );
+
+    if( picked < 0 || !m_picker )
+        return;
+
+    if( values[picked] == "on" || values[picked] == "off" )
+    {
+        std::erase_if( m_hiddenModels, [&]( const auto& one ) { return one.first == aProvider; } );
+
+        if( values[picked] == "off" )
+        {
+            for( const std::string& model : m_models[aProvider] )
+                m_hiddenModels.emplace_back( aProvider, model );
+        }
+
+        saveSettings();
+        fillPicker();
+        return;
+    }
+
+    m_picker->Dismiss();
+
+    PICK_ROW row;
+    row.kind = PICK_ROW::KIND::ACTION;
+    row.provider = aProvider;
+    row.value = values[picked];
+    onPicked( row );
 }
 
 
 void AI_CHAT_PANEL::onPicked( const PICK_ROW& aRow )
 {
-    if( m_picker && ( aRow.toggle || aRow.value == "manage" || aRow.value == "managed" ) )
+    if( aRow.toggle )
     {
-        if( !aRow.toggle )
-        {
-            m_picker->SetManaging( aRow.value == "manage" );
-        }
+        if( aRow.off )
+            std::erase( m_hiddenModels, std::make_pair( aRow.provider, aRow.value ) );
         else
-        {
-            std::vector<std::string> which{ aRow.value };
+            m_hiddenModels.emplace_back( aRow.provider, aRow.value );
 
-            if( aRow.kind == PICK_ROW::KIND::ACTION )
-                which = m_models[aRow.provider];
-
-            for( const std::string& model : which )
-            {
-                std::erase( m_hiddenModels, std::make_pair( aRow.provider, model ) );
-
-                if( !aRow.off )
-                    m_hiddenModels.emplace_back( aRow.provider, model );
-            }
-
-            saveSettings();
-        }
-
+        saveSettings();
         fillPicker();
         return;
     }
@@ -4284,25 +4372,30 @@ void AI_CHAT_PANEL::onPicked( const PICK_ROW& aRow )
     if( m_busy || !provider )
         return;
 
+    const std::string id = aRow.provider;
+
     if( aRow.kind == PICK_ROW::KIND::MODEL )
     {
-        if( aRow.value != m_model || aRow.provider != m_provider || !m_configured )
-            configure( aRow.provider, aRow.value, announce( aRow.provider ) );
+        if( aRow.value != m_model || id != m_provider || !m_configured )
+            configure( id, aRow.value, announce( id ) );
     }
     else if( aRow.value == "connect" )
         chooseProvider( *provider );
     else if( aRow.value == "rename" )
-        renameAccount();
+    {
+        renameAccount( id );
+        openPicker( id, true );
+    }
     else if( aRow.value == "add" )
-        addAccount();
+        addAccount( id );
     else if( aRow.value == "forget" )
-        forgetKey();
+        forgetKey( id );
     else if( aRow.value == "usage" )
         wxLaunchDefaultBrowser( wxS( "https://chatgpt.com/settings/usage" ) );
     else if( aRow.value == "account" )
-        login( m_provider, true, [this]() { openPicker(); } );
+        login( id, true, [this]() { openPicker(); } );
     else if( aRow.value == "logout" )
-        logout( m_provider );
+        logout( id );
 }
 
 

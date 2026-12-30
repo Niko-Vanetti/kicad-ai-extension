@@ -137,6 +137,9 @@ public:
     /// Sizer de la fila de abajo, para poner botones dentro de la caja.
     wxSizer* GetFooterSizer() const { return m_footer; }
 
+    /// Sin caja: solo el texto, sobre ese fondo.
+    void SetFlat( const wxColour& aBackground );
+
     wxString GetValue() const;
     void     Clear();
 
@@ -154,6 +157,7 @@ private:
     wxSizer*      m_footer;
     bool          m_focused = false;
     bool          m_multiline = false;
+    bool          m_flat = false;
 };
 
 
